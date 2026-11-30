@@ -32,24 +32,33 @@ pub fn port_difficulty(level: i32) -> core::skill::Difficulty {
 }
 
 /// The screen at its first Enter: the maps of the bake at `assets_dir`, the
-/// missions in `missions_dir`, the AI tier `difficulty`.
+/// missions in `missions_dir`, the AI tier `difficulty`; `grouped` lists the
+/// maps in one folder per source ([`group_maps_setting`]).
 pub fn instant_action(
     assets_dir: &Path,
     missions_dir: &Path,
     difficulty: core::skill::Difficulty,
+    grouped: bool,
 ) -> InstantAction {
     let mut ia = catalog_action(assets_dir, missions_dir, difficulty, true);
-    let group_maps = match std::env::var_os(extensions::profile::GROUP_MAPS_ENV) {
-        Some(v) => !v.is_empty() && v != "0",
-        None => extensions::profile::LauncherRuntimeConfig::load(
-            &extensions::profile::discover_data_dir(),
-        )
-        .group_maps_by_source,
-    };
-    if group_maps {
+    if grouped {
         ia.group_by_source();
     }
     ia
+}
+
+/// Whether the player asked for the maps grouped by source: the launcher's
+/// `OPENBF_GROUP_MAPS`, else `launcher.ron`'s `group_maps_by_source`.
+pub fn group_maps_setting() -> bool {
+    match std::env::var_os(extensions::profile::GROUP_MAPS_ENV) {
+        Some(v) => !v.is_empty() && v != "0",
+        None => {
+            extensions::profile::LauncherRuntimeConfig::load(
+                &extensions::profile::discover_data_dir(),
+            )
+            .group_maps_by_source
+        }
+    }
 }
 
 pub fn lobby_instant_action(
@@ -238,7 +247,7 @@ mod tests {
             eprintln!("skip: no bake");
             return;
         }
-        let ia = instant_action(&assets, &missions, Default::default());
+        let ia = instant_action(&assets, &missions, Default::default(), false);
         assert_eq!(ia.maps.len(), 40);
         let hoth = ia.maps.iter().find(|m| m.label == "Hoth (bf2)").unwrap();
         assert_eq!(hoth.key, "bf2_hot1");

@@ -463,7 +463,7 @@ mod tests {
         }
         let difficulty = core::skill::Difficulty::Normal;
         let mode = Mode::Xl;
-        let mut ia = game::shell_ia::instant_action(&assets, missions, difficulty);
+        let mut ia = game::shell_ia::instant_action(&assets, missions, difficulty, false);
         assert_eq!(ia.texts.mode(&mode).0, "XL");
         ia.add(MapPick::All, ModePick::One(mode.clone()), SidePick::AllEras);
         let rows = ia.launch();
@@ -596,7 +596,7 @@ mod tests {
         }
         let difficulty = core::skill::Difficulty::Normal;
         let mode = Mode::Xl;
-        let mut ia = game::shell_ia::instant_action(&assets, missions, difficulty);
+        let mut ia = game::shell_ia::instant_action(&assets, missions, difficulty, false);
         ia.add(MapPick::All, ModePick::One(mode.clone()), SidePick::AllEras);
         let rows = ia.launch();
         let options = ia.options;

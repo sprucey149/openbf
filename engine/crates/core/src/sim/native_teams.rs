@@ -265,28 +265,48 @@ impl Sim {
     /// A script's `SetClassProperty(.., "MaxHealth", v)` for class `class`
     /// of native `team`: the members still to enter and those on the field.
     pub fn set_native_class_max_health(&mut self, team: u8, class: usize, v: f32) {
+        self.edit_native_class(
+            team,
+            class,
+            |spec| spec.max_health = v,
+            |u| {
+                u.health.max = v;
+                u.health.cur = u.health.cur.fmin(v);
+            },
+        );
+    }
+
+    /// A script's `SetClassProperty` for class `class` of native `team`:
+    /// `spec` edits the class's template and the members still to enter
+    /// (and every member's own spec), `live` each member on the field.
+    pub fn edit_native_class(
+        &mut self,
+        team: u8,
+        class: usize,
+        spec: impl Fn(&mut UnitSpec),
+        mut live: impl FnMut(&mut crate::unit::Unit),
+    ) {
         let Some(entry) = self.native_team_index(team) else {
             return;
         };
         let native = &mut self.native_teams[entry];
-        if let Some(spec) = native
+        if let Some(t) = native
             .draw
             .as_mut()
             .and_then(|d| d.templates.get_mut(class))
         {
-            spec.max_health = v;
+            spec(t);
         }
-        for spec in &mut native.pending {
-            if usize::from(spec.class) == class {
-                spec.max_health = v;
+        for p in &mut native.pending {
+            if usize::from(p.class) == class {
+                spec(p);
             }
         }
         for u in &mut self.units {
             if u.team == team && usize::from(u.spec.class) == class {
-                u.spec.max_health = v;
+                spec(&mut u.spec);
                 if u.alive {
-                    u.health.max = v;
-                    u.health.cur = u.health.cur.fmin(v);
+                    live(u);
                 }
             }
         }
@@ -312,16 +332,23 @@ impl Sim {
             .clone();
         spec.pos = node.0;
         spec.yaw = node.1;
+        // The script brings the member back, so its earlier life's own
+        // respawn must not field it a second time (and its slot is free).
+        let earlier = self
+            .units
+            .get_mut(old as usize)
+            .filter(|u| u.team == team && !u.alive)
+            .map(|u| u.respawn_at.take());
+        let Some(h) = self.spawn_scripted_slot(&spec) else {
+            // Nothing entered: the earlier life keeps its respawn.
+            if let Some(at) = earlier {
+                self.units[old as usize].respawn_at = at;
+            }
+            return None;
+        };
         // The member the script placed is one of the pool's.
         self.native_teams[entry].pending.pop_front();
-        // The script brings the member back, so its earlier life's own
-        // respawn must not field it a second time.
-        if let Some(u) = self.units.get_mut(old as usize) {
-            if u.team == team && !u.alive {
-                u.respawn_at = None;
-            }
-        }
-        self.spawn_scripted_slot(&spec)
+        Some(h)
     }
 
     /// [`Sim::spawn_native_character`] for a member that held class `old`
@@ -1178,5 +1205,42 @@ mod tests {
         assert_eq!(again.index, h.index, "the member is not fielded twice");
         assert_eq!(sim.alive_units().count(), 1);
         assert!(sim.spawn_native_class(2, 1, at, u32::MAX).is_none());
+    }
+
+    /// `SetClassProperty(.., "AddHealth", 0)` on a native class reaches its
+    /// template, its members still to enter and those on the field.
+    #[test]
+    fn a_native_class_edit_reaches_template_pending_and_field() {
+        let mut sim = Sim::empty(42);
+        let mut jedi = UnitSpec::trooper(2, Vec3::ZERO);
+        jedi.controller = Controller::Ai;
+        jedi.consts.add_health = 20.0;
+        sim.add_native_team(2, vec![jedi.clone(), jedi.clone()]);
+        sim.set_native_class_draw(
+            2,
+            NativeClassDraw {
+                templates: vec![jedi],
+                limits: vec![(1, 2)],
+                counts: vec![0],
+                unassigned: 2,
+            },
+        );
+        let at = (Vec3::new(3.0, 0.0, 0.0), 0.0);
+        let h = sim.spawn_native_member(2, at, None).unwrap();
+        sim.edit_native_class(
+            2,
+            0,
+            |s| s.consts.add_health = 0.0,
+            |u| u.consts.add_health = 0.0,
+        );
+        assert_eq!(sim.unit(h).unwrap().consts.add_health, 0.0);
+        let later = sim.spawn_native_member(2, at, None).unwrap();
+        assert_eq!(sim.unit(later).unwrap().consts.add_health, 0.0);
+        assert_eq!(
+            sim.native_teams[0].draw.as_ref().unwrap().templates[0]
+                .consts
+                .add_health,
+            0.0
+        );
     }
 }

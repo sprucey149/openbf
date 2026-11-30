@@ -436,6 +436,30 @@ impl LightPath {
     }
 }
 
+thread_local! {
+    static ADDON_MODELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While alive, models this thread writes are an addon's (mod conversion),
+/// not the stock game's; see [`light_path`]. Restores the previous state on drop.
+pub struct AddonModels(bool);
+
+/// Mark this thread's model writes as an addon's until the guard drops.
+pub fn addon_models() -> AddonModels {
+    AddonModels(ADDON_MODELS.with(|c| c.replace(true)))
+}
+
+impl Drop for AddonModels {
+    fn drop(&mut self) {
+        ADDON_MODELS.with(|c| c.set(self.0));
+    }
+}
+
+/// True inside an [`addon_models`] scope.
+pub fn in_addon_models() -> bool {
+    ADDON_MODELS.with(|c| c.get())
+}
+
 /// The [`LightPath`] of `seg`, a segment of `m`. The two games reach the same
 /// VU1 programs by different bits (`analysis/re-model-lighting.md`):
 /// - **lit** is MTRL bit 0x01 on both (BF2 prim 0x4000, 724813; BF1 568929).
@@ -451,9 +475,13 @@ impl LightPath {
 pub fn light_path(m: &Model, seg: &mungefs::model::Segment) -> LightPath {
     let f = seg.material_flags;
     let vertex_bit = if seg.bf2_material { 0x200 } else { 0x40 };
-    if seg.pc_geometry {
-        // PC meshes do not use PS2's model-wide VU1 prelit dispatch; a lit
-        // segment without vertex colors on a mixed model stays normally Lit.
+    if seg.pc_geometry && f & vertex_bit != 0 && seg.colors.is_some() && !in_addon_models() {
+        return LightPath::VertexLit;
+    }
+    if seg.pc_geometry && in_addon_models() {
+        // An addon's PC meshes skip PS2's model-wide VU1 prelit dispatch: a
+        // lit segment without vertex colours on a mixed model stays Lit.
+        // Mod-only; the stock PC bake keeps the model-wide rule below.
         return if f & vertex_bit != 0 && seg.colors.is_some() {
             LightPath::VertexLit
         } else if f & 0x01 == 0 {
@@ -1071,7 +1099,19 @@ mod tests {
     }
 
     #[test]
+    fn stock_pc_mixed_model_keeps_model_wide_prelit() {
+        let mut s0 = bf2(0x201, true);
+        s0.pc_geometry = true;
+        let mut s1 = bf2(0x01, false);
+        s1.pc_geometry = true;
+        let m = model(vec![s0, s1]);
+        assert_eq!(light_path(&m, &m.segments[0]), LightPath::VertexLit);
+        assert_eq!(light_path(&m, &m.segments[1]), LightPath::Prelit);
+    }
+
+    #[test]
     fn pc_mixed_vertex_color_segment_stays_lit() {
+        let _addon = addon_models();
         let mut s0 = bf2(0x201, true);
         s0.pc_geometry = true;
         let mut s1 = bf2(0x01, false);

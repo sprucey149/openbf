@@ -118,6 +118,12 @@ pub fn bake_fpm_with_bank(
     if clips.is_empty() {
         bail!("{}: no first-person clip in {}", m.name, bank.name);
     }
+    if !extensions::mods::is_safe_rel_token(&m.name) {
+        bail!(
+            "first-person model name {:?} is not a plain file name",
+            m.name
+        );
+    }
     let out = Path::new(outdir);
     let glb = manifest::fpm::glb_path(out, &m.name);
     std::fs::create_dir_all(glb.parent().expect("fpm dir"))?;

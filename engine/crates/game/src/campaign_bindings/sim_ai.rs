@@ -128,10 +128,10 @@ impl Ctx<'_> {
                 nothing()
             }
             "ScriptCB_PlayerSuicide" => {
-                if let Some(u) = sim.unit_mut(w.player) {
-                    if u.alive {
-                        u.health.cur = 0.0;
-                    }
+                // A death like `KillObject`'s: the sim's own kill, with its
+                // events and respawn, not a bare zero health.
+                if sim.unit(w.player).is_some_and(|u| u.alive) {
+                    sim.kill_environment(w.player, core::sim::DeathCause::DeathRegion);
                 }
                 nothing()
             }

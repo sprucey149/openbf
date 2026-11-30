@@ -142,10 +142,21 @@ impl Ctx<'_> {
                 w.resolve(sim, arg(a, 0)).map_or(0, |o| w.obj_team(sim, o)) as f32,
             )),
             "GetEntityMatrix" => {
-                let pos = w.resolve(sim, arg(a, 0)).and_then(|o| w.obj_pos(sim, o));
-                one(pos.map_or(Value::Nil, |p| {
-                    let idx = w.matrices.len() as u32;
-                    w.matrices.push((p, 0.0));
+                let obj = w.resolve(sim, arg(a, 0));
+                let pos = obj.and_then(|o| Some((o, w.obj_pos(sim, o)?)));
+                one(pos.map_or(Value::Nil, |(o, p)| {
+                    let idx = match w.matrix_of.iter().find(|(x, _)| *x == o) {
+                        Some(&(_, i)) => {
+                            w.matrices[i as usize] = (p, 0.0);
+                            i
+                        }
+                        None => {
+                            let i = w.matrices.len() as u32;
+                            w.matrices.push((p, 0.0));
+                            w.matrix_of.push((o, i));
+                            i
+                        }
+                    };
                     Value::Ud(Ud::Matrix(idx))
                 }))
             }
@@ -221,20 +232,29 @@ impl Ctx<'_> {
                     let key = text(arg(a, 1));
                     let val = text(arg(a, 2));
                     // A third team's classes live in its own table.
-                    if key.trim().eq_ignore_ascii_case("maxhealth") {
-                        let health = val.split_whitespace().next();
-                        if let Some(v) = health
-                            .and_then(|s| s.parse::<f32>().ok())
-                            .filter(|v| *v > 0.0)
+                    let v = val
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<f32>().ok());
+                    let native = crate::campaign_runtime::is_native_class_spec_property(&key)
+                        || key.trim().eq_ignore_ascii_case("curhealth");
+                    if let Some(v) = v.filter(|_| native) {
+                        if crate::campaign_runtime::is_native_class_spec_property(&key)
+                            && !(key.trim().eq_ignore_ascii_case("maxhealth") && v <= 0.0)
                         {
                             // Setup sets it before the team exists.
-                            w.native_health.insert(cls.to_ascii_lowercase(), v);
-                            for (&t, classes) in &w.native_classes {
-                                if let Some(ci) =
-                                    classes.iter().position(|c| c.eq_ignore_ascii_case(cls))
-                                {
-                                    sim.set_native_class_max_health(t, ci, v);
-                                }
+                            w.native_health.insert(
+                                (cls.to_ascii_lowercase(), key.trim().to_ascii_lowercase()),
+                                v,
+                            );
+                        }
+                        for (&t, classes) in &w.native_classes {
+                            if let Some(ci) =
+                                classes.iter().position(|c| c.eq_ignore_ascii_case(cls))
+                            {
+                                crate::campaign_runtime::apply_native_class_property(
+                                    sim, t, ci, &key, v,
+                                );
                             }
                         }
                     }

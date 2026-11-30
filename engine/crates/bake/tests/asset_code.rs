@@ -26,8 +26,8 @@ const ALLOWED: &[(&str, &str)] = &[
     ("bake/src/mods.rs", "AddonInspection"),
     ("bake/src/mods.rs", "modscan"),
     ("mungefs/src/lib.rs", "pub mod "),
-    // Plain data the logic hands the world bake, and the size it reads up to.
-    ("bake/src/mods/world.rs", "mungefs::addon::{AddonWorldLoad, MAX_LVL_BYTES}"),
+    // Plain data the logic hands the world bake.
+    ("bake/src/mods/world.rs", "mungefs::addon::AddonWorldLoad"),
     ("bake/src/mods/assets.rs", "mungefs::addon::AddonWorldLoad"),
 ];
 

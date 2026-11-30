@@ -179,7 +179,8 @@ fn ia_screens() -> Vec<(&'static str, ui::shell::InstantAction)> {
     let missions = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
     // Normal, the port's default tier: the AI Difficulty row reads
     // "< Normal >", as the PS2's own frame does.
-    let base = game::shell_ia::instant_action(&assets, &missions, core::skill::Difficulty::Normal);
+    let base =
+        game::shell_ia::instant_action(&assets, &missions, core::skill::Difficulty::Normal, false);
     let at = |ia: &ui::shell::InstantAction, label: &str| {
         ia.maps.iter().position(|m| m.label == label).expect(label)
     };
@@ -309,7 +310,8 @@ fn the_hero_options_page_shows_the_scroll_arrow_when_needed() {
     common::force_ps2_tier();
     let assets = game::assets::baked_root();
     let missions = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
-    let base = game::shell_ia::instant_action(&assets, &missions, core::skill::Difficulty::Normal);
+    let base =
+        game::shell_ia::instant_action(&assets, &missions, core::skill::Difficulty::Normal, false);
     let page = |heroes: bool, cursor: usize| {
         let mut ia = base.clone();
         ia.options.heroes = heroes;

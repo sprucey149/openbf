@@ -306,7 +306,9 @@ impl AddonInspection {
                 .push(m);
         }
 
-        let mut used_map_keys: BTreeSet<String> = BTreeSet::new();
+        // The shell-icon folder shares `assets/` with the maps.
+        let mut used_map_keys: BTreeSet<String> =
+            BTreeSet::from([extensions::mods::shell_icons_dir_name(namespace)]);
         let mut groups = Vec::new();
         let mut base_titles = Vec::new();
         for ((lvl_key, companion_loads, primary_variant, _, stock_row), list) in by_lvl {
@@ -622,6 +624,13 @@ fn resolve_segments_ci(root_canon: &Path, base: &Path, segs: &[&str]) -> Option<
 }
 
 fn read_bounded(root_canon: &Path, path: &Path, max_bytes: u64) -> Result<Vec<u8>, String> {
+    check_bounded(root_canon, path, max_bytes)?;
+    fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))
+}
+
+/// The containment and size checks of [`read_bounded`], without the read;
+/// the file's length.
+fn check_bounded(root_canon: &Path, path: &Path, max_bytes: u64) -> Result<u64, String> {
     let meta = fs::symlink_metadata(path)
         .map_err(|e| format!("failed to stat {}: {e}", path.display()))?;
     if meta.file_type().is_symlink() && !is_contained_in(root_canon, path) {
@@ -652,29 +661,100 @@ fn read_bounded(root_canon: &Path, path: &Path, max_bytes: u64) -> Result<Vec<u8
             max_bytes
         ));
     }
-    fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))
+    Ok(file_meta.len())
 }
+
+/// The most chunk headers [`is_worldless_archive`] reads of one file before
+/// it calls the file a world.
+const MAX_WORLDLESS_HEADERS: usize = 1 << 16;
 
 /// Whether the LVL at `path` holds nothing of a world: every chunk of it is
 /// sound or localized text. A script reads such a file (a bank or a string
 /// table of its own) beside its world.
+///
+/// Walks the chunk headers with seeks (8 bytes each, as many as
+/// [`MAX_WORLDLESS_HEADERS`]) rather than reading the file: the quick
+/// inspection the launcher's list makes calls it for every mission's world.
+/// The chunks it looks at are [`crate::content_chunks`]'.
 fn is_worldless_archive(root_canon: &Path, path: &Path) -> bool {
-    read_bounded(root_canon, path, MAX_LVL_BYTES)
-        .ok()
-        .and_then(|bytes| {
-            let chunks = crate::content_chunks(open(&bytes).ok()?).ok()?;
-            // `SoundBankList` is what a bank's samples are listed in
-            // ([`crate::soundbank`]).
-            let list = crate::fnv1a_lowercase("SoundBankList");
-            Some(
-                !chunks.is_empty()
-                    && chunks.iter().all(|c| {
-                        matches!(&c.tag, b"snd_" | b"Locl") || u32::from_le_bytes(c.tag) == list
-                    }),
-            )
-        })
-        .unwrap_or(false)
+    let Ok(len) = check_bounded(root_canon, path, MAX_LVL_BYTES) else {
+        return false;
+    };
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    worldless_headers(std::io::BufReader::with_capacity(64, file), len).unwrap_or(false)
 }
+
+/// [`is_worldless_archive`] over a reader of `len` bytes; `None` where the
+/// file is not a well-formed LVL or holds too many chunks to tell.
+fn worldless_headers(mut file: impl std::io::Read + std::io::Seek, len: u64) -> Option<bool> {
+    use std::io::SeekFrom;
+    // `SoundBankList` is what a bank's samples are listed in
+    // ([`crate::soundbank`]).
+    let list = crate::fnv1a_lowercase("SoundBankList");
+    let worldless = |tag: &[u8; 4]| matches!(tag, b"snd_" | b"Locl") || u32::from_le_bytes(*tag) == list;
+    let mut budget = MAX_WORLDLESS_HEADERS;
+    // The chunk headers in `[start, end)`, as `chunks` walks them: a tail
+    // shorter than a header ends the walk, a chunk past the end fails it.
+    let mut headers = |file: &mut dyn ReadSeek, start: u64, end: u64| -> Option<Vec<([u8; 4], u64, u64)>> {
+        let mut out = Vec::new();
+        let mut at = start;
+        while end.saturating_sub(at) >= 8 {
+            budget = budget.checked_sub(1)?;
+            file.seek(SeekFrom::Start(at)).ok()?;
+            let mut head = [0u8; 8];
+            file.read_exact(&mut head).ok()?;
+            let tag: [u8; 4] = head[0..4].try_into().ok()?;
+            let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
+            let payload_end = at + 8 + size;
+            if payload_end > end {
+                return None;
+            }
+            out.push((tag, at + 8, payload_end));
+            at = (payload_end.div_ceil(4) * 4).min(end);
+        }
+        Some(out)
+    };
+    let mut head = [0u8; 8];
+    file.read_exact(&mut head).ok()?;
+    if &head[0..4] != b"ucfb" {
+        return None;
+    }
+    let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
+    if 8 + size > len {
+        return None;
+    }
+    let mut any = false;
+    for (tag, start, end) in headers(&mut file, 8, 8 + size)? {
+        if &tag != b"lvl_" {
+            if !worldless(&tag) {
+                return Some(false);
+            }
+            any = true;
+            continue;
+        }
+        for (sub, sub_start, sub_end) in headers(&mut file, start, end)? {
+            if crate::CONTENT_TAGS.contains(&&sub) {
+                if !worldless(&sub) {
+                    return Some(false);
+                }
+                any = true;
+                continue;
+            }
+            for (inner, _, _) in headers(&mut file, sub_start, sub_end)? {
+                if !worldless(&inner) {
+                    return Some(false);
+                }
+                any = true;
+            }
+        }
+    }
+    Some(any)
+}
+
+trait ReadSeek: std::io::Read + std::io::Seek {}
+impl<T: std::io::Read + std::io::Seek> ReadSeek for T {}
 
 /// Take the LVLs that hold nothing of a world out of what `mission` reads of
 /// its world, so that two scripts which differ only in them share a map.

@@ -1340,7 +1340,10 @@ def build(a, out, plan, packs, visual_report):
     out_dir = os.path.dirname(out)
     installed_launcher = install_companion_bin(launcher_bin, out_dir, "openbf-launcher" + EXE)
     installed_bake = install_companion_bin(bake, out_dir, "bake" + EXE)
-    ffmpeg_src = os.environ.get("OPENBF_FFMPEG") or shutil.which("ffmpeg")
+    # Bundled only when OPENBF_FFMPEG names a binary: whatever ffmpeg is on
+    # PATH is usually dynamically linked (and may be a GPL build), so it is
+    # not copied by default. The bake falls back to PATH without it.
+    ffmpeg_src = os.environ.get("OPENBF_FFMPEG")
     tools_dir = os.path.join(out_dir, "openbf_data", "tools")
     installed_ffmpeg = None
     if ffmpeg_src and os.path.isfile(ffmpeg_src):

@@ -97,6 +97,7 @@ fn typography_captures() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     let mut menus = base.clone();
     menus.page = ui::shell_ps2::Page::Singleplayer;

@@ -342,6 +342,21 @@ pub fn build(
     factions: &[String; 2],
     cp_index: impl Fn(&str) -> Option<usize>,
 ) -> PadBuild {
+    build_for_loads(m, db, factions, cp_index, &[])
+}
+
+/// [`build`] for a mission that names its class loads: a `ClassNeutral`
+/// the mission does not load stores no class, as the original's lookup of
+/// an unloaded class stores 0 (stock bf2_pol1 authors an
+/// `imp_hover_fightertank` neutral it never loads). An empty `loads` keeps
+/// every class the faction files resolve.
+pub fn build_for_loads(
+    m: &Manifest,
+    db: &ClassDb,
+    factions: &[String; 2],
+    cp_index: impl Fn(&str) -> Option<usize>,
+    loads: &[crate::mission::SideClassLoad],
+) -> PadBuild {
     let bf2 = m.source_game.eq_ignore_ascii_case("bf2");
     let mut out = PadBuild::default();
     for inst in m.instances.iter().filter(|i| i.class == PAD_CLASS) {
@@ -360,6 +375,13 @@ pub fn build(
             };
             let name = v.trim().to_ascii_lowercase();
             if name.is_empty() {
+                continue;
+            }
+            if t == 2
+                && !loads.is_empty()
+                && !loads.iter().any(|l| l.request.eq_ignore_ascii_case(&name))
+            {
+                classes[2] = None;
                 continue;
             }
             let index = out
@@ -655,9 +677,13 @@ pub fn install_for_mission(
         }
     }
     let names: Vec<String> = sim.cps.iter().map(|c| c.def.name.clone()).collect();
-    let mut b = build(m, &db, factions, |zone| {
-        names.iter().position(|n| n.eq_ignore_ascii_case(zone))
-    });
+    let mut b = build_for_loads(
+        m,
+        &db,
+        factions,
+        |zone| names.iter().position(|n| n.eq_ignore_ascii_case(zone)),
+        loads,
+    );
     // Each flyer class's LandedHeight (card VREST), before any pad spawns.
     let sides = side_vehicle_files(map_dir, &game);
     let floors = vis_floors_from(&sides);
@@ -669,9 +695,8 @@ pub fn install_for_mission(
     let mut vis_boxes: HashMap<String, ([f32; 3], [f32; 3])> = HashMap::new();
     for v in sides.iter().flat_map(|(_, vm)| &vm.vehicles) {
         if let Some(b) = v.vis_box {
-            vis_boxes
-                .entry(v.class.name.to_ascii_lowercase())
-                .or_insert(b);
+            // A later side's box wins, as the map's collect did.
+            vis_boxes.insert(v.class.name.to_ascii_lowercase(), b);
         }
     }
     for c in b

@@ -292,6 +292,9 @@ pub struct HudModel {
     pub objectives_updated: bool,
     /// When true, 1-Flag CTF HUD displays flag icons and single-score points.
     pub ctf: bool,
+    /// `[ours]` A mod script's `SetFlagGameplayType` turned the CTF scores on:
+    /// they wear `hud_target_flag_onscreen`. Stock CTF keeps `hud_flag_icon`.
+    pub ctf_mod_icon: bool,
     pub flag_status: Option<crate::hud_flag::FlagStatus>,
     pub space: Option<crate::hud_space::SpaceStatus>,
     /// Reinforcements lost per second to the post bleed, team 0 / team 1.
@@ -649,7 +652,14 @@ pub fn feed_with_reticle(
                 let pts = points[team];
                 put(
                     &format!("player1.team{slot}.texture"),
-                    EventValue::Text("hud_target_flag_onscreen".to_owned()),
+                    EventValue::Text(
+                        if m.ctf_mod_icon {
+                            "hud_target_flag_onscreen"
+                        } else {
+                            "hud_flag_icon"
+                        }
+                        .to_owned(),
+                    ),
                 );
                 put(
                     &format!("player1.team{slot}.points"),
@@ -1410,6 +1420,7 @@ mod tests {
             popup: None,
             objectives_updated: false,
             ctf: false,
+            ctf_mod_icon: false,
             flag_status: None,
             space: None,
             damage_flash: 0.0,
@@ -2011,11 +2022,11 @@ mod team_points_tests {
         feed(&mut hud, &model, &|_| false);
         assert_eq!(
             hud.last("player1.team1.texture"),
-            Some(&EventValue::Text("hud_target_flag_onscreen".to_owned()))
+            Some(&EventValue::Text("hud_flag_icon".to_owned()))
         );
         assert_eq!(
             hud.last("player1.team2.texture"),
-            Some(&EventValue::Text("hud_target_flag_onscreen".to_owned()))
+            Some(&EventValue::Text("hud_flag_icon".to_owned()))
         );
         assert_eq!(
             hud.last("player1.team1.pointsText"),
@@ -2026,6 +2037,24 @@ mod team_points_tests {
             Some(&EventValue::Text("0".to_owned()))
         );
         assert_eq!(hud.last("player1.team1.reinforcements"), None);
+    }
+
+    #[test]
+    fn ctf_from_a_mod_script_shows_the_onscreen_flag_icon() {
+        let mut hud = crate::hud_tree::fixture::target_hud();
+        let model = HudModel {
+            ctf: true,
+            ctf_mod_icon: true,
+            team_points: Some(([0, 1], [5; 2])),
+            ..Default::default()
+        };
+        feed(&mut hud, &model, &|_| false);
+        for slot in 1..=2 {
+            assert_eq!(
+                hud.last(&format!("player1.team{slot}.texture")),
+                Some(&EventValue::Text("hud_target_flag_onscreen".to_owned()))
+            );
+        }
     }
 }
 

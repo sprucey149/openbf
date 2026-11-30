@@ -174,17 +174,20 @@ impl World {
                 if self.char_unit(sim, c).is_some() {
                     return;
                 }
-                let Some(ci) = self.native_classes.get(&team).and_then(|classes| {
-                    classes.iter().position(|n| n.eq_ignore_ascii_case(class))
-                }) else {
+                let Some(ci) = self
+                    .native_classes
+                    .get(&team)
+                    .and_then(|classes| classes.iter().position(|n| n.eq_ignore_ascii_case(class)))
+                else {
                     self.report(&format!(
                         "SpawnCharacter: {class} is not in team {}'s roster",
                         team + 1
                     ));
                     return;
                 };
-                if let Some(&v) = self.native_health.get(&class.to_ascii_lowercase()) {
-                    sim.set_native_class_max_health(team, ci, v);
+                let lower = class.to_ascii_lowercase();
+                for ((_, key), &v) in self.native_health.iter().filter(|((c, _), _)| *c == lower) {
+                    crate::campaign_runtime::apply_native_class_property(sim, team, ci, key, v);
                 }
                 if let Some(h) = sim.spawn_native_class(team, ci, pos, self.char_slot(c)) {
                     if h.index != c {
@@ -341,9 +344,10 @@ impl World {
         max: Option<f32>,
     ) -> Option<usize> {
         if t >= 2 {
-            let known = self.native_classes.get(&t).and_then(|classes| {
-                classes.iter().position(|c| c.eq_ignore_ascii_case(class))
-            });
+            let known = self
+                .native_classes
+                .get(&t)
+                .and_then(|classes| classes.iter().position(|c| c.eq_ignore_ascii_case(class)));
             // Only the setup can still add a class to a team the mission's
             // file holds none for.
             if known.is_some() || self.post_loaded {

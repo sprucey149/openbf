@@ -90,32 +90,59 @@ pub fn pin_ogg_serial(buf: &mut [u8], serial: u32) -> Result<usize> {
 /// Resolve the `ffmpeg` executable to invoke: `OPENBF_FFMPEG` when set,
 /// else a bundled copy beside this binary (`<exe_dir>/ffmpeg(.exe)`,
 /// `<exe_dir>/tools/ffmpeg(.exe)`, `<exe_dir>/openbf_data/tools/ffmpeg(.exe)`),
-/// else `"ffmpeg"` on `PATH`.
+/// else `"ffmpeg"` on `PATH`. A named or bundled copy that does not answer
+/// `-version` (a dynamically linked build missing its libraries) gives way to
+/// `PATH`. Resolved once per process.
 pub fn ffmpeg_bin() -> std::path::PathBuf {
-    let env = std::env::var_os("OPENBF_FFMPEG");
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
-    resolve_ffmpeg_bin(env.as_deref(), exe_dir.as_deref())
+    static RESOLVED: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    RESOLVED
+        .get_or_init(|| {
+            let env = std::env::var_os("OPENBF_FFMPEG");
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+            resolve_ffmpeg_bin(env.as_deref(), exe_dir.as_deref(), |bin| {
+                let runs = answers_version(bin);
+                if !runs {
+                    eprintln!(
+                        "ffmpeg: {} does not run (`-version` failed); using ffmpeg on PATH",
+                        bin.display()
+                    );
+                }
+                runs
+            })
+        })
+        .clone()
+}
+
+fn answers_version(bin: &std::path::Path) -> bool {
+    Command::new(bin)
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 fn resolve_ffmpeg_bin(
     env_override: Option<&std::ffi::OsStr>,
     exe_dir: Option<&std::path::Path>,
+    runs: impl Fn(&std::path::Path) -> bool,
 ) -> std::path::PathBuf {
-    if let Some(ov) = env_override.filter(|s| !s.is_empty()) {
-        return std::path::PathBuf::from(ov);
-    }
     let name = format!("ffmpeg{}", std::env::consts::EXE_SUFFIX);
-    if let Some(dir) = exe_dir {
-        for cand in [
+    let explicit = env_override
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from);
+    let bundled = exe_dir.into_iter().flat_map(|dir| {
+        [
             dir.join(&name),
             dir.join("tools").join(&name),
             dir.join("openbf_data").join("tools").join(&name),
-        ] {
-            if cand.is_file() {
-                return cand;
-            }
+        ]
+    });
+    if let Some(found) = explicit.into_iter().chain(bundled.filter(|c| c.is_file())).next() {
+        if runs(&found) {
+            return found;
         }
     }
     std::path::PathBuf::from("ffmpeg")
@@ -168,13 +195,7 @@ pub fn encode_mono(pcm: &[i16], rate: u32, quality: u32, serial: u32) -> Result<
 /// half a tree (`bake::beep` silently skips its OGGs instead, which is why the
 /// beep group's output depends on the machine).
 pub fn have_ffmpeg() -> bool {
-    Command::new(ffmpeg_bin())
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    answers_version(&ffmpeg_bin())
 }
 
 #[cfg(test)]
@@ -324,25 +345,35 @@ mod tests {
 
         // Fallback to PATH when nothing is bundled and no env override is set.
         assert_eq!(
-            resolve_ffmpeg_bin(None, Some(&dir)),
+            resolve_ffmpeg_bin(None, Some(&dir), |_| true),
             std::path::PathBuf::from("ffmpeg")
         );
 
         // Bundled in tools/ is found.
         let in_tools = dir.join("tools").join(&name);
         std::fs::write(&in_tools, b"stub").unwrap();
-        assert_eq!(resolve_ffmpeg_bin(None, Some(&dir)), in_tools);
+        assert_eq!(resolve_ffmpeg_bin(None, Some(&dir), |_| true), in_tools);
 
         // Sibling next to the binary takes precedence over tools/.
         let sibling = dir.join(&name);
         std::fs::write(&sibling, b"stub").unwrap();
-        assert_eq!(resolve_ffmpeg_bin(None, Some(&dir)), sibling);
+        assert_eq!(resolve_ffmpeg_bin(None, Some(&dir), |_| true), sibling);
 
         // Explicit OPENBF_FFMPEG override wins over everything.
         let explicit = std::ffi::OsStr::new("/custom/ffmpeg");
         assert_eq!(
-            resolve_ffmpeg_bin(Some(explicit), Some(&dir)),
+            resolve_ffmpeg_bin(Some(explicit), Some(&dir), |_| true),
             std::path::PathBuf::from("/custom/ffmpeg")
+        );
+
+        // A copy that does not run gives way to PATH, named or bundled.
+        assert_eq!(
+            resolve_ffmpeg_bin(Some(explicit), Some(&dir), |_| false),
+            std::path::PathBuf::from("ffmpeg")
+        );
+        assert_eq!(
+            resolve_ffmpeg_bin(None, Some(&dir), |_| false),
+            std::path::PathBuf::from("ffmpeg")
         );
 
         let _ = std::fs::remove_dir_all(&dir);

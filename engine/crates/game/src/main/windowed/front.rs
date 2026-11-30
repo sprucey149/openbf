@@ -1153,6 +1153,7 @@ impl App {
                                 &self.assets_dir,
                                 &self.missions_dir,
                                 self.profile.settings.difficulty,
+                                game::shell_ia::group_maps_setting(),
                             ))
                         }
                     }

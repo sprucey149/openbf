@@ -206,8 +206,9 @@ fn rename_when_free(from: &Path, to: &Path) -> std::io::Result<()> {
         match std::fs::rename(from, to) {
             Err(e)
                 // 32: Windows' ERROR_SHARING_VIOLATION, the same cause.
-                if (e.kind() == std::io::ErrorKind::PermissionDenied
-                    || cfg!(windows) && e.raw_os_error() == Some(32))
+                if cfg!(windows)
+                    && (e.kind() == std::io::ErrorKind::PermissionDenied
+                        || e.raw_os_error() == Some(32))
                     && started.elapsed() < RENAME_WAIT =>
             {
                 std::thread::sleep(Duration::from_millis(500));

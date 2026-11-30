@@ -28,15 +28,20 @@ pub(crate) fn in_parallel<T: Sync, R: Send>(
         .min(items.len());
     let next = AtomicUsize::new(0);
     let mut results: Vec<Option<R>> = items.iter().map(|_| None).collect();
+    // Workers write models for whoever called, stock or addon.
+    let addon = crate::glb::in_addon_models();
     std::thread::scope(|scope| {
         let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..workers {
             let (tx, next, run) = (tx.clone(), &next, &run);
-            scope.spawn(move || loop {
-                let i = next.fetch_add(1, Ordering::Relaxed);
-                let Some(item) = items.get(i) else { break };
-                if tx.send((i, run(item))).is_err() {
-                    break;
+            scope.spawn(move || {
+                let _addon = addon.then(crate::glb::addon_models);
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(item) = items.get(i) else { break };
+                    if tx.send((i, run(item))).is_err() {
+                        break;
+                    }
                 }
             });
         }

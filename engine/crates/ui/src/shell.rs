@@ -731,11 +731,10 @@ impl InstantAction {
 
     /// `[ours]` Lists the maps in one folder per source, without the source
     /// suffix on their names: the two games first, then each mod by name.
+    /// The playlist and LAUNCH keep the suffixed label, so two games' maps
+    /// of one name stay apart there.
     pub fn group_by_source(&mut self) {
-        for m in &mut self.maps {
-            m.label = m.name.clone();
-        }
-        self.maps.sort_by_key(|m| m.label.to_lowercase());
+        self.maps.sort_by_key(|m| m.name.to_lowercase());
         let games = [Game::Bf1, Game::Bf2].map(Game::source_name);
         let mut folders: Vec<String> = self.maps.iter().map(|m| m.source.clone()).collect();
         folders.sort_by_key(|f| {
@@ -801,6 +800,8 @@ impl InstantAction {
             .into_iter()
             .map(|p| ListRow {
                 text: match p {
+                    // Inside a folder the source is the folder's.
+                    MapPick::One(i) if !self.folders.is_empty() => self.maps[i].name.clone(),
                     MapPick::One(i) => self.maps[i].label.clone(),
                     MapPick::Folder(k) => self.folders[k].clone(),
                     MapPick::All => self.texts.all_maps.clone(),
@@ -820,17 +821,20 @@ impl InstantAction {
     /// The modes `map` has, in `gMapModes` order followed by mod-declared modes
     /// (All Maps: any map's).
     fn modes_of(&self, map: MapPick) -> Vec<Mode> {
-        let maps = self.maps_in(map);
+        // Each map's modes once: `map_rows` asks for these every frame.
+        let per_map: Vec<Vec<Mode>> = self
+            .maps_in(map)
+            .into_iter()
+            .map(|i| self.maps[i].all_modes())
+            .collect();
         let mut out: Vec<Mode> = MODES
             .into_iter()
-            .filter(|m| maps.iter().any(|&i| self.maps[i].all_modes().contains(m)))
+            .filter(|m| per_map.iter().any(|modes| modes.contains(m)))
             .collect();
         let mut custom: Vec<Mode> = Vec::new();
-        for &i in &maps {
-            for m in self.maps[i].all_modes() {
-                if matches!(m, Mode::Custom(_)) && !custom.contains(&m) {
-                    custom.push(m);
-                }
+        for m in per_map.into_iter().flatten() {
+            if matches!(m, Mode::Custom(_)) && !custom.contains(&m) {
+                custom.push(m);
             }
         }
         custom.sort_by(|a, b| a.subst().cmp(b.subst()));

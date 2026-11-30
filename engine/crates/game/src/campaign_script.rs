@@ -957,7 +957,11 @@ impl Interp {
                     "math.cos" => core::fmath::sin_cos(x).1,
                     "math.tan" => {
                         let (s, c) = core::fmath::sin_cos(x);
-                        if c == 0.0 { 0.0 } else { s / c }
+                        if c == 0.0 {
+                            0.0
+                        } else {
+                            s / c
+                        }
                     }
                     _ => x.sqrt(),
                 })]
@@ -1025,16 +1029,15 @@ impl Interp {
                 } else {
                     init.saturating_sub(1).max(0) as usize
                 };
-                if start <= s.len() {
-                    if let Some(pos) = s[start..].find(&pat) {
+                // `get`: an `init` inside a multibyte character (or past the
+                // end) finds nothing rather than panicking.
+                match s.get(start..).and_then(|rest| rest.find(&pat)) {
+                    Some(pos) => {
                         let a = start + pos + 1;
                         let b = a + pat.len().saturating_sub(1);
                         vec![Value::Num(a as f32), Value::Num(b as f32)]
-                    } else {
-                        vec![Value::Nil]
                     }
-                } else {
-                    vec![Value::Nil]
+                    None => vec![Value::Nil],
                 }
             }
             "string.format" => {
@@ -1232,6 +1235,19 @@ mod tests {
             ])"#);
         assert_eq!(calls, ["Probe(7)", "Probe(2,a,cp1)"]);
         assert_eq!(it.global("Missing"), Value::Nil);
+    }
+
+    /// An `init` inside a multibyte character finds nothing, not a panic.
+    #[test]
+    fn string_find_from_inside_a_multibyte_char_is_nil() {
+        let (_, calls) = run(r#"(main: 0, fns: [
+                (name: "main", params: 0, locals: 0, body: [
+                    Do(Call(Global("Probe"), [Call(Global("string.find"), [Str("éa"), Str("a"), Num(2.0)])])),
+                    Do(Call(Global("Probe"), [Call(Global("string.find"), [Str("éa"), Str("a"), Num(3.0)])])),
+                    Do(Call(Global("Probe"), [Call(Global("string.find"), [Str("ab"), Str("b"), Num(9.0)])])),
+                ]),
+            ])"#);
+        assert_eq!(calls, ["Probe(nil)", "Probe(3,3)", "Probe(nil)"]);
     }
 
     #[test]

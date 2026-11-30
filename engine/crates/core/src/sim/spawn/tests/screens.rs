@@ -578,7 +578,22 @@ fn scripted_battle_with_single_post_skips_spawn_map() {
     s.add_weapon_class(WeaponClass::bf2_rifle());
     s.classes[0] = vec![class_w(1, None, 0)];
     s.classes[1] = vec![class_w(1, None, 0)];
-    s.battle.campaign_rules = true;
+    // Rise of the Empire's rules keep the map screen: the skip is a mod
+    // mission's (`script_rules`), not traced to the original.
+    let mut campaign = Sim::empty(7);
+    campaign.heightfield = Some(flat_ground());
+    campaign.add_weapon_class(WeaponClass::bf2_rifle());
+    campaign.classes[0] = vec![class_w(1, None, 0)];
+    campaign.classes[1] = vec![class_w(1, None, 0)];
+    campaign.battle.campaign_rules = true;
+    campaign.add_cp(sphere_cp("cp_only", Vec3::ZERO, 8.0, true), Some(0));
+    campaign
+        .spawn(&UnitSpec::player_in_slot(0, 0, Vec3::new(0.0, 0.0, 5.0)))
+        .unwrap();
+    assert!(campaign.open_spawn_screens(0, false));
+    assert_eq!(campaign.spawn_stage[0], SpawnStage::Map);
+
+    s.battle.script_rules = true;
     s.add_cp(sphere_cp("cp_only", Vec3::ZERO, 8.0, true), Some(0));
     s.spawn(&UnitSpec::player_in_slot(0, 0, Vec3::new(0.0, 0.0, 5.0)))
         .unwrap();
@@ -586,7 +601,7 @@ fn scripted_battle_with_single_post_skips_spawn_map() {
     assert_eq!(
         s.spawn_stage[0],
         SpawnStage::Class,
-        "single post under scripted rules goes straight to class selection"
+        "single post under a mod script's rules goes straight to class selection"
     );
     assert_eq!(s.spawn_post_selected(0), Some(SpawnPost::Post(0)));
     tap(&mut s, buttons::SPAWN_BACK);

@@ -18,6 +18,7 @@ use game::viewer::{camera_from, upload_scene, GOLDEN_CAM};
 fn model() -> ui::hud::HudModel {
     ui::hud::HudModel {
         ctf: false,
+        ctf_mod_icon: false,
         team_points: None,
         unlimited_tickets: [false; 2],
         popup: None,

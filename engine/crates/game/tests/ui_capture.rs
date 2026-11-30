@@ -209,7 +209,8 @@ fn capture_shell() {
     let base = ShellMenus::new(&text);
     let movie = game::shell_movie::ShellMovie::load(&assets).expect("the shell bake");
     let missions = std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
-    let ia = game::shell_ia::instant_action(&assets, &missions, core::skill::Difficulty::Normal);
+    let ia =
+        game::shell_ia::instant_action(&assets, &missions, core::skill::Difficulty::Normal, false);
     for (label, size) in SIZES {
         for (name, page) in [
             ("title", Page::Title),

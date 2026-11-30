@@ -515,8 +515,13 @@ impl Sim {
                     (u.health.shield + dt * u.consts.add_shield).clamp(0.0, u.health.shield_max);
             }
             if u.consts.add_health != 0.0 && u.health.cur > 0.0 {
-                u.health.cur =
-                    (u.health.cur + dt * u.consts.add_health).clamp(1.0, u.health.max);
+                // A drain stops at 1 (or the health already below it); a
+                // regeneration at the class maximum. No `clamp`: a script
+                // may set a maximum under 1.
+                let floor = u.health.cur.fmin(1.0);
+                u.health.cur = (u.health.cur + dt * u.consts.add_health)
+                    .fmin(u.health.max)
+                    .fmax(floor);
             }
         }
     }

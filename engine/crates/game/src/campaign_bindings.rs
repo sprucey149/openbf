@@ -249,11 +249,19 @@ const IGNORED: &[&str] = &[
     "SetBirdFlockMinHeight",
     "ScriptCB_SetPlayerStatsPoints",
     "EnableAIAutoBalance",
-    "ScriptCB_SetCanSwitchSides",
     "RemovePowerUps",
     "CreateEffect",
     "AttachEffectToMatrix",
     "EntityFlyerLand",
+];
+
+/// Rule setters a mission may place in `ScriptInit`: the setup's run keeps
+/// them (the loader's setup facts carry none of them).
+const SETUP_RULES: &[&str] = &[
+    "ScriptCB_SetGameRules",
+    "ForceHumansOntoTeam1",
+    "ScriptCB_SetCanSwitchSides",
+    "SetFlagGameplayType",
 ];
 
 /// Game-option queries: the campaign plays with no game-option limits.
@@ -389,6 +397,7 @@ impl Host for Ctx<'_> {
             && !is_stream_routing(name)
             && name != "SetSpawnDelay"
             && name != "SetSpawnDelayTeam"
+            && !SETUP_RULES.contains(&name)
             && !(name == "SetReinforcementCount" && sim_team(arg(args, 0)).is_some_and(|t| t >= 2))
         {
             return nothing();
@@ -512,3 +521,21 @@ mod general;
 mod objectives;
 mod sim_ai;
 mod timers_regions;
+
+#[cfg(test)]
+mod tests {
+    use super::{BOUND, IGNORED, SETUP_RULES, ZERO};
+
+    /// `Host::call` tries IGNORED and ZERO before BOUND: a name in both
+    /// would never reach its handler.
+    #[test]
+    fn a_bound_name_is_not_also_ignored() {
+        for name in BOUND {
+            assert!(!IGNORED.contains(name), "{name} is BOUND and IGNORED");
+            assert!(!ZERO.contains(name), "{name} is BOUND and ZERO");
+        }
+        for name in SETUP_RULES {
+            assert!(BOUND.contains(name), "{name} keeps no handler");
+        }
+    }
+}

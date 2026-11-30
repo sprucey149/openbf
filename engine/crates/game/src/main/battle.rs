@@ -1465,6 +1465,10 @@ pub(super) fn hud_model_for_view(
     let reticle =
         (on_foot || droid.is_some() || guided.is_some() || game::hud_feed::armed_seat(walk))
             .then(|| game::hud_feed::reticle_relation(&walk.sim, slot));
+    // `[ours]` A mod script's `SetFlagGameplayType("1flag" | "2flag")` turns
+    // the CTF scores on; a stock campaign keeps them off as before.
+    let mod_flag_hud =
+        walk.sim.battle.script_rules && walk.campaign.as_ref().is_some_and(|c| c.flag_ctf_hud());
     ui::hud::HudModel {
         team_names: [
             walk.teams[0]
@@ -1561,16 +1565,13 @@ pub(super) fn hud_model_for_view(
                         .map(|(points, limits)| (points.map(|p| p as i32), limits))
                 }),
         },
-        ctf: (walk.sim.ctf.is_some() && walk.campaign.is_none())
-            || walk.campaign.as_ref().is_some_and(|c| c.flag_ctf_hud()),
+        ctf: (walk.sim.ctf.is_some() && walk.campaign.is_none()) || mod_flag_hud,
+        ctf_mod_icon: mod_flag_hud,
         flag_status: walk
             .sim
             .ctf
             .as_ref()
-            .filter(|_| {
-                walk.campaign.is_none()
-                    || walk.campaign.as_ref().is_some_and(|c| c.flag_ctf_hud())
-            })
+            .filter(|_| walk.campaign.is_none() || mod_flag_hud)
             .and_then(|c| {
                 if c.mode == core::sim::CtfMode::OneFlag {
                     c.flags.first().and_then(|flag| match flag.status {
@@ -1631,11 +1632,22 @@ pub(super) fn hud_model_for_view(
             .domination_left()
             .map(|(holder, secs)| (holder == me.team, secs)),
         round_end: walk.round_end.as_ref().map(round_end_model),
+        // Only the round's own time limit draws a countdown. The campaign's
+        // `ShowTimer` objectives have no HUD timer in the original - the egui
+        // panel was a port addition that rendered badly over the battle - so
+        // mission timers stay off the HUD.
         time_left: walk.sim.time_limit.map(|l| {
             (u64::from(l) * u64::from(core::TICK_HZ)).saturating_sub(walk.sim.tick) as f32
                 / core::TICK_HZ as f32
         }),
-        objective_timer: walk.campaign.as_ref().and_then(|c| c.time_left()),
+        // `[ours]` A mod mission's converted script (`script_rules`) shows its
+        // `ShowTimer` in the layout's `objectivetimerGROUP`; stock campaigns
+        // keep it off, as above.
+        objective_timer: walk
+            .campaign
+            .as_ref()
+            .filter(|_| walk.sim.battle.script_rules)
+            .and_then(|c| c.time_left()),
         messages: feed.take(),
         ambush: feed.take_ambush(),
         damage_flash: feed.damage_flash(walk.sim.tick, walk.player),

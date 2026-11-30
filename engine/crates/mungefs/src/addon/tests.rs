@@ -650,3 +650,58 @@ fn modes_added_to_a_stock_entry_join_that_maps_menu_row() {
     assert_eq!(parsed.registered_scripts.len(), 1);
     assert!(parsed.legacy_ids.is_empty());
 }
+
+/// The header walk answers as the whole-file `content_chunks` read did.
+#[test]
+fn worldless_header_walk_matches_content_chunks() {
+    fn ucfb(body: &[u8]) -> Vec<u8> {
+        let mut out = b"ucfb".to_vec();
+        out.extend((body.len() as u32).to_le_bytes());
+        out.extend(body);
+        out
+    }
+    fn by_content(bytes: &[u8]) -> bool {
+        let Ok(root) = open(bytes) else { return false };
+        let Ok(chunks) = crate::content_chunks(root) else {
+            return false;
+        };
+        let list = crate::fnv1a_lowercase("SoundBankList");
+        !chunks.is_empty()
+            && chunks
+                .iter()
+                .all(|c| matches!(&c.tag, b"snd_" | b"Locl") || c.tag_u32() == list)
+    }
+    let list = crate::fnv1a_lowercase("SoundBankList").to_le_bytes();
+    let snd = chunk(b"snd_", b"abc");
+    let locl = chunk(b"Locl", &[0; 8]);
+    let modl = chunk(b"modl", &[1; 5]);
+    let wrapped = |inner: &[u8]| chunk(b"lvl_", &chunk(&[9, 9, 9, 9], inner));
+    let truncated = {
+        let mut c = chunk(b"snd_", b"abcd");
+        c[4] = 200;
+        c
+    };
+    let cases: Vec<Vec<u8>> = vec![
+        ucfb(&[]),
+        ucfb(&snd),
+        ucfb(&[snd.clone(), locl.clone()].concat()),
+        ucfb(&[snd.clone(), modl.clone()].concat()),
+        ucfb(&wrapped(&[snd.clone(), chunk(&list, b"x")].concat())),
+        ucfb(&wrapped(&modl)),
+        ucfb(&chunk(b"lvl_", &snd)),
+        ucfb(&chunk(b"lvl_", &modl)),
+        ucfb(&[snd.clone(), truncated.clone()].concat()),
+        ucfb(&wrapped(&truncated)),
+        b"ucfx\0\0\0\0".to_vec(),
+        {
+            let mut c = ucfb(&snd);
+            c[4] = 0xff;
+            c
+        },
+    ];
+    for (at, bytes) in cases.iter().enumerate() {
+        let walked =
+            worldless_headers(std::io::Cursor::new(bytes), bytes.len() as u64).unwrap_or(false);
+        assert_eq!(walked, by_content(bytes), "case {at}");
+    }
+}

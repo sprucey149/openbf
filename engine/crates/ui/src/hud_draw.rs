@@ -955,9 +955,53 @@ impl<'a> Ctx<'a> {
 
     /// Draw element `i` and what it holds.
     fn element(&mut self, i: usize, parent: &Mat4, s: &Screen) {
-        let mut list = Vec::new();
-        self.link(i, parent, s, &mut list);
-        self.scene(list);
+        if self.hud.flat_z {
+            let mut list = Vec::new();
+            self.link(i, parent, s, &mut list);
+            self.scene(list);
+        } else {
+            self.nested(i, parent, s);
+        }
+    }
+
+    /// A stock layout's order: each group draws its children by their
+    /// ZOrder within it.
+    fn nested(&mut self, i: usize, parent: &Mat4, s: &Screen) {
+        let hud = self.hud;
+        let e = &hud.elems[i];
+        if e.fader.state == 0 || e.is_segment {
+            return;
+        }
+        let alpha = hud.alpha(i);
+        if alpha <= 0.0 {
+            return;
+        }
+        let m = *parent * e.local();
+        match e.kind {
+            Kind::Group => {
+                // A group's Rect hangs its children on the origin like a
+                // bitmap's own ([D] `re-event-messages.md` §5: the PS2 frame
+                // has `player1stats` — Rect(1, 1, Left, Center) — half a
+                // viewport above where its Position alone would put it).
+                let (ox, oy) = e.rect.origin();
+                let m = m * Mat4::from_translation(Vec3::new(ox, oy, 0.0));
+                // 255 first (the back), 0 last; equal z: the later record
+                // first (`re-hud.md` §2.1 [V] `FUN_005a3368`).
+                let mut order: Vec<usize> = e.children.clone();
+                order.reverse();
+                order.sort_by_key(|c| std::cmp::Reverse(hud.elems[*c].z_order));
+                for c in order {
+                    self.nested(c, &m, s);
+                }
+            }
+            Kind::Bitmap | Kind::BarBitmap => self.bitmap(i, e, &m, s, alpha),
+            Kind::BarSegmented => self.segmented(i, e, &m, s, alpha),
+            Kind::Text => self.elem_text(i, e, &m, s, alpha),
+            Kind::MultiLineText => self.multiline(i, e, &m, s, alpha),
+            Kind::Model3D => self.model(i, e, parent, s, alpha),
+            Kind::Map => self.map(i, e, parent, s, alpha),
+            Kind::Other => {}
+        }
     }
 
     /// Put what element `i` and its children show on the draw list. A group
@@ -1717,6 +1761,12 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
     let mut order: Vec<usize> = if tree { hud.roots.clone() } else { Vec::new() };
     order.retain(|r| Some(*r) != skip);
     order.reverse();
+    // A stock layout draws root by root, by the roots' ZOrder; one with a
+    // mod's records draws one list of every element ([`Ctx::scene`]).
+    let flat = hud.flat_z;
+    if !flat {
+        order.sort_by_key(|c| std::cmp::Reverse(hud.elems[*c].z_order));
+    }
     let mut list = Vec::new();
     let mut space = None;
     for r in order {
@@ -1743,14 +1793,27 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
             ),
             None => (f.tree(anchor_x, hud.v_anchor(r)), Mat4::IDENTITY),
         };
-        ctx.link(r, &parent, &screen, &mut list);
-        if tree && e.name == crate::hud_space::GROUP {
-            space = Some((r, screen));
+        if flat {
+            ctx.link(r, &parent, &screen, &mut list);
+            if tree && e.name == crate::hud_space::GROUP {
+                space = Some((r, screen));
+            }
+        } else {
+            ctx.nested(r, &parent, &screen);
+            if let Some(status) = hud
+                .space
+                .as_ref()
+                .filter(|_| tree && e.name == crate::hud_space::GROUP)
+            {
+                ctx.space_status(status, e, r, &screen);
+            }
         }
     }
-    ctx.scene(list);
-    if let (Some(status), Some((r, screen))) = (hud.space.as_ref(), space) {
-        ctx.space_status(status, &hud.elems[r], r, &screen);
+    if flat {
+        ctx.scene(list);
+        if let (Some(status), Some((r, screen))) = (hud.space.as_ref(), space) {
+            ctx.space_status(status, &hud.elems[r], r, &screen);
+        }
     }
     if tree {
         ctx.hint_markers(f);

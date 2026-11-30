@@ -561,6 +561,10 @@ fn arm_ref(value: &str) -> Option<(String, String)> {
     let plain = path
         .split('/')
         .all(|part| !part.is_empty() && part != "." && part != ".." && !part.contains(':'));
+    if plain && !model.is_empty() && !extensions::mods::is_safe_rel_token(&model) {
+        eprintln!("addon sides: skipping first-person model with unsafe name {model:?}");
+        return None;
+    }
     (plain && !model.is_empty()).then_some((path, model))
 }
 
@@ -663,6 +667,10 @@ struct ArmBake {
 /// already wrote stays.
 fn write_arms(baked: &ArmBake, path: &str, model: &str, assets: &Path) -> Result<()> {
     if baked.model != model {
+        return Ok(());
+    }
+    if !extensions::mods::is_safe_rel_token(model) {
+        eprintln!("addon sides: skipping first-person model with unsafe name {model:?}");
         return Ok(());
     }
     let side = assets.join(format!("side_{GAME_KEY}"));

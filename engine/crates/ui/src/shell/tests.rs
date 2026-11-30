@@ -299,6 +299,14 @@ fn grouped_maps_open_by_source_folder() {
         .collect();
     assert!(!added.is_empty());
     assert!(added.iter().all(|s| *s == "Battlefront 1"), "{added:?}");
+    // Out of the folder, the playlist and LAUNCH name the source again.
+    let rows = m.play_rows();
+    assert!(
+        rows[1..].iter().all(|r| r.text.contains("(bf1)")),
+        "{:?}",
+        rows[1].text
+    );
+    assert!(m.launch().iter().all(|l| l.label.ends_with("(bf1)")));
 
     // At the folders, All Maps is every map.
     m.playlist.clear();

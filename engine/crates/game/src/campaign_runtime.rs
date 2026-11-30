@@ -32,6 +32,77 @@ use std::sync::Arc;
 mod world_events;
 pub use world_events::WorldEventRuntime;
 
+/// `CurHealth` `v` for every living unit `pick` names: none above its
+/// maximum, and 0 or less a death (`KillObject`'s), not a bare zero health.
+fn set_cur_health(sim: &mut Sim, pick: impl Fn(&core::unit::Unit) -> bool, v: f32) {
+    let mut dead = Vec::new();
+    for (i, u) in sim.units.iter_mut().enumerate() {
+        if !u.alive || !pick(u) {
+            continue;
+        }
+        if v > 0.0 {
+            u.health.cur = v.fmin(u.health.max);
+        } else {
+            dead.push(UnitHandle {
+                index: i as u32,
+                gen: u.gen,
+            });
+        }
+    }
+    for h in dead {
+        sim.kill_environment(h, core::sim::DeathCause::DeathRegion);
+    }
+}
+
+/// [`apply_class_property`] for class `ci` of native `team` (a third team's
+/// own table): the class's template, the members still to enter and those
+/// on the field, as `Sim::set_native_class_max_health` does. The keys are
+/// the health and shield ones; the rest are a main army's.
+pub fn apply_native_class_property(sim: &mut Sim, team: u8, ci: usize, prop: &str, v: f32) {
+    match prop.trim().to_ascii_lowercase().as_str() {
+        "maxhealth" if v > 0.0 => sim.set_native_class_max_health(team, ci, v),
+        "curhealth" => set_cur_health(
+            sim,
+            |u| u.team == team && usize::from(u.spec.class) == ci,
+            v,
+        ),
+        "addhealth" => sim.edit_native_class(
+            team,
+            ci,
+            |spec| spec.consts.add_health = v,
+            |u| u.consts.add_health = v,
+        ),
+        "maxshield" => {
+            let v = v.fmax(0.0);
+            sim.edit_native_class(
+                team,
+                ci,
+                |spec| spec.consts.max_shield = v,
+                |u| {
+                    u.consts.max_shield = v;
+                    u.health.shield_max = v;
+                    u.health.shield = u.health.shield.fmin(v);
+                },
+            );
+        }
+        "addshield" => sim.edit_native_class(
+            team,
+            ci,
+            |spec| spec.consts.add_shield = v,
+            |u| u.consts.add_shield = v,
+        ),
+        _ => {}
+    }
+}
+
+/// Is `prop` a [`apply_native_class_property`] key a member entering later
+/// must still take (`CurHealth` is the field's alone)?
+pub fn is_native_class_spec_property(prop: &str) -> bool {
+    ["maxhealth", "addhealth", "maxshield", "addshield"]
+        .iter()
+        .any(|k| prop.trim().eq_ignore_ascii_case(k))
+}
+
 /// Apply a `SetClassProperty(class, prop, value)` override to every matching
 /// class in `sim.classes` and to any already-alive units of that class.
 pub fn apply_class_property(
@@ -68,11 +139,11 @@ pub fn apply_class_property(
                 }
                 "curhealth" => {
                     if let Some(v) = fval {
-                        for u in &mut sim.units {
-                            if u.alive && u.team as usize == t && usize::from(u.spec.class) == ci {
-                                u.health.cur = v.clamp(0.0, u.health.max);
-                            }
-                        }
+                        set_cur_health(
+                            sim,
+                            |u| u.team as usize == t && usize::from(u.spec.class) == ci,
+                            v,
+                        );
                     }
                 }
                 "addhealth" => {
@@ -419,9 +490,10 @@ pub(crate) struct World {
     /// `(class, min, max)`; the battle builds those teams after the setup
     /// ([`CampaignRuntime::take_native_requests`]).
     pub native_requests: BTreeMap<u8, Vec<(String, u32, Option<u32>)>>,
-    /// The `MaxHealth` a script's `SetClassProperty` gave a class, by
-    /// lowercase class name, for the third teams' members as they enter.
-    pub native_health: BTreeMap<String, f32>,
+    /// The health and shield properties a script's `SetClassProperty` gave
+    /// a class ([`is_native_class_spec_property`]), by lowercase class name
+    /// and lowercase key, for the third teams' members as they enter.
+    pub native_health: BTreeMap<(String, String), f32>,
     pub vehicle_classes: Vec<String>,
     /// BF2 class indices per army: the order `AddUnitClass` added them
     /// (what `GetCharacterClass` returns), as sim class indices.
@@ -466,6 +538,9 @@ pub(crate) struct World {
     pub flags: Vec<FlagEnt>,
     pub entities: Vec<(String, String, Vec3)>,
     pub matrices: Vec<(Vec3, f32)>,
+    /// Which `matrices` entry `GetEntityMatrix` gave each object: one per
+    /// object, refreshed on each call, so a timer loop cannot grow the list.
+    pub matrix_of: Vec<(Ud, u32)>,
     pub allow_ai_pickup: bool,
     pub hide_cps: bool,
     pub shown_timer: Option<u32>,
@@ -680,6 +755,7 @@ impl CampaignRuntime {
             flags: Vec::new(),
             entities: Vec::new(),
             matrices: Vec::new(),
+            matrix_of: Vec::new(),
             allow_ai_pickup: true,
             hide_cps: false,
             shown_timer: None,

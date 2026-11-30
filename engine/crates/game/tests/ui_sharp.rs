@@ -60,6 +60,7 @@ fn menu_font_pointer_uses_loaded_metrics() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     ia.state = ui::shell::State::Map;
     let font: manifest::hud::HudFont = ron::from_str(
@@ -120,6 +121,7 @@ fn capture_instant_action_registration() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     for size in [[1920, 1080], [3580, 2020]] {
         let rgba = instant_frame(&assets, &ia, size);
@@ -139,6 +141,7 @@ fn option_values_remain_visible_with_and_without_focus() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     let size = [2560, 1440];
     let mut failures = Vec::new();
@@ -193,6 +196,7 @@ fn capture_menu_label_extremes() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     let font: manifest::hud::HudFont = ron::from_str(
         &std::fs::read_to_string(assets.join("common_bf2/fonts/menu_gamefont_tiny.ron")).unwrap(),
@@ -297,6 +301,7 @@ fn capture_native_surfaces() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     let mut sim = core::sim::Sim::new(42);
     let mut control = core::sim::Sim::new(42);
@@ -780,6 +785,7 @@ fn capture_guest_window_menus() {
         &assets,
         &assets.join("../missions"),
         core::skill::Difficulty::Normal,
+        false,
     );
     std::fs::write(
         out.join("device.txt"),

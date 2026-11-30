@@ -268,6 +268,10 @@ fn liveness(
     (live_in, live_out, succ)
 }
 
+/// The longest function [`FnTranslator`] takes, far above any mission
+/// script's (a few hundred).
+const MAX_PROTO_INSTRUCTIONS: usize = 8192;
+
 fn post_dominators(succ: &[Vec<usize>], n: usize) -> Vec<usize> {
     let exit = n;
     let words = (n + 1).div_ceil(64);
@@ -450,6 +454,14 @@ struct FnTranslator<'a, 'u> {
 
 impl<'a, 'u> FnTranslator<'a, 'u> {
     fn new(unit: &'u mut Unit<'a>, p: &'a Proto, name: String) -> Result<Self, IrError> {
+        // The liveness and post-dominator passes grow with the square of a
+        // function's length; a mod's bytecode is an untrusted download.
+        if p.code.len() > MAX_PROTO_INSTRUCTIONS {
+            return Err(IrError::Unsupported(format!(
+                "{name}: {} instructions (more than {MAX_PROTO_INSTRUCTIONS})",
+                p.code.len()
+            )));
+        }
         let base = unit.base;
         let code: Vec<Dec> = p.code.iter().map(|&ins| dec(ins)).collect::<Result<_, _>>()?;
         let n = code.len();
@@ -1468,5 +1480,21 @@ mod tests {
             failed.join("\n")
         );
         eprintln!("translated {total}/{total} installed mod mission scripts");
+    }
+
+    #[test]
+    fn an_overlong_function_is_refused_before_its_passes() {
+        let root = Proto {
+            source: None,
+            nups: 0,
+            numparams: 0,
+            is_vararg: 0,
+            maxstack: 2,
+            constants: Vec::new(),
+            protos: Vec::new(),
+            code: vec![0; MAX_PROTO_INSTRUCTIONS + 1],
+        };
+        let err = translate(&root).unwrap_err();
+        assert!(matches!(err, IrError::Unsupported(_)), "{err}");
     }
 }

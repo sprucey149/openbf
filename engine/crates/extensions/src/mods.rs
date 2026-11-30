@@ -667,8 +667,19 @@ pub fn read_explicit_manifest(mod_root: &Path) -> Option<OpenBfModManifest> {
     ron::from_str(&text).ok()
 }
 
+/// The `assets/` folder a mod's shell / mode icons are baked into. Map
+/// keys (`mungefs::addon`) never take this name, even for a map called
+/// `shell_icons.lvl`.
+pub fn shell_icons_dir_name(namespace: &str) -> String {
+    format!("{namespace}__shell_icons")
+}
+
+/// One file or folder name from untrusted (mod) data that is safe to join
+/// onto an output folder: not empty, no separator, drive or `..`, no NUL.
 pub fn is_safe_rel_token(s: &str) -> bool {
-    !s.is_empty() && !s.contains('/') && !s.contains('\\') && !s.contains("..") && !s.contains(':')
+    !s.is_empty()
+        && !s.contains(['/', '\\', ':', '\0'])
+        && !s.contains("..")
 }
 
 pub fn is_safe_rel_path(s: &str) -> bool {

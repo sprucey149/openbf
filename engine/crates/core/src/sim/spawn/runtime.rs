@@ -836,10 +836,18 @@ impl Sim {
             .and_then(|c| self.keep_or_nearest_post(team, c))
             .or_else(|| posts.first().map(|q| q.0));
         self.spawn_post_choice[s] = post;
-        if posts.len() == 1 && self.battle.scripted() {
+        // [ours] A mod mission's script (`script_rules`) with one post
+        // skips the map screen; stock modes and Rise of the Empire keep it.
+        if posts.len() == 1 && self.battle.script_rules {
             self.spawn_stage[s] = SpawnStage::Class;
             if let Some(hero) = self.owned_hero_class(s, team) {
                 self.spawn_choice[s] = hero;
+            }
+            // As the map's accept arms it: a push held into the class
+            // screen steps only after it is let go.
+            let bits = self.prev_spawn_bits.get(s).copied().unwrap_or(0);
+            if let Some(k) = self.class_carousel.get_mut(s) {
+                k.armed = bits & CAROUSEL != 0;
             }
         } else {
             self.spawn_stage[s] = SpawnStage::Map;
@@ -1498,7 +1506,7 @@ impl Sim {
                 }
             }
             SpawnStage::Class if back => {
-                if !self.battle.scripted() || self.player_spawn_posts(team).len() > 1 {
+                if !self.battle.script_rules || self.player_spawn_posts(team).len() > 1 {
                     self.spawn_stage[s] = SpawnStage::Map;
                 }
             }

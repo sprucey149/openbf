@@ -42,7 +42,9 @@ pub struct LauncherRuntimeConfig {
 }
 
 /// Graphics API override written by `openbf-launcher` into `launcher.ron`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+/// A value this build does not know reads as [`Self::Auto`], so the other
+/// options in the file still apply.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LauncherGraphicsApi {
     #[default]
     Auto,
@@ -52,13 +54,62 @@ pub enum LauncherGraphicsApi {
 }
 
 impl LauncherGraphicsApi {
+    fn from_name(name: &str) -> Self {
+        match name {
+            "Vulkan" => Self::Vulkan,
+            "Dx12" => Self::Dx12,
+            "Metal" => Self::Metal,
+            _ => Self::Auto,
+        }
+    }
+
+    /// The `WGPU_BACKEND` to set, or `None` to let wgpu pick: also for a
+    /// backend the host OS cannot use (DirectX 12 off Windows, Metal off
+    /// macOS), as when a config is copied between machines.
     pub fn wgpu_backend(self) -> Option<&'static str> {
         match self {
             Self::Auto => None,
             Self::Vulkan => Some("vulkan"),
-            Self::Dx12 => Some("dx12"),
-            Self::Metal => Some("metal"),
+            Self::Dx12 => cfg!(target_os = "windows").then_some("dx12"),
+            Self::Metal => cfg!(target_os = "macos").then_some("metal"),
         }
+    }
+}
+
+impl<'de> Deserialize<'de> for LauncherGraphicsApi {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        use serde::de::{EnumAccess, IgnoredAny, VariantAccess, Visitor};
+        struct Lenient;
+        impl<'de> Visitor<'de> for Lenient {
+            type Value = LauncherGraphicsApi;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a graphics API name")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                // The variant's name ([`Name`]).
+                Ok(LauncherGraphicsApi::from_name(v))
+            }
+            fn visit_enum<A: EnumAccess<'de>>(self, data: A) -> Result<Self::Value, A::Error> {
+                let (Name(api), rest) = data.variant()?;
+                // A variant with a payload is not one of ours: skip it.
+                match rest.newtype_variant::<IgnoredAny>() {
+                    Ok(_) => Ok(LauncherGraphicsApi::Auto),
+                    Err(_) => Ok(api),
+                }
+            }
+        }
+        /// A variant's name, whatever it is.
+        struct Name(LauncherGraphicsApi);
+        impl<'de> Deserialize<'de> for Name {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                d.deserialize_identifier(Lenient).map(Name)
+            }
+        }
+        d.deserialize_enum(
+            "LauncherGraphicsApi",
+            &["Auto", "Vulkan", "Dx12", "Metal"],
+            Lenient,
+        )
     }
 }
 
@@ -563,5 +614,36 @@ mod tests {
         assert_eq!(cfg.graphics_api.wgpu_backend(), Some("vulkan"));
         assert!(cfg.group_maps_by_source);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn launcher_runtime_config_keeps_options_past_an_unknown_graphics_api() {
+        for api in ["OpenGl", "Future(3)", "Vulkan"] {
+            let text = format!("(graphics_api: {api}, group_maps_by_source: true)");
+            let cfg: LauncherRuntimeConfig = ron::from_str(&text).unwrap();
+            assert!(cfg.group_maps_by_source, "{api}");
+            let want = if api == "Vulkan" {
+                LauncherGraphicsApi::Vulkan
+            } else {
+                LauncherGraphicsApi::Auto
+            };
+            assert_eq!(cfg.graphics_api, want, "{api}");
+        }
+        for (api, want) in [
+            (
+                LauncherGraphicsApi::Dx12,
+                "dx12",
+                cfg!(target_os = "windows"),
+            ),
+            (
+                LauncherGraphicsApi::Metal,
+                "metal",
+                cfg!(target_os = "macos"),
+            ),
+        ]
+        .map(|(a, b, on)| (a, on.then_some(b)))
+        {
+            assert_eq!(api.wgpu_backend(), want);
+        }
     }
 }

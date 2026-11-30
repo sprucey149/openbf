@@ -43,8 +43,9 @@ impl Drop for Scratch {
 fn dlc_heroes_default_to_on_only_with_the_bake_marker() {
     let scratch = Scratch::new();
     let root = &scratch.0;
-    let options =
-        || crate::shell_ia::instant_action(root, root, core::skill::Difficulty::Normal).options;
+    let options = || {
+        crate::shell_ia::instant_action(root, root, core::skill::Difficulty::Normal, false).options
+    };
     let absent = options();
     assert!(!absent.dlc_heroes_installed);
     assert!(!absent.dlc_heroes);

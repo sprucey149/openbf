@@ -151,6 +151,7 @@ fn bugx_a_stations_do_not_heal_or_resupply_a_corpse() {
 fn hud_model(dead: bool) -> ui::hud::HudModel {
     ui::hud::HudModel {
         ctf: false,
+        ctf_mod_icon: false,
         damage_flash: 0.0,
         team_names: ["one".into(), "two".into()],
         unlimited_tickets: [false; 2],

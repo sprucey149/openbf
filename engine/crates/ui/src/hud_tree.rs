@@ -721,6 +721,12 @@ pub struct Hud {
     /// Per element: how its root hangs up and down in a split cell's screen
     /// (`crate::hud_draw::VAnchor`), set once by [`Hud::new`].
     pub v_anchors: Vec<crate::hud_draw::VAnchor>,
+    /// `[ours]` Whether a mod's records joined this layout
+    /// ([`Hud::append_addon`], [`Hud::add_mesh_places`]): the tree then draws
+    /// as one list of every shown element by its own ZOrder, so a mod's
+    /// element can sit between the stock ones. A stock layout keeps the
+    /// nested order (roots by ZOrder, each group's children by ZOrder).
+    pub flat_z: bool,
 }
 
 /// Where the BF2 PC layout puts the two weapon slots, as fractions of the
@@ -884,6 +890,7 @@ impl Hud {
             advances: HashMap::new(),
             clock: 0.0,
             v_anchors: Vec::new(),
+            flat_z: false,
         };
         for n in &layout.nodes {
             let lname = n.name.to_ascii_lowercase();
@@ -934,6 +941,7 @@ impl Hud {
         }
         self.fit_addon_slots(first);
         self.set_anchors();
+        self.flat_z |= self.elems.len() > first;
     }
 
     /// `[ours]` A mod writes the icons it draws over a weapon slot against the
@@ -982,6 +990,7 @@ impl Hud {
                 let info = mesh_info(c);
                 if !self.elems[i].mesh_info.iter().any(|k| k.mesh == info.mesh) {
                     self.elems[i].mesh_info.push(info);
+                    self.flat_z = true;
                 }
             }
         }

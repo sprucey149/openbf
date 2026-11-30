@@ -262,6 +262,19 @@ fn a_team_zero_pad_keeps_its_neutral_class() {
     assert_eq!(neutral, [true, true, false]);
     assert!(built.pads[0].class_for(None).is_some());
     assert!(built.pads[0].class_for(Some(0)).is_none());
+
+    // A mission that names its loads and not the neutral class stores none
+    // (stock bf2_pol1's `imp_hover_fightertank`); one that loads it keeps it.
+    let load = |request: &str| crate::mission::SideClassLoad {
+        side: "imp".into(),
+        request: request.into(),
+    };
+    let unloaded = build_for_loads(&m, &db, &gcw(), |_| None, &[load("imp_inf_rifleman")]);
+    assert!(unloaded.classes.is_empty());
+    assert!(unloaded.pads.iter().all(|p| p.neutral.is_none()));
+    let loaded = build_for_loads(&m, &db, &gcw(), |_| None, &[load("T_Tank")]);
+    assert_eq!(loaded.classes, ["t_tank"]);
+    assert!(loaded.pads[0].neutral.is_some());
 }
 
 /// The side table as re_check word 0x5183a0 decodes it: Atk only for

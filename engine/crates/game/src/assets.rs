@@ -2058,15 +2058,17 @@ fn decode_texture(dir: &Path, name: &str) -> Result<CpuTexture> {
             load_ktx2(&bytes).with_context(|| format!("{name}.bump"))?,
         ));
     }
+    // A cube map that will not load leaves the texture without one: the
+    // surface still draws, unreflective.
     if let Ok(bytes) = pak::read(dir.join(format!("{name}.env.ktx2"))) {
-        let cube = load_ktx2(&bytes).with_context(|| format!("{name}.env"))?;
-        anyhow::ensure!(
-            cube.height == cube.width * 6,
-            "{name}.env: {}x{} is not six stacked faces",
-            cube.width,
-            cube.height
-        );
-        tex.env = Some(Box::new(cube));
+        match load_ktx2(&bytes) {
+            Ok(cube) if cube.height == cube.width * 6 => tex.env = Some(Box::new(cube)),
+            Ok(cube) => eprintln!(
+                "{name}.env: {}x{} is not six stacked faces; no reflection",
+                cube.width, cube.height
+            ),
+            Err(e) => eprintln!("{name}.env: {e:#}; no reflection"),
+        }
     }
     Ok(tex)
 }

@@ -6,7 +6,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{ensure, Context, Result};
-use mungefs::addon::{AddonWorldLoad, MAX_LVL_BYTES};
+use mungefs::addon::AddonWorldLoad;
 use mungefs::Chunk;
 use sha2::{Digest, Sha256};
 
@@ -15,8 +15,10 @@ pub(super) struct WorldInput {
     pub selectors: BTreeMap<u32, String>,
 }
 
-/// The joined world is one `ucfb` chunk, whose length is a 32-bit field.
-const MAX_WORLD_BYTES: usize = u32::MAX as usize;
+/// One archive a mod's world reads, and the world they join into: mods are
+/// untrusted downloads, and real addon worlds stay well under 1 GiB.
+const MAX_ARCHIVE_BYTES: u64 = 1 << 30;
+const MAX_WORLD_BYTES: usize = 1 << 30;
 
 fn begin_chunk(out: &mut Vec<u8>, tag: &[u8; 4]) -> usize {
     let start = out.len();
@@ -49,10 +51,10 @@ pub(super) fn read_world(loads: &[AddonWorldLoad], primary: &Path) -> Result<Wor
     for load in loads {
         let mut raw = Vec::new();
         File::open(&load.path)?
-            .take(MAX_LVL_BYTES + 1)
+            .take(MAX_ARCHIVE_BYTES + 1)
             .read_to_end(&mut raw)?;
         ensure!(
-            raw.len() as u64 <= MAX_LVL_BYTES,
+            raw.len() as u64 <= MAX_ARCHIVE_BYTES,
             "archive {} exceeds the conversion size limit",
             load.rel_path
         );

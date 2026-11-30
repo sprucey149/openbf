@@ -145,6 +145,8 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         bail!("mod directory not found: {}", opts.mod_dir.display());
     }
 
+    // Every model this conversion writes is the addon's (`glb::light_path`).
+    let _addon_models = crate::glb::addon_models();
     progress(opts.emit_progress, 5, "Inspecting mod structure...");
     let (discovered, insp) =
         inspect_mod_folder(opts.mod_dir, &opts.mod_id, &opts.namespace, opts.env);
@@ -210,7 +212,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
             continue;
         }
 
-        let Some(map_lvl) = &g.source_lvl_path else {
+        let Some(original_lvl) = &g.source_lvl_path else {
             warnings.push(format!(
                 "Map `{}` references missing level file `{}`; skipped.",
                 g.display_name, g.source_lvl_rel
@@ -222,7 +224,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         // player's PC copy, under the addon's layers.
         let stock_scratch = staging.join(STOCK_SCRATCH);
         let (map_lvl, world_loads) =
-            match stock_worlds(map_lvl, &g.world_loads, opts.env, &stock_scratch) {
+            match stock_worlds(original_lvl, &g.world_loads, opts.env, &stock_scratch) {
                 Ok(found) => found,
                 Err(e) => {
                     warnings.push(format!(
@@ -244,7 +246,11 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
             core: insp.core_lvl.as_deref(),
         };
         // The LVLs read as the mod's own, whether or not they are baked now.
-        crate::gameplay::exempt_addon(&map_lvl);
+        // A world taken from the player's PC copy is the game's, not the mod's:
+        // exempting it would exempt that install's SIDE folder too (`map.rs`).
+        if stock_world_rel(original_lvl).is_none() {
+            crate::gameplay::exempt_addon(&map_lvl);
+        }
         if let Some(load_lvl) = job.loadscreen {
             crate::gameplay::exempt_addon(load_lvl);
         }
@@ -318,6 +324,10 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                             while let Some(lib_name) = queue.pop_front() {
                                 let low = lib_name.to_ascii_lowercase();
                                 if !seen.insert(low.clone()) {
+                                    continue;
+                                }
+                                if !extensions::mods::is_safe_rel_token(&low) {
+                                    eprintln!("mod convert: skipping helper script with unsafe name {low:?}");
                                     continue;
                                 }
                                 let Some(lib_body) = mission_scripts.get(&low) else {
@@ -538,7 +548,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
     if !insp.shell_icon_lvls.is_empty() {
         let icons_dir = staging
             .join("assets")
-            .join(format!("{}__shell_icons", opts.namespace));
+            .join(extensions::mods::shell_icons_dir_name(&opts.namespace));
         let mut baked_names = std::collections::BTreeSet::new();
         for lvl_path in &insp.shell_icon_lvls {
             let Ok(bytes) = std::fs::read(lvl_path) else {
@@ -550,6 +560,10 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
             for tex in mungefs::texture_pc::find_textures(root) {
                 let name = tex.name.to_ascii_lowercase();
                 if !name.contains("icon") || !baked_names.insert(name.clone()) {
+                    continue;
+                }
+                if !extensions::mods::is_safe_rel_token(&name) {
+                    eprintln!("mod convert: skipping shell icon with unsafe name {name:?}");
                     continue;
                 }
                 let Some(surf) = tex.best() else { continue };
