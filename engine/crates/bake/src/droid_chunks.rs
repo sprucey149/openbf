@@ -586,7 +586,7 @@ mod tests {
                 let indices: Vec<_> = reader.read_indices().unwrap().into_u32().collect();
                 assert_eq!(indices.len() % 3, 0);
                 let texture = prim.material().name().unwrap().to_ascii_lowercase();
-                for tri in indices.chunks_exact(3) {
+                for tri in indices.as_chunks::<3>().0 {
                     let tri = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                     restored.push((
                         tri.map(|v| bind.transform_point3(Vec3::from(positions[v]))),

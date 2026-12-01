@@ -150,9 +150,12 @@ fn the_gunner_verdicts_are_the_ps2_census() {
             rows.len()
         );
         // A class is absent from the bake only where no baked map places it
-        // (the per-map walk below asserts that): space-map hulls, BF1's
-        // fambaa (placed nowhere) and barge turret (an unbaked map). Each
-        // verdict is reached, the hidden one at Hoth's laser tower.
+        // (the per-map walk below asserts that): space-map hulls and BF1's
+        // barge turret (an unbaked map). BF1's two fambaas are in the db
+        // (`classes/bf1_nab1_h.ron`, card FAMB-1, verdict NONE: a self seat)
+        // once the classes group has baked them, though no map places them
+        // yet; an older bake lists them absent. Each verdict is reached, the
+        // hidden one at Hoth's laser tower.
         assert!(
             tally.get("DRAWN").is_some_and(|t| t.0 >= 5)
                 && tally.get("HIDDEN").is_some_and(|t| t.0 >= 1),

@@ -291,7 +291,7 @@ impl OrdnanceClass {
             .knots
             .iter()
             .map(|k| k.velocity * k.life_span)
-            .fold(self.velocity * self.life_span, f32::max);
+            .fold(self.velocity * self.life_span, f32::fmax);
         let mut changed = false;
         for (v, life) in std::iter::once((self.velocity, &mut self.life_span)).chain(
             self.knots

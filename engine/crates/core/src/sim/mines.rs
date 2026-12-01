@@ -224,7 +224,8 @@ impl Sim {
             | Target::Vehicle(_)
             | Target::Station(_)
             | Target::Building(_)
-            | Target::Shield(_) => {}
+            | Target::Shield(_)
+            | Target::Dome(_) => {}
         }
     }
 

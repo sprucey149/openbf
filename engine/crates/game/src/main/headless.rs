@@ -187,7 +187,7 @@ impl ReplayFrame {
                 .map(|_| self.vis.flag_ribcage_frames(walk)),
         );
         draws.extend(self.vehicle_vis.draws(r, &walk.sim, &see.vehicles));
-        draws.extend(self.vehicle_vis.campaign_flags(&walk));
+        draws.extend(self.vehicle_vis.campaign_flags(walk));
         draws.extend(self.vehicle_vis.chunk_draws(self.fx.lit_chunk_poses()));
         self.deka_vis.eye = Some(cam.position);
         draws.extend(self.deka_vis.draws(r, &walk.sim));
@@ -393,6 +393,7 @@ fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
                     core::projectile::Target::Guided(i) => format!("g{i}"),
                     core::projectile::Target::Building(i) => format!("b{i}"),
                     core::projectile::Target::Shield(h) => format!("z{}g{}", h.index, h.gen),
+                    core::projectile::Target::Dome(h) => format!("y{}g{}", h.index, h.gen),
                 };
                 format!("{tick},repair,{},{target},{amount}\n", unit.index)
             }
@@ -500,6 +501,16 @@ fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
                 "{tick},vehicle_hit,{},{},{damage:.1}\n",
                 shooter.map_or(String::new(), |s| s.index.to_string()),
                 vehicle.index
+            ),
+            Event::DomeHit {
+                shooter,
+                fambaa,
+                damage,
+                shield_left,
+            } => format!(
+                "{tick},dome_hit,{},{},{damage:.1},{shield_left:.1}\n",
+                shooter.map_or(String::new(), |s| s.index.to_string()),
+                fambaa.index
             ),
             Event::StationDestroyed { station, class, .. } => {
                 format!("{tick},station_destroyed,{station},{class},\n")
@@ -960,11 +971,23 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
         gpu.step_stations(&walk.sim);
         let mut scripted_view = game::viewpoint::ScriptedView::default();
         let state_hashes = std::env::var("OPENBF_WALK_STATE_HASHES").as_deref() == Ok("1");
+        // Dev referee (issue #174): OPENBF_DEV_FAMBAA_DESTROY_AT=<tick>
+        // destroys every fambaa after that tick, for captures of the death
+        // clip.
+        let fambaa_destroy_at: Option<usize> = std::env::var("OPENBF_DEV_FAMBAA_DESTROY_AT")
+            .ok()
+            .and_then(|v| v.parse().ok());
         for (tick, pads) in log.frames().enumerate() {
             game::heroes::scores(&mut walk.sim, &frame.feed);
             let mut pads = pads.to_vec();
             pads[0] = scripted_view.apply(pads[0]);
             walk.step_tick(&pads);
+            if fambaa_destroy_at == Some(tick) {
+                let standing: Vec<_> = walk.sim.fambaas.iter().map(|f| f.handle).collect();
+                for h in standing {
+                    walk.sim.destroy_vehicle(h, None);
+                }
+            }
             if state_hashes {
                 println!("state {} {:016x}", tick + 1, walk.sim.hash());
             }

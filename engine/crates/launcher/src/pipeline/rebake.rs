@@ -37,6 +37,14 @@ const BF2_COMBO_SIDES: &[&str] = &[
     "SNW",
 ];
 
+/// BF1 Naboo Plains' historical battle, which carries the Gungan fambaas (card FAMB-1).
+const NAB1_H_LVL: &str = "NAB/NAB1_H.LVL";
+
+/// The two fambaa classes the side, classes and effects bakes take from
+/// `NAB1_H_LVL` (with what they reach). Must match `FAMBAAS` in
+/// `scripts/rebake.sh`; `fambaa_list_matches_rebake_sh` checks it.
+const FAMBAAS: &str = "nab_bldg_fambaa_shield,nab_bldg_fambaa_generator";
+
 /// Extracted/resolved LVL directories for a build.
 pub struct BakeTrees {
     pub bf1: Option<PathBuf>,
@@ -409,6 +417,24 @@ fn bake_common(
             )?;
         }
     }
+
+    // Galactic Conquest's galaxy (`analysis/plan/GALACTIC_CONQUEST.md` §4.1), after `bf2_gal1`:
+    // its scene names are checked against that bake. Never fails the rebake: the step logs
+    // why when it writes no galaxy.
+    let mut galactic = vec![
+        "galactic".to_owned(),
+        s(&shell_lvl),
+        s(&trees.out_dir.join("bf2_gal1")),
+        s(&trees.out_dir.join("galactic")),
+    ];
+    if matches!(plan.bf2, GameSource::PcLvlDir(_)) {
+        galactic.push("--pc-lvl-dir".into());
+    }
+    if let Err(e) = ctx.run_bake(&galactic, &[]) {
+        ctx.log(&format!(
+            "galactic step failed ({e:#}); no galaxy.ron, Galactic Conquest stays unavailable"
+        ));
+    }
     Ok(())
 }
 
@@ -728,6 +754,21 @@ fn bake_sides(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
                 &[],
             )?;
         }
+        // Naboo Plains' fambaas (card FAMB-1): only the two buildings and what they reach, so no other NAB1_H class
+        // joins the side vehicles every BF1 map reads. A copy without NAB1_H bakes no fambaa.
+        let nab1_h = ci_path(b1, NAB1_H_LVL);
+        if nab1_h.is_file() {
+            ctx.run_bake(
+                &[
+                    "vehicle".into(),
+                    s(&nab1_h),
+                    s(&side1_out.join("vehicles").join("nab1_h")),
+                    "--only".into(),
+                    FAMBAAS.into(),
+                ],
+                &[],
+            )?;
+        }
     }
     for (lvl, name) in [
         ("SIDE/ALL.LVL", "all"),
@@ -779,6 +820,20 @@ fn bake_sides(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     // Side particle effects.
     if let Some(b1) = &trees.bf1 {
         bake_side_effects(ctx, b1, &side1_out, "bf1")?;
+        // The fambaas' dome (card FAMB-1): NAB1_H's effects with its `fambaa_shield` record and the sheet it scrolls.
+        let nab1_h = ci_path(b1, NAB1_H_LVL);
+        if nab1_h.is_file() {
+            ctx.run_bake(
+                &[
+                    "effects".into(),
+                    s(&nab1_h),
+                    s(&side1_out.join("effects").join("nab1_h")),
+                    "bf1".into(),
+                    "--shields".into(),
+                ],
+                &[],
+            )?;
+        }
     }
     bake_side_effects(ctx, &trees.bf2, &side2_out, "bf2")?;
 
@@ -899,6 +954,32 @@ fn bake_classes(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
                     "classes".into(),
                     s(&ci_path(b1, rel)),
                     s(&classes_dir.join(out)),
+                ],
+                &[],
+            )?;
+        }
+        // Naboo Plains' fambaas (card FAMB-1): the two buildings, their weapons and parents, not the map's props.
+        // A stale copy goes first, so a tree that lost NAB1_H does not keep an old one.
+        for stale in [
+            classes_dir.join("bf1_nab1_h.ron"),
+            classes_dir.join("load_order").join("bf1_nab1_h.ron"),
+        ] {
+            match std::fs::remove_file(&stale) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                    return Err(e).with_context(|| format!("remove {}", stale.display()));
+                }
+                _ => {}
+            }
+        }
+        let nab1_h = ci_path(b1, NAB1_H_LVL);
+        if nab1_h.is_file() {
+            ctx.run_bake(
+                &[
+                    "classes".into(),
+                    s(&nab1_h),
+                    s(&classes_dir.join("bf1_nab1_h.ron")),
+                    "--only".into(),
+                    FAMBAAS.into(),
                 ],
                 &[],
             )?;
@@ -1371,6 +1452,19 @@ fn bake_stock_catalog(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fambaa_list_matches_rebake_sh() {
+        let sh = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../scripts/rebake.sh"),
+        )
+        .unwrap();
+        let line = sh
+            .lines()
+            .find_map(|l| l.strip_prefix("FAMBAAS="))
+            .expect("scripts/rebake.sh sets FAMBAAS");
+        assert_eq!(line.trim(), FAMBAAS);
+    }
 
     #[test]
     fn donor_copies_list_the_pc_before_the_xbox_and_skip_missing_files() {

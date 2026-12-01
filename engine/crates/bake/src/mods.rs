@@ -21,6 +21,7 @@ pub use convert::{convert_mod_to_cache, ConvertOptions, ConvertReport};
 /// Everything a mod inspection or conversion reads besides the mod folder:
 /// the stock bake (assets and catalog), the player's stock game copies, and
 /// the player's target choices and scan caches in `openbf_data`.
+#[derive(Default)]
 pub struct ModEnv {
     pub stock: Option<StockAssets>,
     /// [`StockAssets::identity`] of `stock`.
@@ -33,20 +34,6 @@ pub struct ModEnv {
     pub facts: FactsCache,
 }
 
-impl Default for ModEnv {
-    fn default() -> Self {
-        Self {
-            stock: None,
-            stock_identity: None,
-            catalogs: StockCatalogs::default(),
-            sources: StockSources::default(),
-            data_dir: None,
-            selections: TargetSelections::default(),
-            hashes: FileHashCache::default(),
-            facts: FactsCache::default(),
-        }
-    }
-}
 
 impl ModEnv {
     /// `data_dir` is `openbf_data` (target choices, stock copies, caches);

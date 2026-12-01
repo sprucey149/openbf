@@ -418,8 +418,8 @@ fn two_of_ten_attackers_flank_at_a_share_of_a_fifth_and_none_of_two() {
     board(&mut sim);
     assert_eq!(flanking(&sim), vec![0, 1]);
     assert_eq!(sim.nav_stats.flank_given, 2);
-    for i in 0..10 {
-        let r = sim.units[i].ai.route().expect("a leg");
+    for (i, u) in sim.units[..10].iter().enumerate() {
+        let r = u.ai.route().expect("a leg");
         let (next, src) = if i < 2 {
             (2, crate::ai::RouteSource::Flank)
         } else {

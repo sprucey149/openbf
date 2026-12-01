@@ -272,8 +272,22 @@ pub fn bake_side_with(
     game: &str,
     shields: bool,
 ) -> Result<Option<FxSet>> {
-    let buf = std::fs::read(lvl_path).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
+    let buf = crate::safe_names::read_lvl(lvl_path).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
     bake_lvls(&[&buf], lvl_path, outdir, game, shields, &[])
+}
+
+/// [`bake_side`] writing the layer's `Shield` records and the sheets they
+/// draw (card FAMB-1: NAB1_H's `fambaa_shield` dome and `fambaa_shield2`).
+pub fn bake_side_shielded(lvl_path: &str, outdir: &str, game: &str) -> Result<Option<FxSet>> {
+    let buf = std::fs::read(lvl_path).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
+    let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
+    let chunks = mungefs::content_chunks(inner).map_err(|e| anyhow!("{e}"))?;
+    let sheets: Vec<String> = Collected::from_chunks(chunks.iter())?
+        .shields
+        .iter()
+        .filter_map(|s| s.texture.clone())
+        .collect();
+    bake_lvls(&[&buf], lvl_path, outdir, game, true, &sheets)
 }
 
 /// [`bake_side`] over several LVLs read in order (an addon map's own sides):

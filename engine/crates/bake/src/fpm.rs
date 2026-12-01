@@ -84,7 +84,7 @@ pub fn bake_fpm_with_bank(
     outdir: &str,
     donors: Option<&crate::tier::PcTextures>,
 ) -> Result<Option<BakedFpm>> {
-    let buf = std::fs::read(fpm_lvl).with_context(|| fpm_lvl.to_string())?;
+    let buf = crate::safe_names::read_lvl(fpm_lvl).with_context(|| fpm_lvl.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
     let Some((m, mut skel)) = arm_model(inner)? else {
         return Ok(None);
@@ -167,7 +167,7 @@ pub fn bake_fpms(
     outdir: &str,
     donor_roots: &[String],
 ) -> Result<()> {
-    let abuf = std::fs::read(anim_lvl).with_context(|| anim_lvl.to_string())?;
+    let abuf = crate::safe_names::read_lvl(anim_lvl).with_context(|| anim_lvl.to_string())?;
     let ainner = mungefs::open(&abuf).map_err(|e| anyhow!("{e}"))?;
     let banks = mungefs::anim::find_banks(ainner).map_err(|e| anyhow!("{e}"))?;
     let bank = banks
@@ -205,7 +205,7 @@ pub fn bake_pc_first_person_weapons(pc_root: &std::path::Path, out: &str) -> any
                 .join(format!("{side}.LVL"))
                 .to_string_lossy(),
         );
-        let data = std::fs::read(&lvl).with_context(|| lvl.clone())?;
+        let data = crate::safe_names::read_lvl(&lvl).with_context(|| lvl.clone())?;
         let inner = mungefs::open(&data).map_err(|e| anyhow::anyhow!("{lvl}: {e}"))?;
         let chunks = mungefs::content_chunks(inner).map_err(|e| anyhow::anyhow!("{lvl}: {e}"))?;
         let models: std::collections::BTreeSet<_> = chunks

@@ -8,6 +8,7 @@
 //! no input (§3, both games); leaving goes on to the next playlist map or
 //! back to the shell.
 
+use core::fmath::FloatExt;
 use crate::spawn_backdrop::{CameraShot, ShotPicker};
 use ui::shell_feel::MenuSound;
 use ui::stats::{Command, Pad, Page, StatsScreens};
@@ -173,7 +174,7 @@ impl RoundEnd {
     pub fn fade(&self) -> f32 {
         match self.phase {
             Phase::Banner => 0.0,
-            Phase::Fade => (self.secs / FADE_SECS).min(1.0),
+            Phase::Fade => (self.secs / FADE_SECS).fmin(1.0),
             Phase::Movie | Phase::Stats | Phase::Done => 1.0,
         }
     }

@@ -1282,6 +1282,7 @@ fn run_one(
     // A crossing not yet judged a leak or a clip: its class, tick, end,
     // body, the face's point and its normal toward the start's side, and
     // the axis height.
+    #[allow(clippy::type_complexity, reason = "a one-off settle tuple read in one loop")]
     let mut pending: Option<(Class, u32, Vec3, Option<usize>, Vec3, Vec3, f32)> = None;
     let mut why = String::new();
     let verbose = std::env::var("LEAK_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");
@@ -2395,7 +2396,7 @@ fn parse_accepted(text: &str) -> (Vec<Accepted>, usize) {
             let nums: Option<Vec<i32>> = f[2..].iter().map(|v| v.parse().ok()).collect();
             match nums {
                 Some(n) if n.len() % 2 == 0 => {
-                    Some(n.chunks_exact(2).map(|p| (p[0], p[1])).collect())
+                    Some(n.as_chunks::<2>().0.iter().map(|p| (p[0], p[1])).collect())
                 }
                 Some(_) => {
                     complain("an odd number of coordinates");

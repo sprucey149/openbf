@@ -176,6 +176,10 @@ pub struct EvalEnv {
     pub steps: usize,
     pub unsupported: Vec<UnsupportedScriptFeature>,
     pub warnings: Vec<String>,
+    /// Why evaluation stopped early, the first time it did: the step budget, the table limit,
+    /// the call depth or an opcode the reader does not know. A caller that needs complete
+    /// tables refuses a run with this set; the existing paths ignore it.
+    pub stopped: Option<String>,
     trace: Option<StandaloneTrace>,
 }
 
@@ -208,10 +212,31 @@ impl EvalEnv {
         self.tables.get(id)
     }
 
+    /// A new empty table, for a stub argument (the `this` an init function fills).
+    pub fn new_table(&mut self) -> Option<usize> {
+        self.alloc_table()
+    }
+
+    /// Call a closure this environment holds (a global the top level defined, or a field
+    /// a previous call stored) with `args`, following the local closures it calls. Returns
+    /// false when `func` is not a closure. The same bounds as the top level apply.
+    pub fn call(&mut self, func: &LuaVal, args: &[LuaVal]) -> bool {
+        let LuaVal::Closure { path, ups } = func.clone() else {
+            return false;
+        };
+        eval_proto(self, &path, args, &ups, true, 0);
+        true
+    }
+
+    fn stop(&mut self, why: &str) {
+        self.stopped.get_or_insert_with(|| why.to_owned());
+    }
+
     fn alloc_table(&mut self) -> Option<usize> {
         if self.tables.len() >= MAX_TABLES {
             self.warnings
                 .push("Lua static analyzer table limit reached".into());
+            self.stop("table limit reached");
             return None;
         }
         let id = self.tables.len();
@@ -309,6 +334,7 @@ fn new_env(proto: Proto) -> EvalEnv {
         steps: 0,
         unsupported: Vec::new(),
         warnings: Vec::new(),
+        stopped: None,
         trace: None,
     };
     let sp = env.alloc_table().unwrap();
@@ -415,6 +441,7 @@ fn eval_proto(
     depth: usize,
 ) {
     if depth > MAX_CALL_DEPTH {
+        env.stop("call depth limit reached");
         return;
     }
     let Some(proto) = env.proto_at(proto_path).cloned() else {
@@ -436,9 +463,11 @@ fn eval_proto(
         if env.steps > MAX_EVAL_STEPS {
             env.warnings
                 .push("Lua static analyzer step budget reached".into());
+            env.stop("step budget reached");
             return;
         }
         let Ok(op) = Op50::from_u32(ins) else {
+            env.stop("unknown opcode");
             return;
         };
         let a = ((ins >> 24) & 0xFF) as usize;

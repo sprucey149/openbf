@@ -793,8 +793,8 @@ fn scoped_beam_rifle_draws_a_visible_shot() {
     bolts.submit(&mut r, &s.walk, cam.position, &[]);
     let after = render(&mut r);
     let pixels = before
-        .chunks_exact(4)
-        .zip(after.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(after.as_chunks::<4>().0)
         .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > 12))
         .count();
     println!("Beam Rifle visibly changed {pixels} pixels");

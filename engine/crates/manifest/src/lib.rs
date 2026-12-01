@@ -39,6 +39,7 @@ pub mod class_patch;
 pub mod cloth;
 pub mod combo;
 pub mod fpm;
+pub mod galactic;
 pub mod hud;
 pub mod script_ir;
 pub mod shell;
@@ -826,6 +827,24 @@ pub struct ManifestVehicle {
     /// turret, aimer or barrel node. `None` = drawn rigid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hover: Option<ManifestHover>,
+    /// An animated building's skin and clips (card FAMB-1: BF1 Naboo Plains'
+    /// fambaas). `None` (not written) for every other class.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animated: Option<ManifestAnimated>,
+}
+
+/// An animated building's skin (`walkers/<skin>.glb`, its skeleton and
+/// clips) and the clips its class names, from its `AnimationName` bank:
+/// `IdleAnimation` (looped) and `DeathAnimation` (played once), as authored;
+/// `None` when the class names none or the bank lacks it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ManifestAnimated {
+    pub bank: String,
+    pub skin: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub death: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

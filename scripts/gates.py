@@ -1311,6 +1311,8 @@ def bake_group_of(path):
         return "classes"
     if top == "audio":
         return "global-sound" if sub.startswith("global_") else "beep"
+    if top == "galactic":  # galaxy.ron: rebake.sh's common group writes it after bf2_gal1
+        return "common"
     return None
 
 

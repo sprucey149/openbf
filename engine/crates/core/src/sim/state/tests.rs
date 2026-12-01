@@ -393,12 +393,16 @@ fn a_human_surplus_lowers_its_own_teams_bots_at_their_next_spawn() {
     assert_eq!(even.difficulty_of(0), D::Hard);
     assert_eq!(even.bot_skill(0), 20);
     // 1v0 at Hard: team 0's bots play the Hard row at 18 (issue #171
-    // option A), team 1 Hard at 20.
+    // option A), team 1 Hard at 20. Since #171 step 3 each further surplus
+    // human takes 2 more and each human on the other team gives 1 back
+    // (`skill::team_skill`): 2v0 16, 2v1 19.
     let mut s = make([1, 0]);
     assert_ne!(s.hash(), make([0, 0]).hash(), "a surplus is hashed");
-    assert_eq!(s.hash(), make([2, 1]).hash(), "2v1 is 1v0");
+    let levels = |extra| make(extra).team_rows().map(|r| r.level);
+    assert_eq!(levels([2, 1]), [19, 20], "2v1 gives one back");
+    assert_ne!(s.hash(), make([2, 1]).hash(), "2v1 is not 1v0");
     assert_eq!(make([3, 0]).hash(), make([4, 0]).hash(), "the cap");
-    assert_eq!(make([2, 0]).hash(), make([1, 0]).hash(), "Hard's floor 18");
+    assert_eq!(levels([2, 0]), [16, 20], "a further surplus human");
     let a0 = s.spawn(&bot(0)).unwrap();
     let a1 = s.spawn(&bot(1)).unwrap();
     assert_eq!(s.unit(a0).unwrap().skill, 18);
@@ -420,11 +424,11 @@ fn a_human_surplus_lowers_its_own_teams_bots_at_their_next_spawn() {
     let b0 = s.spawn(&bot(0)).unwrap();
     assert_eq!(s.unit(b0).unwrap().skill, 20);
     // He changes team (to 0): 2v0 counts him with the stand-in, team 0's
-    // next bot drops to Hard's floor 18 and keeps the Hard row.
+    // next bot drops to 16 and keeps the Hard row.
     s.units[h.index as usize].team = 0;
     assert_eq!(s.humans_per_team(), [2, 0]);
     let c0 = s.spawn(&bot(0)).unwrap();
-    assert_eq!(s.unit(c0).unwrap().skill, 18);
+    assert_eq!(s.unit(c0).unwrap().skill, 16);
     assert_eq!(s.difficulty_of(0), D::Hard);
     // An arena override still wins over the rule.
     s.team_difficulty = [Some(D::Hard), None];

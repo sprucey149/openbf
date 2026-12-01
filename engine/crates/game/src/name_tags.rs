@@ -170,7 +170,7 @@ pub fn cell_view_proj(camera: &render::Camera, cell: crate::split_layout::Cell) 
 
 /// A cell in window pixels as an egui rectangle in points.
 pub fn cell_rect(ctx: &ui::egui::Context, cell: crate::split_layout::Cell) -> ui::egui::Rect {
-    let ppp = ctx.pixels_per_point().max(0.1);
+    let ppp = ctx.pixels_per_point().fmax(0.1);
     let [x, y, w, h] = cell.map(|v| v as f32 / ppp);
     ui::egui::Rect::from_min_size(ui::egui::pos2(x, y), ui::egui::vec2(w, h))
 }
@@ -188,7 +188,7 @@ pub struct CellText {
 
 /// View `cell`'s [`CellText`] in `ctx`'s window, with the HUD size setting `hud_k`.
 pub fn cell_text(ctx: &ui::egui::Context, cell: crate::split_layout::Cell, hud_k: f32) -> CellText {
-    let ppp = ctx.pixels_per_point().max(0.1);
+    let ppp = ctx.pixels_per_point().fmax(0.1);
     let window_h = ctx.content_rect().height() * ppp;
     CellText {
         rect: cell_rect(ctx, cell),
@@ -203,7 +203,7 @@ pub fn cell_text(ctx: &ui::egui::Context, cell: crate::split_layout::Cell, hud_k
 /// beside it. 1 at most.
 pub fn cell_text_scale(cell: crate::split_layout::Cell, window_h: f32, hud_k: f32) -> f32 {
     let box_h = crate::split_ui::cell_frame(cell, hud_k).box_h;
-    (box_h / window_h.max(1.0)).clamp(0.1, 1.0)
+    (box_h / window_h.fmax(1.0)).clamp(0.1, 1.0)
 }
 
 /// The round timer's top in a split cell, in pixels below the cell's top: in that cell's

@@ -133,7 +133,7 @@ fn help_lines_draw_every_icon_set() {
         // The colours each corner changed to: art has edges and shading, the
         // untextured quad of a missing sheet is one flat colour.
         let mut colours = [std::collections::HashSet::new(), Default::default()];
-        for (i, (a, b)) in rgba.chunks_exact(4).zip(base.chunks_exact(4)).enumerate() {
+        for (i, (a, b)) in rgba.as_chunks::<4>().0.iter().zip(base.as_chunks::<4>().0).enumerate() {
             if a != b {
                 let (x, y) = (i % width, i / width);
                 let corner =
@@ -141,7 +141,7 @@ fn help_lines_draw_every_icon_set() {
                 if corner {
                     inside += 1;
                     colours[usize::from(x >= size[0] as usize / 2)]
-                        .insert(<[u8; 4]>::try_from(a).unwrap());
+                        .insert(*a);
                 } else {
                     outside += 1;
                 }

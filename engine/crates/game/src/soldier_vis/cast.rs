@@ -340,32 +340,33 @@ mod tests {
 
     fn melee_primary() -> core::weapon::WeaponClass {
         use manifest::combo::{ComboDef, ComboField, ComboKeyword as K, ComboValue as V};
-        let mut primary = core::weapon::WeaponClass::default();
-        primary.saber = Some(Box::new(core::hero_weapon::SaberClass {
-            combo: ComboDef {
-                name_hash: 0,
-                fields: vec![ComboField {
-                    keyword: K::OffhandAnimation,
-                    args: vec![V::Text("stand_useforce".into()), V::Text("FIRE".into())],
-                    scoped: false,
-                    children: vec![],
-                }],
-            },
-            blades: vec![],
-            hand_edges: Vec::new(),
-            throw_edges: vec![],
-            deflect_edges: vec![],
-            weapon_bind: glam::Mat4::IDENTITY,
-            throw_bindings: vec![],
-            clips: vec![],
-            state_seconds: vec![],
-            damage: 0.0,
-            hit_sound: None,
-            deflect_sound: None,
-            hit_effect: None,
-            deflect_effect: None,
-        }));
-        primary
+        core::weapon::WeaponClass {
+            saber: Some(Box::new(core::hero_weapon::SaberClass {
+                combo: ComboDef {
+                    name_hash: 0,
+                    fields: vec![ComboField {
+                        keyword: K::OffhandAnimation,
+                        args: vec![V::Text("stand_useforce".into()), V::Text("FIRE".into())],
+                        scoped: false,
+                        children: vec![],
+                    }],
+                },
+                blades: vec![],
+                hand_edges: Vec::new(),
+                throw_edges: vec![],
+                deflect_edges: vec![],
+                weapon_bind: glam::Mat4::IDENTITY,
+                throw_bindings: vec![],
+                clips: vec![],
+                state_seconds: vec![],
+                damage: 0.0,
+                hit_sound: None,
+                deflect_sound: None,
+                hit_effect: None,
+                deflect_effect: None,
+            })),
+            ..Default::default()
+        }
     }
 
     /// Kit Fisto's Force ball (a cannon firing a missile) throws with his

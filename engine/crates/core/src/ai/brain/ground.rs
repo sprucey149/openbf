@@ -453,7 +453,17 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
         free,
     };
     let melee_goal = melee::goal(sim, &frame, st, after_aim.free);
-    let close_on = after_aim.gun.close_on.filter(|_| after_aim.free);
+    // Card FAMB-3: a free bot holding its fire for the fambaa's dome that
+    // has nowhere of its own to walk (no goal, or arrived) closes on its
+    // enemy rather than stand there.
+    let idle = intent.goal.is_none() || st.mv.arrived;
+    let close_on = after_aim.gun.close_on.or_else(|| {
+        frame
+            .enemy
+            .filter(|e| after_aim.gun.domed && idle && e.mount.is_none())
+            .map(|e| e.soldier.pos)
+    });
+    let close_on = close_on.filter(|_| after_aim.free);
     if close_on.is_some() {
         super::super::tactic::release(st, sim.tick);
         st.hold = None;
@@ -478,11 +488,12 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
     );
     // Card RCYC: who the last resort (the mover's progress watch) never
     // gives up — a bot on a held position, fighting an enemy it sees,
-    // running from a grenade or under a squad order.
+    // running from a grenade or under a squad order. Card FAMB-3: a bot
+    // whose line at its enemy enters the fambaa's dome is not fighting it.
     let excused = after_aim.holding.is_some()
         || ring.is_some()
         || flee.is_some()
-        || frame.enemy.is_some()
+        || (frame.enemy.is_some() && !after_aim.gun.domed)
         || frame.station.is_some()
         || st.cmd.is_some();
     // The holder's goal may have moved this tick: its destination with it.

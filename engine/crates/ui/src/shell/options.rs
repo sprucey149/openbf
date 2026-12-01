@@ -157,7 +157,7 @@ impl Opt {
             ),
             Opt::HunScore => (
                 "ifs.mp.createopts.helptext.hun_score",
-                "Set the score limit for all the Hunt matches in your session. Per map plays each map's own points to win for each side; a number keeps each map's split around it.",
+                "Set the Hunt score limit for your session. Per map plays each map's own points to win; a number keeps each map's split.",
             ),
             Opt::AssNumBots => (
                 "ifs.mp.createopts.helptext.ass_numbots",

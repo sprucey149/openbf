@@ -793,7 +793,7 @@ fn a_prone_soldier_lies_down_on_both_games() {
     }
 }
 
-/// The maintainer 2026-10-27: after a stand-up from a blast and across a prone change
+/// The maintainer, 2026-10-27: after a stand-up from a blast and across a prone change
 /// the soldier stood or lay frozen (no move, no look) after the animation
 /// had ended. The real soldier is ticked through each lock and the real rig
 /// draws it on both games: the drawn pose keeps moving until the lock lets
@@ -957,7 +957,7 @@ fn no_frozen_wait_after_a_lock_animation() {
     }
 }
 
-/// The maintainer 2026-10-27: a grenade thrown while sprinting showed no throw. The
+/// The maintainer, 2026-10-27: a grenade thrown while sprinting showed no throw. The
 /// sim throws in a sprint; the BF2 sprint is a special state on the legs, and
 /// the hands' action was dropped in every special state. Both games: the
 /// upper body plays the throw (and a shot) while the legs keep sprinting.
@@ -1054,7 +1054,7 @@ fn a_sprinting_soldier_shows_his_throw_and_shot() {
     }
 }
 
-/// The maintainer 2026-10-27 (F9, BF2 Coruscant): a soldier a blast throws "flies past
+/// The maintainer, 2026-10-27 (F9, BF2 Coruscant): a soldier a blast throws "flies past
 /// the bottom of the screen until he lands", with no ceiling near. The
 /// flight clips hold bone_root 1.3 to 1.8 m off the soldier's position, so
 /// the body was drawn away from him (and from his hit prims). Both games,

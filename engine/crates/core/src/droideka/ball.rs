@@ -123,18 +123,17 @@ impl Droideka {
             self.lean + diff
         };
         self.lean = lean / (1.0 + lean * lean).sqrt();
-        let accel;
-        if input.jump {
+        let accel = if input.jump {
             let sprinting = self.boosting;
             self.boosting = false;
             self.jump(c, sprinting, input, body, report);
-            accel = 0.0;
+            0.0
         } else if fwd > BALL_BOOST_STICK && input.boost && self.boost_on() {
-            accel = fwd * c.ball_acceleration * c.ball_boost_scale;
+            fwd * c.ball_acceleration * c.ball_boost_scale
         } else {
             self.boosting = false;
-            accel = fwd * c.ball_acceleration;
-        }
+            fwd * c.ball_acceleration
+        };
         self.omega += dt * accel;
         if body.grounded {
             let fr = c.ball_friction * dt;

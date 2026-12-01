@@ -219,8 +219,8 @@ mod tests {
         // The unit is already at its post, DEFENDING it. The plan is pinned so
         // the commander cannot take the objective back mid-test.
         sim.units[h.index as usize].soldier.pos = spot;
-        for t in 0..2 {
-            sim.commander[t].next_plan_tick = u64::MAX;
+        for plan in &mut sim.commander {
+            plan.next_plan_tick = u64::MAX;
         }
         sim.commander[0].assignment = vec![Some(Objective::Defend(0))];
         sim.commander[0].spots = vec![Some((spot, MASK_PRONE))];
@@ -278,8 +278,8 @@ mod tests {
         let spot = sim.cps[0].def.pos;
         sim.nav.as_mut().expect("graph").hints = vec![cover_hint(spot, MASK_CROUCH)];
         sim.units[h.index as usize].soldier.pos = spot;
-        for t in 0..2 {
-            sim.commander[t].next_plan_tick = u64::MAX;
+        for plan in &mut sim.commander {
+            plan.next_plan_tick = u64::MAX;
         }
         sim.commander[0].assignment = vec![Some(Objective::Defend(0))];
         sim.commander[0].spots = vec![Some((spot, MASK_CROUCH))];
@@ -399,8 +399,8 @@ mod tests {
         assert_eq!(stance_mask(Some(4), "bf2"), MASK_STAND);
         sim.nav.as_mut().expect("graph").hints = vec![cover_hint(spot, m3)];
         sim.units[h.index as usize].soldier.pos = spot;
-        for t in 0..2 {
-            sim.commander[t].next_plan_tick = u64::MAX;
+        for plan in &mut sim.commander {
+            plan.next_plan_tick = u64::MAX;
         }
         sim.commander[0].assignment = vec![Some(Objective::Defend(0))];
         sim.commander[0].spots = vec![Some((spot, m3))];

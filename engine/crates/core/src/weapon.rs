@@ -1099,7 +1099,7 @@ impl WeaponState {
         // throws. replace: none, the PS2 has no such cheat.
         if no_reload && c.thrown.is_some() {
             // One tick, not zero: a zero period would loop the whole stock out in one update.
-            self.refire_time = self.refire_time.min(1.0 / 30.0);
+            self.refire_time = self.refire_time.fmin(1.0 / 30.0);
         }
         self.salvo_counter = c.salvo_count;
         self.salvo_timer = c.initial_salvo_delay;

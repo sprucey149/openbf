@@ -81,7 +81,7 @@ impl Ctx<'_> {
                 {
                     let from = from.saturating_sub(1);
                     let to = to.saturating_sub(1);
-                    for i in 0..(n.max(0.0) as u32).min(1000) {
+                    for i in 0..(n.fmax(0.0) as u32).min(1000) {
                         let c = PLACEHOLDER + u32::from(from) * 1000 + i;
                         w.scripted_chars.entry(c).or_default().team = Some(to);
                     }

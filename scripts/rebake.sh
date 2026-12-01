@@ -239,6 +239,8 @@ BAKE="${CARGO_TARGET_DIR:-$ROOT/engine/target}/release/bake"
 BAKE="${OPENBF_BAKE_BIN:-$BAKE}"
 
 SEL=(${WANT_GROUPS[@]+"${WANT_GROUPS[@]}"})
+# BF1 Naboo Plains' two Gungan fambaa classes (card FAMB-1): the side and classes groups bake them from NAB/NAB1_H.LVL.
+FAMBAAS=nab_bldg_fambaa_shield,nab_bldg_fambaa_generator
 want() {
   [ -z "${SEL[0]:-}" ] && return 0
   for g in ${SEL[@]+"${SEL[@]}"}; do [ "$g" = "$1" ] && return 0; done
@@ -438,6 +440,13 @@ if want common; then
       "$BAKE" sounds "$GAL_SND" "$OUT/bf2_gal1" "$(ci "$UI2" CORE.LVL)"
     fi
   fi
+  # Galactic Conquest's galaxy (analysis/plan/GALACTIC_CONQUEST.md 4.1), after bf2_gal1: its scene names are checked
+  # against that bake. Never fails the rebake: a copy it cannot read writes no galaxy.ron and says why, and Galactic
+  # Conquest stays unavailable.
+  GALACTIC_ARGS=()
+  if [ -n "$OPENBF_BF2_TREE" ] && is_pc_lvl_dir "$UI2" bf2; then GALACTIC_ARGS=(--pc-lvl-dir); fi
+  "$BAKE" galactic "$SHELL_LVL" "$OUT/bf2_gal1" "$OUT/galactic" ${GALACTIC_ARGS[@]+"${GALACTIC_ARGS[@]}"} \
+    || echo "rebake: galactic step failed; no galaxy.ron (Galactic Conquest stays unavailable)" >&2
 fi
 if want side; then
   stage "soldiers + weapons + vehicles"
@@ -606,6 +615,12 @@ if want side; then
     # BF1 TAT1's own skiff (tat_hover_skiff): its skin and FinAnimation clip, so the rudders, levers and three guns pose
     # as the PS2 draws them (analysis/re-vehicle-pose.md 1). Its seats come from the map bake's classes.ron.
     "$BAKE" vehicle "$(ci "$B1" TAT/TAT1.LVL)" "$OUT/side_bf1/vehicles/tat1"
+    # BF1 Naboo Plains' Gungan fambaas (card FAMB-1), from the historical battle's NAB1_H: only the two buildings and what
+    # they reach, so no other NAB1_H class joins the side vehicles every BF1 map reads. A copy without it bakes no fambaa.
+    # Their map icon (hud_dest_icon) is already common_bf1's.
+    if [ -f "$(ci "$B1" NAB/NAB1_H.LVL)" ]; then
+      "$BAKE" vehicle "$(ci "$B1" NAB/NAB1_H.LVL)" "$OUT/side_bf1/vehicles/nab1_h" --only "$FAMBAAS"
+    fi
   fi
   "$BAKE" vehicle "$(ci "$B2" SIDE/ALL.LVL)" "$OUT/side_bf2/vehicles/all" ${DS2_ALL:+"$DS2_ALL"}
   "$BAKE" vehicle "$(ci "$B2" SIDE/IMP.LVL)" "$OUT/side_bf2/vehicles/imp" ${DS2_IMP:+"$DS2_IMP"}
@@ -632,6 +647,10 @@ if want side; then
       s=$(printf '%s' "${base%.*}" | tr 'A-Z' 'a-z')
       "$BAKE" effects "$f" "$OUT/side_bf1/effects/$s" bf1
     done
+    # The fambaas' dome (card FAMB-1): NAB1_H's effects with its `fambaa_shield` record and the sheet it scrolls.
+    if [ -f "$(ci "$B1" NAB/NAB1_H.LVL)" ]; then
+      "$BAKE" effects "$(ci "$B1" NAB/NAB1_H.LVL)" "$OUT/side_bf1/effects/nab1_h" bf1 --shields
+    fi
   fi
   SD2="$(ci "$B2" SIDE)"
   for f in "$SD2"/*.[Ll][Vv][Ll]; do
@@ -669,6 +688,11 @@ if want classes; then
     for side in ewk wok geo des gun gar; do
       "$BAKE" classes "$(ci "$B1" "SIDE/$side.LVL")" "$OUT/classes/bf1_$side.ron"
     done
+    # Naboo Plains' fambaas (card FAMB-1): the two buildings, their weapons and parents, not the map's props.
+    clean "$OUT/classes/bf1_nab1_h.ron" "$OUT/classes/load_order/bf1_nab1_h.ron"
+    if [ -f "$(ci "$B1" NAB/NAB1_H.LVL)" ]; then
+      "$BAKE" classes "$(ci "$B1" NAB/NAB1_H.LVL)" "$OUT/classes/bf1_nab1_h.ron" --only "$FAMBAAS"
+    fi
   elif [ ! -L "$OUT" ]; then
     rm -f "$OUT/classes"/bf1_*.ron
   fi

@@ -133,7 +133,7 @@ fn rendered_flag_hud_carrier_and_drop() {
         )
         .unwrap();
         assert!(
-            rgba.chunks_exact(4).any(|p| p[0] > 80 || p[2] > 80),
+            rgba.as_chunks::<4>().0.iter().any(|p| p[0] > 80 || p[2] > 80),
             "{label}"
         );
     }

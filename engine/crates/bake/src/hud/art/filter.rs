@@ -29,7 +29,7 @@ fn axis(len: usize, scale: usize) -> Vec<Axis> {
 
 pub(super) fn upsample(rgba: &[u8], width: usize, height: usize, scale: usize) -> Vec<u8> {
     let source: Vec<_> = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|p| {
             let a = f32::from(p[3]) / 255.0;
             [
@@ -115,11 +115,13 @@ mod tests {
         let row = &pixels[..8 * 4];
         assert_eq!(&row[..4], &mask[..4]);
         assert_eq!(row[31], 0);
-        let first_clear = row.chunks_exact(4).find(|p| p[3] == 0).unwrap();
-        assert_eq!(first_clear, [255, 0, 0, 0]);
+        let first_clear = row.as_chunks::<4>().0.iter().find(|p| p[3] == 0).unwrap();
+        assert_eq!(*first_clear, [255, 0, 0, 0]);
         assert!(row[11] > row[15] && row[15] > row[19] && row[19] > row[23]);
         assert!(row
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| p[3] != 0)
             .all(|p| p[..3] == [255, 0, 0]));
     }

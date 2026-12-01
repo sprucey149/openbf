@@ -1,6 +1,7 @@
 //! Physical hero queries include the native exposed-rider collision type.
 
 use super::Sim;
+use crate::fmath::FloatExt;
 use glam::Vec3;
 
 /// Immutable class data supplies the same seat frame as the figure. The
@@ -105,6 +106,60 @@ impl Sim {
     pub fn body_prims(&self, h: crate::unit::UnitHandle) -> Option<crate::unit::BoltPrims> {
         self.unit(h)?;
         self.hero_body_prims(h.index as usize)
+    }
+
+    /// Issue #193: where a bot aims at soldier `e`, (body, head), both on
+    /// what a bolt meets of him now ([`crate::unit::BoltPrims::aim_points`]):
+    /// his posture's prims at his size, a seated rider's drawn ones. A
+    /// droideka's body point is its centre where that is inside one of its
+    /// spheres, else its nearest sphere's centre; its head point is halfway
+    /// up its highest sphere (by top), so the issue #182 second sight ray
+    /// still reaches a droideka whose middle is behind low cover. A rider
+    /// with no body to hit keeps his capsule's centre and top, as before.
+    pub fn aim_points(&self, e: &crate::unit::Unit) -> (Vec3, Vec3) {
+        let c = e.capsule().center();
+        if let Some(d) = &e.droideka {
+            let Some(class) = e.droideka_class() else {
+                return (c, c);
+            };
+            let (mut inside, mut near, mut top) =
+                (false, None::<Vec3>, None::<crate::droideka::Sphere>);
+            for s in class
+                .each_ordnance_sphere(d.form())
+                .map(|s| e.droideka_sphere(s))
+            {
+                inside |= s.center.distance(c) <= s.radius;
+                if near.is_none_or(|n| s.center.distance_squared(c) < n.distance_squared(c)) {
+                    near = Some(s.center);
+                }
+                if top.is_none_or(|t| s.center.y + s.radius > t.center.y + t.radius) {
+                    top = Some(s);
+                }
+            }
+            let body = if inside { c } else { near.unwrap_or(c) };
+            let head = top.map_or(body, |t| t.center + Vec3::Y * (t.radius * 0.5));
+            return (body, head);
+        }
+        let prims = match self.unit_index_of(e) {
+            Some(i) => self.hero_body_prims(i),
+            None => e.mount.is_none().then(|| e.bolt_prims()),
+        };
+        prims.map_or_else(
+            || {
+                let cap = e.capsule();
+                let top = cap.base + Vec3::Y * (cap.height - cap.radius).fmax(cap.height * 0.5);
+                (c, top)
+            },
+            |p| p.aim_points(),
+        )
+    }
+
+    /// `e`'s index in `units` when it is one of them (not a copy).
+    fn unit_index_of(&self, e: &crate::unit::Unit) -> Option<usize> {
+        let base = self.units.as_ptr() as usize;
+        let at = e as *const crate::unit::Unit as usize;
+        let i = at.checked_sub(base)? / std::mem::size_of::<crate::unit::Unit>();
+        self.units.get(i).filter(|u| std::ptr::eq(*u, e)).map(|_| i)
     }
 
     pub(super) fn hero_body_prims(&self, i: usize) -> Option<crate::unit::BoltPrims> {

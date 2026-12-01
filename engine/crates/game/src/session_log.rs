@@ -329,10 +329,9 @@ mod imp {
                 std::thread::Builder::new()
                     .name(format!("log-tee-{fd}"))
                     .spawn(move || copy(reader, echo, &file, tx))
-                    .map_err(|e| {
+                    .inspect_err(|_e| {
                         dup2(saved, fd);
                         close(saved);
-                        e
                     })?;
                 Ok(Self { fd, saved, done })
             }

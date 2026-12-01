@@ -2,10 +2,9 @@
 //! Sampling, sibling offsets and parent bounds reproduce the authored PS2
 //! emitter traversal; these particles affect drawing, never simulation state.
 
-use super::{Era, Frame, FxAssets, Lcg, LiveEffect};
+use super::{Era, Frame, Lcg, LiveEffect};
 use core::fmath::FloatExt;
 use glam::{Mat3, Vec3};
-use render::ParticleDraw;
 
 const PARENTS: u32 = 31;
 const STEP: f32 = 0.3;
@@ -85,25 +84,17 @@ pub(super) fn frame_at(nodes: &[Node], time: f32) -> Frame {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn draw(
-    effect: &LiveEffect,
-    index: usize,
-    era: Era,
-    eye: Vec3,
-    forward: Vec3,
-    zoom: f32,
-    bias: f32,
-    assets: &mut dyn FxAssets,
-    out: &mut Vec<ParticleDraw>,
-) {
+/// The child effects an EMITTER emitter `index` of `effect` stands at its parents' paths now
+/// (each parent's path, clock and colour). The same from every eye: a view draws them.
+pub(super) fn build(effect: &LiveEffect, index: usize, era: Era) -> Vec<LiveEffect> {
     let Some(def) = &effect.def.children[index] else {
-        return;
+        return Vec::new();
     };
     let inst = &effect.instances[index];
     let em = &effect.def.emitters[index];
     let cache = effect.def.cache(index);
     let parents = inst.particles(em, era, effect.t, effect.frame, cache, |_| true);
+    let mut built = Vec::new();
     for parent in parents.iter().filter(|p| p.idx < PARENTS) {
         let Some((nodes, now)) = path(parent.age, |age| {
             inst.particle_at(em, era, parent.idx, age, effect.frame, cache)
@@ -125,6 +116,7 @@ pub(super) fn draw(
             child_inst.update_path(child_em, now, false, |time| frame_at(&nodes, time));
             child_inst.rgba = parent.rgba;
         }
-        child.draws_with_bias(eye, forward, zoom, bias, assets, out);
+        built.push(child);
     }
+    built
 }

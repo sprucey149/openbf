@@ -11,6 +11,7 @@
 //! back after an unplug returns to the seat that waits for it. Generic over the pad id so it
 //! tests without hardware.
 
+use core::fmath::FloatExt;
 use crate::profile::{Profile, Store, NAME_LIMIT};
 use input::owners::PadOwners;
 use ui::shell_feel::MenuSound;
@@ -348,7 +349,7 @@ impl RemoveHold {
             *self = RemoveHold::default();
             return false;
         }
-        self.held += dt.max(0.0);
+        self.held += dt.fmax(0.0);
         if self.sent || self.held < REMOVE_HOLD {
             return false;
         }
@@ -364,6 +365,7 @@ impl RemoveHold {
 
 /// One seat's profile on the Players screen (`SPLITSCREEN.md` 18.1 item 1), by seat number.
 #[derive(Debug, Default)]
+#[allow(clippy::large_enum_variant, reason = "one per seat, at most four")]
 pub enum SeatProfile {
     /// Nobody sits here.
     #[default]

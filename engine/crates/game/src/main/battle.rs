@@ -297,7 +297,7 @@ pub(super) fn open_spawn_screens(walk: &mut WalkSim, mission: Option<&game::miss
         .campaign
         .as_ref()
         .and_then(|c| c.can_switch_sides())
-        .unwrap_or_else(|| mission.map_or(true, |m| m.allows_side_select()));
+        .unwrap_or_else(|| mission.is_none_or(|m| m.allows_side_select()));
     if !walk.sim.open_spawn_screens(0, side_choice) {
         eprintln!("spawn screens: slot 0 holds no live unit; the respawn stays automatic");
         return;
@@ -321,7 +321,7 @@ pub(super) fn seat_local_players(
         .campaign
         .as_ref()
         .and_then(|c| c.can_switch_sides())
-        .unwrap_or_else(|| mission.map_or(true, |m| m.allows_side_select()));
+        .unwrap_or_else(|| mission.is_none_or(|m| m.allows_side_select()));
     for slot in 1..players.min(4) as u8 {
         if let Err(e) = walk.add_local_player(slot, None) {
             eprintln!("splitscreen: player slot {slot} could not be seated: {e:?}");
@@ -720,7 +720,7 @@ pub(super) fn make_walk_with_counts(
             .as_ref()
             .and_then(|m| m.space_round())
             .map(|def| (def, b.space_score_limit));
-        match game::vehicle_pads::install_for_mission(
+        match game::vehicle_pads::install_for_battle(
             &mut walk.sim,
             &scene.manifest,
             &scene.dir,
@@ -728,6 +728,7 @@ pub(super) fn make_walk_with_counts(
             &factions,
             space.as_ref().map(|(def, limit)| (def, *limit)),
             b.mission.as_ref().map_or(&[][..], |m| &m.class_load_order),
+            b.mission.as_ref().and_then(|m| m.attacking_team),
         ) {
             Ok(p) => {
                 println!(
@@ -817,10 +818,11 @@ pub(super) fn make_walk_with_counts(
             );
             let script_spec = m.campaign.clone().or_else(|| {
                 m.script.clone().map(|script| {
-                    let mut spec = game::mission::CampaignMissionDef::default();
-                    spec.script = Some(script);
-                    spec.libs = m.loaded_script_libs.clone();
-                    spec
+                    game::mission::CampaignMissionDef {
+                        script: Some(script),
+                        libs: m.loaded_script_libs.clone(),
+                        ..Default::default()
+                    }
                 })
             });
             if let Some(spec) = script_spec {

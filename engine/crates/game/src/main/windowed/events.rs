@@ -2398,6 +2398,9 @@ impl winit::application::ApplicationHandler for App {
                                     _ => w.frame_draws(r, &camera, tracked_velocity(walk)),
                                 });
                             }
+                            // Every further view of a split frame reuses this one's effect
+                            // particles (`Fx::share_views`).
+                            self.fx.share_views = split_cells.as_ref().is_some_and(|c| c.len() > 1);
                             self.fx.submit_walk(r, &camera, walk, particles);
                         }
                         None => {
@@ -2645,7 +2648,7 @@ impl winit::application::ApplicationHandler for App {
                             let size = [w as f32, h as f32];
                             model.name_tags = game::name_tags::placed(
                                 &seen,
-                                camera.view_proj(size[0] / size[1].max(1.0)),
+                                camera.view_proj(size[0] / size[1].fmax(1.0)),
                                 size,
                             );
                         }

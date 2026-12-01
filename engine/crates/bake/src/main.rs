@@ -162,6 +162,35 @@ fn foliage_excuses(args: &[String]) -> Result<Vec<String>> {
     Ok(excuse)
 }
 
+/// Split a `--only a,b` pair off a subcommand's trailing arguments: the
+/// classes `bake classes` and `bake vehicle` keep, with what they reach
+/// (`bake::classes::class_closure`).
+fn only_classes(args: &[String]) -> Result<(Vec<String>, Option<Vec<String>>)> {
+    let mut rest = Vec::new();
+    let mut only = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--only" {
+            let list = it
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("--only needs a comma-separated class list"))?;
+            let names: Vec<String> = list
+                .split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned)
+                .collect();
+            if names.is_empty() || only.is_some() {
+                return Err(anyhow::anyhow!("--only needs one non-empty class list"));
+            }
+            only = Some(names);
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((rest, only))
+}
+
 fn ci(s: &str) -> String {
     bake::resolve_ci(s)
 }
@@ -309,9 +338,18 @@ fn main() -> Result<()> {
             println!("baked {count} BF1 shadow models -> {}", args[3]);
             Ok(())
         }
-        Some("vehicle") if args.len() == 4 || args.len() == 5 => {
-            let pc = args.get(4).map(|s| ci(s));
-            let v = bake::vehicle::bake_vehicles(&ci(&args[2]), &args[3], pc.as_deref())?;
+        Some("vehicle") if (4..=7).contains(&args.len()) => {
+            let (rest, only) = only_classes(&args[4..])?;
+            if rest.len() > 1 {
+                return Err(anyhow::anyhow!("bake vehicle: one PC side LVL at most"));
+            }
+            let pc = rest.first().map(|s| ci(s));
+            let v = bake::vehicle::bake_vehicles_only(
+                &ci(&args[2]),
+                &args[3],
+                pc.as_deref(),
+                only.as_deref(),
+            )?;
             println!(
                 "baked vehicles '{}': {} classes, {} geometries, {} models, {} textures, {} collision rows -> {}",
                 v.source,
@@ -349,8 +387,15 @@ fn main() -> Result<()> {
             );
             Ok(())
         }
-        Some("effects") if args.len() == 5 && matches!(args[4].as_str(), "bf1" | "bf2") => {
-            let set = bake::effects::bake_side(&ci(&args[2]), &args[3], &args[4])?;
+        Some("effects")
+            if (args.len() == 5 || (args.len() == 6 && args[5] == "--shields"))
+                && matches!(args[4].as_str(), "bf1" | "bf2") =>
+        {
+            let set = if args.len() == 6 {
+                bake::effects::bake_side_shielded(&ci(&args[2]), &args[3], &args[4])?
+            } else {
+                bake::effects::bake_side(&ci(&args[2]), &args[3], &args[4])?
+            };
             println!(
                 "baked side effects '{}': {} effect(s) -> {}",
                 args[2],
@@ -547,6 +592,22 @@ fn main() -> Result<()> {
         Some("load-layout") if args.len() == 4 => {
             bake::loadscreen::bake_loading_layout(&ci(&args[2]), &args[3])
         }
+        Some("galactic") if args.len() == 5 || (args.len() == 6 && args[5] == "--pc-lvl-dir") => {
+            // <SHELL.LVL> <baked bf2_gal1 dir> <out dir> [--pc-lvl-dir]: never fails the
+            // rebake; a reason is printed when no galaxy is written.
+            let source = if args.len() == 6 {
+                bake::galactic::Source::PcLvlDir
+            } else {
+                bake::galactic::Source::Console
+            };
+            bake::galactic::bake(
+                Path::new(&ci(&args[2])),
+                Path::new(&args[3]),
+                Path::new(&args[4]),
+                source,
+            );
+            Ok(())
+        }
         Some("load-orbits") if args.len() == 4 => {
             bake::loadscreen::bake_loading_orbits(&ci(&args[2]), &args[3])
         }
@@ -565,8 +626,12 @@ fn main() -> Result<()> {
             println!("baked {groups} world animation groups -> {}", args[3]);
             Ok(())
         }
-        Some("classes") if args.len() == 4 => {
-            let c = bake::classes::bake_classes(&ci(&args[2]), &args[3])?;
+        Some("classes") if args.len() == 4 || args.len() == 6 => {
+            let (rest, only) = only_classes(&args[4..])?;
+            if !rest.is_empty() {
+                return Err(anyhow::anyhow!("bake classes: unexpected {rest:?}"));
+            }
+            let c = bake::classes::bake_classes_only(&ci(&args[2]), &args[3], only.as_deref())?;
             println!("baked {} classes -> {}", c.len(), args[3]);
             Ok(())
         }
@@ -635,9 +700,10 @@ fn main() -> Result<()> {
                  \x20 bake map        <map.lvl>    <outdir> [pc.lvl] [--sky-sublevel <sky.lvl> <name>]  models/textures/world manifest\n\
                  \x20 bake donor-hints <assets_baked>             BF2 cover hints onto the BF1 maps of bake::donor::DONORS\n\
                  \x20 bake common     <common.lvl> <outdir> [pc.lvl]  shared models/textures/classes\n\
-                 \x20 bake classes    <file.lvl>   <out.ron>      entc/wpnc/ordc/expc props\n\
+                 \x20 bake classes    <file.lvl>   <out.ron> [--only a,b]  entc/wpnc/ordc/expc props\n\
                  \x20 bake world-anims <map.lvl>  <mapdir>       world animations and groups\n\
                  \x20 bake loadscreen <load.lvl>   <mapdir>       load screen sequence/pool\n\
+                 \x20 bake galactic <SHELL.LVL> <bf2_gal1-dir> <out-dir> [--pc-lvl-dir]   Galactic Conquest galaxy.ron\n\
                  \x20 bake load-orbits <gal1.lvl>  <common-dir>   BF2 loading orbit views\n\
                  \x20 bake load-layout <load.lvl>  <common-dir>   BF1 loading layout and sprites\n\
                  \x20 bake sounds     <sound.lvl>  <mapdir> [CORE.LVL] [--donor-bnk <bnk>]  sample banks + snd_ props\n\
@@ -664,9 +730,9 @@ fn main() -> Result<()> {
                  \x20 bake fpm        <anim.lvl> <outdir> <fpm.lvl>...\n\
                  \x20 bake droid-chunks <bf1-cis.lvl> <bf2-cis.lvl> <bf1-common.lvl> <outroot> [pc-cis.lvl]\n\
                  \x20 bake droid-chunks --bf2-only <bf2-cis.lvl> <outroot> [pc-cis.lvl]\n\
-                 \x20 bake vehicle    <side.lvl> <outdir> [pc.lvl]     every vehicle class: models, chunks, collision\n\
+                 \x20 bake vehicle    <side.lvl> <outdir> [pc.lvl] [--only a,b]  every vehicle class: models, chunks, collision\n\
                  \x20 bake shadows    <file.lvl> <outdir>            BF1 shadow sidecars only\n\
-                 \x20 bake effects    <side.lvl> <outdir> bf1|bf2   fx__ particle effects + their textures/models\n\
+                 \x20 bake effects    <side.lvl> <outdir> bf1|bf2 [--shields]  fx__ particle effects + their textures/models\n\
                  \x20 bake mod-inspect <mod_dir> [env]              discover legacy mod metadata and stock replacements (RON)\n\
                  \x20 bake mod-convert <mod_dir> <cache_dir> [--mod-id <id>] [--namespace <ns>] [env]  convert a mod into its cache\n\
                  \x20     env: [--data-dir <openbf_data>] [--stock-assets <assets_baked|openbf.pak|exe>] [--stock-source game:platform=path]...\n\

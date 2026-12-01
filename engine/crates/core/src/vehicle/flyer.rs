@@ -275,7 +275,7 @@ impl PilotThreats {
         }
         eat(&self.thinks.to_le_bytes());
         eat(&self.next_think.to_le_bytes());
-        eat(&[self.visible.map_or(255, |v| v)]);
+        eat(&[self.visible.unwrap_or(255)]);
         for t in self.slots.iter().flatten() {
             match t.object {
                 ThreatObject::Vehicle(h) => {

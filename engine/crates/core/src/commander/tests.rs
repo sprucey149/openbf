@@ -1076,8 +1076,8 @@ fn a_taken_post_keeps_a_quarter_of_the_team_and_the_rest_go_on_at_once() {
     assert_eq!(defend_cap(1, 0, DEFEND_SHARE), 1);
     // With eight of the team dead the cap is two.
     let mut sim = defs_world();
-    for i in 9..17 {
-        sim.units[i].alive = false;
+    for u in &mut sim.units[9..17] {
+        u.alive = false;
     }
     plans(&mut sim, 1);
     assert_eq!(defenders(&sim, 1), [0, 1]);
@@ -1106,8 +1106,8 @@ fn every_defender_has_its_own_spot_and_only_a_hint_asks_for_a_crouch() {
         hint("b", HINT_COVER, 31.0, MASK_CROUCH),
     ];
     // Out of the region, so nobody's 5 s test runs while they walk.
-    for i in 0..4 {
-        sim.units[i].soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
+    for (i, u) in sim.units[..4].iter_mut().enumerate() {
+        u.soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
     }
     plans(&mut sim, 1);
     let ds = defenders(&sim, 1);
@@ -1199,8 +1199,8 @@ fn every_defender_has_its_own_spot_and_only_a_hint_asks_for_a_crouch() {
 fn a_quiet_post_keeps_one_defender_and_a_threatened_one_its_share() {
     // Quiet: the 300 m enemy threatens nothing.
     let mut sim = defs_world();
-    for i in 0..4 {
-        sim.units[i].soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
+    for (i, u) in sim.units[..4].iter_mut().enumerate() {
+        u.soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
     }
     plans(&mut sim, 5);
     assert_eq!(defenders(&sim, 1), [0, 1, 2, 3], "4 s after the capture");
@@ -1215,8 +1215,8 @@ fn a_quiet_post_keeps_one_defender_and_a_threatened_one_its_share() {
     // Threatened: an enemy 25 m from the post (the radius here is the
     // floor, 30 m: the posts span 80 m).
     let mut sim = defs_world();
-    for i in 0..4 {
-        sim.units[i].soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
+    for (i, u) in sim.units[..4].iter_mut().enumerate() {
+        u.soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
     }
     assert_eq!(threat_radius(&sim), THREAT_RADIUS_MIN);
     enemy_near_cp1(&mut sim, 25.0);
@@ -1251,8 +1251,8 @@ fn a_quiet_post_keeps_one_defender_and_a_threatened_one_its_share() {
 fn the_last_defender_of_a_quiet_post_goes_on_after_twenty_seconds() {
     let fixture = || {
         let mut sim = defs_world();
-        for i in 0..4 {
-            sim.units[i].soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
+        for (i, u) in sim.units[..4].iter_mut().enumerate() {
+            u.soldier.pos = Vec3::new(40.0, 0.0, 6.5 + i as f32);
         }
         sim
     };

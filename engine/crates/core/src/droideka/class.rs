@@ -355,10 +355,17 @@ impl DroidekaClass {
     }
 
     pub fn ordnance_spheres(&self, form: Form) -> Vec<Sphere> {
-        match form {
-            Form::Ball => vec![self.ball_sphere()],
-            Form::Walk if self.walk_ordnance.is_empty() => vec![self.walk_body],
-            Form::Walk => self.walk_ordnance.clone(),
-        }
+        self.each_ordnance_sphere(form).collect()
+    }
+
+    /// [`Self::ordnance_spheres`] without collecting them, for per-frame
+    /// callers (the bot scan's sight test).
+    pub fn each_ordnance_sphere(&self, form: Form) -> impl Iterator<Item = Sphere> + '_ {
+        let (one, many): (Option<Sphere>, &[Sphere]) = match form {
+            Form::Ball => (Some(self.ball_sphere()), &[]),
+            Form::Walk if self.walk_ordnance.is_empty() => (Some(self.walk_body), &[]),
+            Form::Walk => (None, &self.walk_ordnance),
+        };
+        one.into_iter().chain(many.iter().copied())
     }
 }

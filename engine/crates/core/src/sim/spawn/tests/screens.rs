@@ -10,8 +10,8 @@ fn screens_sim(seed: u32, side: bool) -> Sim {
     let mut s = Sim::empty(seed);
     s.heightfield = Some(flat_ground());
     s.add_weapon_class(WeaponClass::bf2_rifle());
-    for t in 0..2 {
-        s.classes[t] = vec![class_w(1, None, 0), class_w(1, None, 1)];
+    for classes in &mut s.classes {
+        *classes = vec![class_w(1, None, 0), class_w(1, None, 1)];
     }
     for (x, team) in [(0.0, 0u8), (100.0, 0), (-300.0, 1), (-200.0, 1)] {
         let pos = Vec3::new(x, 0.0, 0.0);

@@ -463,9 +463,9 @@ mod tests {
                 .max_element();
             let orientation = glam::Mat3::from_quat(leaf.rotation);
             let mut axes_error = 0.0f32;
-            for i in 0..3 {
+            for (i, row) in a.matrix.iter().enumerate().take(3) {
                 axes_error = axes_error.max(
-                    (orientation.col(i) - Vec3::from_slice(&a.matrix[i]))
+                    (orientation.col(i) - Vec3::from_slice(row))
                         .abs()
                         .max_element(),
                 );

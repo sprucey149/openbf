@@ -38,7 +38,7 @@ pub const ICONS: [(&str, &str); 18] = [
 /// `<outdir>/textures`; answers how many it wrote. A LVL that is not an Xbox
 /// one is refused, by its content and not its name.
 pub fn bake_xbox_icons(lvl_path: &str, outdir: &str) -> Result<usize> {
-    let buf = std::fs::read(lvl_path).with_context(|| lvl_path.to_string())?;
+    let buf = crate::safe_names::read_lvl(lvl_path).with_context(|| lvl_path.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
     let content = mungefs::content_chunks(inner).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
     let dir = Path::new(outdir).join("textures");
@@ -100,7 +100,7 @@ mod tests {
                 .unwrap();
             let rgba = mungefs::texture::Texture::parse(tex).unwrap().rgba8(0);
             let (mut sum, mut n) = ([0u32; 3], 0u32);
-            for p in rgba.chunks_exact(4).filter(|p| p[3] > 128) {
+            for p in rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 128) {
                 for k in 0..3 {
                     sum[k] += u32::from(p[k]);
                 }

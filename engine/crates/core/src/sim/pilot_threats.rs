@@ -118,6 +118,10 @@ impl Sim {
                 })
             }
             ThreatObject::Vehicle(h) => {
+                // Issue #174: no bot targets a fambaa.
+                if self.is_fambaa(h) {
+                    return None;
+                }
                 let v = self.vehicle(h).filter(|v| v.alive && v.health.alive())?;
                 v.team.filter(|t| self.hostile(team, *t))?;
                 let human = v

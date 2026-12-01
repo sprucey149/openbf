@@ -160,6 +160,40 @@ mod tests {
         }
     }
 
+    /// Card FAMB-1 (data-gated): BF1 NAB1_H's `fambaa_shield`, the Gungan
+    /// dome, as the disc authors it. BF1 stores the three late keys a word
+    /// lower than BF2; the hashes are the same.
+    #[test]
+    fn the_fambaa_dome_reads_its_authored_fields_from_the_disc() {
+        let p = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../../extracted/bf1/lvl/DATA/_LVL_PS2/NAB/NAB1_H.LVL"
+        );
+        let Ok(buf) = std::fs::read(p) else {
+            eprintln!("SKIP: NAB1_H.LVL not present");
+            return;
+        };
+        let inner = crate::open(&buf).unwrap();
+        let shields: Vec<ShieldConfig> = crate::content_chunks(inner)
+            .unwrap()
+            .iter()
+            .filter(|c| &c.tag == b"fx__")
+            .filter_map(|c| ShieldConfig::parse(c).unwrap())
+            .collect();
+        assert_eq!(shields.len(), 1, "{shields:?}");
+        let s = &shields[0];
+        eprintln!("{s:?}");
+        assert_eq!(s.name, "fambaa_shield");
+        assert_eq!(s.shape, "fambaa");
+        assert_eq!(s.texture.as_deref(), Some("fambaa_shield2"));
+        assert_eq!((s.radius, s.height), (60.0, 30.0));
+        assert_eq!(s.color, [255, 255, 255, 255]);
+        assert_eq!(s.specular_color, [240, 160, 255, 255]);
+        assert_eq!(s.scroll_rate, 0.1);
+        assert_eq!(s.unread_b28af6f4, 0.8);
+        assert_eq!((s.turn_on_time, s.turn_off_time), (10.0, 2.0));
+    }
+
     /// The DLC's `fisto_bubble`, built from its authored field values.
     #[test]
     fn the_force_balls_shell_reads_its_authored_fields() {

@@ -312,7 +312,7 @@ mod tests {
         ] {
             let rgba = render_planet(planet, 0.1);
             let lit = rgba
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .filter(|px| px[0] > 20 || px[1] > 20 || px[2] > 20)
                 .count();
             assert!(

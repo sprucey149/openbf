@@ -919,11 +919,12 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
     super::tactic::keep(sim, st, thinking, &mut nt);
     // Card RCYC: who the last resort (the mover's progress watch) never
     // gives up — a bot on a held position, fighting an enemy it sees,
-    // running from a grenade or under a squad order.
+    // running from a grenade or under a squad order. Card FAMB-3: a bot
+    // whose line at its enemy enters the fambaa's dome is not fighting it.
     let excused = holding.is_some()
         || ring.is_some()
         || flee.is_some()
-        || enemy.is_some()
+        || (enemy.is_some() && !gun.domed)
         || station.is_some()
         || st.cmd.is_some();
     // The holder's goal may have moved this tick: its destination with it.

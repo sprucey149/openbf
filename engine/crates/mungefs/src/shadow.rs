@@ -50,7 +50,7 @@ impl ShadowPiece {
         }
         let positions: Vec<[f32; 3]> = vs
             .payload
-            .chunks_exact(12)
+            .as_chunks::<12>().0.iter()
             .map(|v| {
                 std::array::from_fn(|i| f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap()))
             })
@@ -60,7 +60,7 @@ impl ShadowPiece {
         }
         let edges: Vec<[usize; 4]> = es
             .payload
-            .chunks_exact(8)
+            .as_chunks::<8>().0.iter()
             .map(|e| {
                 std::array::from_fn(|i| {
                     u16::from_le_bytes(e[i * 2..i * 2 + 2].try_into().unwrap()) as usize

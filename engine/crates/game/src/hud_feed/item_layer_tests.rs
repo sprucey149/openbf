@@ -311,10 +311,10 @@ fn weapon_pills_real_content_overlap() {
                 let mut changed = 0;
                 let mut restored = 0;
                 for (((item, pill), before), after) in frames[0]
-                    .chunks_exact(4)
-                    .zip(frames[1].chunks_exact(4))
-                    .zip(frames[2].chunks_exact(4))
-                    .zip(frames[3].chunks_exact(4))
+                    .as_chunks::<4>().0.iter()
+                    .zip(frames[1].as_chunks::<4>().0)
+                    .zip(frames[2].as_chunks::<4>().0)
+                    .zip(frames[3].as_chunks::<4>().0)
                 {
                     if item != pill && before != after {
                         changed += 1;

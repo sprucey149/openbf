@@ -352,7 +352,7 @@ fn add_ai_goal(w: &World, sim: &mut Sim, a: &[Value]) -> Option<u32> {
     let target = w.resolve(sim, arg(a, 3)).and_then(|o| match o {
         Ud::Post(i) => Some(GoalTarget::Post(u32::from(i))),
         Ud::Unit(i, gen) => Some(GoalTarget::Unit(core::unit::UnitHandle { index: i, gen })),
-        Ud::Station(si) => Some(GoalTarget::Station(u16::from(si))),
+        Ud::Station(si) => Some(GoalTarget::Station(si)),
         o => w.obj_pos(sim, o).map(GoalTarget::Point),
     });
     sim.ai_goals.add(team, kind, weight, target)

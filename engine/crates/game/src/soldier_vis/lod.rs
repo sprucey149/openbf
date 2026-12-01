@@ -582,11 +582,11 @@ mod tests {
                                 )
                                 .unwrap();
                                 let changed = pixels
-                                    .chunks_exact(4)
-                                    .zip(background.chunks_exact(4))
+                                    .as_chunks::<4>().0.iter()
+                                    .zip(background.as_chunks::<4>().0)
                                     .filter(|(a, b)| a[..3] != b[..3])
                                     .count();
-                                eprintln!("{game} {count} lod{mode}: {changed} non-background pixels, peak {}", pixels.chunks_exact(4).flat_map(|p|p[..3].iter()).max().unwrap());
+                                eprintln!("{game} {count} lod{mode}: {changed} non-background pixels, peak {}", pixels.as_chunks::<4>().0.iter().flat_map(|p|p[..3].iter()).max().unwrap());
                                 assert!(changed > 128, "visible soldier silhouette");
                             }
                         }

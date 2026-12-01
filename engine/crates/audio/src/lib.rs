@@ -383,8 +383,8 @@ impl Audio {
         {
             // Pause immediately before renewing so held sounds do not leak
             // during track teardown.
-            let _ = self.game.pause(kira::Tween::default());
-            let _ = self.voice.pause(kira::Tween::default());
+            self.game.pause(kira::Tween::default());
+            self.voice.pause(kira::Tween::default());
             let game = self.manager.add_sub_track(
                 kira::track::TrackBuilder::new().sound_capacity(GAME_SOUND_CAPACITY),
             );

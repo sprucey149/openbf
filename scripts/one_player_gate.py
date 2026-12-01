@@ -17,6 +17,10 @@ cannot pass quietly.
 import argparse, json, os, pathlib, subprocess, sys, tempfile
 
 # Re-pins, newest first (what moved and why):
+# - issue #193 (bots aim at the hit area): a bot's aim point and the sight ray it shares with
+#   perception moved onto the target's bolt prims (posture by the prone clip, size by the model).
+#   bf1_hot1 moves from tick 810 and bf2_uta1 from tick 780; space assault, the deaths and spawns
+#   and the LAN soak's static digest did not move.
 # - public pull request #195 (two-flag CTF, saber hit rework, mods, VR): the LAN soak's static
 #   digest only. Lightsaber weapons gained `hand_edges` (the hilt-to-hand segments the reworked
 #   saber hits test), a new field of the `weapons` digest group. The three scenarios' sim hashes,

@@ -9,6 +9,8 @@
 //! of [`BORDER`] pixels separates the cells; any odd leftover pixels are split around the whole
 //! block so it stays centred. Pure, no window needed.
 
+use core::fmath::FloatExt;
+
 /// The gap between two cells, in pixels.
 pub const BORDER: u32 = 2;
 
@@ -178,7 +180,7 @@ pub fn fit_fov_y(fov_y: f32, aspect: f32) -> f32 {
         return fov_y;
     }
     let wide = 2.0 * ((fov_y * 0.5).tan() * FOUR_THREE / aspect).atan();
-    wide.min(120f32.to_radians()).max(fov_y)
+    wide.fmin(120f32.to_radians()).fmax(fov_y)
 }
 
 /// The vertical field of view and aspect a view's 3D UI pieces (the spawn screens' soldiers) are

@@ -151,9 +151,9 @@ impl Ctx<'_> {
                 if let (Some(delay), Some(interval)) = (num(a, 0), num(a, 1)) {
                     let delay = delay.fmax(0.0);
                     let interval = interval.fmax(0.0);
-                    for t in 0..2 {
-                        sim.waves[t].delay = delay;
-                        sim.waves[t].interval = interval;
+                    for waves in &mut sim.waves {
+                        waves.delay = delay;
+                        waves.interval = interval;
                     }
                 }
                 nothing()

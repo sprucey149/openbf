@@ -55,18 +55,92 @@ impl ClassProps for BakedClass {
 }
 
 pub fn bake_classes(lvl_path: &str, out_ron: &str) -> Result<Vec<BakedClass>> {
+    bake_classes_only(lvl_path, out_ron, None)
+}
+
+/// [`bake_classes`], keeping only `only`'s classes and what they reach
+/// ([`class_closure`]) when it is given: a map LVL's few gameplay classes
+/// without its props (card FAMB-1: NAB1_H's two fambaas and their weapons).
+/// A root the LVL lacks is refused, so a misspelt name cannot bake nothing.
+pub fn bake_classes_only(
+    lvl_path: &str,
+    out_ron: &str,
+    only: Option<&[String]>,
+) -> Result<Vec<BakedClass>> {
     let buf = crate::gameplay::read(lvl_path).with_context(|| lvl_path.to_string())?;
-    write_baked_classes(&buf, std::path::Path::new(out_ron))
+    write_baked_classes_only(&buf, std::path::Path::new(out_ron), only)
 }
 
 pub(crate) fn write_baked_classes(buf: &[u8], out: &std::path::Path) -> Result<Vec<BakedClass>> {
-    let classes = read_classes(buf, &CLASS_TAGS, MalformedClass::Strict)?;
+    write_baked_classes_only(buf, out, None)
+}
+
+fn write_baked_classes_only(
+    buf: &[u8],
+    out: &std::path::Path,
+    only: Option<&[String]>,
+) -> Result<Vec<BakedClass>> {
+    let mut classes = read_classes(buf, &CLASS_TAGS, MalformedClass::Strict)?;
+    let mut order = damage_load_order(buf)?;
+    if let Some(roots) = only {
+        let keep = class_closure(
+            &classes,
+            |c| c.name.as_str(),
+            |c| c.base.as_str(),
+            |c| c.props.iter().map(|p| (p.0, p.1.as_str())).collect(),
+            roots,
+        )?;
+        classes.retain(|c| keep.contains(&c.name.to_ascii_lowercase()));
+        order.retain(|d| keep.contains(&d.class.to_ascii_lowercase()));
+    }
     crate::write_ron(out, &classes)?;
     if let (Some(dir), Some(file)) = (out.parent(), out.file_name()) {
-        let order = damage_load_order(buf)?;
         crate::write_ron(&dir.join(DAMAGE_ORDER_DIR).join(file), &order)?;
     }
     Ok(classes)
+}
+
+/// fnv1a("ClassParent"): a class's authored parent class.
+pub const PROP_CLASS_PARENT: u32 = 0x10A4_DF2F;
+/// fnv1a("WeaponName"): a seat's or soldier's weapon class.
+pub const PROP_WEAPON_NAME: u32 = 0xFBF4_7DBA;
+
+/// The lowercase names of `roots` and every class of `classes` they reach:
+/// through the parent chain (a `ClassParent` value, or a BASE that names a
+/// class of the file, BF2's entc -> entc chain) and through `WeaponName`,
+/// to a fixed point. A name that is no class of the file (an engine BASE
+/// such as `commandarmedanimatedbuilding`) ends its chain. Every root must
+/// be a class of the file.
+pub fn class_closure<T>(
+    classes: &[T],
+    name: impl Fn(&T) -> &str,
+    base: impl Fn(&T) -> &str,
+    props: impl Fn(&T) -> Vec<(u32, &str)>,
+    roots: &[String],
+) -> Result<Vec<String>> {
+    let find = |n: &str| classes.iter().find(|c| name(c).eq_ignore_ascii_case(n));
+    let mut keep: Vec<String> = Vec::new();
+    let mut todo: Vec<String> = Vec::new();
+    for r in roots {
+        if find(r).is_none() {
+            return Err(anyhow!("class {r} is not in this LVL"));
+        }
+        todo.push(r.to_ascii_lowercase());
+    }
+    while let Some(n) = todo.pop() {
+        if keep.contains(&n) {
+            continue;
+        }
+        let Some(c) = find(&n) else { continue };
+        keep.push(n);
+        let refs = props(c)
+            .into_iter()
+            .filter(|(k, _)| *k == PROP_CLASS_PARENT || *k == PROP_WEAPON_NAME)
+            .map(|(_, v)| v.trim().to_ascii_lowercase())
+            .chain(std::iter::once(base(c).trim().to_ascii_lowercase()));
+        todo.extend(refs.filter(|r| !r.is_empty() && !keep.contains(r)));
+    }
+    Ok(keep)
 }
 
 pub use manifest::DAMAGE_ORDER_DIR;
@@ -222,6 +296,47 @@ mod tests {
         );
         let side = crate::anim_sets::bf2::side_classes(&lvl).unwrap();
         assert_eq!(side, strict[..3]);
+    }
+
+    #[test]
+    fn class_closure_follows_parents_bases_and_weapons_only() {
+        assert_eq!(mungefs::fnv1a_lowercase("ClassParent"), PROP_CLASS_PARENT);
+        assert_eq!(mungefs::fnv1a_lowercase("WeaponName"), PROP_WEAPON_NAME);
+        let c = |name: &str, base: &str, props: &[(u32, &str)]| BakedClass {
+            name: name.into(),
+            kind: "entc".into(),
+            base: base.into(),
+            props: props.iter().map(|(k, v)| (*k, (*v).to_owned())).collect(),
+        };
+        let classes = [
+            c(
+                "Root",
+                "building",
+                &[(PROP_WEAPON_NAME, "gun"), (PROP_CLASS_PARENT, "mid")],
+            ),
+            c("mid", "top", &[]),
+            c("top", "armedbuilding", &[]),
+            c("gun", "cannon", &[]),
+            c("prop", "prop", &[]),
+            c("other_gun", "cannon", &[]),
+        ];
+        let keep = |roots: &[&str]| {
+            let roots: Vec<String> = roots.iter().map(|r| (*r).to_owned()).collect();
+            let mut k = class_closure(
+                &classes,
+                |c| c.name.as_str(),
+                |c| c.base.as_str(),
+                |c| c.props.iter().map(|p| (p.0, p.1.as_str())).collect(),
+                &roots,
+            );
+            if let Ok(k) = &mut k {
+                k.sort();
+            }
+            k
+        };
+        assert_eq!(keep(&["root"]).unwrap(), ["gun", "mid", "root", "top"]);
+        assert_eq!(keep(&["gun"]).unwrap(), ["gun"]);
+        assert!(keep(&["missing"]).is_err());
     }
 
     #[test]

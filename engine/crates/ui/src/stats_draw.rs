@@ -903,7 +903,7 @@ mod tests {
         f.batches
             .iter()
             .filter(|b| b.texture == page)
-            .flat_map(|b| f.indices[b.first as usize..(b.first + b.count) as usize].chunks_exact(6))
+            .flat_map(|b| f.indices[b.first as usize..(b.first + b.count) as usize].as_chunks::<6>().0)
             .filter_map(|q| {
                 let a = &f.verts[q[0] as usize];
                 let b = &f.verts[q[2] as usize];

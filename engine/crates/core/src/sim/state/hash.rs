@@ -400,6 +400,7 @@ impl Sim {
                 eat(&health.hash_bits().to_le_bytes());
             }
         }
+        self.hash_fambaas(&mut eat);
         // The items on the field (PWUP): nothing at all when there are none.
         if !self.pickups.is_empty() {
             eat(&(self.pickups.len() as u32).to_le_bytes());

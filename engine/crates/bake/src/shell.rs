@@ -314,7 +314,7 @@ fn transcode_audio(segment: &[u8]) -> Result<Option<(u16, u32, Vec<i16>)>> {
         return Ok(None);
     }
     let pcm = stdout
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     Ok(Some((2, MOVIE_AUDIO_RATE, pcm)))
@@ -476,7 +476,7 @@ fn decode_pcm_or_vag(audio_type: u32, block: &[u8]) -> Result<Vec<i16>> {
     match audio_type {
         // PS2 SShd type 1 is uncompressed 16-bit signed little-endian PCM.
         1 => Ok(block
-            .chunks_exact(2)
+            .as_chunks::<2>().0.iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect()),
         // PS2 SShd type 0x10 is SPU2 VAG ADPCM.

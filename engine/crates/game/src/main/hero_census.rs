@@ -21,6 +21,7 @@
 //!   over 6 m away and under 1 m moved in the last 3 s.
 //! - `env`: deaths the world caused (falls, hero exhaustion, ...).
 
+use core::fmath::FloatExt;
 use core::sim::{DeathCause, Event};
 use core::unit::Controller;
 use core::TICK_HZ;
@@ -282,9 +283,9 @@ impl HeroCensus {
             let kills: u32 = lives.iter().map(|l| l.kills).sum();
             let deaths = lives.iter().filter(|l| l.died).count();
             let ticks: u64 = lives.iter().map(|l| l.end - l.start).sum();
-            let mins = (ticks as f64 / hz / 60.0).max(1e-9);
+            let mins = (ticks as f64 / hz / 60.0).fmax(1e-9);
             let target: u64 = lives.iter().map(|l| l.target_ticks).sum();
-            let pct = |a: u64, b: u64| 100.0 * a as f64 / (b as f64).max(1.0);
+            let pct = |a: u64, b: u64| 100.0 * a as f64 / (b as f64).fmax(1.0);
             let sum = |f: fn(&Life) -> u32| lives.iter().map(|l| f(l)).sum::<u32>();
             let mut env: BTreeMap<String, u32> = BTreeMap::new();
             for l in &lives {
@@ -296,11 +297,11 @@ impl HeroCensus {
                 "{} {class}: lives {} kills {kills} deaths {deaths} kpl {:.2} kd {:.2} life_s {:.0} | target {:.0} % dist {:.1} m close {:.0} % bands {} swing_close {:.0} % | swings {:.1}/min saber_hits {} force {:.1}/min throw {:.1}/min gun {:.1}/min | block {:.0} % blocked {} | stuck {:.0} % | env {} [{}]\n",
                 if class == "~all" { "herototal" } else { "hero" },
                 lives.len(),
-                kills as f64 / n.max(1.0),
-                kills as f64 / (deaths as f64).max(1.0),
-                ticks as f64 / hz / n.max(1.0),
+                kills as f64 / n.fmax(1.0),
+                kills as f64 / (deaths as f64).fmax(1.0),
+                ticks as f64 / hz / n.fmax(1.0),
                 pct(target, ticks),
-                lives.iter().map(|l| l.dist_sum).sum::<f64>() / (target as f64).max(1.0),
+                lives.iter().map(|l| l.dist_sum).sum::<f64>() / (target as f64).fmax(1.0),
                 pct(lives.iter().map(|l| l.close_ticks).sum(), target),
                 (0..4)
                     .map(|b| format!("{:.0}", pct(lives.iter().map(|l| l.bands[b]).sum(), target)))
@@ -318,7 +319,7 @@ impl HeroCensus {
                 pct(lives.iter().map(|l| l.deflect_ticks).sum(), target),
                 sum(|l| l.blocked),
                 100.0 * f64::from(sum(|l| l.stuck_samples))
-                    / f64::from(sum(|l| l.target_samples)).max(1.0),
+                    / f64::from(sum(|l| l.target_samples)).fmax(1.0),
                 env.values().sum::<u32>(),
                 env.iter()
                     .map(|(c, n)| format!("{c} {n}"))

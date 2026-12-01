@@ -59,6 +59,7 @@ mod droidekas;
 mod embed;
 mod emitter;
 mod fall_credit;
+mod fambaa;
 mod fatray;
 mod flyer_contact;
 pub(crate) mod flyer_seek;
@@ -135,6 +136,7 @@ pub use droidekas::{capsule_of as droideka_capsule, FLOOR_SNAP as DROIDEKA_FLOOR
 pub use embed::{Embed, EMBED_NAMES, EMBED_OVERLAP, EMBED_UNDER};
 pub use rescue::{Rescue, RESCUE_EVERY, RESCUE_PATIENCE};
 pub use fall_credit::{ForcedMove, FORCED_GRACE, FORCED_MAX};
+pub use fambaa::{dome_entry, Dome, Fambaa, FambaaRole, FambaaShield, DOME_HALF, SHIELD_MAX};
 pub use flyers::FlightLimits;
 pub use foot_lock::FootLock;
 pub use guns::SeatLook;

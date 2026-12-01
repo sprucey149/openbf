@@ -517,8 +517,8 @@ fn bf1_heroes_headless_bodies_and_weapons() {
             .unwrap();
         let (pixels, width, height) = renderer.capture_rgba().unwrap();
         let blade_pixels = pixels
-            .chunks_exact(4)
-            .zip(without_blades.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(without_blades.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
         assert_eq!(
@@ -534,7 +534,7 @@ fn bf1_heroes_headless_bodies_and_weapons() {
         }
         assert!(
             pixels
-                .chunks_exact(4)
+                .as_chunks::<4>().0.iter()
                 .any(|p| p[0] != pixels[0] || p[1] != pixels[1] || p[2] != pixels[2]),
             "rendered hero frame contains geometry"
         );
@@ -600,7 +600,7 @@ fn bf1_heroes_first_person_uses_bf2_assets() {
                     .unwrap();
                 let (pixels, width, height) = renderer.capture_rgba().unwrap();
                 assert!(
-                    pixels.chunks_exact(4).any(|p| p[..3] != [0, 0, 0]),
+                    pixels.as_chunks::<4>().0.iter().any(|p| p[..3] != [0, 0, 0]),
                     "{name} visible"
                 );
                 if let Some(out) = &out {

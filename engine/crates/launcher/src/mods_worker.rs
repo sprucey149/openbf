@@ -737,6 +737,7 @@ pub(crate) fn scan_mods_sync(
     ))
 }
 
+#[allow(clippy::type_complexity, reason = "one scan result read by one caller")]
 fn scan_mods_with_cache(
     env: &ModsEnv,
     cache: &mut WorkerCache,
@@ -1008,6 +1009,7 @@ fn run_inspect_mods(
     }
 }
 
+#[allow(clippy::too_many_arguments, reason = "the queue's settings and shared state")]
 fn run_convert_queue(
     bake_bin: Option<&Path>,
     env: &ModsEnv,

@@ -398,7 +398,7 @@ fn fill_holes(premul: &mut [u8], side: usize) {
             todo.push(at + side);
         }
     }
-    for (p, out) in premul.chunks_exact_mut(4).zip(outside) {
+    for (p, out) in premul.as_chunks_mut::<4>().0.iter_mut().zip(outside) {
         if !out && p[3] < 255 {
             let rest = 255 - u32::from(p[3]);
             for (c, hole) in p.iter_mut().zip(HOLE) {
@@ -441,7 +441,7 @@ pub fn rasterize(sheet: &str, px: u32) -> Option<(Vec<u8>, u32, u32)> {
             let mut sum = [0u32; 4];
             for row in y * scale..(y + 1) * scale {
                 let from = (row * px_us * scale + x * scale) * 4;
-                for p in data[from..from + scale * 4].chunks_exact(4) {
+                for p in data[from..from + scale * 4].as_chunks::<4>().0 {
                     for (s, c) in sum.iter_mut().zip(p) {
                         *s += u32::from(*c);
                     }
@@ -480,7 +480,7 @@ mod tests {
         for sheet in &sheets {
             let (rgba, w, h) = rasterize(sheet, 48).unwrap_or_else(|| panic!("{sheet}: no art"));
             assert_eq!(rgba.len(), (w * h * 4) as usize, "{sheet}");
-            let ink = rgba.chunks_exact(4).filter(|p| p[3] > 128).count();
+            let ink = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count();
             assert!(ink > 100, "{sheet}: {ink} opaque texels");
         }
         eprintln!(

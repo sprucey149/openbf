@@ -283,8 +283,10 @@ impl Sim {
             .map(|(h, u)| (Aim::Unit(h), u.capsule().center()));
         let vehicles = self
             .alive_vehicles()
-            .filter(|(_, v)| {
-                v.health.alive()
+            .filter(|(h, v)| {
+                // Issue #174: no bot targets a fambaa.
+                !self.is_fambaa(*h)
+                    && v.health.alive()
                     && v.team.is_some_and(|team| self.hostile(t.team, team))
                     && kinds & (1 << HealthType::Vehicle as u32) != 0
             })

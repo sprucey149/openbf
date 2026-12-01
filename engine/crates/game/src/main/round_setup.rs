@@ -1008,4 +1008,516 @@ mod tests {
         assert!(spawned_at.is_some(), "the human never spawned");
         assert!(worst.0 < 500.0, "a {:.0} ms tick at {}", worst.0, worst.1);
     }
+
+    /// Issue #174 (cards FAMB-2, FAMB-3): every BF1 Naboo Plains
+    /// battle stands the shield fambaa on `perma_spawn10` and the generator on
+    /// `perma_spawn13`, on the ground at the pads, owned by the side holding
+    /// cp1 at the start (the Republic, the Alliance) or, in Hunt, by the
+    /// defenders (`gun`); `perma_spawn13` spawns no kaadu, the other kaadu
+    /// pads keep theirs (Hunt's pads key none). Conquest at 200 % Team Size stands for the largest
+    /// population: nab1 has no XL. Without them (`game::fambaa::without`):
+    /// none of it.
+    #[test]
+    fn nab1_fambaas_stand_in_every_mode() {
+        let missions = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
+        let assets = game::assets::baked_root();
+        let map = assets.join("bf1_nab1");
+        if !missions.is_dir()
+            || !map.join("manifest.ron").is_file()
+            || !assets
+                .join("classes")
+                .join(game::fambaa::CLASS_FILE)
+                .is_file()
+        {
+            eprintln!("SKIP: no BF1 Naboo Plains bake with the fambaa classes");
+            return;
+        }
+        let difficulty = core::skill::Difficulty::Normal;
+        let cases: [(&str, [&str; 2], &str, u32, &str); 4] = [
+            ("con", ["all", "imp"], "gcw", 100, "all"),
+            ("con", ["rep", "cis"], "cw", 100, "rep"),
+            ("hunt", ["cis", "gun"], "cw", 100, "gun"),
+            ("con", ["all", "imp"], "gcw", 200, "all"),
+        ];
+        let shield = glam::Vec3::new(-4.0, -107.46, -77.8);
+        let generator = glam::Vec3::new(-4.0, -107.46, -59.8);
+        let kaadu_pads = |walk: &game::walk::WalkSim| -> Vec<String> {
+            let Some(k) = walk
+                .vehicle_classes
+                .iter()
+                .position(|c| c == "gun_walk_kaadu")
+            else {
+                return Vec::new();
+            };
+            walk.sim
+                .vehicle_pads
+                .iter()
+                .filter(|p| {
+                    p.def
+                        .classes
+                        .iter()
+                        .chain([&p.def.neutral])
+                        .flatten()
+                        .any(|c| c.spec.class as usize == k)
+                })
+                .map(|p| p.def.name.clone())
+                .collect()
+        };
+        for (mode, armies, era, team_pct, owner) in cases {
+            let what = format!("{mode} {era} {team_pct}%");
+            let (scene, _) = game::assets::load_battle_scene(&map, mode).unwrap();
+            let session = ui::shell::SessionOptions {
+                con_numbots: team_pct as i32,
+                ..ui::shell::SessionOptions::default()
+            };
+            let armies = armies.map(str::to_owned);
+            let setup = shell_setup(
+                missions,
+                &assets,
+                "bf1_nab1",
+                mode,
+                &armies,
+                Some(era),
+                &session,
+                7,
+                difficulty,
+            )
+            .unwrap();
+            let off =
+                game::fambaa::without(|| super::super::battle::make_walk(&scene, &setup)).unwrap();
+            assert!(off.sim.fambaas.is_empty(), "{what}: none without them");
+            let walk = super::super::battle::make_walk(&scene, &setup).unwrap();
+            let fambaas = &walk.sim.fambaas;
+            assert_eq!(fambaas.len(), 2, "{what}");
+            let want = walk
+                .teams
+                .iter()
+                .position(|t| t.faction == owner)
+                .map(|t| t as u8);
+            assert!(want.is_some(), "{what}: {owner} fields a team");
+            if mode == "hunt" {
+                let a = setup.mission.as_ref().unwrap().attacking_team.unwrap();
+                assert_eq!(
+                    want,
+                    Some(if a == 1 { 1 } else { 0 }),
+                    "{what}: the defenders"
+                );
+            } else {
+                let cp1 = walk
+                    .sim
+                    .cps
+                    .iter()
+                    .find(|c| c.def.name.eq_ignore_ascii_case("cp1"))
+                    .unwrap();
+                assert_eq!(cp1.owner, want, "{what}: cp1's starting owner");
+            }
+            for (f, at, role) in [
+                (&fambaas[0], shield, core::sim::FambaaRole::Shield),
+                (&fambaas[1], generator, core::sim::FambaaRole::Generator),
+            ] {
+                assert_eq!(f.role, role, "{what}");
+                let v = walk.sim.vehicle(f.handle).unwrap();
+                assert!(v.pos.distance(at) <= 0.5, "{what}: {role:?} at {:?}", v.pos);
+                assert_eq!((v.team, v.home_team), (want, want), "{what}: {role:?}");
+                assert!(v.seats.is_empty(), "{what}");
+                assert_eq!(v.health.cur, 10_000.0, "{what}");
+                assert!(
+                    !walk.sim.collision.hull(f.handle).is_empty(),
+                    "{what}: its hull"
+                );
+            }
+            // Card FAMB-3: the generator's pulse from its baked bind-pose
+            // `hp_fire` along -z (measured in the original: from about
+            // (-3.94, -96.85, -58.98) along (0, 0, -1)) first meets the
+            // shield fambaa, and the dome is up from tick 1.
+            let (_, from, dir) = walk.sim.fambaa_pulse_ray().expect("a pulse");
+            assert!(
+                from.distance(glam::Vec3::new(-3.94, -96.85, -58.98)) < 0.6,
+                "{what}: the pulse from {from:?}"
+            );
+            assert!(dir.distance(glam::Vec3::NEG_Z) < 1e-3, "{what}: {dir:?}");
+            assert_eq!(
+                walk.sim.fambaa_pulse_hit(),
+                Some(Some(fambaas[0].handle)),
+                "{what}: the pulse's first hit"
+            );
+            assert!(walk.sim.dome().is_none(), "{what}: tick 0");
+            let before = kaadu_pads(&off);
+            let after = kaadu_pads(&walk);
+            // Hunt fields no Republic or Alliance: its pads key no kaadu.
+            let kaadus = mode != "hunt";
+            assert_eq!(
+                before.iter().any(|p| p == "perma_spawn13"),
+                kaadus,
+                "{what}: {before:?}"
+            );
+            let mut expect = before.clone();
+            expect.retain(|p| p != "perma_spawn13");
+            assert_eq!(after, expect, "{what}");
+            assert_eq!(!after.is_empty(), kaadus, "{what}: the other kaadu pads");
+            eprintln!(
+                "{what}: owner {want:?}, fambaas at {:?} and {:?}, kaadu pads {after:?}",
+                walk.sim.vehicle(fambaas[0].handle).unwrap().pos,
+                walk.sim.vehicle(fambaas[1].handle).unwrap().pos,
+            );
+        }
+    }
+
+    /// Issue #174 (card FAMB-2) measurement, on demand: BF1 Naboo Plains
+    /// Conquest (GCW) at 8 seeds for 3 minutes each, fambaas off and on. Per
+    /// run: bots on foot within 20 m (XZ) of a fambaa's pad that moved under
+    /// 1 m in the last 5 s (samples every 5 s), rescues, stalled deaths, the
+    /// mean tick, and the final hash; seed 1 with the fambaas on twice gives
+    /// the same hash. Run:
+    /// `cargo test --release -p game --bin game nab1_fambaa_bench -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "plays 16 three-minute rounds; minutes of CPU"]
+    fn nab1_fambaa_bench() {
+        let missions = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
+        let assets = game::assets::baked_root();
+        let map = assets.join("bf1_nab1");
+        if !map.join("manifest.ron").is_file()
+            || !assets
+                .join("classes")
+                .join(game::fambaa::CLASS_FILE)
+                .is_file()
+        {
+            eprintln!("SKIP: no BF1 Naboo Plains bake with the fambaa classes");
+            return;
+        }
+        const TICKS: u64 = 3 * 60 * core::TICK_HZ as u64;
+        const SAMPLE: u64 = 5 * core::TICK_HZ as u64;
+        let pads = [glam::Vec2::new(-4.0, -77.8), glam::Vec2::new(-4.0, -59.8)];
+        let run = |seed: u32, on: bool| {
+            let (scene, _) = game::assets::load_battle_scene(&map, "con").unwrap();
+            let armies = ["all".to_owned(), "imp".to_owned()];
+            let setup = shell_setup(
+                missions,
+                &assets,
+                "bf1_nab1",
+                "con",
+                &armies,
+                Some("gcw"),
+                &ui::shell::SessionOptions::default(),
+                seed,
+                core::skill::Difficulty::Normal,
+            )
+            .unwrap();
+            let make = || super::super::battle::make_walk(&scene, &setup);
+            let mut walk = if on {
+                make()
+            } else {
+                game::fambaa::without(make)
+            }
+            .unwrap();
+            assert_eq!(walk.sim.fambaas.len(), if on { 2 } else { 0 });
+            let mut last: std::collections::HashMap<(u32, u32), glam::Vec3> = Default::default();
+            let (mut near, mut stuck, mut stalled) = (0u32, 0u32, 0u32);
+            let mut us = 0u128;
+            while walk.sim.tick < TICKS && walk.sim.outcome.is_none() {
+                let t = std::time::Instant::now();
+                walk.step_tick(&[core::sim::PadState::default()]);
+                us += t.elapsed().as_micros();
+                for e in &walk.sim.events {
+                    if let core::sim::Event::EnvDeath {
+                        unit,
+                        cause: core::sim::DeathCause::Stalled,
+                    } = e
+                    {
+                        stalled += 1;
+                        let p = walk.sim.units[unit.index as usize].soldier.pos;
+                        let d = pads
+                            .iter()
+                            .map(|c| c.distance(glam::Vec2::new(p.x, p.z)))
+                            .fold(f32::MAX, f32::min);
+                        eprintln!(
+                            "seed {seed} fambaas {on}: stalled death at {p:?}, {d:.0} m from a pad"
+                        );
+                    }
+                }
+                if !walk.sim.tick.is_multiple_of(SAMPLE) {
+                    continue;
+                }
+                let mut now = std::collections::HashMap::new();
+                for (h, u) in walk.sim.alive_units() {
+                    if u.mount.is_some() || u.controller != core::unit::Controller::Ai {
+                        continue;
+                    }
+                    let p = u.soldier.pos;
+                    let xz = glam::Vec2::new(p.x, p.z);
+                    if pads.iter().all(|c| c.distance(xz) > 20.0) {
+                        continue;
+                    }
+                    near += 1;
+                    if last
+                        .get(&(h.index, h.gen))
+                        .is_some_and(|q| q.distance(p) < 1.0)
+                    {
+                        stuck += 1;
+                    }
+                    now.insert((h.index, h.gen), p);
+                }
+                last = now;
+            }
+            let rescues = walk.sim.rescue_counts;
+            let mean = us as f64 / walk.sim.tick.max(1) as f64 / 1000.0;
+            (
+                near,
+                stuck,
+                stalled,
+                rescues,
+                mean,
+                walk.sim.tick,
+                walk.sim.hash(),
+            )
+        };
+        let mut totals = [[0u32; 3]; 2];
+        let mut hashes = Vec::new();
+        std::thread::scope(|s| {
+            let jobs: Vec<_> = (1..=8u32)
+                .flat_map(|seed| [(seed, false), (seed, true)])
+                .collect();
+            for chunk in jobs.chunks(4) {
+                let hs: Vec<_> = chunk
+                    .iter()
+                    .map(|&(seed, on)| (seed, on, s.spawn(move || run(seed, on))))
+                    .collect();
+                for (seed, on, h) in hs {
+                    let (near, stuck, stalled, rescues, mean, tick, hash) = h.join().unwrap();
+                    eprintln!(
+                        "seed {seed} fambaas {on}: near-pad samples {near}, still {stuck}, \
+                         stalled deaths {stalled}, rescues {rescues:?}, ticks {tick}, \
+                         mean tick {mean:.2} ms, hash {hash:016x}"
+                    );
+                    let t = &mut totals[usize::from(on)];
+                    t[0] += near;
+                    t[1] += stuck;
+                    t[2] += stalled;
+                    if seed == 1 && on {
+                        hashes.push(hash);
+                    }
+                }
+            }
+        });
+        let again = run(1, true).6;
+        eprintln!(
+            "totals off {:?} on {:?} (near, still, stalled)",
+            totals[0], totals[1]
+        );
+        eprintln!("seed 1 on: {:016x} then {again:016x}", hashes[0]);
+        assert_eq!(hashes[0], again, "the same seed gives the same hash");
+    }
+
+    /// Issue #174 (card FAMB-3) measurement, on demand: BF1 Naboo Plains
+    /// `mode` (`con` GCW or `hunt`) at 8 seeds for 3 minutes each, with the
+    /// dome. Per run: the foot bots' shots held for the dome a minute
+    /// (`NavStats::dome_held`), the dome hits by foot bots from outside and
+    /// by everyone, the foot shots from outside that enter the dome (at a
+    /// target behind it, short of the target, past it: a miss that flies
+    /// on), the minutes the dome was up, and the
+    /// longest a foot bot outside the dome whose target was behind it stayed
+    /// within 1 m of one spot. `hunt` also plays each seed without the
+    /// fambaas and prints both outcomes and tickets (a read, no retune).
+    /// Run: `cargo test --release -p game --bin game nab1_dome_bench --
+    /// --ignored --nocapture` (`NAB1_DOME_MODE=hunt` for Hunt).
+    #[test]
+    #[ignore = "plays 8-16 three-minute rounds; minutes of CPU"]
+    fn nab1_dome_bench() {
+        let missions = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
+        let assets = game::assets::baked_root();
+        let map = assets.join("bf1_nab1");
+        if !map.join("manifest.ron").is_file()
+            || !assets
+                .join("classes")
+                .join(game::fambaa::CLASS_FILE)
+                .is_file()
+        {
+            eprintln!("SKIP: no BF1 Naboo Plains bake with the fambaa classes");
+            return;
+        }
+        let mode = std::env::var("NAB1_DOME_MODE").unwrap_or_else(|_| "con".into());
+        let (armies, era) = if mode == "hunt" {
+            (["cis".to_owned(), "gun".to_owned()], "cw")
+        } else {
+            (["all".to_owned(), "imp".to_owned()], "gcw")
+        };
+        const TICKS: u64 = 3 * 60 * core::TICK_HZ as u64;
+        let run = |seed: u32, on: bool| {
+            let (scene, _) = game::assets::load_battle_scene(&map, &mode).unwrap();
+            let setup = shell_setup(
+                missions,
+                &assets,
+                "bf1_nab1",
+                &mode,
+                &armies,
+                Some(era),
+                &ui::shell::SessionOptions::default(),
+                seed,
+                core::skill::Difficulty::Normal,
+            )
+            .unwrap();
+            let make = || super::super::battle::make_walk(&scene, &setup);
+            let mut walk = if on {
+                make()
+            } else {
+                game::fambaa::without(make)
+            }
+            .unwrap();
+            // Per unit slot: the spot and tick a held-and-still run began.
+            let mut runs: std::collections::HashMap<u32, (glam::Vec3, u64)> = Default::default();
+            let (mut worst, mut up, mut foot_out, mut all_hits) = (0u64, 0u64, 0u32, 0u32);
+            // Foot shots from outside: at a target behind the dome, short of
+            // the target into it, or past the target into it.
+            let mut shots = [0u32; 3];
+            while walk.sim.tick < TICKS && walk.sim.outcome.is_none() {
+                walk.step_tick(&[core::sim::PadState::default()]);
+                // Without the fambaas: where the dome would stand (the same
+                // counts, for the stalls the map has anyway).
+                let d = match walk.sim.dome() {
+                    Some(d) => {
+                        up += 1;
+                        d
+                    }
+                    None if !on => core::sim::Dome {
+                        fambaa: core::vehicle::VehicleHandle {
+                            index: u32::MAX,
+                            gen: 0,
+                        },
+                        centre: glam::Vec3::new(-4.002, -107.46, -77.798),
+                        half: core::sim::DOME_HALF,
+                    },
+                    None => {
+                        runs.clear();
+                        continue;
+                    }
+                };
+                for e in &walk.sim.events {
+                    if let core::sim::Event::Shot {
+                        unit, origin, dir, ..
+                    } = e
+                    {
+                        let Some(u) = walk.sim.unit(*unit) else {
+                            continue;
+                        };
+                        if u.mount.is_some() || d.contains(*origin) {
+                            continue;
+                        }
+                        let target =
+                            u.ai.target
+                                .and_then(|t| t.unit())
+                                .and_then(|t| walk.sim.unit(t))
+                                .map(|t| t.aim_point());
+                        let into = d.entry(*origin, dir.normalize_or_zero(), 200.0);
+                        match (target, into) {
+                            (Some(t), _) if d.blocks(*origin, t) => shots[0] += 1,
+                            (Some(t), Some(k)) if k < origin.distance(t) => shots[1] += 1,
+                            (_, Some(_)) => shots[2] += 1,
+                            _ => {}
+                        }
+                    }
+                    if let core::sim::Event::DomeHit { shooter, .. } = e {
+                        all_hits += 1;
+                        let on_foot_out = shooter
+                            .and_then(|h| walk.sim.unit(h))
+                            .is_some_and(|u| u.mount.is_none() && !d.contains(u.aim_point()));
+                        foot_out += u32::from(on_foot_out);
+                    }
+                }
+                let tick = walk.sim.tick;
+                for (h, u) in walk.sim.alive_units() {
+                    // A bot boarding or riding is no holder.
+                    let behind = u.mount.is_none()
+                        && u.ai.ride.is_none()
+                        && u.controller == core::unit::Controller::Ai
+                        && !d.contains(u.aim_point())
+                        && u.ai
+                            .target
+                            .and_then(|t| t.unit())
+                            .and_then(|t| walk.sim.unit(t))
+                            .is_some_and(|t| d.blocks(u.aim_point(), t.aim_point()));
+                    let p = u.soldier.pos;
+                    match runs.get(&h.index).copied() {
+                        Some((at, from)) if behind && at.distance(p) < 1.0 => {
+                            worst = worst.max(tick - from);
+                            if tick - from == 5 * core::TICK_HZ as u64 + 1 {
+                                let seen = u.ai.target.and_then(|t| {
+                                    core::perception::contact_of(&u.ai, t).map(|c| c.seen_now)
+                                });
+                                eprintln!(
+                                    "seed {seed}: unit {} still 5 s at {p:?}, tick {tick}, seen \
+                                     {seen:?}, behaviour {:?}, step {:?}, cmd {}, ride {}, hold {:?}",
+                                    h.index,
+                                    u.ai.behaviour,
+                                    u.ai.step,
+                                    u.ai.cmd.is_some(),
+                                    u.ai.ride.is_some(),
+                                    u.ai.hold.map(|h| h.goal),
+                                );
+                            }
+                        }
+                        _ if behind => {
+                            runs.insert(h.index, (p, tick));
+                        }
+                        _ => {
+                            runs.remove(&h.index);
+                        }
+                    }
+                }
+            }
+            let t = &walk.sim.battle.teams;
+            (
+                walk.sim.nav_stats.dome_held,
+                foot_out,
+                all_hits,
+                up,
+                worst,
+                walk.sim.tick,
+                walk.sim.outcome,
+                [t[0].reinforcements, t[1].reinforcements],
+                shots,
+            )
+        };
+        let mut jobs: Vec<(u32, bool)> = (1..=8u32).map(|s| (s, true)).collect();
+        jobs.extend((1..=8u32).map(|s| (s, false)));
+        let (mut held_all, mut min_all, mut worst_all, mut foot_all) = (0u64, 0.0f64, 0u64, 0u32);
+        let mut worst_off = 0u64;
+        std::thread::scope(|sc| {
+            for chunk in jobs.chunks(4) {
+                let hs: Vec<_> = chunk
+                    .iter()
+                    .map(|&(seed, on)| (seed, on, sc.spawn(move || run(seed, on))))
+                    .collect();
+                for (seed, on, h) in hs {
+                    let (held, foot_out, hits, up, worst, tick, outcome, tickets, shots) =
+                        h.join().unwrap();
+                    let minutes = tick as f64 / (60.0 * core::TICK_HZ as f64);
+                    eprintln!(
+                        "{mode} seed {seed} fambaas {on}: held {:.0}/min, dome hits by foot bots outside \
+                         {foot_out}, dome hits {hits}, dome up {:.2} of {minutes:.2} min, longest \
+                         held-still {:.1} s, outcome {outcome:?}, tickets {tickets:?}, foot \
+                         shots from outside at a target behind / short of it / past it {shots:?}",
+                        held as f64 / minutes,
+                        up as f64 / (60.0 * core::TICK_HZ as f64),
+                        worst as f64 / core::TICK_HZ as f64,
+                    );
+                    if on {
+                        held_all += held;
+                        min_all += minutes;
+                        worst_all = worst_all.max(worst);
+                        foot_all += foot_out;
+                    } else {
+                        worst_off = worst_off.max(worst);
+                    }
+                }
+            }
+        });
+        let worst_s = worst_all as f64 / core::TICK_HZ as f64;
+        eprintln!(
+            "{mode} with the dome: held {:.0}/min over {min_all:.1} min, dome hits by foot bots outside \
+             {foot_all}, longest held-still {worst_s:.1} s (without the fambaas, the same \
+             count where the dome would stand: {:.1} s)",
+            held_all as f64 / min_all.max(1e-9),
+            worst_off as f64 / core::TICK_HZ as f64,
+        );
+    }
 }

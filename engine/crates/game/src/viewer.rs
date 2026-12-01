@@ -23,6 +23,7 @@
 mod camera;
 pub mod droidekas;
 mod dust;
+pub mod fambaa_dome;
 pub mod foliage;
 pub mod grass;
 pub mod leaf;

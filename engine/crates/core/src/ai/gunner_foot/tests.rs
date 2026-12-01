@@ -129,7 +129,7 @@ fn aim_pair(rules: crate::soldier::GroundRules) -> (Sim, UnitHandle, UnitHandle)
 fn aim_offset(s: &Sim, a: UnitHandle, t: UnitHandle) -> Vec3 {
     let e = s.unit(t).unwrap();
     let eye = s.unit(a).unwrap().muzzle();
-    let c = e.capsule().center();
+    let c = s.aim_points(e).0;
     let st = AiState::default();
     let off = seen_aim(s, a, &st, eye, e, 1e6, &WeaponClass::default(), false) - c;
     off / (ERR_BOT_SCALE * ((c - eye).length() / 20.0 + 0.5))
@@ -187,7 +187,7 @@ fn a_bf1_bot_keeps_its_own_tracked_error() {
         let e = s.unit(t).unwrap();
         let eye = s.unit(a).unwrap().muzzle();
         let wc = WeaponClass::default();
-        seen_aim(s, a, &st, eye, e, 1e6, &wc, false) - e.capsule().center()
+        seen_aim(s, a, &st, eye, e, 1e6, &wc, false) - s.aim_points(e).0
     };
     let dir = bf1_error_dir(&s, a);
     assert!((off(&s, 0.7) - dir * 0.7).length() < 1e-4);
@@ -1926,4 +1926,95 @@ fn a_bot_holds_fire_when_a_wall_cuts_its_line_between_thinks() {
     assert_eq!(shots, 0, "a wall: no shot into it");
     assert!(held > 0, "a wall: the trigger held ({held} ticks)");
     assert!(!seen, "a wall: the next think lost sight of him");
+}
+
+/// Issue #193: a bot at 8 m against a still dummy lying prone or getting
+/// up, small and trooper-sized: its bolts land on him now (the aim point
+/// is on his prims, `Sim::aim_points`). Before, it aimed at the stance
+/// capsule's middle: 0.275 m over a prone Jawa's 0.23 m back and 0.95 m
+/// over a trooper still lying in his get-up clip. Seed 5, Normal, the
+/// shooter standing, 1800 ticks each (numbers in
+/// `analysis/plan/aim-193-result.md`).
+#[test]
+fn a_bot_hits_prone_and_getting_up_targets_on_their_hit_area() {
+    let _style = crate::ai::tests::all_stand();
+    use crate::sim::{Event, Sim};
+    use crate::soldier::Stance;
+    use crate::unit::{Controller, StanceBody, UnitSpec};
+    let jawa = StanceBody {
+        head: [
+            Vec3::new(-0.005, 0.972, 0.064),
+            Vec3::new(-0.026, 0.730, 0.102),
+            Vec3::new(-0.050, 0.185, 0.382),
+        ],
+        torso: [
+            Vec3::new(0.092, 0.724, -0.123),
+            Vec3::new(0.081, 0.530, -0.133),
+        ],
+    };
+    #[derive(Clone, Copy, Debug)]
+    enum Pose {
+        Prone,
+        GettingUp,
+    }
+    let rate = |body: Option<StanceBody>, pose: Pose| {
+        let mut s = Sim::empty(5);
+        s.cheats.infinite_ammo = true;
+        let shooter = s
+            .spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(0, Vec3::ZERO)
+            })
+            .unwrap();
+        let t = s
+            .spawn(&UnitSpec::trooper(1, Vec3::new(0.0, 0.0, -8.0)))
+            .unwrap();
+        s.units[t.index as usize].consts.stance_body = body;
+        let (mut shots, mut hits) = (0, 0);
+        for _ in 0..1800 {
+            {
+                let u = s.unit_mut(t).unwrap();
+                u.health.cur = 300.0;
+                let sol = &mut u.soldier;
+                match pose {
+                    Pose::Prone => {
+                        sol.stance = Stance::Prone;
+                        sol.prone_from = None;
+                    }
+                    // Half a second into the get-up: still lying.
+                    Pose::GettingUp => {
+                        sol.stance = Stance::Stand;
+                        sol.prone_from = Some(Stance::Prone);
+                        sol.time_in_stance = 0.5;
+                    }
+                }
+            }
+            s.step(&[PadState::default()]);
+            shots += s
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Shot { unit, .. } if *unit == shooter))
+                .count();
+            hits += s
+                .events
+                .iter()
+                .filter(|e| matches!(e, Event::Hit { .. }))
+                .count();
+        }
+        (shots, hits)
+    };
+    // (name, body, pose, the least hit rate). The old aim's rates on the
+    // same runs: 0.24, 0.75, 0.00, 0.00.
+    for (name, body, pose, least) in [
+        ("prone jawa", Some(jawa), Pose::Prone, 0.25),
+        ("prone trooper", None, Pose::Prone, 0.6),
+        ("getting-up trooper", None, Pose::GettingUp, 0.8),
+        ("getting-up jawa", Some(jawa), Pose::GettingUp, 0.8),
+    ] {
+        let (shots, hits) = rate(body, pose);
+        let r = hits as f32 / shots.max(1) as f32;
+        println!("AIM193 {name}: {hits} hits of {shots} shots ({r:.3})");
+        assert!(shots > 20, "{name}: {shots} shots");
+        assert!(r >= least, "{name}: hit rate {r} ({hits} of {shots})");
+    }
 }

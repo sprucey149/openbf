@@ -96,7 +96,7 @@ fn build_geometry(
     }
 
     let mut faces: Vec<[u32; 3]> = Vec::with_capacity(indices.len() / 3);
-    for tri in indices.chunks_exact(3) {
+    for tri in indices.as_chunks::<3>().0 {
         let a = remap[tri[0] as usize];
         let b = remap[tri[1] as usize];
         let c = remap[tri[2] as usize];
@@ -150,7 +150,7 @@ fn build_geometry(
 
         let mut seen_tris: HashMap<[u32; 3], ()> = HashMap::new();
         let mut c_faces: Vec<[u32; 3]> = Vec::new();
-        for tri in indices.chunks_exact(3) {
+        for tri in indices.as_chunks::<3>().0 {
             let a = c_remap[tri[0] as usize];
             let b = c_remap[tri[1] as usize];
             let c = c_remap[tri[2] as usize];

@@ -889,6 +889,15 @@ impl Sim {
             };
             nearer(h.t, h.normal, s);
         }
+        // Card FAMB-3: the dome's outside, a surface that never holds a
+        // grenade and never lets one rest ([`Surface::Dome`]): it bounces
+        // off, no damage done ([D], `re-fambaa-shield.md` 3.5, the grenade
+        // and beacon sweeps).
+        if let Some(d) = self.dome() {
+            if let Some(t) = d.entry(origin, dir, max) {
+                nearer(t, d.normal(origin + dir * t), Surface::Dome);
+            }
+        }
         for (h, u) in self.alive_units() {
             if h == g.owner || u.mount.is_some() {
                 continue;

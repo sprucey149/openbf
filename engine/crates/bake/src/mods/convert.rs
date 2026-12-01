@@ -184,7 +184,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
     let mut reuse = Reuse::open(opts.cache_dir, &discovered, opts.env);
     let mut mission_scripts: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     for ml_path in &insp.mission_lvls {
-        if let Ok(bytes) = std::fs::read(ml_path) {
+        if let Ok(bytes) = crate::safe_names::read_lvl(ml_path) {
             if let Ok(chunks) = mungefs::lua50::extract_scripts(&bytes) {
                 for sc in chunks {
                     if sc.body.starts_with(b"\x1bLua") {
@@ -451,7 +451,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         .iter()
         .find(|o| is_global_ingame(&o.rel_path));
     if let Some(ingame) = ingame {
-        match std::fs::read(&ingame.abs_path)
+        match crate::safe_names::read_lvl(&ingame.abs_path)
             .map_err(anyhow::Error::from)
             .and_then(|lvl| weapon_icon_places(&lvl))
         {
@@ -551,7 +551,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
             .join(extensions::mods::shell_icons_dir_name(&opts.namespace));
         let mut baked_names = std::collections::BTreeSet::new();
         for lvl_path in &insp.shell_icon_lvls {
-            let Ok(bytes) = std::fs::read(lvl_path) else {
+            let Ok(bytes) = crate::safe_names::read_lvl(lvl_path) else {
                 continue;
             };
             let Ok(root) = mungefs::open(&bytes) else {
@@ -573,7 +573,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                     continue;
                 }
                 let _ = std::fs::create_dir_all(&icons_dir);
-                let ktx = crate::ktx2w::write_rgba8(surf.width, surf.height, &[mip0.rgba.clone()]);
+                let ktx = crate::ktx2w::write_rgba8(surf.width, surf.height, std::slice::from_ref(&mip0.rgba));
                 if std::fs::write(icons_dir.join(format!("{name}.ktx2")), ktx).is_ok() {
                     has_shell_icons = true;
                 }

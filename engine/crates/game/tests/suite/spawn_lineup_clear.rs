@@ -99,10 +99,10 @@ fn republic_preview_is_stable_at_the_space_felucia_camera() {
         };
         let near = render(&centered);
         let far = render(&camera);
-        assert!(near.chunks_exact(4).filter(|p| p[..3] != [0; 3]).count() > 1000);
+        assert!(near.as_chunks::<4>().0.iter().filter(|p| p[..3] != [0; 3]).count() > 1000);
         let changed = near
-            .chunks_exact(4)
-            .zip(far.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(far.as_chunks::<4>().0)
             .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > 8))
             .count();
         println!("Republic class {class}: {changed} changed pixels from camera translation");
@@ -219,7 +219,7 @@ fn the_class_screen_does_not_measure_on_opening() {
 /// The lit pixels' least and most x.
 fn lit_span(rgba: &[u8], w: u32) -> Option<(u32, u32)> {
     let mut out: Option<(u32, u32)> = None;
-    for (i, px) in rgba.chunks_exact(4).enumerate() {
+    for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
         if px[0] | px[1] | px[2] > 4 {
             let x = i as u32 % w;
             out = Some(out.map_or((x, x), |(a, b)| (a.min(x), b.max(x))));

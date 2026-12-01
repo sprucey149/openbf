@@ -84,8 +84,10 @@ pub use rotating::PREVIOUS;
 /// (`hit` `v[3]`, `v[4]`), so a playtest with a cheat on is never read as a
 /// rule bug. 19 (#182 B4): the rescue's `embedded` death and `rescue` rows.
 /// 20: tracked saber cuts and blocks include the striking hand and contact spot.
+/// 21 (#174, card FAMB-3): a direct hit on the fambaa's dome is shield damage
+/// (`dome_hit`).
 /// An older file still reads.
-pub const SCHEMA: u32 = 20;
+pub const SCHEMA: u32 = 21;
 /// Net meter rows kept (60 s at 2 Hz).
 const NET_ROWS: usize = 120;
 
@@ -448,6 +450,10 @@ pub enum Ev {
     /// Issue #182 B4: unit a, found inside a solid or under the ground, put
     /// back on his last clear spot: at that spot; `v` = where he was.
     Rescue,
+    /// Schema 21 (#174): unit a (-1 none) hit the dome of shield fambaa b,
+    /// the human the shooter; c a's weapon in hand; at the fambaa; `v` =
+    /// [shield damage, shield left]. The fambaa's own health is untouched.
+    DomeHit,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1180,6 +1186,26 @@ impl Ring {
                             .map_or([0.0; 3], |x| x.pos.to_array())),
                     )
                 }
+                // Card FAMB-3: a dome hit is shield damage, never the
+                // fambaa's health.
+                Event::DomeHit {
+                    shooter,
+                    fambaa,
+                    damage,
+                    shield_left,
+                } if shooter.is_some_and(human) => {
+                    v = vec![r2(damage), r2(shield_left)];
+                    (
+                        Ev::DomeHit,
+                        shooter.map_or(-1, |s| s.index as i32),
+                        fambaa.index as i32,
+                        shooter.map_or(-1, weapon),
+                        r2v(sim
+                            .vehicles
+                            .get(fambaa.index as usize)
+                            .map_or([0.0; 3], |x| x.pos.to_array())),
+                    )
+                }
                 Event::Kill { shooter, victim } => (
                     Ev::Kill,
                     shooter.index as i32,
@@ -1651,7 +1677,7 @@ impl Ring {
             ("frames", "every alive unit every 0.5 s, oldest first; keys below"),
             ("human", "the player: every 0.5 s, then every tick for the last 5 s; lx/ly/rx/ry sticks -32767..32767; buttons bits 1 fire 2 jump 4 roll/stance 8 sprint 16 zoom 32 reload 64 action 128 switch 256 secondary fire 512-4096 squad follow / hold / at ease / move out 8192 / 16384 spawn class next / prev 32768 switch secondary 65536-524288 spawn post up / down / left / right 1048576 spawn accept 2097152 spawn back 4194304 pause-menu respawn 8388608 mouse aim (aim assist off); mx/my the mouse look the tick took, 1/65536 rad (mx + turns right, my + looks up), 0 = none or a controller; edges the buttons taken as presses this tick; combo the saber combo state after it (name hash, 0 none)"),
             ("world", "every 2 s: tickets, bleed/s, alive, posts (owner -1 neutral, cap charge and cap_team its team, neutral the neutralise charge, inside the counting units per team, times CaptureTime / NeutralizeTime), vehicles (kind 0 hover 1 walker 2 flyer 3 turret; riders by seat), doors (0 shut..1 open)"),
-            ("events", "kill: a killer b victim c the killer's weapon in hand (a seat gun's or a thrown grenade's kill reads as it); death_region/fall/rider_death/blast/kill_floor/under_map/lost/recycle: a unit (right after a kill row of the same unit on the same tick: that death was credited to the killer, #173); spawn/despawn: a unit; captured/neutralized/saved: a post b team; vehicle_lost: a vehicle b killer c class; order: a slot b kind c bots; voice: text; stuck: a unit b body (a no-progress run reached 3 s); shot: the human a fired weapon c; fall_damage (schema 18): a human victim, v = damage, health after; hit: a hit b (one of them the human), c a's weapon in hand, v = damage, b's health after, the round's age (-1 = a blast; schema < 11: 0 = a blast or a first-update bolt); vehicle_hit (schema 12): a (-1 a collision) damaged vehicle or building turret b (the human a or a rider of b), c a's weapon in hand, v = damage, b's health at the tick's end (0 = destroyed); schema 18: a hit's v[3] = the shooter's damage-dealt multiplier and v[4] = the victim's damage-taken multiplier, as the sim applied them at the hit itself (War Hero 1.5, Guardian 0.5; v[0] already includes them); cheats: scope a (-1 the session, else a player slot) changed its cheats, text = the names on after the change (empty = all off), v = [set after, set before] as bits in header.cheats name order (bit 10 = class_picker)"),
+            ("events", "kill: a killer b victim c the killer's weapon in hand (a seat gun's or a thrown grenade's kill reads as it); death_region/fall/rider_death/blast/kill_floor/under_map/lost/recycle: a unit (right after a kill row of the same unit on the same tick: that death was credited to the killer, #173); spawn/despawn: a unit; captured/neutralized/saved: a post b team; vehicle_lost: a vehicle b killer c class; order: a slot b kind c bots; voice: text; stuck: a unit b body (a no-progress run reached 3 s); shot: the human a fired weapon c; fall_damage (schema 18): a human victim, v = damage, health after; hit: a hit b (one of them the human), c a's weapon in hand, v = damage, b's health after, the round's age (-1 = a blast; schema < 11: 0 = a blast or a first-update bolt); vehicle_hit (schema 12): a (-1 a collision) damaged vehicle or building turret b (the human a or a rider of b), c a's weapon in hand, v = damage, b's health at the tick's end (0 = destroyed); dome_hit (schema 21): the human a hit the dome of shield fambaa b, c a's weapon in hand, v = shield damage, shield left (the fambaa's health untouched); schema 18: a hit's v[3] = the shooter's damage-dealt multiplier and v[4] = the victim's damage-taken multiplier, as the sim applied them at the hit itself (War Hero 1.5, Guardian 0.5; v[0] already includes them); cheats: scope a (-1 the session, else a player slot) changed its cheats, text = the names on after the change (empty = all off), v = [set after, set before] as bits in header.cheats name order (bit 10 = class_picker)"),
             ("trails", "each unit's last 10 s of positions at 4 Hz, oldest first, ending at its own tick: header.trail_tick for a unit alive then, earlier for one that died (its slot not yet respawned); gen is that life's generation"),
             ("header", "build_commit / build_dirty: the commit the BINARY was built from (the code that ran); commit / dirty: the checkout's HEAD when the battle started; build_time: the executable's mtime, s since the epoch; cheats (schema 18): every cheat on at any tick the file covers, session or any human slot (empty = a clean capture), cheats_now: each scope's cheats when it was written"),
             ("sounds", "every one-shot the mixer was handed in the last 60 s, oldest first: tick, name (names.sounds: the property), take (names.takes: the file under the baked root), gain (linear, the level by distance included), ears (what each ear got [left, right]: the gain x the bus, a 3-D sound split by the PS2's per-ear law, card MIXH), pitch (playback rate), dist (m from the listener, 0 = a 2-D line), voices (one-shots still sounding by their length + engine loops), secs (the take's length at that pitch). Not in it: the engine loops themselves and the music"),
@@ -2362,7 +2388,7 @@ mod tests {
         assert_eq!(stuck(&ring), ids, "a new stall gets its own event");
     }
 
-    /// Schema 8 (the maintainer 2026-10-27, the wrist rocket's damage and its double
+    /// Schema 8 (the maintainer, 2026-10-27: the wrist rocket's damage and its double
     /// shot could not be told from a snapshot): the human's shots and every
     /// hit he deals or takes are rows with their numbers; bots' own shots and
     /// hits on each other are not.
@@ -2425,6 +2451,44 @@ mod tests {
         // A row without numbers writes no `v`.
         let json = serde_json::to_string(&ring.events[0]).unwrap();
         assert!(!json.contains("\"v\""), "{json}");
+    }
+
+    /// Schema 21 (#174, card FAMB-3): the human's hit on the fambaa's dome is
+    /// a `dome_hit` row of shield damage and the shield left, and a bot's is
+    /// none.
+    #[test]
+    fn a_dome_hit_is_a_row_of_shield_damage() {
+        use core::sim::Event;
+        let mut w = walk();
+        let me = w.player;
+        let bot = w
+            .sim
+            .spawn(&core::unit::UnitSpec::trooper(
+                1,
+                glam::Vec3::new(0.0, 0.0, -5.0),
+            ))
+            .expect("spawn");
+        let fambaa = core::vehicle::VehicleHandle { index: 3, gen: 1 };
+        let dome = |shooter| Event::DomeHit {
+            shooter,
+            fambaa,
+            damage: 40.0,
+            shield_left: 99_960.0,
+        };
+        w.sim.events = vec![dome(Some(me)), dome(Some(bot)), dome(None)];
+        let mut ring = Ring::new(meta(), Names::default(), Vec::new());
+        ring.events_of(&w.sim);
+        let rows: Vec<_> = ring
+            .events
+            .iter()
+            .map(|e| (e.kind, e.a, e.b, e.v.clone()))
+            .collect();
+        assert_eq!(
+            rows,
+            vec![(Ev::DomeHit, me.index as i32, 3, vec![40.0, 99_960.0])]
+        );
+        let json = serde_json::to_string(&ring.events[0]).unwrap();
+        assert!(json.contains("\"dome_hit\""), "{json}");
     }
 
     /// Schema 18 (#173): a capture taken with the War Hero cheat on names it

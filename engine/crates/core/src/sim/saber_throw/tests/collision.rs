@@ -410,3 +410,22 @@ fn a_killing_throw_still_reports_its_contact_and_sound() {
     assert!(!sim.units[victim.index as usize].alive);
     assert_eq!(sounds, 1);
 }
+
+/// Card FAMB-3: the fambaa's dome never turns a throw back (its sweep never
+/// offers it; were it offered, it would not stop the blade), and a hull,
+/// a station, a turret and a droideka's bubble still do.
+#[test]
+fn the_fambaa_dome_does_not_stop_a_throw() {
+    let v = crate::vehicle::VehicleHandle { index: 2, gen: 1 };
+    let u = UnitHandle { index: 1, gen: 1 };
+    assert!(!super::stops_saber_throw(Target::Dome(v)));
+    assert!(!super::stops_saber_throw(Target::Unit(u)));
+    for t in [
+        Target::Vehicle(v),
+        Target::Shield(u),
+        Target::Station(0),
+        Target::Turret(0),
+    ] {
+        assert!(super::stops_saber_throw(t), "{t:?}");
+    }
+}

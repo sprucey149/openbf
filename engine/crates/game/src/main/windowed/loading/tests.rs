@@ -573,7 +573,7 @@ fn capture_loading_overlap_and_setup() {
         .unwrap();
         let flat = r.capture_rgba().unwrap().0;
         assert!(
-            flat.chunks_exact(4)
+            flat.as_chunks::<4>().0.iter()
                 .any(|p| p[0] != 0 || p[1] != 0 || p[2] != 0),
             "fallback frame must remain visible"
         );

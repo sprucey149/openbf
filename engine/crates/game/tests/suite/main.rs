@@ -35,6 +35,7 @@ mod donor_materials;
 mod droideka_preview;
 mod embed_oracle;
 mod event_messages;
+mod fambaa_bake;
 mod flag_hud;
 mod flyer_controls;
 mod flyer_decks;

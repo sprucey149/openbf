@@ -10,10 +10,18 @@ use crate::TICK_DT;
 use glam::{Mat4, Vec3};
 
 fn stops_saber_throw(target: Target) -> bool {
-    matches!(
-        target,
-        Target::Shield(_) | Target::Vehicle(_) | Target::Station(_) | Target::Turret(_)
-    )
+    match target {
+        Target::Shield(_) | Target::Vehicle(_) | Target::Station(_) | Target::Turret(_) => true,
+        // Card FAMB-3: a saber throw passes the fambaa's dome (RE 3.5: the
+        // throw's query never tests its layer); the throw's own sweep never
+        // offers it.
+        Target::Dome(_) => false,
+        Target::Unit(_)
+        | Target::Mine(_)
+        | Target::Droid(_)
+        | Target::Guided(_)
+        | Target::Building(_) => false,
+    }
 }
 
 impl Sim {
@@ -374,6 +382,8 @@ impl Sim {
                 Target::Droid(_) | Target::Turret(_) => {
                     self.damage_item(target, desc.damage, &desc.scales, Some(team), Some(owner));
                 }
+                // Card FAMB-3: the throw passes the dome (never offered).
+                Target::Dome(_) => {}
                 _ => {}
             }
             self.events.push(Event::SaberContact {

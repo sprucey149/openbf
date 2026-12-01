@@ -76,7 +76,7 @@ fn the_bf1_thermal_detonator_glows_blue_in_flight_and_splashes_in_water() {
                     r.render(&camera, &[], [0.01, 0.01, 0.01, 1.0]).unwrap();
                     let (rgba, w, h) = r.capture_rgba().unwrap();
                     let blue = rgba
-                        .chunks_exact(4)
+                        .as_chunks::<4>().0.iter()
                         .filter(|p| {
                             i16::from(p[2]) - i16::from(p[0]) > 15
                                 && i16::from(p[2]) - i16::from(p[1]) > 15
@@ -178,7 +178,7 @@ fn kas1_carries_its_wmap_mask_and_a_ripple_reaches_the_frame() {
             )
             .unwrap();
         }
-        rgba.chunks_exact(4)
+        rgba.as_chunks::<4>().0.iter()
             .filter(|p| p[..3].iter().any(|&c| c > 12))
             .count()
     };
@@ -295,8 +295,8 @@ fn dagobah_wading_uses_the_authored_effects_and_reaches_the_frame() {
         .unwrap();
     let (dry, _, _) = renderer.capture_rgba().unwrap();
     let changed = wet
-        .chunks_exact(4)
-        .zip(dry.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(dry.as_chunks::<4>().0)
         .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 3))
         .count();
     eprintln!("Dagobah at {pos:?}: {count} ripples, {changed} changed pixels");
@@ -351,8 +351,8 @@ fn dagobah_grass_keeps_the_ps2_texture_and_renders_in_the_scene() {
         .unwrap();
     }
     let changed = rgba
-        .chunks_exact(4)
-        .zip(bare.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(bare.as_chunks::<4>().0)
         .filter(|(a, b)| (0..3).any(|k| a[k].abs_diff(b[k]) > 3))
         .count();
     eprintln!("Dagobah grass changes {changed} pixels");

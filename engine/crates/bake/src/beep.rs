@@ -99,7 +99,7 @@ pub fn bake_beep_with_path(
         std::fs::write(&wav_path, wav).with_context(|| stem.clone())?;
         // OGG via ffmpeg when available (kira plays both wav and ogg).
         let ogg_path = Path::new(outdir).join(format!("{stem}.ogg"));
-        if encode_ogg(&crate::ogg::ffmpeg_bin(), &wav_path, &ogg_path)? {
+        if encode_ogg(crate::ogg::ffmpeg_bin(), &wav_path, &ogg_path)? {
             let mut buf =
                 std::fs::read(&ogg_path).with_context(|| ogg_path.display().to_string())?;
             crate::ogg::pin_ogg_serial(&mut buf, ogg_serial(stem))

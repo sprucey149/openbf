@@ -52,10 +52,12 @@ pub(super) struct SweepBodies {
 }
 
 /// Is `t` one of `passed`? A droideka's shield and body are one entity:
-/// a beam through either passes both.
-fn is_passed(passed: &[Target], t: Target) -> bool {
+/// a beam through either passes both. So are a fambaa's dome and the
+/// fambaa (card FAMB-3).
+pub(super) fn is_passed(passed: &[Target], t: Target) -> bool {
     let key = |t: Target| match t {
         Target::Shield(h) => Target::Unit(h),
+        Target::Dome(h) => Target::Vehicle(h),
         t => t,
     };
     passed.iter().any(|&p| key(p) == key(t))
@@ -228,6 +230,21 @@ impl Sim {
                     hit = Some(Target::Unit(*h));
                     mult = 1.0;
                 }
+            }
+        }
+        // Card FAMB-3: the fambaa's dome, met only from outside, by every
+        // round this sweep carries: bolts, missiles and shells (a gravity
+        // round is always a shell, `Bolt::shaped`; lobbed ordnance flies as
+        // a thrown grenade and bounces off, `Sim::sweep_sticky`). No dome
+        // (every other map): nothing.
+        if let Some(d) = self.dome() {
+            if let Some(t) = d
+                .entry(from, dir, reach)
+                .filter(|_| !seen(Target::Dome(d.fambaa)))
+            {
+                reach = t;
+                hit = Some(Target::Dome(d.fambaa));
+                mult = 1.0;
             }
         }
         let mines = self.mines.iter().filter(|m| m.health > 0.0);
@@ -545,6 +562,30 @@ impl Sim {
                     }
                     u.last_hit = Some((b.owner, tick));
                 }
+                self.nav_stats.bolt_hits += 1;
+                self.events.push(Event::BoltExpired {
+                    pos: b.end,
+                    struck: true,
+                });
+                self.push_impact(b, Surface::Shield, None);
+                self.bolt_explodes(b);
+            }
+            // Card FAMB-3: the dome takes the direct hit on its shield points
+            // alone (RE 3.5, flags 1); the round ends there with its impact
+            // and its blast, which crosses the dome. A dome gone in flight
+            // kills the bolt with no impact.
+            Hit::Target(Target::Dome(vh)) => {
+                if self.dome().is_none_or(|d| d.fambaa != vh) {
+                    return false;
+                }
+                let friendly = self.vehicle(vh).is_some_and(|v| v.team == Some(b.team));
+                let ff = if friendly {
+                    self.friendly_fire_scale
+                } else {
+                    1.0
+                };
+                let desc = self.bolt_desc(b);
+                self.damage_dome(Some(b.owner), desc.damage * desc.shield_scale * ff);
                 self.nav_stats.bolt_hits += 1;
                 self.events.push(Event::BoltExpired {
                     pos: b.end,

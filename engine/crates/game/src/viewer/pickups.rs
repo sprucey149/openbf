@@ -1059,7 +1059,7 @@ mod tests {
         r.render(&camera, &draws, [0.0, 0.0, 0.0, 1.0]).unwrap();
         let (rgba, w, h) = r.capture_rgba().unwrap();
         assert!(
-            rgba.chunks_exact(4)
+            rgba.as_chunks::<4>().0.iter()
                 .filter(|p| p[..3].iter().any(|c| *c > 20))
                 .count()
                 > 100,

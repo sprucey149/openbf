@@ -51,6 +51,9 @@ pub enum Target {
     /// fusion cutter's target (card TBLD); no round meets one.
     Building(u16),
     Shield(UnitHandle),
+    /// The dome of this shield fambaa (card FAMB-3, `Sim::dome`): met only
+    /// from outside; a direct hit takes shield points alone.
+    Dome(crate::vehicle::VehicleHandle),
 }
 
 /// Presentation identity of one emitted Shot event. The tick is the step's
@@ -199,6 +202,11 @@ impl Bolt {
             }
             Hit::Target(Target::Shield(h)) => {
                 eat(&[12]);
+                eat(&h.index.to_le_bytes());
+                eat(&h.gen.to_le_bytes());
+            }
+            Hit::Target(Target::Dome(h)) => {
+                eat(&[13]);
                 eat(&h.index.to_le_bytes());
                 eat(&h.gen.to_le_bytes());
             }

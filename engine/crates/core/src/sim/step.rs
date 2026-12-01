@@ -903,6 +903,7 @@ impl Sim {
                 self.nav_stats.told_contacts += u64::from(nt.told);
                 self.nav_stats.line_held += u64::from(nt.line_held);
                 self.nav_stats.wall_held += u64::from(nt.wall_held);
+                self.nav_stats.dome_held += u64::from(nt.dome_held);
                 self.nav_stats.tpos_queries += u64::from(nt.tpos_query != 0);
                 self.nav_stats.tpos_ceiling += u64::from(nt.tpos_query == 2);
                 for (b, n) in self.nav_stats.tpos_ev.iter_mut().take(16).enumerate() {
@@ -1755,6 +1756,9 @@ impl Sim {
 
         // Regenerate station shields before combat so linked shields zeroing this tick reach HUD and script dispatch intact.
         self.tick_station_shields(dt);
+        // The fambaas' dome (card FAMB-3): drain, pulse, shot. Nothing
+        // without fambaas.
+        self.tick_fambaa_shield(dt);
 
         // 5. Bolt flight + impacts (in spawn order): first what each bolt
         //    passes through on this tick's flight (issue #41).

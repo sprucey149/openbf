@@ -84,6 +84,9 @@ pub struct NavTick {
     /// Issue #189: 1 when this tick withheld a shot it was on target for,
     /// because the line from the muzzle to the target was blocked.
     pub wall_held: u32,
+    /// Card FAMB-3: 1 when this tick withheld a shot it was on target for,
+    /// because the line of fire entered the fambaa's up dome from outside.
+    pub dome_held: u32,
     /// Card TPOS: this think asked the Tactician (1), and a candidate with
     /// cover from the target passed its filters (2) - B12's ceiling.
     pub tpos_query: u8,

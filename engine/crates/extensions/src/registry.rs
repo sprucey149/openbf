@@ -191,13 +191,8 @@ impl ExtensionRegistry {
                 }
             }
             for conflict in &manifest.conflicts {
-                if candidate_ids.contains(conflict) && id < conflict {
-                    errors.push(ResolutionError::ExplicitConflict {
-                        id: id.clone(),
-                        conflict: conflict.clone(),
-                    });
-                } else if candidate_ids.contains(conflict)
-                    && !self.manifests[conflict].conflicts.contains(id)
+                if candidate_ids.contains(conflict)
+                    && (id < conflict || !self.manifests[conflict].conflicts.contains(id))
                 {
                     errors.push(ResolutionError::ExplicitConflict {
                         id: id.clone(),

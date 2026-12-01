@@ -314,3 +314,25 @@ fn a_droidekas_ai_eye_uses_its_class_point_and_yaw_only() {
     let t = foe(&mut s, -15.0);
     assert_eq!(s.unit(t).unwrap().ai_eye(), s.unit(t).unwrap().muzzle());
 }
+
+/// Issue #193: a droideka's head point (the issue #182 second sight ray) is
+/// distinct from its body point and on one of its spheres, in both forms.
+#[test]
+fn a_droidekas_head_point_is_on_its_highest_sphere_above_its_body_point() {
+    let mut s = sim();
+    let h = s
+        .spawn(&deka(UnitSpec::trooper(1, Vec3::new(0.0, 0.0, 0.0))))
+        .unwrap();
+    for _ in 0..2 {
+        let u = s.unit(h).unwrap();
+        let (body, head) = s.aim_points(u);
+        let spheres = u.droideka_spheres();
+        assert!(head.y > body.y, "{body} {head}");
+        assert!(
+            spheres.iter().any(|sp| sp.center.distance(head) < sp.radius),
+            "{head} {spheres:?}"
+        );
+        // Fold to a ball and check that form too.
+        s.unit_mut(h).unwrap().droideka.as_mut().unwrap().state = crate::droideka::ROLLING;
+    }
+}

@@ -21,7 +21,8 @@ const MAX_LOCALS: usize = 4096;
 const MAX_UPVALUES: usize = 256;
 const MAX_LINES: usize = 131_072;
 const MAX_STRING_BYTES: usize = 1024 * 1024;
-const MAX_EVAL_STEPS: usize = 100_000;
+/// The evaluator's instruction budget per environment (top level and every `EvalEnv::call`).
+pub const MAX_EVAL_STEPS: usize = 100_000;
 const MAX_TABLES: usize = 4096;
 const MAX_TABLE_ENTRIES: usize = 4096;
 const MAX_CALL_DEPTH: usize = 6;
@@ -442,8 +443,7 @@ impl<'a> Reader<'a> {
                 .ok_or_else(|| LuaError::Malformed("code size overflow".into()))?,
         )?;
         let mut code = Vec::with_capacity(n_code);
-        for word in raw_code.chunks_exact(4) {
-            let arr: [u8; 4] = word.try_into().unwrap();
+        for &arr in raw_code.as_chunks::<4>().0 {
             let ins = if self.little_endian {
                 u32::from_le_bytes(arr)
             } else {

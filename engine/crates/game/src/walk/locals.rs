@@ -667,9 +667,9 @@ mod tests {
                 );
             }
         }
-        for i in 0..2 {
+        for (i, start) in start.iter().enumerate() {
             assert!(
-                (at(&w, i) - start[i]).length() > 1.0,
+                (at(&w, i) - *start).length() > 1.0,
                 "local player {i} walked"
             );
             assert!(

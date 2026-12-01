@@ -683,7 +683,7 @@ fn a_hunt_sticky_grenade_takes_no_claim() {
     assert!(claims(false, &thermal()) && !claims(true, &thermal()));
     let rounds = throwers_by_round(true);
     assert!(
-        rounds.iter().any(|&k| k == 2),
+        rounds.contains(&2),
         "throwers by round {rounds:?}"
     );
 }

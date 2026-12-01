@@ -1,6 +1,7 @@
 //! BF2's final campaign screen opens its credits after the last victory.
 //! See `ifs_campaign_end` and `analysis/re-bf2-menus.md` §3.
 
+use core::fmath::FloatExt;
 use std::path::Path;
 use ui::egui::{self, Color32, Pos2, Rect};
 
@@ -87,7 +88,7 @@ impl Crawl {
         for (depth, galley) in visible.into_iter().rev() {
             let max_width = screen.width() * 0.84;
             for row in &galley.rows {
-                let fit = (max_width / row.size.x.max(1.0)).min(1.0);
+                let fit = (max_width / row.size.x.fmax(1.0)).fmin(1.0);
                 let start = lettering.vertices.len() as u32;
                 lettering
                     .indices
@@ -120,7 +121,7 @@ impl CrawlProjection {
         let (recession, rise) = 40.0_f32.to_radians().sin_cos();
         Self {
             anchor: screen.center_bottom(),
-            scale: screen.height().max(1.0) / 480.0,
+            scale: screen.height().fmax(1.0) / 480.0,
             rise,
             recession,
         }
@@ -150,7 +151,7 @@ impl Backdrop {
                 {
                     if (clouds.width, clouds.height) == (t.width, t.height) {
                         for (ground, cloud) in
-                            t.rgba.chunks_exact_mut(4).zip(clouds.rgba.chunks_exact(4))
+                            t.rgba.as_chunks_mut::<4>().0.iter_mut().zip(clouds.rgba.as_chunks::<4>().0)
                         {
                             let alpha = u16::from(cloud[3]);
                             for channel in &mut ground[..3] {
@@ -197,7 +198,7 @@ impl Backdrop {
                 Some(ctx.load_texture("credits_planet", surface, egui::TextureOptions::LINEAR));
         }
         if let Some(planet) = &self.planet {
-            let radius = screen.width().max(screen.height()) * 0.92;
+            let radius = screen.width().fmax(screen.height()) * 0.92;
             let center = egui::pos2(
                 screen.center().x + screen.width() * 0.07,
                 screen.bottom() + radius - screen.height() * 0.26,
@@ -219,10 +220,10 @@ fn planet_mesh(texture: egui::TextureId, center: Pos2, radius: f32) -> egui::Mes
             let (sin, cos) = angle.sin_cos();
             let (x, y) = (cos * r, sin * r);
             let uv = egui::pos2(
-                0.47 + x.atan2(z.max(0.00001)) / std::f32::consts::TAU,
+                0.47 + x.atan2(z.fmax(0.00001)) / std::f32::consts::TAU,
                 0.50 + y.asin() / std::f32::consts::PI,
             );
-            let sunlight = (x * 0.54 - y * 0.64 + z * 0.55).max(0.0);
+            let sunlight = (x * 0.54 - y * 0.64 + z * 0.55).fmax(0.0);
             let light = 0.13 + sunlight * 0.75;
             mesh.vertices.push(egui::epaint::Vertex {
                 pos: center + egui::vec2(x, y) * radius,
@@ -303,7 +304,7 @@ mod tests {
                 )
                 .expect("render credits");
             let (rgba, _, _) = renderer.capture_rgba().expect("capture credits");
-            let pixels = rgba.chunks_exact(4);
+            let pixels = rgba.as_chunks::<4>().0.iter();
             let yellow = pixels
                 .clone()
                 .filter(|p| p[0] > 175 && p[1] > 145 && p[2] < 100)

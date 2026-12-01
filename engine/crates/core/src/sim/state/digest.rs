@@ -213,6 +213,9 @@ impl Sim {
             props: animated_props,
             vehicle_pads,
             building_turrets,
+            fambaas,
+            // Live state, hashed with the fambaas by `Sim::hash`.
+            fambaa_shield: _,
             stations,
             station_bodies,
             station_wreck_collision,
@@ -324,6 +327,14 @@ impl Sim {
                     for p in parts {
                         p.feed_digest(f, &mut meshes);
                     }
+                }
+            }
+            // Issue #174: nothing at all without a fambaa.
+            if !fambaas.is_empty() {
+                f.eat(b"FAMB");
+                f.count(fambaas.len());
+                for b in fambaas {
+                    f.debug(&(b.role, &b.spec, &b.pulse));
                 }
             }
             f.debug(station_bodies);

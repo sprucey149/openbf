@@ -414,6 +414,15 @@ pub enum Event {
         /// `None` for a collision.
         dir: Option<Vec3>,
     },
+    /// Card FAMB-3: a direct hit on the fambaa's dome took `damage` of its
+    /// shield points (`shield_left` after it); `shooter` `None` for a round
+    /// with no unit behind it. Only the shield takes it, never the fambaa.
+    DomeHit {
+        shooter: Option<UnitHandle>,
+        fambaa: crate::vehicle::VehicleHandle,
+        damage: f32,
+        shield_left: f32,
+    },
     /// A vehicle's hull pool ran out and it is gone this tick, no wreck
     /// (re-vehicles §6, [`Sim::destroy_vehicle`]); a walker is gone when its
     /// death clip ends (`Sim::finish_walker_death`). The game layer reads the

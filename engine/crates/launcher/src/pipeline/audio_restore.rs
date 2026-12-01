@@ -54,14 +54,14 @@ fn profile_for(kind: &str) -> Result<Profile> {
 
 fn decode_s16le(bytes: &[u8]) -> Vec<f64> {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>().0.iter()
         .map(|c| i16::from_le_bytes([c[0], c[1]]) as f64)
         .collect()
 }
 
 fn decode_f32le(bytes: &[u8]) -> Vec<f64> {
     bytes
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64)
         .collect()
 }
@@ -250,8 +250,8 @@ fn music_edge(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(original_pcm.len());
     for (i, (oc, rc)) in original_pcm
-        .chunks_exact(2)
-        .zip(restored_pcm.chunks_exact(2))
+        .as_chunks::<2>().0.iter()
+        .zip(restored_pcm.as_chunks::<2>().0)
         .enumerate()
     {
         let old = i16::from_le_bytes([oc[0], oc[1]]) as f64;

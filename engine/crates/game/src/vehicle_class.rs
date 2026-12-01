@@ -52,6 +52,12 @@ pub const HOVER_BASES: [&str; 3] = ["hover", "treaded", "commandhover"];
 /// its `armedbuildingdynamic` subclass (`portableturret`, `defensegridturret`).
 pub const TURRET_BASES: [&str; 2] = ["armedbuilding", "armedbuildingdynamic"];
 
+/// BF1 Naboo Plains' fambaas' base (issue #174): a building of the Turret
+/// kind (`crate::vehicle_pads::vehicle_kind`) that is deliberately left out
+/// of [`TURRET_BASES`]: it stands on no placed instance, has no seat, and
+/// never falls to a wreck or pad a fusion cutter builds again.
+pub const FAMBAA_BASE: &str = "commandarmedanimatedbuilding";
+
 /// Is `class` a building turret ([`TURRET_BASES`])?
 pub fn is_turret(db: &ClassDb, class: &str) -> bool {
     db.engine_base(class).is_some_and(is_turret_base)
@@ -1580,7 +1586,11 @@ pub fn weak_spot_factor(db: &ClassDb, class: &str) -> f32 {
 /// FUN_001c4cd0 (B1:70300) runs the building ctor FUN_001c08b0, which stores
 /// 4 at class+0x48 (B1:67215) where a vehicle ctor stores 3 (B1:101255).
 pub fn health_type(db: &ClassDb, class: &str) -> HealthType {
-    let default = if is_turret(db, class) {
+    // A fambaa (`crate::fambaa`) is a building too, though no turret.
+    let fambaa = db
+        .engine_base(class)
+        .is_some_and(|b| b.eq_ignore_ascii_case(FAMBAA_BASE));
+    let default = if is_turret(db, class) || fambaa {
         HealthType::Building
     } else {
         HealthType::Vehicle

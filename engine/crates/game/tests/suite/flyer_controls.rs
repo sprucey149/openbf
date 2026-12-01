@@ -337,8 +337,8 @@ fn natural_geofighters_are_visible_at_the_spire_spawn_pads() {
             .unwrap();
         let (pixels, w, h) = r.capture_rgba().unwrap();
         let changed = pixels
-            .chunks_exact(4)
-            .zip(empty.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(empty.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();
         most_visible = most_visible.max(changed);

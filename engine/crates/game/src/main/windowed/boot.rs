@@ -56,22 +56,6 @@ fn loading_line(status: &MountStatus, seconds: u64) -> String {
     format!("Converting {short}... {}:{:02}", seconds / 60, seconds % 60)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_title_line_names_the_mod_being_converted_and_keeps_it_short() {
-        let mut status = MountStatus::default();
-        assert_eq!(loading_line(&status, 3), "Loading...");
-        status.converting = Some("A Mod With A Very Long Folder Name".into());
-        assert_eq!(
-            loading_line(&status, 125),
-            "Converting A Mod With A Very Long... 2:05"
-        );
-    }
-}
-
 impl App {
     /// The shell's start: the title screen, with the pending mount behind it.
     pub(super) fn begin_shell(&mut self) {
@@ -108,5 +92,21 @@ impl App {
         println!("mods: ready after {:.1} s", started.elapsed().as_secs_f64());
         front.reload_menus(&self.assets_dir);
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_title_line_names_the_mod_being_converted_and_keeps_it_short() {
+        let mut status = MountStatus::default();
+        assert_eq!(loading_line(&status, 3), "Loading...");
+        status.converting = Some("A Mod With A Very Long Folder Name".into());
+        assert_eq!(
+            loading_line(&status, 125),
+            "Converting A Mod With A Very Long... 2:05"
+        );
     }
 }

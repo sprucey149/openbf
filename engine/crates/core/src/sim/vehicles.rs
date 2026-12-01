@@ -673,6 +673,7 @@ impl Sim {
             vel,
             killer,
         });
+        self.fambaa_destroyed(h);
         let exp = self
             .blast_setup
             .get(class as usize)

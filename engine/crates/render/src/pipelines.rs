@@ -29,7 +29,7 @@ impl Renderer {
         gpu_turn: crate::device::GpuTurn,
     ) -> Result<Self, RenderError> {
         // Bind group layouts: group 0 = globals uniform, group 1 = texture+sampler.
-        // Shape from Hangar pipeline_m.rs `BindGroupLayouts`.
+        // Shape from an earlier wgpu project's pipeline_m.rs `BindGroupLayouts`.
         let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals bgl"),
             entries: &[
@@ -873,6 +873,8 @@ impl Renderer {
             filter,
             softness,
             sun_flare: None,
+            energy_dome: None,
+            energy_dome_state: None,
             underwater,
             bloom,
             particle_blur,
@@ -921,7 +923,7 @@ pub(crate) const FRAME_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::COLOR;
 /// and bias, no multisampling) is identical on purpose and is written
 /// once here. A new pass is [`PipelineDesc::world`] plus the fields it moves.
 ///
-/// Base shape adapted from Hangar `pipeline_m.rs` `MeshPipeline::new`, plus the
+/// Base shape adapted from an earlier wgpu project's `pipeline_m.rs` `MeshPipeline::new`, plus the
 /// instance-rate buffer for per-draw model/color.
 pub(crate) struct PipelineDesc<'a> {
     pub(crate) label: &'a str,

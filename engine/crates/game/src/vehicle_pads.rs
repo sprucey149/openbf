@@ -132,7 +132,9 @@ pub fn side_row(faction: &str) -> Option<(&'static str, &'static str)> {
 /// so (first definition wins) they add classes and shadow none.
 ///
 /// Only the sides a pad needs: BF1 NAB1's `nab1c`, `nab1i` and `nab1c_h`
-/// read SIDE\gun.lvl with `gun_walk_kaadu`. The other locals sides the BF1
+/// read SIDE\gun.lvl with `gun_walk_kaadu`, and NAB1 takes the historical
+/// battle's two fambaa classes (`crate::fambaa`, card FAMB-1's bake of
+/// NAB1_H.LVL; nothing names them unless the fambaas are on). The other locals sides the BF1
 /// missions read (des, ewk, geo, gar, wok) carry no class a pad keys.
 ///
 /// BF2's building turrets (card VTUR2): the conquest missions of these 11
@@ -142,7 +144,7 @@ pub fn side_row(faction: &str) -> Option<(&'static str, &'static str)> {
 /// the TUR classes its worlds place (`bake::map`).
 pub fn mission_side_files(game: &str, map: &str) -> &'static [&'static str] {
     match (game, map) {
-        ("bf1", "bf1_nab1") => &["bf1_gun.ron"],
+        ("bf1", "bf1_nab1") => &["bf1_gun.ron", crate::fambaa::CLASS_FILE],
         (
             "bf2",
             "bf2_cor1" | "bf2_end1" | "bf2_geo1" | "bf2_hot1" | "bf2_kam1" | "bf2_kas2"
@@ -187,6 +189,12 @@ pub fn vehicle_kind(base: &str) -> Option<VehicleKind> {
         "walker" | "commandwalker" => VehicleKind::Walker,
         "flyer" | "commandflyer" | "carrier" => VehicleKind::Flyer,
         "armedbuilding" | "armedbuildingdynamic" => VehicleKind::Turret,
+        // BF1 Naboo Plains' fambaas (`crate::fambaa`, issue #174): never-moving
+        // buildings, so the Turret kind, but NOT in
+        // `vehicle_class::TURRET_BASES`: they are no building turret. They
+        // stand on no placed instance, take no seat, never fall to a wreck
+        // and no fusion cutter builds them (`core::sim::fambaa`).
+        b if b == vehicle_class::FAMBAA_BASE => VehicleKind::Turret,
         _ => return None,
     })
 }
@@ -657,6 +665,24 @@ pub fn install_for_mission(
     space: Option<(&crate::mission::SpaceAssaultDef, u32)>,
     loads: &[crate::mission::SideClassLoad],
 ) -> anyhow::Result<PadBuild> {
+    install_for_battle(sim, m, map_dir, classes_dir, factions, space, loads, None)
+}
+
+/// [`install_for_mission`] for a battle whose mission names its attackers
+/// (`MissionDef::attacking_team`, 1-based): with no `cp1` (Hunt) the
+/// fambaas ([`crate::fambaa`]) are the defenders'. Call it after the posts'
+/// starting owners are in `sim`: the fambaas take `cp1`'s.
+#[allow(clippy::too_many_arguments)]
+pub fn install_for_battle(
+    sim: &mut core::sim::Sim,
+    m: &Manifest,
+    map_dir: &std::path::Path,
+    classes_dir: &std::path::Path,
+    factions: &[String; 2],
+    space: Option<(&crate::mission::SpaceAssaultDef, u32)>,
+    loads: &[crate::mission::SideClassLoad],
+    attacking_team: Option<u8>,
+) -> anyhow::Result<PadBuild> {
     let mut db = ClassDb::default();
     db.load_map(map_dir)?;
     let game = m.source_game.to_ascii_lowercase();
@@ -684,6 +710,9 @@ pub fn install_for_mission(
         |zone| names.iter().position(|n| n.eq_ignore_ascii_case(zone)),
         loads,
     );
+    // Issue #174: the fambaas' classes join the table and their pads give
+    // way before any pad is added; they stand at the end of the install.
+    let fambaas = fambaa_classes(&mut b, m, &db, &game, &map);
     // Each flyer class's LandedHeight (card VREST), before any pad spawns.
     let sides = side_vehicle_files(map_dir, &game);
     let floors = vis_floors_from(&sides);
@@ -823,6 +852,11 @@ pub fn install_for_mission(
         .iter()
         .map(|c| vehicle_class::seats(&db, c))
         .collect();
+    // A fambaa has no seat: its self-piloted TURRET1 is the dome's and
+    // the generator's weapon (FAMB-3), never a rider's.
+    for (_, spec) in &fambaas {
+        b.seats[spec.class as usize].clear();
+    }
     b.engines = b
         .classes
         .iter()
@@ -1211,7 +1245,91 @@ pub fn install_for_mission(
         };
         b.walker_shot_styles.insert(class, style);
     }
+    if !fambaas.is_empty() {
+        let cp1 = sim
+            .cps
+            .iter()
+            .find(|c| c.def.name.eq_ignore_ascii_case("cp1"))
+            .map(|c| c.owner);
+        let owner = crate::fambaa::owner(cp1, attacking_team);
+        for (p, mut spec) in fambaas {
+            spec.home_team = owner;
+            // Dropped to the ground under its pad (measured -107.14 to -107.46).
+            if let Some(h) = &sim.heightfield {
+                let y = h.height_at(spec.pos.x, spec.pos.z);
+                if (y - spec.pos.y).abs() <= FAMBAA_DROP {
+                    spec.pos.y = y;
+                }
+            }
+            let class = p.class.to_ascii_lowercase();
+            let h = sim.add_fambaa(p.role, spec);
+            // Card FAMB-3: the generator's pulse runs from its bind-pose
+            // `hp_fire` (the presentation idle never moves it) along its
+            // local -z: TURRET1's YawLimits 150 210, centred on 180.
+            let fire = nodes
+                .get(&class)
+                .and_then(|n| n.iter().find(|h| h.name.eq_ignore_ascii_case("hp_fire")));
+            if let (core::sim::FambaaRole::Generator, Some(hp)) = (p.role, fire) {
+                sim.set_fambaa_pulse(h, Vec3::from(hp.pos), Vec3::NEG_Z);
+            }
+        }
+    }
     Ok(b)
+}
+
+/// How far a fambaa is dropped (or raised) from its pad to the terrain
+/// under it, m; a pad further off the terrain keeps its height. OURS:
+/// replace: the original's spawn drop.
+const FAMBAA_DROP: f32 = 2.0;
+
+/// Issue #174 ([`crate::fambaa::pads`]): each fambaa of map `map` whose pad
+/// the manifest places and whose class the db carries, as its pad and a spec
+/// at the pad (owner unset), its class added to `b`'s table; a pad that gives
+/// way to its fambaa spawns nothing else. None on a copy without the fambaa
+/// classes.
+fn fambaa_classes(
+    b: &mut PadBuild,
+    m: &Manifest,
+    db: &ClassDb,
+    game: &str,
+    map: &str,
+) -> Vec<(crate::fambaa::FambaaPad, VehicleSpec)> {
+    let mut out = Vec::new();
+    for p in crate::fambaa::pads(game, map) {
+        let Some(inst) = m
+            .instances
+            .iter()
+            .find(|i| i.class == PAD_CLASS && i.name.eq_ignore_ascii_case(p.pad))
+        else {
+            continue;
+        };
+        let index = b
+            .classes
+            .iter()
+            .position(|c| c == p.class)
+            .unwrap_or(b.classes.len());
+        let Some(mut spec) = spec_for(db, p.class, index as u32) else {
+            continue;
+        };
+        if index == b.classes.len() {
+            b.geometry.push(
+                db.prop(p.class, "GeometryName")
+                    .map(|g| g.trim().to_owned())
+                    .filter(|g| !g.is_empty()),
+            );
+            b.classes.push(p.class.to_owned());
+        }
+        spec.pos = Vec3::from(inst.translation);
+        spec.yaw = yaw_of(&inst.rotation);
+        if p.clears_pad {
+            if let Some(pad) = b.pads.iter_mut().find(|d| d.name == inst.name) {
+                pad.classes = [None, None];
+                pad.neutral = None;
+            }
+        }
+        out.push((*p, spec));
+    }
+    out
 }
 
 /// Where a building turret's drawn gunner stands (`core::vehicle::gun::GunnerSeat`):

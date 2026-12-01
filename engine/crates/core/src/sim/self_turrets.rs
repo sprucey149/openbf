@@ -77,7 +77,7 @@ impl SelfPilot {
         eat(&self.look.hash_bits().to_le_bytes());
         eat(&self.shots.to_le_bytes());
         eat(&self.pause_until.to_le_bytes());
-        eat(&[self.visible.map_or(u8::MAX, |v| v)]);
+        eat(&[self.visible.unwrap_or(u8::MAX)]);
         for t in self.threats.iter().flatten() {
             let (kind, index, gen) = match t.aim {
                 Aim::Unit(h) => (1u8, h.index, h.gen),
@@ -441,7 +441,10 @@ impl Sim {
             .map(|(h, _)| Aim::Unit(h));
         let vehicles = self
             .alive_vehicles()
-            .filter(|(_, v)| target_kinds & (1 << v.health.health_type as u32) != 0)
+            .filter(|(h, v)| {
+                // Issue #174: no bot targets a fambaa.
+                !self.is_fambaa(*h) && target_kinds & (1 << v.health.health_type as u32) != 0
+            })
             .map(|(h, _)| Aim::Vehicle(h));
         let mut list: Vec<(i32, Aim, bool)> = units
             .chain(vehicles)

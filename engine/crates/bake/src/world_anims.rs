@@ -20,7 +20,7 @@ fn key(k: &mungefs::world_anim::Key) -> WorldAnimKey {
 
 /// The world animations of the LVL at `lvl_path`.
 pub fn read(lvl_path: &str) -> Result<WorldAnims> {
-    let buf = std::fs::read(lvl_path).with_context(|| lvl_path.to_owned())?;
+    let buf = crate::safe_names::read_lvl(lvl_path).with_context(|| lvl_path.to_owned())?;
     read_bytes(&buf).with_context(|| lvl_path.to_owned())
 }
 

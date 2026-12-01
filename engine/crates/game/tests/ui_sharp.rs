@@ -162,8 +162,8 @@ fn option_values_remain_visible_with_and_without_focus() {
                 .unwrap();
             }
             let changed = a
-                .chunks_exact(4)
-                .zip(b.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(b.as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count();
             println!("{stem}: {changed} changed pixels");
@@ -921,8 +921,8 @@ fn career_stats_full_names_reach_pixels() {
             let tier = paint(&stats);
             for (field, control) in [("rank", rank), ("tier", tier)] {
                 let changed = full
-                    .chunks_exact(4)
-                    .zip(control.chunks_exact(4))
+                    .as_chunks::<4>().0.iter()
+                    .zip(control.as_chunks::<4>().0)
                     .filter(|(a, b)| a != b)
                     .count();
                 println!("{size:?} count={count} {field}: final letter changes {changed} pixels");

@@ -432,6 +432,11 @@ impl Sim {
             t @ (Target::Droid(_) | Target::Turret(_)) => {
                 self.damage_item(t, damage, &desc.scales, Some(r.team), Some(owner));
             }
+            // Card FAMB-3: the dome's shield points take the contact hit;
+            // the rocket's blast follows (its energy is spent above).
+            Target::Dome(vh) if self.dome().is_some_and(|d| d.fambaa == vh) => {
+                self.damage_dome(Some(owner), damage);
+            }
             _ => {}
         }
     }
@@ -470,6 +475,12 @@ impl Sim {
             .and_then(|water| water.crossing(from, dir))
         {
             offer(t, None);
+        }
+        // Card FAMB-3: a rocket from outside stops at the dome, as a missile.
+        if let Some(d) = self.dome() {
+            if let Some(t) = d.entry(from, dir, len) {
+                offer(t, Some(Target::Dome(d.fambaa)));
+            }
         }
         for (h, u) in self
             .alive_units()

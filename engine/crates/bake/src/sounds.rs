@@ -38,7 +38,7 @@ pub const DEFAULT_ROLLOFF: f32 = 1.0;
 
 /// Every `snd_` definition of one LVL, for use as `Inherit` templates.
 fn read_props(lvl: &str) -> Result<Vec<mungefs::sound_props::SoundProp>> {
-    let buf = std::fs::read(lvl).with_context(|| lvl.to_string())?;
+    let buf = crate::safe_names::read_lvl(lvl).with_context(|| lvl.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
     Ok(mungefs::sound_props::find_all(inner))
 }
@@ -265,7 +265,7 @@ fn bake_sound_bank(
     donor_bnk: Option<&Path>,
     keep_external_templates: bool,
 ) -> Result<SoundsRon> {
-    let buf = std::fs::read(sound_lvl).with_context(|| sound_lvl.to_string())?;
+    let buf = crate::safe_names::read_lvl(sound_lvl).with_context(|| sound_lvl.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
     let out = Path::new(outdir).join("sounds");
     std::fs::create_dir_all(&out)?;

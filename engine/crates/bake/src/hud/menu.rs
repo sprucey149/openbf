@@ -14,7 +14,7 @@ const EROSION: u8 = 6;
 /// Explicit menu-only inputs must be PS2 BF2 fonts, not higher-resolution
 /// Xbox/PC donors. Identification uses the embedded PS2 palette structure.
 pub(super) fn source(path: &Path) -> Result<Vec<Font>> {
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    let bytes = crate::safe_names::read_lvl(path).with_context(|| path.display().to_string())?;
     let chunks = mungefs::content_chunks(mungefs::open(&bytes)?)?;
     let fonts = fonts::read_fonts(path)?;
     ensure!(
@@ -114,7 +114,7 @@ pub(super) fn bake(dir: &Path, source: &[Font], fingerprint: &str, explicit: boo
                 u8::try_from(usize::from(glyph.page) + offset).context("too many menu pages")?;
         }
         for mut page in baked.pages {
-            for pixel in page.chunks_exact_mut(4) {
+            for pixel in page.as_chunks_mut::<4>().0 {
                 pixel[3] = pixel[3].saturating_sub(EROSION);
             }
             pages.push(page);
@@ -378,7 +378,7 @@ mod tests {
                         );
                 }
             }
-            for pixel in expected.chunks_exact_mut(4) {
+            for pixel in expected.as_chunks_mut::<4>().0 {
                 pixel[3] = pixel[3].saturating_sub(6);
             }
             let bytes = std::fs::read(dir.join(format!("menu_face.sdf{index}.ktx2"))).unwrap();

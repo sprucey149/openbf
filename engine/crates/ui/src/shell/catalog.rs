@@ -464,6 +464,7 @@ pub fn catalog_with_mods(
 }
 
 /// Build the merged map list including active content mod maps and mod-declared custom-era missions.
+#[allow(clippy::type_complexity, reason = "the catalog's lookup callbacks")]
 pub fn catalog_with_mods_and_eras(
     text: &dyn Fn(Game, &str) -> Option<String>,
     bakes: &[(String, String)],

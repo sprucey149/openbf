@@ -33,6 +33,7 @@ enum Key {
     Glb(PathBuf),
 }
 
+#[allow(clippy::large_enum_variant, reason = "short-lived values moved once into the ready table")]
 enum Value {
     Texture(CpuTexture),
     Skinned(SkinnedAsset),
@@ -169,31 +170,29 @@ pub fn warm(key: &str) -> usize {
             let (list, next, bytes) = (&list, &next, &bytes);
             let _ = std::thread::Builder::new()
                 .name(format!("loading-prefetch-{i}"))
-                .spawn_scoped(s, move || loop {
-                    let k = match list.get(next.fetch_add(1, Ordering::Relaxed)) {
-                        Some(k) => k,
-                        None => break,
-                    };
-                    let value = match k {
-                        Key::Texture(dir, name) => {
-                            if bytes.load(Ordering::Relaxed) >= BUDGET_BYTES {
-                                continue;
+                .spawn_scoped(s, move || {
+                    while let Some(k) = list.get(next.fetch_add(1, Ordering::Relaxed)) {
+                        let value = match k {
+                            Key::Texture(dir, name) => {
+                                if bytes.load(Ordering::Relaxed) >= BUDGET_BYTES {
+                                    continue;
+                                }
+                                super::decode_texture(dir, name).ok().map(|t| {
+                                    bytes.fetch_add(texture_bytes(&t), Ordering::Relaxed);
+                                    Value::Texture(t)
+                                })
                             }
-                            super::decode_texture(dir, name).ok().map(|t| {
-                                bytes.fetch_add(texture_bytes(&t), Ordering::Relaxed);
-                                Value::Texture(t)
-                            })
-                        }
-                        Key::Skinned(p) => {
-                            super::mesh::decode_skinned_glb(p).ok().map(Value::Skinned)
-                        }
-                        Key::Glb(p) => super::mesh::decode_glb_joints(p)
-                            .ok()
-                            .map(|(m, j)| Value::Glb(m, j)),
-                    };
-                    if let (Some(v), Ok(mut r)) = (value, READY.lock()) {
-                        if let Some(map) = r.as_mut() {
-                            map.insert(k.clone(), v);
+                            Key::Skinned(p) => {
+                                super::mesh::decode_skinned_glb(p).ok().map(Value::Skinned)
+                            }
+                            Key::Glb(p) => super::mesh::decode_glb_joints(p)
+                                .ok()
+                                .map(|(m, j)| Value::Glb(m, j)),
+                        };
+                        if let (Some(v), Ok(mut r)) = (value, READY.lock()) {
+                            if let Some(map) = r.as_mut() {
+                                map.insert(k.clone(), v);
+                            }
                         }
                     }
                 });

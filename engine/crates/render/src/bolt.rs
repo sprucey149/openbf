@@ -193,7 +193,10 @@ pub(crate) struct BoltFrame {
     pub blur_runs: Vec<(TextureHandle, std::ops::Range<u32>)>,
 }
 
+#[cfg(test)]
 impl BoltFrame {
+    /// `other` after this frame's lists, as two separate builds were joined before
+    /// [`crate::particles::build_into`] (the test of its equivalence keeps it).
     pub fn append(&mut self, other: BoltFrame) {
         let base = self.vertices.len() as u32;
         let shift = |range: std::ops::Range<u32>| range.start + base..range.end + base;

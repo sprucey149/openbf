@@ -1872,12 +1872,12 @@ pub(in crate::windowed) fn fill_split_stats_pages(
 ) {
     let n = walk.local_count();
     out.resize(n.max(1), None);
-    for i in 1..n {
+    for (i, slot) in out.iter_mut().enumerate().take(n).skip(1) {
         if walk.is_suspended(i) {
-            out[i] = None;
+            *slot = None;
             continue;
         }
-        if out[i].is_some() {
+        if slot.is_some() {
             continue;
         }
         let Some(feed) = feeds.get(i - 1) else {
@@ -1890,7 +1890,7 @@ pub(in crate::windowed) fn fill_split_stats_pages(
             .and_then(Option::as_ref)
             .filter(|_| seats.get(i).is_some_and(|&seat| seat != 0))
             .map_or(&none, |p| &p.career);
-        out[i] = Some(walk.with_local(i, |w| super::stats_pages(w, feed, career)));
+        *slot = Some(walk.with_local(i, |w| super::stats_pages(w, feed, career)));
     }
 }
 
@@ -2202,7 +2202,9 @@ fn build_view(
             .soldier_vis
             .as_deref()
             .map(|v| {
-                let mut points = v.fire_points(w);
+                // Only the soldiers whose flash is up, as view 0's (`flash_draws_at` reads
+                // no other unit's point).
+                let mut points = v.flash_fire_points(w);
                 p.deka_vis.fire_points(&w.sim, &mut points);
                 v.flash_draws_at(w, &points)
             })

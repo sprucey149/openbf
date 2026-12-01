@@ -1197,7 +1197,7 @@ fn stock_hangar_shields_keep_bolts_and_missile_damage_on_their_side() {
                 let mesh = scene.collision[&geom].mesh.as_ref().unwrap();
                 let xf = game::viewer::instance_matrix(instance.rotation, instance.translation);
                 let mut largest = None;
-                for tri in mesh.indices.chunks_exact(3) {
+                for tri in mesh.indices.as_chunks::<3>().0 {
                     let [a, b, c] = [tri[0], tri[1], tri[2]]
                         .map(|i| xf.transform_point3(Vec3::from(mesh.positions[i as usize])));
                     let normal = (b - a).cross(c - a);

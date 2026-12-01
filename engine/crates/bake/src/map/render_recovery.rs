@@ -140,7 +140,7 @@ pub(super) fn shared(lvl: &str, items: &[Chunk<'_>]) -> Result<Vec<u8>> {
             if path == Path::new(lvl) {
                 continue;
             }
-            let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+            let bytes = crate::safe_names::read_lvl(path).with_context(|| path.display().to_string())?;
             let content = chunks(&bytes).with_context(|| path.display().to_string())?;
             let mut took = false;
             for c in &content {

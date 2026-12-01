@@ -1047,3 +1047,119 @@ mod split_shake {
         assert!(fx.shake.is_shaking());
     }
 }
+
+/// Issue #174: BF1 Naboo Plains' library has the fambaa dome's `Shield`
+/// record from its own layer, after every retail layer: each effect the
+/// retail layers define is unmoved (the same map under another name has no
+/// such layer), and BF1 Tatooine's library has no such layer.
+#[cfg(unix)]
+#[test]
+fn nab1_library_finds_the_fambaa_shield() {
+    let root = crate::assets::baked_root();
+    let nab1 = root.join("bf1_nab1");
+    if !root.join("side_bf1/effects/nab1_h/effects.ron").is_file() || !nab1.is_dir() {
+        eprintln!("SKIP: no fambaa effects layer in {}", root.display());
+        return;
+    }
+    let sides = ["rep", "cis"];
+    let lib = Library::load(&root, &nab1, "bf1", &sides);
+    assert!(lib.shield("fambaa_shield").is_some(), "the dome's record");
+    assert_eq!(
+        lib.texture_dirs.last(),
+        Some(&root.join("side_bf1/effects/nab1_h/textures"))
+    );
+    let tmp = std::env::temp_dir().join(format!("openbf-famb2-fx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let other = tmp.join("nab1_retail_only");
+    std::os::unix::fs::symlink(&nab1, &other).unwrap();
+    let retail = Library::load(&root, &other, "bf1", &sides);
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(retail.shield("fambaa_shield").is_none());
+    assert!(lib.effects.len() >= retail.effects.len());
+    for (k, e) in &retail.effects {
+        assert_eq!(
+            format!("{:?}", lib.effects[k]),
+            format!("{e:?}"),
+            "effect {k:#x} moved"
+        );
+    }
+    let tat2 = root.join("bf1_tat2");
+    if tat2.is_dir() {
+        let t = Library::load(&root, &tat2, "bf1", &["all", "imp"]);
+        assert!(t.shield("fambaa_shield").is_none());
+        assert!(!t
+            .texture_dirs
+            .iter()
+            .any(|d| d.to_string_lossy().contains("effects/nab1_h")));
+    }
+}
+
+/// A split frame's views share each emitter's particles and child effects
+/// (`Fx::share_views`): every view's draws are the ones it draws alone, whichever view computes
+/// them first (a near view keeps every particle, a far one thins them), and a new clock or
+/// frame computes them again. A rocket trail, and the first effect with EMITTER children.
+#[test]
+fn shared_view_particles_draw_as_each_view_alone() {
+    let root = crate::assets::baked_root();
+    let lib = Library::load(&root, &root.join("bf2_geo1"), "bf2", &["cis", "rep"]);
+    let trail = lib
+        .get("com_sfx_weap_rockettrail_purple")
+        .expect("purple rocket trail")
+        .clone();
+    let mut with_children: Vec<_> = lib
+        .effects
+        .values()
+        .filter(|d| d.children.iter().any(Option::is_some))
+        .collect();
+    with_children.sort_by_key(|d| d.hash);
+    let parent = (*with_children
+        .first()
+        .expect("an effect with child emitters"))
+    .clone();
+    let eyes = [
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.0, -60.0),
+        Vec3::new(0.0, 0.0, -140.0),
+        Vec3::new(5.0, 0.0, -30.0),
+    ];
+    let alone = |live: &LiveEffect, eye: Vec3| {
+        let mut out = Vec::new();
+        live.draws_with_bias(
+            eye,
+            Vec3::Z,
+            1.0,
+            0.0,
+            &mut TextureOnly(&mut |_| None),
+            &mut out,
+        );
+        out
+    };
+    for def in [trail, parent] {
+        let name = def.name.clone();
+        let mut live = LiveEffect::new(def, Frame::at(Vec3::Z * 10.0), &mut Lcg(3));
+        let mut shared = Vec::new();
+        let mut drawn = 0;
+        for tick in 1..=40 {
+            live.frame.pos.z = 10.0 + tick as f32 * 4.0;
+            live.advance(core::TICK_DT);
+            // The views in a turning order, so each level is the first view's in some frame.
+            for k in 0..eyes.len() {
+                let eye = eyes[(k + tick) % eyes.len()];
+                let mut out = Vec::new();
+                live.draws_shared(
+                    eye,
+                    Vec3::Z,
+                    1.0,
+                    0.0,
+                    &mut TextureOnly(&mut |_| None),
+                    Some(&mut shared),
+                    &mut out,
+                );
+                assert_eq!(out, alone(&live, eye), "{name:?} tick {tick}, eye {eye}");
+                drawn += out.len();
+            }
+        }
+        assert!(drawn > 0, "{name:?} drew nothing");
+    }
+}

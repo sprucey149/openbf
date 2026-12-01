@@ -172,6 +172,11 @@ impl Sim {
             }
         }
         for (vh, v) in self.alive_vehicles() {
+            // Issue #174 (OURS, decision 5): a fambaa is never repaired.
+            // measure: whether the original's cutter takes a damaged one.
+            if self.is_fambaa(vh) {
+                continue;
+            }
             // Issue #35: a player's cutter slices an enemy vehicle with riders.
             let enemy = v.team.is_some_and(|t| t != u.team);
             if enemy {
@@ -281,7 +286,9 @@ impl Sim {
             | Target::Mine(_)
             | Target::Droid(_)
             | Target::Guided(_)
-            | Target::Shield(_) => return,
+            | Target::Shield(_)
+            // Card FAMB-3: a cutter does not mend the dome (OURS, decision 5).
+            | Target::Dome(_) => return,
         };
         if amount > 0.0 || sliced {
             self.events.push(Event::Repair {

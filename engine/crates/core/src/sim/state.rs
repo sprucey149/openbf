@@ -408,6 +408,12 @@ pub struct Sim {
     /// how each is spawned and bound, its fall and its rise (card TBLD).
     /// Hashed only while one is down.
     pub building_turrets: Vec<super::building_turrets::BuildingTurret>,
+    /// BF1 Naboo Plains' fambaas (issue #174, [`Sim::add_fambaa`]): their
+    /// vehicles and when each died. Hashed only when there is one.
+    pub fambaas: Vec<super::fambaa::Fambaa>,
+    /// The shield fambaa's dome (card FAMB-3, [`Sim::dome`]): its shield
+    /// points, clips and the two 0.1 s clocks. Hashed with the fambaas.
+    pub fambaa_shield: super::fambaa::FambaaShield,
     /// Per vehicle CLASS (`Vehicle::class` indexes it), the hover numbers —
     /// `None` for a class nothing integrates (walkers, flyers, turrets).
     /// SETUP data like `weapon_classes`, NOT hashed. A vehicle whose class
@@ -899,6 +905,10 @@ pub struct NavStats {
     /// muzzle to the target was blocked ([`crate::ai::NavTick::wall_held`]).
     /// OUTPUT only.
     pub wall_held: u64,
+    /// Card FAMB-3: bot-ticks a shot was withheld because the line of fire
+    /// entered the fambaa's up dome from outside
+    /// ([`crate::ai::NavTick::dome_held`]). OUTPUT only.
+    pub dome_held: u64,
     /// Card TPOS: the Tactician's queries, and those in which a candidate
     /// with cover from the target passed its filters (B12's ceiling,
     /// [`crate::ai::NavTick::tpos_query`]). OUTPUT only.
@@ -1300,6 +1310,8 @@ impl Sim {
             vehicles: Vec::new(),
             vehicle_pads: Vec::new(),
             building_turrets: Vec::new(),
+            fambaas: Vec::new(),
+            fambaa_shield: super::fambaa::FambaaShield::default(),
             hover_params: Vec::new(),
             hover_chase: Vec::new(),
             walker_chase: Vec::new(),

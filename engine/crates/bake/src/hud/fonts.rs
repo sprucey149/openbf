@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use std::path::Path;
 
 pub(super) fn read_fonts(path: &Path) -> Result<Vec<Font>> {
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    let bytes = crate::safe_names::read_lvl(path).with_context(|| path.display().to_string())?;
     mungefs::content_chunks(mungefs::open(&bytes)?)?
         .iter()
         .filter(|c| &c.tag == b"font")
@@ -254,7 +254,7 @@ mod tests {
         let glyph = &mut source.glyphs[0];
         glyph.uv = [1.5 / 8.0, 3.5 / 8.0, 2.5 / 8.0, 4.5 / 8.0];
         let pixels = &mut source.pages[0].mips[0];
-        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             pixel[3] = i as u8;
         }
         let crop = mask(&source, &source.glyphs[0]).unwrap();

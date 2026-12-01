@@ -141,7 +141,7 @@ impl Worker {
             .context("audio restoration stdout closed")?
             .read_exact(&mut restored)
             .context("read PCM from audio restoration worker")?;
-        for (sample, bytes) in pcm.iter_mut().zip(restored.chunks_exact(2)) {
+        for (sample, bytes) in pcm.iter_mut().zip(restored.as_chunks::<2>().0) {
             *sample = i16::from_le_bytes([bytes[0], bytes[1]]);
         }
         Ok(())

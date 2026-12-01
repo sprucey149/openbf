@@ -1036,7 +1036,7 @@ fn noise(sim: &Sim, i: usize) -> Option<Vec3> {
             crate::ai::THINK_PERIOD
         };
         let pass = if human {
-            tick % NOISE_HUMAN == 0
+            tick.is_multiple_of(NOISE_HUMAN)
         } else {
             tick > 0 && o.ai.last_think == tick - 1
         };

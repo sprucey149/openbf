@@ -97,6 +97,8 @@ fn critical_mark(sim: &Sim, victim: Target, class: usize, my_team: u8) -> Option
         Target::Vehicle(h) if rocket_launcher(sim, class) => {
             sim.vehicles.get(h.index as usize)?.team
         }
+        // Card FAMB-3: the dome is a shield, with no weak spot: no mark.
+        Target::Dome(_) => return None,
         _ => return None,
     };
     Some(match team {
@@ -194,6 +196,8 @@ const AUTO_TURRET: (u32, &str) = (0x664f_fe37, "Auto Turret");
 const RECON_DROID: (u32, &str) = (0x950b6800, "Recon Droid");
 const CAPTURED: (u32, &str) = (0xdd27_9cfc, "%s captured the %s");
 const LOST: (u32, &str) = (0xae1e_c790, "%s lost the %s");
+/// OURS (issue #174): no disc line names a destroyed building.
+const FAMBAA_DESTROYED: &str = "%s destroyed %s";
 const COMMAND_POST: (u32, &str) = (0x7e64_bc51, "Command Post");
 
 pub(crate) fn read_locl(dir: &Path) -> Option<HudLocl> {
@@ -1318,6 +1322,10 @@ impl EventFeed {
                 {
                     self.battle.hits = self.battle.hits.saturating_add(1);
                 }
+                // Card FAMB-3: a round stopped by the fambaa's dome took only
+                // shield points: no hit marker and no hit in the round's
+                // tally (OURS).
+                Event::DomeHit { .. } => {}
                 Event::Kill { shooter, victim } => {
                     let points = self.kill_points(sim, shooter, victim);
                     self.round.kill_with_points(sim, shooter, victim, points);
@@ -1428,6 +1436,20 @@ impl EventFeed {
                         .get(vehicle.index as usize)
                         .and_then(|v| v.team);
                     self.round.vehicle(sim, killer, team);
+                    // Issue #174 (OURS, decision 7): a fambaa's end is a feed
+                    // line. measure: the maintainer's playtest of the credit.
+                    if let (Some(f), Some(k)) =
+                        (sim.fambaa(vehicle), sim.units.get(killer.index as usize))
+                    {
+                        let text = fill(
+                            FAMBAA_DESTROYED,
+                            &[
+                                &self.unit_name(sim, killer),
+                                crate::fambaa::feed_name(f.role),
+                            ],
+                        );
+                        self.say(text, relation(k.team), tick);
+                    }
                 }
                 Event::FlagCaptured { flag, unit, .. } => {
                     let u = &sim.units[unit.index as usize];

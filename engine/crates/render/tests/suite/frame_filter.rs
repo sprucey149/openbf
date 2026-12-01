@@ -216,8 +216,8 @@ fn bloom_uses_preclip_marked_light_and_scene_depth() {
     let off = capture(&[d], None);
     let on = capture(&[d], Some(settings));
     let halo = on
-        .chunks_exact(4)
-        .zip(off.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(off.as_chunks::<4>().0)
         .filter(|(a, b)| b[0] == 0 && a[0] > 1)
         .count();
     assert!(halo > 100, "preclip orange halo has only {halo} pixels");
@@ -229,9 +229,9 @@ fn bloom_uses_preclip_marked_light_and_scene_depth() {
     );
     let boosted = capture(&[d], Some(settings));
     assert!(boosted
-        .chunks_exact(4)
-        .zip(on.chunks_exact(4))
-        .zip(off.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(on.as_chunks::<4>().0)
+        .zip(off.as_chunks::<4>().0)
         .any(|((a, b), base)| base[0] == 0 && a[0] > b[0].saturating_add(8)));
     d.color[3] = 1.0;
     d.light = LightPath::Unlit;
@@ -293,8 +293,8 @@ fn bloom_uses_preclip_marked_light_and_scene_depth() {
     r.render(&cam, &[], [0.0; 4]).unwrap();
     let on = r.capture_rgba().unwrap().0;
     assert!(
-        on.chunks_exact(4)
-            .zip(off.chunks_exact(4))
+        on.as_chunks::<4>().0.iter()
+            .zip(off.as_chunks::<4>().0)
             .any(|(a, b)| b[0] == 0 && a[0] > 1),
         "overlapping additive light must cross threshold"
     );
@@ -344,7 +344,7 @@ fn airborne_leaf_draw_and_scene_clear() {
     r.render(&camera, &[], [0.0; 4]).unwrap();
     let rgba = r.capture_rgba().unwrap().0;
     assert!(
-        rgba.chunks_exact(4).any(|p| p[1] > 10),
+        rgba.as_chunks::<4>().0.iter().any(|p| p[1] > 10),
         "airborne pool never reached the scene draw list"
     );
     r.clear_scene();
@@ -353,7 +353,7 @@ fn airborne_leaf_draw_and_scene_clear() {
         r.capture_rgba()
             .unwrap()
             .0
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .all(|p| p[..3] == [0; 3]),
         "leaf survived scene clear"
     );

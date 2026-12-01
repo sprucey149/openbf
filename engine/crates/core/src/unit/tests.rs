@@ -395,4 +395,177 @@ fn the_aim_block_is_hashed_field_by_field() {
         seen.push(h);
     }
 }
+/// Issue #193: rows of `game::roster::STANCE_BODY` past [`TROOPER`],
+/// [`VADER`] and [`EWOK_BF1`]: the small (BF2's Jawa, Yoda) and the tall
+/// (BF2's Wookiee, the MagnaGuard), and BF2's battle droid.
+const JAWA: [[f32; 3]; 5] = [
+    [-0.005, 0.972, 0.064],
+    [-0.026, 0.730, 0.102],
+    [-0.050, 0.185, 0.382],
+    [0.092, 0.724, -0.123],
+    [0.081, 0.530, -0.133],
+];
+const YODA: [[f32; 3]; 5] = [
+    [-0.025, 0.638, 0.093],
+    [-0.040, 0.487, 0.134],
+    [-0.053, 0.132, 0.313],
+    [0.080, 0.364, -0.104],
+    [0.076, 0.264, -0.118],
+];
+const WOOKIEE: [[f32; 3]; 5] = [
+    [-0.033, 1.922, 0.134],
+    [-0.078, 1.450, 0.223],
+    [-0.094, 0.349, 0.799],
+    [0.118, 1.461, -0.164],
+    [0.094, 1.068, -0.169],
+];
+const MAGNAGUARD: [[f32; 3]; 5] = [
+    [0.003, 1.895, 0.073],
+    [-0.039, 1.408, 0.135],
+    [-0.074, 0.339, 0.668],
+    [0.124, 1.543, -0.173],
+    [0.099, 1.119, -0.181],
+];
+const BDROID: [[f32; 3]; 5] = [
+    [0.010, 1.788, 0.088],
+    [-0.061, 1.386, 0.177],
+    [-0.117, 0.447, 0.702],
+    [0.112, 1.252, -0.154],
+    [0.092, 0.914, -0.161],
+];
+
+/// Every size class the aim tests take: a model's row, or none at a
+/// `CollisionRootScale` (BF2's Jawa 0.6, Wookiee 1.15, a trooper 1).
+fn aim_bodies() -> Vec<(&'static str, Option<StanceBody>, f32)> {
+    let mut v: Vec<(&'static str, Option<StanceBody>, f32)> = [
+        ("trooper", TROOPER),
+        ("vader", VADER),
+        ("ewok bf1", EWOK_BF1),
+        ("jawa", JAWA),
+        ("yoda", YODA),
+        ("wookiee", WOOKIEE),
+        ("magnaguard", MAGNAGUARD),
+        ("battle droid", BDROID),
+    ]
+    .into_iter()
+    .map(|(n, r)| (n, Some(row(r)), 1.0))
+    .collect();
+    for (n, s) in [("list 1.0", 1.0), ("list 0.6", 0.6), ("list 1.15", 1.15)] {
+        v.push((n, None, s));
+    }
+    v
+}
+
+/// Is world point `w` inside `p`'s body (not head) prims, and is it met by
+/// a level shot at it from 20 m on each of eight sides (any zone)?
+fn aim_point_lands(p: &BoltPrims, w: Vec3, body: bool) -> Result<(), String> {
+    let prims = p.prims();
+    let local = p.to_local(w, Vec3::Z).0;
+    let set = if body { &prims[1..] } else { &prims[..1] };
+    if !set.iter().any(|(prim, _)| prim.contains(local)) {
+        return Err(format!("{local:?} outside"));
+    }
+    if body && prims[0].0.contains(local) {
+        return Err(format!("{local:?} in the head"));
+    }
+    for k in 0..8 {
+        let a = k as f32 * std::f32::consts::FRAC_PI_4;
+        let dir = Vec3::new(a.cos(), 0.0, a.sin());
+        if p.hit(w - dir * 20.0, dir, 40.0).is_none() {
+            return Err(format!("a shot from side {k} misses"));
+        }
+    }
+    Ok(())
+}
+
+/// Issue #193: a bot's body and head aim points lie inside the prims a
+/// bolt meets, in every posture, for small, trooper and tall classes, at
+/// any turn and place.
+#[test]
+fn a_bots_aim_points_lie_inside_the_hit_area_in_every_posture_and_size() {
+    for (name, body, scale) in aim_bodies() {
+        for posture in [Posture::Stand, Posture::Crouch, Posture::Prone] {
+            for yaw in [0.0, 1.1, -2.6] {
+                let pos = Vec3::new(3.0, -1.5, 7.0);
+                let p = BoltPrims::new(pos, yaw, posture, scale, body.as_ref());
+                let (b, h) = p.aim_points();
+                aim_point_lands(&p, b, true)
+                    .unwrap_or_else(|e| panic!("{name} {posture:?} yaw {yaw}: body {e}"));
+                aim_point_lands(&p, h, false)
+                    .unwrap_or_else(|e| panic!("{name} {posture:?} yaw {yaw}: head {e}"));
+            }
+        }
+    }
+}
+
+/// Issue #193: the body point is the old capsule's middle (0.95 / 0.8 /
+/// 0.275 m over the feet) at the body's size wherever that is on the body:
+/// a trooper is aimed where he was, a Jawa at 0.95 x 0.581.
+#[test]
+fn a_bots_body_point_is_the_posture_point_at_the_bodys_size() {
+    let trooper = row(TROOPER);
+    for (posture, stance) in [
+        (Posture::Stand, Stance::Stand),
+        (Posture::Crouch, Stance::Crouch),
+        (Posture::Prone, Stance::Prone),
+    ] {
+        let p = BoltPrims::new(Vec3::ZERO, 0.0, posture, 1.0, Some(&trooper));
+        let old = Vec3::Y * (capsule_height(stance) * 0.5);
+        assert!((p.aim_points().0 - old).length() < 1e-5, "{posture:?}");
+    }
+    let jawa = row(JAWA);
+    let p = BoltPrims::new(Vec3::ZERO, 0.0, Posture::Stand, 1.0, Some(&jawa));
+    let want = 0.95 * jawa.scale();
+    assert!(
+        (p.aim_points().0.y - want).abs() < 1e-5,
+        "{:?}",
+        p.aim_points()
+    );
+    // The old prone aim, 0.275 m, is over a prone Jawa's back (his box tops out
+    // at 0.23 m).
+    let p = BoltPrims::new(Vec3::ZERO, 0.0, Posture::Prone, 1.0, Some(&jawa));
+    let local = Vec3::Y * 0.275;
+    assert!(!p.prims().iter().any(|(prim, _)| prim.contains(local)));
+    assert!((p.aim_points().0.y - 0.275 * jawa.scale()).abs() < 1e-5);
+}
+
+/// Issue #193: a soldier getting down and getting up is aimed at in the
+/// posture he is hit in, frame by frame, and the stance's capsule centre
+/// (the old aim) misses him at some of those frames.
+#[test]
+fn a_bots_aim_follows_the_prone_changes_and_the_old_aim_missed() {
+    let dt = crate::TICK_DT;
+    for (name, body, scale) in aim_bodies() {
+        let mut old_missed = 0;
+        for (stance, from, frames) in [
+            (Stance::Prone, Stance::Stand, 60),
+            (Stance::Prone, Stance::Crouch, 60),
+            (Stance::Stand, Stance::Prone, 60),
+            (Stance::Crouch, Stance::Prone, 60),
+        ] {
+            for f in 0..frames {
+                let mut s = crate::soldier::Soldier::new(Vec3::new(1.0, 2.0, 3.0));
+                s.stance = stance;
+                s.prone_from = Some(from);
+                s.time_in_stance = f as f32 * dt;
+                s.yaw = 0.7;
+                let p = BoltPrims::new(s.pos, s.yaw, Posture::of(&s), scale, body.as_ref());
+                let (b, h) = p.aim_points();
+                aim_point_lands(&p, b, true)
+                    .unwrap_or_else(|e| panic!("{name} {stance:?} from {from:?} f{f}: {e}"));
+                aim_point_lands(&p, h, false)
+                    .unwrap_or_else(|e| panic!("{name} {stance:?} from {from:?} f{f}: {e}"));
+                let old = s.pos + Vec3::Y * (capsule_height(stance) * 0.5);
+                let local = p.to_local(old, Vec3::Z).0;
+                if !p.prims().iter().any(|(prim, _)| prim.contains(local)) {
+                    old_missed += 1;
+                }
+            }
+        }
+        if name == "trooper" {
+            assert!(old_missed > 0, "the getting-up frames are aimed over him");
+        }
+    }
+}
+
 mod audit;

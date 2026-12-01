@@ -384,6 +384,9 @@ impl Sim {
             }
             let cooldown_target = match target {
                 Target::Shield(unit) => Target::Unit(unit),
+                // Card FAMB-3: a dome is its fambaa (never offered: a blade
+                // passes the dome).
+                Target::Dome(v) => Target::Vehicle(v),
                 _ => target,
             };
             if hand.is_some_and(|hand| {
@@ -429,6 +432,8 @@ impl Sim {
                     self.damage_item(target, desc.damage, &desc.scales, Some(team), Some(owner));
                     true
                 }
+                // Card FAMB-3: a blade passes the dome.
+                Target::Dome(_) => false,
                 _ => false,
             };
             if let Some(hand) = hand.filter(|_| confirmed) {

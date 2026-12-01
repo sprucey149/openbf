@@ -545,7 +545,7 @@ pub(crate) struct Level {
 
 pub(crate) fn read_level(path: impl AsRef<Path>) -> Result<Level> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
+    let bytes = crate::safe_names::read_lvl(path).with_context(|| path.display().to_string())?;
     let Some((table, file)) = correction(path, &bytes)? else {
         return Ok(Level {
             gameplay: bytes,

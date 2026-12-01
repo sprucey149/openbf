@@ -67,7 +67,7 @@ pub fn write_model(
 
 /// Targeted sidecar bake: no model, texture or gameplay output is rewritten.
 pub fn bake(lvl: &Path, out: &Path) -> Result<usize> {
-    let bytes = std::fs::read(lvl)?;
+    let bytes = crate::safe_names::read_lvl(lvl)?;
     let chunks = mungefs::content_chunks(mungefs::open(&bytes)?)?;
     let skels = crate::hardpoints::Skeletons::of(&chunks);
     let mut names = std::collections::HashSet::new();

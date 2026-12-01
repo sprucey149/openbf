@@ -165,7 +165,7 @@ pub fn alpha_box(rgba: &[u8], size: u32) -> Option<([u32; 2], [u32; 2])> {
     let mut lo = [u32::MAX; 2];
     let mut hi = [0u32; 2];
     let mut any = false;
-    for (k, px) in rgba.chunks_exact(4).enumerate() {
+    for (k, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
         if px[3] > 0 {
             let (x, y) = (k as u32 % size, k as u32 / size);
             lo = [lo[0].min(x), lo[1].min(y)];
@@ -290,7 +290,7 @@ fn to_srgb(c: f32) -> u8 {
 /// `a·c`, over white `a·c + (1 − a)`, so `1 − a` is their difference.
 pub fn unblend(black: &[u8], white: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(black.len());
-    for (b, w) in black.chunks_exact(4).zip(white.chunks_exact(4)) {
+    for (b, w) in black.as_chunks::<4>().0.iter().zip(white.as_chunks::<4>().0) {
         let bl = [to_linear(b[0]), to_linear(b[1]), to_linear(b[2])];
         let wl = [to_linear(w[0]), to_linear(w[1]), to_linear(w[2])];
         let gap = (0..3).map(|i| wl[i] - bl[i]).sum::<f32>() / 3.0;

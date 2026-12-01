@@ -203,7 +203,7 @@ impl Sim {
             self.adaptive.start_tickets = Some([0, 1].map(|t| self.battle.teams[t].tickets()));
         }
         let every = UPDATE_SECS * u64::from(TICK_HZ);
-        if self.outcome.is_some() || self.tick == 0 || self.tick % every != 0 {
+        if self.outcome.is_some() || self.tick == 0 || !self.tick.is_multiple_of(every) {
             return;
         }
         let Some(bot) = self.adaptive_bot_team() else {

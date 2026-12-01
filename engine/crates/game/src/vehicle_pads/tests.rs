@@ -339,3 +339,55 @@ fn a_turret_node_bound_turned_fires_from_its_drawn_barrel() {
     let m = g.muzzle((65f32.to_radians(), 0.0));
     assert!(m.z > 0.3 && m.x > pivot.x, "{m:?}");
 }
+
+/// Issue #174: the fambaas' base is the Turret kind (a never-moving
+/// building with the vehicle machinery), yet no building turret: out of
+/// `TURRET_BASES`, so `add_turrets`, the fall / rebuild and the fusion
+/// cutter's rebuild never see it, and a building by its HealthType.
+#[test]
+fn commandarmedanimatedbuilding_is_turret_kind_but_not_a_building_turret() {
+    assert_eq!(
+        vehicle_kind("commandarmedanimatedbuilding"),
+        Some(VehicleKind::Turret)
+    );
+    assert_eq!(
+        vehicle_kind("CommandArmedAnimatedBuilding"),
+        Some(VehicleKind::Turret)
+    );
+    assert!(!vehicle_class::is_turret_base(
+        "commandarmedanimatedbuilding"
+    ));
+    assert!(!vehicle_class::TURRET_BASES.contains(&vehicle_class::FAMBAA_BASE));
+    let classes = vec![crate::classdb::ClassDef {
+        name: "nab_bldg_fambaa_shield".into(),
+        kind: "entc".into(),
+        base: "commandarmedanimatedbuilding".into(),
+        props: vec![
+            (fnv1a_lowercase("BuildingSection"), "BODY".into()),
+            (fnv1a_lowercase("MaxHealth"), "10000.0".into()),
+            (fnv1a_lowercase("BuildingSection"), "TURRET1".into()),
+            (fnv1a_lowercase("PilotType"), "self".into()),
+        ],
+    }];
+    let path = std::env::temp_dir().join(format!("openbf-famb2-{}.ron", std::process::id()));
+    std::fs::write(&path, ron::to_string(&classes).unwrap()).unwrap();
+    let mut db = ClassDb::default();
+    db.load(&path).unwrap();
+    let _ = std::fs::remove_file(&path);
+    assert!(!vehicle_class::is_turret(&db, "nab_bldg_fambaa_shield"));
+    assert_eq!(
+        vehicle_class::health_type(&db, "nab_bldg_fambaa_shield"),
+        core::weapon::HealthType::Building
+    );
+    // An instance of it is no building turret.
+    let mut out = PadBuild::default();
+    let inst = ManifestInstance {
+        class: "nab_bldg_fambaa_shield".into(),
+        name: "f".into(),
+        rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0; 3],
+        props: Vec::new(),
+    };
+    add_turrets(&mut out, &[inst], &db, false);
+    assert!(out.turrets.is_empty());
+}

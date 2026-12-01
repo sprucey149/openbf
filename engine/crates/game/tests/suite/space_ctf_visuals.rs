@@ -229,8 +229,8 @@ fn live_space_flag_models_replace_home_on_all_maps() {
                     .unwrap();
                 let (rgba, w, h) = renderer.capture_rgba().unwrap();
                 let changed = rgba
-                    .chunks_exact(4)
-                    .zip(background.chunks_exact(4))
+                    .as_chunks::<4>().0.iter()
+                    .zip(background.as_chunks::<4>().0)
                     .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
                     .count();
                 assert!(
@@ -314,8 +314,8 @@ fn ground_two_flag_banners_draw_in_relation_colour() {
         renderer.render(&camera, draws, [0.01, 0.01, 0.01, 1.0]).unwrap();
         let (rgba, w, h) = renderer.capture_rgba().unwrap();
         let changed = rgba
-            .chunks_exact(4)
-            .zip(background.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(background.as_chunks::<4>().0)
             .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
             .count();
         std::fs::write(

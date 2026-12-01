@@ -169,8 +169,8 @@ fn check_records(container: &Chunk<'_>, depth: usize) -> Result<()> {
                         bail!("combo string blob is not terminated UTF-8");
                     }
                     let base = count * 4;
-                    for slot in p[5..at].chunks_exact(4) {
-                        let value = u32::from_le_bytes(slot.try_into().unwrap()) as usize;
+                    for &slot in p[5..at].as_chunks::<4>().0 {
+                        let value = u32::from_le_bytes(slot) as usize;
                         if let Some(offset) = value.checked_sub(base).filter(|&n| n < blob) {
                             if offset != 0 && strings[offset - 1] != 0 {
                                 bail!("combo string argument points inside a string");

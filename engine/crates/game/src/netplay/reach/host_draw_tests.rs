@@ -64,7 +64,7 @@ fn reach_host_layout_headless_gpu() {
             let (rgba, _, _) = renderer.capture_rgba().unwrap();
             let mut bright = 0;
             let inset = size[1] / 20;
-            for (i, px) in rgba.chunks_exact(4).enumerate() {
+            for (i, px) in rgba.as_chunks::<4>().0.iter().enumerate() {
                 if px[..3].iter().any(|c| *c > 40) {
                     bright += 1;
                     let (x, y) = (i as u32 % size[0], i as u32 / size[0]);

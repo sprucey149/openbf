@@ -7,8 +7,9 @@
 //! The scenes reuse the fixtures of the existing tests: the pinned
 //! `--sim-hash` scene (`Sim::new(42)` idle, pinned at ticks 100 and 600), the
 //! pinned all-proxy skirmish, the jet trooper, the L graph's bots, the TAT1
-//! skiff seats world, the flyer bots, the duel, and a walk through static and
-//! hull collision.
+//! skiff seats world, the flyer bots, the duel, a walk through static and
+//! hull collision, and the fambaas' dome (card FAMB-3: its ellipsoid test and
+//! the generator's pulse ray) under fire from outside and inside.
 
 use crate::collision::{Body, CollisionWorld, HullPart, Layers, Shape};
 use crate::sim::tests::{duel, flat_ground};
@@ -259,4 +260,37 @@ fn xdet_battery() {
         p.lx = p.lx.saturating_add(((t % 70) as i16 - 35) * 300);
         vec![p]
     });
+
+    // Card FAMB-3: a player sweeping fire at the dome from outside, a bot
+    // inside and two outside; then the same with the generator down from
+    // the start, so the drain and the drop are in the stream too.
+    for (name, down) in [("fambaa_dome", false), ("fambaa_dome_drop", true)] {
+        let (mut s, _, generator) = crate::sim::fambaa::dome_tests::world();
+        if down {
+            s.destroy_vehicle(generator, None);
+        }
+        let wc = s.add_weapon_class(crate::sim::fambaa::dome_tests::rifle());
+        s.spawn(&UnitSpec {
+            weapon_class: wc,
+            yaw: std::f32::consts::PI,
+            ..UnitSpec::player(1, Vec3::new(4.0, 0.0, -75.0))
+        })
+        .expect("player");
+        for (team, x, z) in [(0, 0.0, -40.0), (1, -6.0, -70.0), (1, 10.0, -66.0)] {
+            s.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                weapon_class: wc,
+                ..UnitSpec::trooper(team, Vec3::new(x, 0.0, z))
+            })
+            .expect("bot");
+        }
+        run(name, s, 900, |t| {
+            vec![PadState {
+                buttons: if t % 5 < 3 { buttons::FIRE } else { 0 },
+                rx: ((t % 80) as i16 - 40) * 150,
+                ry: ((t % 26) as i16 - 13) * 120,
+                ..PadState::default()
+            }]
+        });
+    }
 }

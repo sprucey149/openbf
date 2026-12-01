@@ -67,6 +67,7 @@ mod character_shadow;
 mod device;
 mod draw;
 mod dust;
+mod energy_dome;
 mod falling;
 mod filter;
 mod fog_cloud;
@@ -112,6 +113,7 @@ pub use draw::{
     SkinnedDrawCmd, IFACE_AMBIENT, IFACE_DIR_CAMERA,
 };
 pub use dust::{Dust, DustConfig};
+pub use energy_dome::{EnergyDome, EnergyDomeLook, EnergyDomeMesh, EnergyDomeVertex};
 pub use falling::{ForestBirdType, LeafActor, LeafEmitter};
 pub use filter::{box_side, FrameFilter};
 pub use fog_cloud::FogCloud;
@@ -175,7 +177,7 @@ const PALETTE_STRIDE: usize = MAX_JOINTS * 64;
 
 /// GPU-side globals, layout mirrored in shader.wgsl `Globals` (368 bytes —
 /// `globals_matches_the_wgsl_uniform_size` pins it).
-/// Pattern from an earlier wgpu project `CameraUniform` (camera_m.rs): repr(C) + explicit pads.
+/// Pattern from an earlier wgpu project's `CameraUniform` (camera_m.rs): repr(C) + explicit pads.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
@@ -454,6 +456,10 @@ pub struct Renderer {
     filter: filter::FilterState,
     softness: filter::FilterState,
     sun_flare: Option<sun_flare::State>,
+    /// The energy shell drawn in this view ([`Renderer::set_energy_dome`])
+    /// and its pipeline and buffers, made on first use (`energy_dome.rs`).
+    energy_dome: Option<EnergyDome>,
+    energy_dome_state: Option<energy_dome::State>,
     /// PC BF2's underwater tint (`underwater.rs`): its pipelines and this
     /// frame's level and colour ([`Renderer::set_underwater`]).
     underwater: underwater::UnderwaterState,
@@ -559,6 +565,7 @@ impl Renderer {
         self.set_fog_cloud(None);
         self.set_dust(Vec::new());
         self.set_sun_flare(None);
+        self.set_energy_dome(None);
         self.set_underwater(None);
         self.set_sky_particles(Vec::new());
         self.set_terrain_lights(Default::default());

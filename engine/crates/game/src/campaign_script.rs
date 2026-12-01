@@ -17,6 +17,7 @@
 //! copy (`WalkSim::checkpoint`) and evaluation is deterministic: table
 //! traversal is insertion order, there is no hashing of values.
 
+use core::fmath::FloatExt;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -1083,8 +1084,8 @@ impl Interp {
                         .ok_or_else(|| ScriptError(format!("{name}: number expected")))?;
                     best = Some(match best {
                         None => x,
-                        Some(b) if name == "math.min" => b.min(x),
-                        Some(b) => b.max(x),
+                        Some(b) if name == "math.min" => b.fmin(x),
+                        Some(b) => b.fmax(x),
                     });
                 }
                 vec![best.map_or(Value::Nil, Value::Num)]

@@ -101,6 +101,7 @@ impl Checkpoint {
 }
 
 /// Where a check's replay starts (module rules).
+#[allow(clippy::large_enum_variant, reason = "one per check run")]
 pub enum Start {
     /// Build the round from its setup; replay from tick 0.
     Setup(RoundSetup),

@@ -1103,7 +1103,7 @@ impl SoldierVisuals {
             }
             tris.extend(
                 m.indices[start as usize..(start + count) as usize]
-                    .chunks_exact(3)
+                    .as_chunks::<3>().0.iter()
                     .map(|t| [t[0], t[1], t[2]].map(|i| skinned[i as usize])),
             );
         }

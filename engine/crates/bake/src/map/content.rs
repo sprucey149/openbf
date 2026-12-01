@@ -174,7 +174,7 @@ pub(super) fn bake_content(
     };
     let side_buf = side_source.as_ref().map(|(bytes, _)| bytes.as_slice());
     let sky_source = sky_sublevel
-        .map(|(path, _)| std::fs::read(path).with_context(|| path.to_string()))
+        .map(|(path, _)| crate::safe_names::read_lvl(path).with_context(|| path.to_string()))
         .transpose()?;
     let mut expanded: Vec<mungefs::Chunk<'_>> = Vec::new();
     let mut layer_chunks: Vec<mungefs::Chunk<'_>> = Vec::new();
@@ -336,7 +336,7 @@ pub(super) fn bake_content(
             Err(e) => eprintln!("skipping tex_ 0x{:X}: {e}", c.offset),
         }
     }
-    if let Some(original) = original.as_deref() {
+    if let Some(original) = original {
         let primary_xbox = crate::xbox::lvl_is_xbox(lvl_path)?;
         super::render_textures::recover(&expanded, pc.as_ref(), &mut all_textures, !primary_xbox)?;
         if primary_xbox && kind == Content::Map {
@@ -352,12 +352,12 @@ pub(super) fn bake_content(
     // its bind pose, so a turret's head and gun sit on their bones.
     let shadow_skels = crate::hardpoints::Skeletons::of(&expanded);
     let mut bind_pose = crate::bind_pose::BindPose::of(&expanded);
-    let render_alignment = super::render_alignment::Alignment::of(original.as_deref())?;
-    let render_conformation = super::render_conform::Conformation::of(original.as_deref())?;
-    let render_entrance = super::render_entrance::Entrance::of(original.as_deref())?;
-    let render_chamber = super::render_chamber::Chamber::of(original.as_deref())?;
-    let render_groups = super::render_groups::Groups::of(original.as_deref())?;
-    for original in original.as_deref().into_iter().chain(
+    let render_alignment = super::render_alignment::Alignment::of(original)?;
+    let render_conformation = super::render_conform::Conformation::of(original)?;
+    let render_entrance = super::render_entrance::Entrance::of(original)?;
+    let render_chamber = super::render_chamber::Chamber::of(original)?;
+    let render_groups = super::render_groups::Groups::of(original)?;
+    for original in original.into_iter().chain(
         side_source
             .as_ref()
             .and_then(|(_, source)| source.as_deref()),
@@ -367,11 +367,11 @@ pub(super) fn bake_content(
             .map_err(|e| anyhow!(e))?;
     }
     let mut posed: Vec<String> = Vec::new();
-    let restore_door_halves = super::render_symmetry::enabled(original.as_deref())?;
-    let correct_column = super::render_column::enabled(original.as_deref())?;
-    let correct_lookout = super::render_lookout::enabled(original.as_deref())?;
-    let render_faces = super::render_faces::Faces::of(original.as_deref())?;
-    let render_offsets = super::render_offsets::Offsets::of(original.as_deref())?;
+    let restore_door_halves = super::render_symmetry::enabled(original)?;
+    let correct_column = super::render_column::enabled(original)?;
+    let correct_lookout = super::render_lookout::enabled(original)?;
+    let render_faces = super::render_faces::Faces::of(original)?;
+    let render_offsets = super::render_offsets::Offsets::of(original)?;
     let mut reflected_door_groups = std::collections::HashMap::new();
     // Card VTURD (`crate::turret_rig`): an armed building's model is written
     // as one primitive per (segment, node), so its gun can turn.
@@ -902,7 +902,7 @@ pub(super) fn bake_content(
         );
     }
     if kind == Content::Map {
-        if let Some(original) = original.as_deref() {
+        if let Some(original) = original {
             let render_worlds: Vec<_> = worlds
                 .iter()
                 .chain(mode_layers.iter().flat_map(|layer| &layer.group))
@@ -1207,7 +1207,7 @@ pub(super) fn bake_content(
     // donor may call that same far artwork something else. Preserve its native
     // binding under the corrected name without changing gameplay metadata.
     let far_texture_alias = super::texture_alias::far_alias(
-        original.as_deref(),
+        original,
         sheet_named.as_deref(),
         &all_textures
             .iter()

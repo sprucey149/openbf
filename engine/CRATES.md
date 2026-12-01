@@ -86,8 +86,8 @@ Flow: disc → `mungefs` → `bake` → `engine/assets_baked/` (schema `manifest
 - `mungefs/src/sound_props.rs` 702 — `snd_` properties, layered/parameterized sounds and `mus_` music records · `SoundProp`, `find_named_sublevels`, `MusicRecord`, `find_music`; graph, bus and take-lock fields in the module header and record docs.
 - `mungefs/src/stream.rs` 330 — music/VO streams · `Stream`
 - `mungefs/src/terrain/pc.rs` 500 — PC BF2 `tern` height/texture/color/cutters decoder alongside PS2/Xbox readers · `decode_pc_terrain`
-- `mungefs/src/lua50.rs` 569 — bounded static Lua 5.0 LVL bytecode parser and table extractor (never executes arbitrary code) · `Chunk`, `Value`, `parse`
-- `mungefs/src/lua50/eval.rs` 961 — bounded opcode evaluator for registration and finite single-player mission branches · `evaluate_standalone_registration`, `analyze_standalone_variants`
+- `mungefs/src/lua50.rs` 570 — bounded static Lua 5.0 LVL bytecode parser and table extractor (never executes arbitrary code) · `Chunk`, `Value`, `parse`
+- `mungefs/src/lua50/eval.rs` 1150 — bounded opcode evaluator for registration and finite single-player mission branches, and calls into a script's functions with a stub table; `EvalEnv::stopped` says when a bound cut a run short · `evaluate_standalone_registration`, `analyze_standalone_variants`, `EvalEnv::call`
 - `mungefs/src/lua50/tests.rs` 150 — Lua 5.0 static extractor unit tests.
 - `mungefs/src/addon.rs` 1167 — generic legacy BF2 addon folder inspector (`addme.script`, `mission.lvl`, world LVLs, `locl`, unused-LVL isolation) · `inspect_addon_dir`, `AddonInspection`, `AddonMapGroup`
 - `mungefs/src/addon/mission_fold.rs` 770 — static folding of evaluated Lua mission setup (Conquest, 1-flag/2-flag CTF, teams, classes, heroes, spawns, audio) · `fold_mission`
@@ -133,6 +133,7 @@ Flow: disc → `mungefs` → `bake` → `engine/assets_baked/` (schema `manifest
 - `bake/src/map/collision_standin.rs` 719 — lower-detail missing-model stand-ins from corrected collision shapes and own-copy material/UV projection · `fit`; called only for measured absent model types.
 - `bake/src/side_classes.rs` 66 — pull BF2 SIDE/TUR.LVL classes placed by a map but absent from its LVL · `side_classes_lvl`, `pull_side_classes`; joined by `bake/src/map/content.rs`.
 - `bake/src/shell.rs` 537 — BF2 shell logo, menu movie packs and music bake · `bake_shell_with_campaign`, `mvs_segments`, `movie_segments`, `read_movie`; ISO fallback and transcode/output rules in the module header (`analysis/re-bf2-shell.md` §1, §4).
+- `bake/src/galactic.rs` 1274 — Galactic Conquest galaxy definition: stock tables read from the BF2 shell's GC scripts by the static evaluator, cross-checked (names, sides, keys, the baked `bf2_gal1` scene, the pinned lanes and galaxy), merged with openbf's layer `bake/src/galactic/openbf_layer.rs` by the shared rules, written to `galactic/galaxy.ron` after `bf2_gal1`; never fails a rebake · `bake`, `build`, `merge`, `check_scene`, `check_pinned`, `PINNED_GALAXY` (`analysis/plan/GALACTIC_CONQUEST.md` §4.1-4.3).
 - `bake/src/shell_pc.rs` 66 — fingerprinted PC galaxy loops and original Instant Action backdrop; preserves console screen structure.
 - `bake/src/alpha.rs` 1482 — PROVISIONAL per-draw ALPHA RULE v2 and BF1/BF2 ELF overrides · `verdict`, `census_verdict`, `bf1_elf_verdict`, `bf2_elf_verdict`, `Bf1Class`, `disc_alpha_tests`, `keep_alpha`; rule, sky exception and census switch in the module header (`analysis/re-material-flags.md`).
 - `bake/src/spec.rs` 237 — PROVISIONAL specular-pass bake and shared CORE textures/table · `spec_pass`, `SpecPass`, `pass_textures`, `bake_table`, `bake_core_texture`; alpha retention and pass rules in the module/API docs (`analysis/re-specular-pass.md`, [O]).
@@ -220,6 +221,8 @@ Flow: disc → `mungefs` → `bake` → `engine/assets_baked/` (schema `manifest
 - `manifest/src/anim_sets.rs` 297 — `soldiers/<model>.sets.ron`: a soldier's animation sets over its GLB's clips, and the two games' slot name tables · `SoldierSets`, `Bf1Sets`, `Bf2Sets`, `bf1::weapon_set`, `bf2::base_name`
 - `manifest/src/fpm.rs` 152 — the first-person arm clip tables (BF1 5 rows, BF2 4, 11 columns) and the arm GLB path · `COLUMNS`, `BF1_TABLE`, `BF2_TABLE`, `clip_names`, `glb_path`; `analysis/re-first-person-arms.md` §2.
 - `manifest/src/hud.rs` 166 — `hud/*.ron`, `fonts/*.ron`, the `locl` text table · `HudIndex`, `HudLayout`, `HudNode`, `HudArg`, `HudFont`, `HudGlyph`, `HudLocl`, `locl_key`
+- `manifest/src/galactic.rs` 357 — Galactic Conquest galaxy schema and the layer format openbf and mods merge over it · `GalaxyDef`, `Body`, `Site`, `Lane`, `LaneEras`, `EraDef`, `Scenario`, `Economy`, `GalaxyLayer`.
+- `manifest/src/galactic/rules.rs` 368 — the galaxy's merge and graph rules shared by the bake, the runtime and mod overlays: layer application, derived site tags and default links, lane union, connectivity and two-lane validation · `apply_layer_bodies`, `apply_overlay`, `site_tags`, `site_links`, `union_lanes`, `validate`, `validate_era`, `check_loaded`, `hops`.
 - `manifest/src/shell.rs` 139 — shell asset index and JPEG movie frame-pack schema · `ShellIndex`, `ShellMovie`, `FramePack`; format in the module header (`analysis/re-bf2-shell.md` §1, §4).
 - `manifest/src/tests.rs` 1467 — the round trip: what the bake writes, the runtime reads
 - `manifest/src/tests/hud_files.rs` 62 — HUD layout files round trip.

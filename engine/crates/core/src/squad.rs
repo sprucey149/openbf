@@ -1161,10 +1161,10 @@ mod tests {
             }
         }
         assert_eq!(at, [None, Some(7), Some(1), Some(4)]);
-        for i in 1..4 {
-            let c = sim.units[i].command.expect("holds");
+        for u in &sim.units[1..4] {
+            let c = u.command.expect("holds");
             assert!(matches!(c.kind, CommandKind::Hold(_)));
-            assert_eq!(sim.units[i].order, None, "the order is consumed");
+            assert_eq!(u.order, None, "the order is consumed");
         }
     }
 

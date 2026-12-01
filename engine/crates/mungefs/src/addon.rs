@@ -1838,15 +1838,14 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
             // `AddDownloadableContent` only makes a script loadable: the menu
             // offers the ones its lists name.
             let listed = &addme_summary.script_eras;
-            if has_addme && !listed.is_empty() && !listed.contains_key(&low_name) {
-                if addme_summary.registered_scripts.contains(&low_name) {
+            if has_addme && !listed.is_empty() && !listed.contains_key(&low_name)
+                && addme_summary.registered_scripts.contains(&low_name) {
                     out.warnings.push(format!(
                         "Mission script '{}' is not in the mod's menu lists, so the game offers no way to pick it (skipped).",
                         sc.name
                     ));
                     continue;
                 }
-            }
             let registered = if has_addme && !addme_summary.registered_scripts.is_empty() {
                 addme_summary.registered_scripts.contains(&low_name)
             } else {

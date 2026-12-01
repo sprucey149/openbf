@@ -280,7 +280,7 @@ fn presentation_owned_camera_and_archive() {
             {
                 let matrix = game::viewer::instance_matrix(inst.rotation, inst.translation);
                 let cpu = &before.meshes[model];
-                for tri in cpu.indices.chunks_exact(3) {
+                for tri in cpu.indices.as_chunks::<3>().0 {
                     let p: Vec<_> = tri
                         .iter()
                         .map(|&i| matrix.transform_point3(Vec3::from(cpu.positions[i as usize])))
@@ -399,8 +399,8 @@ fn presentation_owned_world_upload() {
             }
             assert_eq!(frames[0], frames[2], "removal must restore stock pixels");
             let changed = frames[0]
-                .chunks_exact(4)
-                .zip(frames[1].chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(frames[1].as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count();
             assert!(

@@ -65,6 +65,20 @@ pub fn is_vehicle_base(base: &str) -> bool {
     VEHICLE_BASES.iter().any(|b| b.eq_ignore_ascii_case(base))
 }
 
+/// Is `base` BF1 Naboo Plains' Gungan fambaa (card FAMB-1,
+/// `analysis/re-fambaa-shield.md`): a never-moving building with self-piloted
+/// turrets, drawn skinned with an idle and a death clip. Only this bake takes
+/// it; the shared [`is_vehicle_base`] (the bind-pose and hardpoint rules of
+/// every map) does not. Only `NAB/NAB1_H.LVL` holds the label on either disc.
+pub fn is_fambaa_base(base: &str) -> bool {
+    base.eq_ignore_ascii_case("commandarmedanimatedbuilding")
+}
+
+/// fnv1a("IdleAnimation") and fnv1a("DeathAnimation"): the fambaa's clips in
+/// its `AnimationName` bank.
+const PROP_IDLE_ANIMATION: u32 = 0x297B_C6EB;
+const PROP_DEATH_ANIMATION: u32 = 0x5FAC_58B5;
+
 /// Everything in the LVL the bake can look up by lowercase name; first
 /// occurrence wins, as it does in every other bake.
 struct Index {
@@ -400,6 +414,48 @@ fn bake_hover(
     Ok(skin.map(|skin| manifest::ManifestHover { skin, fin }))
 }
 
+/// The fambaa's skin (card FAMB-1): its top LOD's skeleton with the
+/// `IdleAnimation` and `DeathAnimation` clips of its `AnimationName` bank,
+/// named in the GLB as authored. `None` when the model is not skinned.
+fn bake_animated(
+    e: &mungefs::entity::EntityClass,
+    ix: &Index,
+    geometry: &str,
+    out: &Path,
+    skinned: &mut Vec<String>,
+    banks: &[mungefs::anim::AnimBank<'_>],
+) -> Result<Option<manifest::ManifestAnimated>> {
+    let bank_name = animation_name(e);
+    let bank = banks
+        .iter()
+        .find(|b| b.name.eq_ignore_ascii_case(&bank_name));
+    let clip = |key: u32| {
+        e.props
+            .iter()
+            .find(|p| p.key_hash == key && !p.value.trim().is_empty())
+            .map(|p| p.value.trim().to_owned())
+            .filter(|c| bank.is_some_and(|b| b.clip_index(c).is_some()))
+    };
+    let (idle, death) = (clip(PROP_IDLE_ANIMATION), clip(PROP_DEATH_ANIMATION));
+    let skin = bake_skin(ix, geometry, out, skinned, "fambaa", |sk| {
+        let entries: Vec<(&str, bool)> = idle
+            .iter()
+            .chain(death.iter())
+            .map(|c| (c.as_str(), false))
+            .collect();
+        crate::walker::skin_glb_of(sk, bank, &entries, &[""], |_, _| {})
+    })?;
+    if skin.is_none() {
+        eprintln!("fambaa {}: model {geometry} is not skinned", e.name);
+    }
+    Ok(skin.map(|skin| manifest::ManifestAnimated {
+        bank: bank_name,
+        skin,
+        idle,
+        death,
+    }))
+}
+
 fn bake_skin(
     ix: &Index,
     geometry: &str,
@@ -495,12 +551,40 @@ pub fn bake_vehicles(
     outdir: &str,
     pc_lvl: Option<&str>,
 ) -> Result<VehicleManifest> {
+    bake_vehicles_only(lvl_path, outdir, pc_lvl, None)
+}
+
+/// [`bake_vehicles`], over only `only`'s classes and what they reach
+/// (`crate::classes::class_closure`) when it is given: a map LVL's own
+/// vehicles without the rest of its classes (card FAMB-1: NAB1_H's fambaas).
+pub fn bake_vehicles_only(
+    lvl_path: &str,
+    outdir: &str,
+    pc_lvl: Option<&str>,
+    only: Option<&[String]>,
+) -> Result<VehicleManifest> {
     let pc = pc_lvl.map(crate::tier::PcTextures::load).transpose()?;
     let (buf, original) =
         crate::gameplay::read_with_original(lvl_path).with_context(|| lvl_path.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
     let chunks = mungefs::content_chunks(inner).map_err(|e| anyhow!("{e}"))?;
     let mut ix = index(&chunks)?;
+    if let Some(roots) = only {
+        let keep = crate::classes::class_closure(
+            &ix.classes,
+            |e| e.name.as_str(),
+            |e| e.base.as_str(),
+            |e| {
+                e.props
+                    .iter()
+                    .map(|p| (p.key_hash, p.value.as_str()))
+                    .collect()
+            },
+            roots,
+        )?;
+        ix.classes
+            .retain(|e| keep.contains(&e.name.to_ascii_lowercase()));
+    }
     if let Some(original) = &original {
         ix.use_render_skeletons(original)?;
     }
@@ -519,7 +603,11 @@ pub fn bake_vehicles(
     let mut geometries: Vec<ManifestGeometry> = Vec::new();
     // Card WSKN: the models whose skin is written (lowercase).
     let mut skinned: Vec<String> = Vec::new();
-    for e in ix.classes.iter().filter(|e| is_vehicle_base(&e.base)) {
+    for e in ix
+        .classes
+        .iter()
+        .filter(|e| is_vehicle_base(&e.base) || is_fambaa_base(&e.base))
+    {
         let Some(geometry) = e.geometry_name() else {
             eprintln!("vehicle {}: no GeometryName — skipped", e.name);
             continue;
@@ -620,6 +708,11 @@ pub fn bake_vehicles(
         } else {
             None
         };
+        let animated = if is_fambaa_base(&e.base) {
+            bake_animated(e, &ix, geometry, out, &mut skinned, &banks)?
+        } else {
+            None
+        };
         vehicles.push(ManifestVehicle {
             class: crate::map::class_from_entc(e),
             chunks: chunk_names,
@@ -629,6 +722,7 @@ pub fn bake_vehicles(
             flyer,
             vis_box,
             hover,
+            animated,
         });
     }
 
@@ -637,6 +731,18 @@ pub fn bake_vehicles(
     // Card VTUR: each class's skel nodes (the seats' fire points).
     crate::hardpoints::attach(&chunks, vehicles.iter_mut().map(|v| &mut v.class));
     let skels = crate::hardpoints::Skeletons::of(&chunks);
+    // The fambaa's nodes (its generator's ray starts at `hp_fire`): positions
+    // only, the armed buildings' rule in `crate::hardpoints::attach`, which
+    // stays as every map's bake has it.
+    for v in vehicles
+        .iter_mut()
+        .filter(|v| is_fambaa_base(&v.class.base))
+    {
+        if let Some(s) = v.class.geometry.as_deref().and_then(|g| skels.find(g)) {
+            v.class.hardpoints = crate::hardpoints::of(s);
+            v.class.hardpoints.iter_mut().for_each(|h| h.axes = None);
+        }
+    }
     for g in geometries.iter_mut().filter(|g| {
         vehicles
             .iter()

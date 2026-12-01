@@ -59,6 +59,51 @@ struct Skin {
     uvs: Vec<[f32; 2]>,
     colors: Vec<[u8; 4]>,
     joints: Vec<[u8; 4]>,
+    /// An animated building's clips (BF1 Naboo Plains' fambaas, issue
+    /// #174): its idle loop and its death clip.
+    anim: Option<Anim>,
+}
+
+/// An animated building's idle loop and one-shot death clip
+/// (`manifest::ManifestAnimated`), drawn by presentation time alone: the
+/// sim never moves it.
+struct Anim {
+    idle: Option<crate::skin::Clip>,
+    death: Option<crate::skin::Clip>,
+}
+
+impl Anim {
+    /// The idle loop's palette at tick `tick`, started at a phase drawn per
+    /// slot by presentation randomness (never the sim's).
+    fn idle_palette(&self, rig: &WalkerRig, slot: usize, tick: u64) -> Vec<Mat4> {
+        let sk = &rig.skeleton;
+        let pose = match &self.idle {
+            Some(c) if c.frames > 0 => {
+                let phase = presentation_phase(slot) * c.duration();
+                let t = tick as f32 * core::TICK_DT + phase;
+                c.sample(sk, t * c.fps, true)
+            }
+            _ => crate::skin::Pose::bind(sk),
+        };
+        sk.palette(&pose.locals())
+    }
+
+    /// The death clip's palette `t` seconds after the death, or `None` once
+    /// it has played (the model is hidden then).
+    fn death_palette(&self, rig: &WalkerRig, t: f32) -> Option<Vec<Mat4>> {
+        let c = self.death.as_ref().filter(|c| c.frames > 0)?;
+        if t > c.duration() {
+            return None;
+        }
+        let sk = &rig.skeleton;
+        Some(sk.palette(&c.sample(sk, t * c.fps, false).locals()))
+    }
+}
+
+/// A slot's idle phase, 0..1: a hash of the slot, not a sim draw.
+fn presentation_phase(slot: usize) -> f32 {
+    let h = (slot as u32 ^ 0x6a09_e667).wrapping_mul(0x9e37_79b9);
+    (h >> 8) as f32 / (1u32 << 24) as f32
 }
 
 /// One class's uploaded model.
@@ -164,6 +209,8 @@ struct Side {
     /// LOD0 model (lowercase) → fin clip, suspension nodes and rest.
     hovers: HashMap<String, HoverVisual>,
     walker_seats: HashMap<String, Vec<crate::vehicle_class::SeatSpec>>,
+    /// LOD0 model (lowercase) → its animated building's record (issue #174).
+    animated: HashMap<String, manifest::ManifestAnimated>,
 }
 
 /// Every side's baked vehicles of one game (`side_<game>/vehicles/*/`), in
@@ -266,6 +313,12 @@ impl VehicleSides {
                                     Some((w.skin.as_ref()?.to_ascii_lowercase(), w.clone()))
                                 })
                                 .collect(),
+                            animated: m
+                                .vehicles
+                                .iter()
+                                .filter_map(|v| v.animated.as_ref())
+                                .map(|a| (a.skin.to_ascii_lowercase(), a.clone()))
+                                .collect(),
                             flyers: m
                                 .vehicles
                                 .iter()
@@ -342,6 +395,7 @@ impl VehicleSides {
                         flyers: HashMap::new(),
                         hovers: HashMap::new(),
                         walker_seats: HashMap::new(),
+                        animated: HashMap::new(),
                     });
                 }
             }
@@ -624,6 +678,9 @@ impl VehicleVisuals {
                 kicks.state(sim.tick, (slot, v.gen), seat, weapon, point, len)
             };
             let palette = class.skin.as_ref().and_then(|sk| {
+                if let Some(anim) = &sk.anim {
+                    return Some(anim.idle_palette(&sk.rig, slot, sim.tick));
+                }
                 if v.kind == core::vehicle::VehicleKind::Flyer {
                     let nine = super::turret_pose::flyer_nine(sim, v);
                     return Some(sk.rig.flyer_aimed_palette(v, nine, &kick));
@@ -762,6 +819,7 @@ impl VehicleVisuals {
                 }
             }
         }
+        self.death_ghosts(r, sim, &mut out);
         r.set_shadow_triangles(&self.shadow_triangles);
         out.extend(self.items.draws(r, sim));
         out.extend(self.props.draws(r, sim));
@@ -770,6 +828,59 @@ impl VehicleVisuals {
         }
         out
     }
+}
+
+impl VehicleVisuals {
+    /// Issue #174: each destroyed fambaa's presentation ghost. The sim
+    /// removed it at its death (`Event::VehicleDestroyed`, the tick
+    /// `core::sim::Fambaa::died` records); where it stood, its class's model
+    /// plays the death clip once from that tick, then is hidden. The sim
+    /// never sees the ghost.
+    fn death_ghosts(&mut self, r: &mut Renderer, sim: &core::sim::Sim, out: &mut Vec<DrawCmd>) {
+        for (k, f) in sim.fambaas.iter().enumerate() {
+            let Some(died) = f.died else {
+                continue;
+            };
+            if sim.vehicle(f.handle).is_some() {
+                continue;
+            }
+            let Some(Some(class)) = self.classes.get(f.spec.class as usize) else {
+                continue;
+            };
+            let Some(skin) = &class.skin else {
+                continue;
+            };
+            let t = sim.tick.saturating_sub(died) as f32 * core::TICK_DT;
+            let Some(palette) = skin
+                .anim
+                .as_ref()
+                .and_then(|a| a.death_palette(&skin.rig, t))
+            else {
+                self.posed.remove(&ghost_slot(k));
+                continue;
+            };
+            match pose_skinned(
+                r,
+                &mut self.posed,
+                ghost_slot(k),
+                f.spec.class,
+                class,
+                skin,
+                &palette,
+            ) {
+                Ok(meshes) => {
+                    let m = Mat4::from_rotation_translation(f.rot(), f.spec.pos);
+                    class.draws(out, Some(&meshes), m, (self.cull, self.spec_cull), None);
+                }
+                Err(e) => eprintln!("vehicles: fambaa {k} death: {e:#}"),
+            }
+        }
+    }
+}
+
+/// A fambaa ghost's key among the posed meshes, apart from every vehicle slot.
+fn ghost_slot(k: usize) -> usize {
+    usize::MAX - k
 }
 
 /// One CPU-skinned model's meshes: whom they were made for, and the palette
@@ -1016,6 +1127,7 @@ fn upload_class(
     let owned: CpuMesh;
     let mut joints = Vec::new();
     let mut rig = None;
+    let mut anim = None;
     let (cpu, home) = match find_model(&scene.manifest, sides, geometry) {
         None => return Ok(None),
         Some(ModelSource::Map(k)) => (&scene.meshes[&k], None),
@@ -1028,10 +1140,32 @@ fn upload_class(
             let walker = sides.0[i].walkers.get(&model.to_ascii_lowercase());
             let flyer = sides.0[i].flyers.contains_key(&model.to_ascii_lowercase());
             let hover = sides.0[i].hovers.get(&model.to_ascii_lowercase());
+            let animated = sides.0[i].animated.get(&model.to_ascii_lowercase());
             if !joints.is_empty() && (walker.is_some() || flyer || hover.is_some()) {
                 let path = dir.join("walkers").join(format!("{model}.glb"));
                 match load_skinned_glb(&path) {
                     Ok(a) => rig = Some(side_rig(&sides.0[i], &model, a)),
+                    Err(e) => eprintln!("vehicles: {}: {e:#} — drawn rigid", path.display()),
+                }
+            } else if let (false, Some(an)) = (joints.is_empty(), animated) {
+                // Issue #174: an animated building (the fambaas) poses by its
+                // own clips alone.
+                let path = dir.join("walkers").join(format!("{model}.glb"));
+                match load_skinned_glb(&path) {
+                    Ok(a) => {
+                        let clip = |n: &Option<String>| {
+                            let n = n.as_deref()?;
+                            a.clips
+                                .iter()
+                                .find(|c| c.name.eq_ignore_ascii_case(n))
+                                .cloned()
+                        };
+                        anim = Some(Anim {
+                            idle: clip(&an.idle),
+                            death: clip(&an.death),
+                        });
+                        rig = Some(WalkerRig::new_flyer(a.skeleton, Vec::new(), None));
+                    }
                     Err(e) => eprintln!("vehicles: {}: {e:#} — drawn rigid", path.display()),
                 }
             }
@@ -1059,6 +1193,9 @@ fn upload_class(
         rig,
         joints,
     )?;
+    if let Some(sk) = visual.skin.as_mut() {
+        sk.anim = anim;
+    }
     if scene.manifest.source_game.eq_ignore_ascii_case("bf1") {
         if let Some(path) = shadow_path.filter(|p| pak::is_file(p)) {
             let load = || -> Result<Vec<(render::ShadowMesh, Option<usize>)>> {
@@ -1142,6 +1279,7 @@ pub(super) fn upload_parts(
         uvs: cpu.uvs.clone(),
         colors: cpu.colors.clone(),
         joints,
+        anim: None,
     });
     Ok(ClassVis {
         parts,
@@ -1230,6 +1368,7 @@ mod texture_cache_tests {
             flyers: HashMap::new(),
             hovers: HashMap::new(),
             walker_seats: HashMap::new(),
+            animated: HashMap::new(),
             textures: ["shared".to_owned()].into_iter().collect(),
         };
         let sides = VehicleSides(vec![side("a"), side("b")]);
@@ -1352,13 +1491,13 @@ mod shadow_tests {
             r.render(&camera, &draws, [0.1, 0.1, 0.1, 1.]).unwrap();
             let (without, _, _) = r.capture_rgba().unwrap();
             let changed = with
-                .chunks_exact(4)
-                .zip(without.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(without.as_chunks::<4>().0)
                 .filter(|(a, b)| a[..3] != b[..3])
                 .count();
             let ground = with
-                .chunks_exact(4)
-                .zip(without.chunks_exact(4))
+                .as_chunks::<4>().0.iter()
+                .zip(without.as_chunks::<4>().0)
                 .filter(|(a, b)| {
                     a[..3] != b[..3] && b[0] == b[1] && b[1] == b[2] && (185..=190).contains(&b[0])
                 })
@@ -1444,6 +1583,7 @@ mod local_light_tests {
                 uvs,
                 colors: vec![[255; 4]; 3],
                 joints: vec![[0; 4]; 3],
+                anim: None,
             }),
             shadows: Vec::new(),
         }));
@@ -1534,8 +1674,8 @@ mod local_light_tests {
         r.render(&camera, &draws, [0.0; 4]).unwrap();
         let after = r.capture_rgba().unwrap().0;
         assert!(after
-            .chunks_exact(4)
-            .zip(before.chunks_exact(4))
+            .as_chunks::<4>().0.iter()
+            .zip(before.as_chunks::<4>().0)
             .any(|(a, b)| a[0] > b[0] + 10 && a[0] > a[1]));
     }
 }

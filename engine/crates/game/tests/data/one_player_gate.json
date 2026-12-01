@@ -3,7 +3,7 @@
   "initial_hash": "9a0fa13d4b72eff0",
   "player_deaths": 5,
   "player_spawns": 5,
-  "sim_hash": "f2d22884a7116994",
+  "sim_hash": "702742aaa5212161",
   "tick_hashes": [
    [
     30,
@@ -111,19 +111,19 @@
    ],
    [
     810,
-    "84077d159fcad1cf"
+    "a02b6a67ad5998c6"
    ],
    [
     840,
-    "eb9a2a2e0b36a1c4"
+    "cfd2d8ffb1a256b0"
    ],
    [
     870,
-    "23cddd6e110f1982"
+    "4103caae93e7ec02"
    ],
    [
     900,
-    "f2d22884a7116994"
+    "702742aaa5212161"
    ]
   ]
  },
@@ -259,7 +259,7 @@
   "initial_hash": "085fe8010e816dad",
   "player_deaths": 5,
   "player_spawns": 5,
-  "sim_hash": "7152c06c6607554e",
+  "sim_hash": "bfeaeb0d24de8db7",
   "tick_hashes": [
    [
     30,
@@ -363,23 +363,23 @@
    ],
    [
     780,
-    "8fe9aef7a346c46d"
+    "bbc8567d6a09dc71"
    ],
    [
     810,
-    "8ae723c8ad458ae6"
+    "6907975bac7fc154"
    ],
    [
     840,
-    "8ccb4f3da0164979"
+    "95cfcd75bfee975e"
    ],
    [
     870,
-    "26e23d0d73d219ff"
+    "23ddfff80f605e5f"
    ],
    [
     900,
-    "7152c06c6607554e"
+    "bfeaeb0d24de8db7"
    ]
   ]
  },

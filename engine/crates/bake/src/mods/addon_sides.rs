@@ -624,7 +624,7 @@ fn bake_arms(
         warnings.push(format!("{label}: no bf2 animation LVL is configured"));
         return Ok(out);
     };
-    let buf = std::fs::read(&anims).with_context(|| anims.display().to_string())?;
+    let buf = crate::safe_names::read_lvl(&anims).with_context(|| anims.display().to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
     let banks = mungefs::anim::find_banks(inner).map_err(|e| anyhow!("{e}"))?;
     let bank = banks

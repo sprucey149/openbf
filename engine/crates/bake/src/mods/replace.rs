@@ -497,7 +497,7 @@ impl Job<'_> {
     }
 
     fn side(&mut self, stem: &str) -> Result<()> {
-        let mod_buf = std::fs::read(self.src).with_context(|| self.src.display().to_string())?;
+        let mod_buf = crate::safe_names::read_lvl(self.src).with_context(|| self.src.display().to_string())?;
         let mod_classes = crate::classes::read_classes(
             &mod_buf,
             &crate::classes::CLASS_TAGS,
@@ -976,7 +976,7 @@ impl Job<'_> {
                 .filter(|t| self.stock.exists(&format!("side_{g}/textures/{t}.ktx2")))
                 .collect();
             if !wanted.is_empty() {
-                let buf = std::fs::read(self.src)?;
+                let buf = crate::safe_names::read_lvl(self.src)?;
                 let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
                 let mut flags = HashMap::new();
                 for c in mungefs::content_chunks(inner).map_err(|e| anyhow!("{e}"))? {
@@ -1003,7 +1003,7 @@ impl Job<'_> {
         let anims = self
             .anim_lvl(self.target.game, role)?
             .ok_or_else(|| anyhow!("no {g} animation LVL is configured"))?;
-        let abuf = std::fs::read(&anims).with_context(|| anims.display().to_string())?;
+        let abuf = crate::safe_names::read_lvl(&anims).with_context(|| anims.display().to_string())?;
         let ainner = mungefs::open(&abuf).map_err(|e| anyhow!("{e}"))?;
         let banks = mungefs::anim::find_banks(ainner).map_err(|e| anyhow!("{e}"))?;
         let bank = banks
@@ -1130,7 +1130,7 @@ impl Job<'_> {
     /// into `<map_dir>/textures/` (and `.tier2.ktx2`), preserving stock
     /// PS2-canonical geometry, terrain, collision, nav and gameplay untouched.
     fn world_textures_only(&mut self, map_dir: &str) -> Result<()> {
-        let buf = std::fs::read(self.src).with_context(|| self.src.display().to_string())?;
+        let buf = crate::safe_names::read_lvl(self.src).with_context(|| self.src.display().to_string())?;
         let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
         let expanded = mungefs::content_chunks(inner).map_err(|e| anyhow!("{e}"))?;
         let mut decoded: Vec<mungefs::texture::Texture> = Vec::new();
@@ -1254,7 +1254,7 @@ fn ktx2_has_non_opaque_alpha(bytes: &[u8]) -> bool {
     };
     level
         .data
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .any(|px| px[3] < 255)
 }
 

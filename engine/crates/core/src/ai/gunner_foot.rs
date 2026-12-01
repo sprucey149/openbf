@@ -113,6 +113,10 @@ pub(super) struct GunReport {
     /// Short-range Hunt weapons must close inside their usable range before
     /// the mover chooses a stationary firing position.
     pub close_on: Option<Vec3>,
+    /// Card FAMB-3: the line of fire at the seen enemy entered the fambaa's
+    /// up dome from outside this tick, so the shot was held: the bot is not
+    /// fighting it ([`super::brain`]'s excuse from the stall watch).
+    pub domed: bool,
 }
 
 /// Yaw (engine convention: 0 = −Z, positive left) that faces `dir`.
@@ -266,7 +270,7 @@ pub(super) fn run(
         // range). A shell (the mortar, `OrdKind::Shell` in the hands) is the
         // same solution from the muzzle (issue #29).
         (AimRequest::Enemy(e, _), Armed::Thrown(gc, _) | Armed::Lobbed(gc)) => {
-            let c = e.capsule().center();
+            let c = sim.aim_points(e).0;
             let err = seen_aim(sim, me, st, eye, e, 1e6, wc, false) - c;
             let destination =
                 if sim.is_hunt() && gc.ordnance.sticky.is_some() && gc.ordnance.shot_is_direct() {
@@ -445,6 +449,7 @@ pub(super) fn run(
     };
     let mut no_throw = false;
     let mut close_on = None;
+    let mut dome_held = false;
     // A saber swing wanted this tick (in reach and on target): no block.
     let mut swing_wanted = false;
     let target = enemy
@@ -588,6 +593,28 @@ pub(super) fn run(
                 );
             nt.wall_held = u32::from(walled);
             let on_target = on_target && !walled;
+            // Card FAMB-3 (OURS, foot bots only; a deliberate difference that
+            // waits on the maintainer's yes): the original's bots outside the
+            // fambaa's dome see through it and spend their shots on its shell
+            // (RE 3.5). A bot on foot whose line of fire enters an up dome
+            // from outside holds its fire (and its throw), and walks on along
+            // its route, as for a walled line (no range to stand and fight
+            // at, below) rather than stand and hold: its next pick prefers a
+            // target not behind the dome
+            // (`perception::choose_target`). A bot inside fires out freely,
+            // and seated gunners and pilots keep shooting the shell.
+            // measure: the original's bot shots into the dome a minute
+            // (`nab1c_h`).
+            // The line to the target, or the gun's own line out to it (the
+            // lead and the tracked error aim beside the target).
+            let domed = sim.dome().is_some_and(|d| {
+                u.mount.is_none()
+                    && !d.contains(eye)
+                    && (d.blocks(eye, at) || d.entry(eye, u.aim_frame().0, range).is_some())
+            });
+            nt.dome_held = u32::from(on_target && domed);
+            dome_held = domed;
+            let on_target = on_target && !domed;
             // Card FFLN: on target, and a friend is in the way — no shot.
             nt.line_held = u32::from(on_target && line.is_some());
             let on_target = on_target && line.is_none();
@@ -633,7 +660,7 @@ pub(super) fn run(
                 st.charge_until = 0;
             } else if wc.max_pressed_time > 0.0 {
                 // A charge drawn up is held through a blocked line, as
-                // through a friend's.
+                // through a friend's (card FAMB-3: and through the dome).
                 charge(
                     sim,
                     me,
@@ -641,7 +668,7 @@ pub(super) fn run(
                     wc,
                     &skill,
                     want_fire,
-                    line.is_some() || walled,
+                    line.is_some() || walled || domed,
                     pad,
                 );
             } else if wc.trigger_single && hand.is_some() {
@@ -663,7 +690,8 @@ pub(super) fn run(
             // Issue #189: a blocked line is no range to stand and fight at;
             // the bot walks on while it aims, until the line opens or the
             // next think drops the target.
-            (!walled).then_some(range)
+            // Card FAMB-3: nor a line into the dome.
+            (!walled && !domed).then_some(range)
         }
         None => {
             if wc.trigger_single {
@@ -711,6 +739,7 @@ pub(super) fn run(
         range,
         no_throw,
         close_on,
+        domed: dome_held,
     })
 }
 
@@ -1165,9 +1194,9 @@ pub(super) fn seen_aim_sighted(
         true => {
             let p =
                 perception::sight_point(sim, eye, e, crate::collision::HullFilter::All, [None; 2]);
-            (p.unwrap_or_else(|| e.capsule().center()), Some(p.is_some()))
+            (p.unwrap_or_else(|| sim.aim_points(e).0), Some(p.is_some()))
         }
-        false => (e.capsule().center(), None),
+        false => (sim.aim_points(e).0, None),
     };
     let own = sim.unit(me).map_or(Vec3::ZERO, |u| u.soldier.vel);
     let aim = match swept {

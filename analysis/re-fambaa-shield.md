@@ -215,6 +215,33 @@ collision query's mask -> the bolt hit; the effect config. Three Opus readers (`
 - Earlier note (DSHN audit): the ShieldEffect module draws through its own blend records (`FUN_00389338`: Cs x As +
   Cd, Cs x 0.5 + Cd, Cs + Cd) - the start for the look card.
 
+### 6.1 The draw, read (card FAMB-4, 2026-11-29) [D]
+
+The shape flag at rec+0x18 picks the branch in three functions; the droideka bubble takes the other branch of each.
+- Mesh (`FUN_003879a8` B1:375545, second branch B1:375848-376100, built once from the record): a table of 33
+  azimuths 2 pi / 32 apart with a fixed wobble per azimuth, the sum of four cosines (weights 0.4, 0.3, 0.2, 0.1 on
+  the angle x1, x2, x3, x5 with fixed phases). Then 10 rows, row r at elevation (r - 1) x pi / 16 (the first row one
+  step below the origin, the last the crown), each vertex on the ellipsoid (Radius cos e cos a, Height sin e,
+  Radius cos e sin a) with the ellipsoid's normal (x127 bytes). Texture words: U = column x 256, V = ((wobble x 0.08)
+  + 1 - r / 9) x 2048 below the crown, 0 on the crown (no wobble). The strips are packed with blend record
+  0x648af0 (`FUN_00389338` B1:376352: 0x48, Cs x As + Cd) and a depth-tested state. The trig is a 2048-entry
+  sin / cos table (`FUN_00445208` B1:504768: sin at +0, cos at +4; `FUN_00445330` B1:504823 reads the cos).
+- Update (`FUN_0037c390` B1:368831): age (+0xe4) and the time since the last on / off (+0xe8) advance by dt. On: grow
+  (+0xec) = t / TurnOnTime (rec+0x34, 10 s), then 1. Off (`FUN_0037c498` B1:368879 clears the on flag and the clock):
+  grow = 1 - t / TurnOffTime (rec+0x38, 2 s), then the effect is removed. A dome turned off part-grown restarts its
+  shrink from 1.
+- Draw (`FUN_00388ee8` B1:376141, second branch): the mesh is drawn at the effect's matrix unscaled (shape 0 scales
+  its sphere by the grow; this shape never does). A texture matrix moves the mesh's coordinates by
+  (frac(age x ScrollRate), 1 - grow), so the sheet shows only where V < grow: with V clamped and `fambaa_shield2`
+  ending in a bright band and a clear row, the dome appears at the crown and its bright edge sweeps down to the
+  ground over the 10 s, and back up over the 2 s off. The draw binds the sheet with the shared `specular` table
+  (`FUN_0049eca8`, material kind 0xd, not read further) and passes `Color` and `SpecularColor` halved (128 = 1.0).
+  No inside test on this shape: drawn the same from inside.
+- 0xb28af6f4 (0.8, rec+0x30): read by none of the three; still unread.
+- Not read: the VU program's unpack scale for the texture words (2048 = 1.0 taken: the unit that brings the sheet's
+  clear row to the ragged ground ring), material kind 0xd's stages, and whether the VU program culls back faces
+  (both faces drawn).
+
 ## 7. For the port (the split)
 
 Not in the port today: no `ClassHis*` row (`game/src/vehicle_pads.rs`), no NAB1_H bake, no shield of any kind

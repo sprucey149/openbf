@@ -731,7 +731,7 @@ impl Blocker {
             }
             for tri in chunk.as_chunks::<3>().0 {
                 let [a, b, c] = tri.map(|i| self.mesh.positions[i as usize]);
-                let reach = best.map_or(len, |t| t) * k;
+                let reach = best.unwrap_or(len) * k;
                 if let Some(hit) = sweep_sphere_tri(o, d, reach, r, a, b, c) {
                     best = Some(hit / k);
                 }

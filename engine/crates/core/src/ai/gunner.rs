@@ -148,7 +148,7 @@ pub(super) fn aim(
             .or_else(|| turret.map(|t| turret_aim(sim, me, st, s.eye, t, wc)))
             .or_else(|| station.map(|st_ent| st_ent.sphere_centre));
         let centre = enemy
-            .map(|e| e.capsule().center())
+            .map(|e| sim.aim_points(e).0)
             .or(droid.map(|d| d.pos))
             .or(turret.map(|t| t.centre()))
             .or(station.map(|s| s.sphere_centre));

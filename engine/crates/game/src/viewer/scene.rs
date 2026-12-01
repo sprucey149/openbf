@@ -1129,7 +1129,7 @@ fn upload_atmosphere(
 fn terrain_detail_mips(mips: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
     let opaque = mips
         .iter()
-        .all(|mip| mip.chunks_exact(4).all(|px| px[3] == 255));
+        .all(|mip| mip.as_chunks::<4>().0.iter().all(|px| px[3] == 255));
     if !opaque {
         return None;
     }
@@ -1137,7 +1137,7 @@ fn terrain_detail_mips(mips: &[&[u8]]) -> Option<Vec<Vec<u8>>> {
         mips.iter()
             .map(|mip| {
                 let mut out = mip.to_vec();
-                for px in out.chunks_exact_mut(4) {
+                for px in out.as_chunks_mut::<4>().0 {
                     px[3] =
                         ((u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2]) + 1) / 3) as u8;
                 }

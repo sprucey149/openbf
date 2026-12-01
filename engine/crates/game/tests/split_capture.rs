@@ -66,7 +66,7 @@ fn battle(map: Option<ui::hud_map::MapModel>) -> HudModel {
         ]
         .into_iter()
         .map(|(text, color)| ui::hud::HudMessage {
-            text: text.into(),
+            text,
             color,
         })
         .collect(),
@@ -899,7 +899,7 @@ fn split_name_tags_capture() {
         name: names().name_or_default(who),
         at: cam.position + cam.forward() * 12.0 - glam::Vec3::Y * 0.5,
         alpha: 1.0,
-        friend: who % 2 == 0,
+        friend: who.is_multiple_of(2),
     };
     // Each view's model with the tags the window would hand it (`events.rs`).
     let tagged_models = |views: &[Cell], tagged: &dyn Fn(usize) -> bool| -> Vec<Option<HudModel>> {

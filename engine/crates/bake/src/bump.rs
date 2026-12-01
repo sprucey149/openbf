@@ -111,7 +111,7 @@ pub fn companion_mips(normal: &Texture, gloss: bool) -> Vec<Vec<u8>> {
         .map(|i| {
             let mut rgba = normal.rgba8(i);
             if !gloss {
-                for px in rgba.chunks_exact_mut(4) {
+                for px in rgba.as_chunks_mut::<4>().0 {
                     px[3] = 255;
                 }
             }

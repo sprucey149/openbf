@@ -288,8 +288,8 @@ fn signed_distance_polygon(p: glam::Vec2, poly: &[glam::Vec2]) -> f32 {
         let b = poly[(i + n - 1) % n];
         let e = b - a;
         let w = p - a;
-        let q = w - e * (w.dot(e) / e.length_squared().max(1e-8)).clamp(0.0, 1.0);
-        d = d.min(q.length_squared());
+        let q = w - e * (w.dot(e) / e.length_squared().fmax(1e-8)).clamp(0.0, 1.0);
+        d = d.fmin(q.length_squared());
         let c = [p.y >= a.y, p.y < b.y, e.x * w.y > e.y * w.x];
         if c.iter().all(|&b| b) || c.iter().all(|&b| !b) {
             sign = -sign;
@@ -327,7 +327,7 @@ fn objective_marker_rgba() -> Vec<u8> {
             let sd = tris
                 .iter()
                 .map(|tri| signed_distance_polygon(p, tri))
-                .fold(f32::INFINITY, f32::min);
+                .fold(f32::INFINITY, f32::fmin);
             let idx = (y * SIZE + x) * 4;
             let aa = 0.045;
             if sd <= 0.0 {
@@ -503,6 +503,7 @@ pub(crate) fn world_objective_draws(
     world_objective_draws_with_fallback(walk, camera, quad, assets, false)
 }
 
+#[allow(clippy::too_many_arguments, reason = "one marker's camera and scale inputs")]
 fn baked_marker_model_and_rgba(
     pos: glam::Vec3,
     camera: &render::Camera,
@@ -568,7 +569,7 @@ fn world_objective_draws_with_fallback(
         .filter_map(|m| {
             let is_visible = visible(&walk.sim, walk.player, None, camera.position, m.pos);
             let slot = usize::from(!is_visible);
-            let dist = (m.pos - camera.position).length().max(1.0);
+            let dist = (m.pos - camera.position).length().fmax(1.0);
             let style = if m.objective {
                 assets.objective[slot].as_ref().or(assets.objective[0].as_ref())
             } else {

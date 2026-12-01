@@ -759,27 +759,28 @@ impl Renderer {
 
         // The laser bolts (`bolt.rs`) and the particle effects
         // (`particles.rs`): this view's ribbons and sprites, far to near.
-        let mut particles = std::borrow::Cow::Borrowed(&self.particles.particles[..]);
-        if !leaves.is_empty() {
-            particles.to_mut().extend(leaves);
-        }
+        // The lists are the last view's, emptied and refilled (no allocation per view).
+        let mut extra = std::mem::take(&mut self.particles.scratch_extra);
+        extra.clear();
+        extra.extend(leaves);
         if let Some(cloud) = &self.particles.cloud {
-            particles
-                .to_mut()
-                .extend(cloud.draws(camera, atmosphere_time));
+            extra.extend(cloud.draws(camera, atmosphere_time));
         }
         for dust in &mut self.particles.dust {
-            particles
-                .to_mut()
-                .extend(dust.draws(camera, atmosphere_time));
+            extra.extend(dust.draws(camera, atmosphere_time));
         }
-        let mut bolts = crate::particles::build(&[], &self.particles.sky, camera);
+        let mut bolts = std::mem::take(&mut self.particles.scratch);
+        bolts.vertices.clear();
+        bolts.runs.clear();
+        bolts.blur_runs.clear();
+        crate::particles::build_into(&mut bolts, &[], &[&self.particles.sky], camera);
         let sky_particle_runs = bolts.runs.len();
-        bolts.append(crate::particles::build(
+        crate::particles::build_into(
+            &mut bolts,
             &self.bolts.bolts,
-            &particles,
+            &[&self.particles.particles, &extra],
             camera,
-        ));
+        );
         if !bolts.vertices.is_empty() {
             let vb = bytemuck::cast_slice(&bolts.vertices);
             let inst = [crate::bolt::identity_instance()];
@@ -802,6 +803,9 @@ impl Renderer {
                 self.queue.write_buffer(i, 0, ib);
             }
         }
+
+        // The energy shell (`energy_dome.rs`): this view's uniform, its mesh when new.
+        let dome_on = !ab.skips("dome") && self.prepare_energy_dome(view_proj, camera.position);
 
         // The star field (`stars.rs`): this view's quads.
         let mut star_vertices = std::mem::take(&mut self.stars.vertices);
@@ -1478,6 +1482,16 @@ impl Renderer {
             }
             mark(&mut timer, &mut pass, "blend");
 
+            // The energy shell (`energy_dome.rs`): after the blend pass and
+            // before the bolts and particles, in a pass of its own that reads
+            // the scene's depth.
+            if dome_on {
+                drop(pass);
+                draw_calls += self.energy_dome_pass(&mut encoder, &view, depth_view);
+                pass = continue_pass(&mut encoder, &view, depth_view, "after energy dome");
+                mark(&mut timer, &mut pass, "dome");
+            }
+
             // The laser bolts (card FXB) and the particles (card FXP2):
             // after the blend pass, far to near, each bolt's core (NORMAL)
             // then its glow (ADDITIVE), each particle by its blend.
@@ -1780,6 +1794,8 @@ impl Renderer {
         if let Some(frame) = frame {
             self.present_window(frame);
         }
+        self.particles.scratch = bolts;
+        self.particles.scratch_extra = extra;
         Ok(())
     }
 }

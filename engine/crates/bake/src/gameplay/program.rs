@@ -385,7 +385,7 @@ fn put_streams(streams: &Streams, frames: u16, tada: &mut Vec<u8>) -> Result<[u3
             continue;
         }
         let mut values = Vec::with_capacity(usize::from(frames));
-        for pair in runs.chunks_exact(2) {
+        for pair in runs.as_chunks::<2>().0 {
             values.extend(std::iter::repeat_n(
                 i16::try_from(pair[0])?,
                 pair[1] as usize,

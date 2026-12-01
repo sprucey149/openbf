@@ -1037,6 +1037,43 @@ impl MissionDef {
     }
 }
 
+/// The shared campaign scripts (`engine/missions/campaign/lib/*.ron`),
+/// sorted by name so every load lists them alike. Cached by directory so
+/// repeated mission loads do not re-parse every stock library RON.
+fn load_campaign_libs(
+    dir: &Path,
+) -> Result<Vec<(String, std::sync::Arc<crate::campaign_script::ScriptDef>)>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    type LibList = Vec<(String, std::sync::Arc<crate::campaign_script::ScriptDef>)>;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, LibList>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(dir) {
+        return Ok(hit.clone());
+    }
+    let mut out = Vec::new();
+    for path in pak::read_dir(dir).unwrap_or_default() {
+        if path.extension().and_then(|e| e.to_str()) != Some("ron") {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let text = pak::read_to_string(&path).with_context(|| path.display().to_string())?;
+        let def = crate::campaign_script::parse(&text)
+            .with_context(|| format!("parse {}", path.display()))?;
+        out.push((stem.to_ascii_lowercase(), std::sync::Arc::new(def)));
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    if !out.is_empty() {
+        cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.to_path_buf(), out.clone());
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1981,41 +2018,4 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
-}
-
-/// The shared campaign scripts (`engine/missions/campaign/lib/*.ron`),
-/// sorted by name so every load lists them alike. Cached by directory so
-/// repeated mission loads do not re-parse every stock library RON.
-fn load_campaign_libs(
-    dir: &Path,
-) -> Result<Vec<(String, std::sync::Arc<crate::campaign_script::ScriptDef>)>> {
-    use std::collections::HashMap;
-    use std::sync::{Mutex, OnceLock};
-    type LibList = Vec<(String, std::sync::Arc<crate::campaign_script::ScriptDef>)>;
-    static CACHE: OnceLock<Mutex<HashMap<PathBuf, LibList>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Some(hit) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(dir) {
-        return Ok(hit.clone());
-    }
-    let mut out = Vec::new();
-    for path in pak::read_dir(dir).unwrap_or_default() {
-        if path.extension().and_then(|e| e.to_str()) != Some("ron") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let text = pak::read_to_string(&path).with_context(|| path.display().to_string())?;
-        let def = crate::campaign_script::parse(&text)
-            .with_context(|| format!("parse {}", path.display()))?;
-        out.push((stem.to_ascii_lowercase(), std::sync::Arc::new(def)));
-    }
-    out.sort_by(|a, b| a.0.cmp(&b.0));
-    if !out.is_empty() {
-        cache
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(dir.to_path_buf(), out.clone());
-    }
-    Ok(out)
 }

@@ -155,7 +155,46 @@ pub enum Prim {
     },
 }
 
+/// The point above the feet a bot aims at in each posture, at the body's
+/// scale 1: the middle of the stance capsule bots aimed at before
+/// (`super::capsule_height` / 2: 0.95 m standing, 0.8 crouched, 0.275
+/// prone). OURS (issue #193): taken by the hit posture ([`Posture::of`]),
+/// so a soldier getting down or up is aimed at where he is hit, and scaled
+/// by the body's size as the prims are, so a Jawa is not aimed at over his
+/// shoulders. BF1's own target point is higher (slot +0x5c, the table at
+/// 0x586350: 1.4 / 0.6 / 0.2, `re-soldier-ai.md` 18.5), but the port's
+/// BF2 error never points below the aim point (17.2 step 4), and at 1.4 m
+/// a Normal bot's hit rate on a still trooper at 8 m fell from over 0.5 to
+/// 0.36 (`aim_error_scales_misses_with_range`): a retune, not an aim fix,
+/// so a trooper keeps the height he was aimed at.
+pub fn aim_height(posture: Posture) -> f32 {
+    match posture {
+        Posture::Stand => 0.95,
+        Posture::Crouch => 0.8,
+        Posture::Prone => 0.275,
+    }
+}
+
 impl Prim {
+    /// Is `p` (in his frame) inside the prim?
+    pub fn contains(&self, p: Vec3) -> bool {
+        match *self {
+            Prim::Sphere { c, r } => (p - c).length_squared() <= r * r,
+            Prim::Cylinder { c, r, hh } => {
+                let (dx, dz) = (p.x - c.x, p.z - c.z);
+                dx * dx + dz * dz <= r * r && (p.y - c.y).abs() <= hh
+            }
+            Prim::Box { c, half } => (p - c).abs().cmple(half).all(),
+        }
+    }
+
+    /// The prim's centre (in his frame).
+    pub fn centre(&self) -> Vec3 {
+        match *self {
+            Prim::Sphere { c, .. } | Prim::Cylinder { c, .. } | Prim::Box { c, .. } => c,
+        }
+    }
+
     /// Where the ray (in his frame) first meets the prim grown by `grow`.
     pub fn ray(&self, from: Vec3, dir: Vec3, grow: f32) -> Option<f32> {
         match *self {
@@ -263,6 +302,38 @@ impl BoltPrims {
                 [head, body, body]
             }
         }
+    }
+
+    /// Issue #193: where a bot aims at him, in the world: (body, head).
+    /// The body point is the posture's [`aim_height`] over his feet at his
+    /// size when it falls inside his torso or body prim, else the torso's
+    /// centre (the prone box's when prone); a seated rider's is his drawn
+    /// torso. The head point is the head prim's centre (the point a bot
+    /// takes when only the head shows, issue #182). Both are inside the
+    /// prims [`BoltPrims::hit`] tests, so a bolt flown at either with no
+    /// error meets him.
+    pub fn aim_points(&self) -> (Vec3, Vec3) {
+        let prims = self.prims();
+        let head = prims[0].0.centre();
+        let body = if self.posed.is_some() {
+            prims[1].0.centre()
+        } else {
+            let p = Vec3::Y * (aim_height(self.posture) * self.scale);
+            if prims[1..].iter().any(|(prim, _)| prim.contains(p)) {
+                p
+            } else {
+                prims[1].0.centre()
+            }
+        };
+        (self.to_world(body), self.to_world(head))
+    }
+
+    /// A point in his frame, in the world ([`BoltPrims::to_local`]'s inverse).
+    pub fn to_world(&self, p: Vec3) -> Vec3 {
+        let (sy, cy) = crate::fmath::sin_cos(self.yaw);
+        let right = Vec3::new(cy, 0.0, -sy);
+        let fwd = Vec3::new(-sy, 0.0, -cy);
+        self.pos + right * p.x + Vec3::Y * p.y + fwd * p.z
     }
 
     /// A world ray in his frame: (from, dir).

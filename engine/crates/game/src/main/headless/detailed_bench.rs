@@ -3,6 +3,7 @@
 //! Zero frames measures only the sim, without creating a graphics device.
 
 use super::*;
+use core::fmath::FloatExt;
 use serde_json::json;
 use std::time::Instant;
 
@@ -118,14 +119,14 @@ fn scripted_pad(k: u32) -> core::sim::PadState {
     b |= tap(97, 0, buttons::JUMP) | tap(150, 0, buttons::ACTION) | tap(200, 100, buttons::RELOAD);
     b |= tap(250, 10, buttons::SWITCH_WEAPON) | tap(90, 0, buttons::RESPAWN);
     // Spawn screens: accept on every other early tick, then now and then (after a death).
-    if k < 8 && k % 2 == 0 || k % 75 == 0 {
+    if k < 8 && k.is_multiple_of(2) || k.is_multiple_of(75) {
         b |= buttons::SPAWN_ACCEPT;
     }
     // Walk forward; turn in a slow sweep that reverses so the player does not walk off in a line.
-    let turn = if (k / 120) % 2 == 0 { 2500 } else { -2500 };
+    let turn = if (k / 120).is_multiple_of(2) { 2500 } else { -2500 };
     core::sim::PadState {
         ly: 20000,
-        rx: if k % 3 == 0 { turn } else { 0 },
+        rx: if k.is_multiple_of(3) { turn } else { 0 },
         buttons: b,
         ..Default::default()
     }
@@ -295,7 +296,7 @@ pub(super) fn run(v: &ViewerArgs, output: &std::path::Path) -> Result<()> {
         let side_choice = setup
             .mission
             .as_ref()
-            .map_or(true, |m| m.allows_side_select());
+            .is_none_or(|m| m.allows_side_select());
         for i in 1..walk.local_count() {
             let slot = usize::from(walk.local_slot_of(i));
             walk.sim.open_spawn_screens(slot, side_choice);
@@ -502,7 +503,9 @@ fn render(
         );
     }
     if v.bench_pipelined {
-        return pipelined(v, scene, &mut r, &mut gpu, walk, &mut frame, &view, seats, report);
+        return pipelined(
+            v, scene, &mut r, &mut gpu, walk, &mut frame, &view, seats, report,
+        );
     }
     let counter = InstrCounter::new();
     for k in 0..=v.bench_frames {
@@ -516,7 +519,7 @@ fn render(
         let update_ms = ms(t);
         if v.bench_views > 1 {
             let render_start = Instant::now();
-            let views = split_frame(&mut r, &mut gpu, walk, &mut frame, v.bench_views)?;
+            let views = split_frame(&mut r, &mut gpu, walk, &mut frame, v.bench_views, &counter)?;
             let render_ms = ms(render_start);
             let mut gpu_ms: Vec<(String, f64)> = Vec::new();
             for view in &views {
@@ -578,13 +581,16 @@ fn split_frame(
     walk: &mut WalkSim,
     frame: &mut ReplayFrame,
     n: usize,
+    counter: &InstrCounter,
 ) -> Result<Vec<serde_json::Value>> {
     let (width, height) = r.size();
     let cells = game::split_layout::cells(n, width, height, Default::default());
     r.time_every_view = r.gpu_timing_on();
+    frame.fx.share_views = n > 1;
     let mut rows = Vec::with_capacity(cells.len());
     for (i, cell) in cells.iter().enumerate() {
         let t = Instant::now();
+        let mark = Mark::now(counter);
         let built = walk.with_local(i, |w| {
             let cam = w.camera();
             frame
@@ -601,12 +607,14 @@ fn split_frame(
         r.render_view(slot, &cam, &draws, &skinned, gpu.clear, None)
             .map_err(|e| anyhow!("render: {e}"))?;
         let submit_ms = ms(t) - build_ms;
+        // The view's build and submit on this thread, before the wait.
+        let work = mark.since(counter);
         r.wait_idle().map_err(|e| anyhow!("{e}"))?;
         let view_ms = ms(t);
         r.collect_gpu_timing();
         let stats = r.frame_stats();
         rows.push(
-            json!({"view": i, "build_ms": build_ms, "submit_ms": submit_ms,
+            json!({"view": i, "build_ms": build_ms, "submit_ms": submit_ms, "work": work,
             "view_ms": view_ms, "draws": draws.len(), "skinned": skinned.len(),
             "draw_calls": stats.draw_calls, "culled": stats.culled,
             "submitted": stats.submitted, "gpu_ms": r.gpu_view_sections(),
@@ -785,7 +793,9 @@ fn pct(xs: &[f64], ps: &[f64]) -> serde_json::Value {
 /// One view draws the single-view frame (`ReplayFrame::render`). Each frame's row: its start,
 /// main-thread CPU, ticks, tick wall ms, the UI models', the draw and submit, the wait for the
 /// frames in flight, and the newest GPU present (`OPENBF_GPU_TIMING=1`). Clocks and power are
-/// sampled alongside ([`sensors`]). The sim hash every 30 ticks pins the run.
+/// sampled alongside ([`sensors`]). The sim hash every 30 ticks pins the run. With
+/// `--bench-lockstep` every frame runs one tick on a fixed clock, so two builds draw the same
+/// frames and their instruction counts and last-frame captures compare directly.
 #[allow(clippy::too_many_arguments)]
 fn pipelined(
     v: &ViewerArgs,
@@ -821,7 +831,7 @@ fn pipelined(
     let done = std::sync::Arc::new(AtomicU64::new(0));
     let start = Instant::now();
     let sampler = sensors::Sampler::start(start, std::time::Duration::from_millis(250));
-    let length = std::time::Duration::from_secs_f32(v.bench_seconds.max(1.0));
+    let length = std::time::Duration::from_secs_f32(v.bench_seconds.fmax(1.0));
     let mut rows = Vec::new();
     let mut hashes = Vec::new();
     let mut tick_ms = Vec::new();
@@ -836,11 +846,21 @@ fn pipelined(
     let mut governed: Option<(f64, f64)> = None;
     let mut scale_changes = Vec::new();
     let map_label = game::quality_governor::map_label(&scene.dir, &scene.manifest.map, v.xl);
-    while start.elapsed() < length {
+    // `--bench-lockstep`: one tick a frame on a fixed clock, so every run draws the same frames.
+    let lockstep = v.bench_lockstep;
+    let counter = InstrCounter::new();
+    while match lockstep {
+        Some(n) => k < u64::from(n),
+        None => start.elapsed() < length,
+    } {
         k += 1;
         let t0 = Instant::now();
         let c0 = cpu_ms();
-        let dt = (t0 - last).as_secs_f32();
+        let i0 = counter.read();
+        let dt = match lockstep {
+            Some(_) => core::TICK_DT,
+            None => (t0 - last).as_secs_f32(),
+        };
         last = t0;
         if v.bench_governor {
             if let Some((cpu, wait)) = governed {
@@ -861,7 +881,10 @@ fn pipelined(
             }
         }
         // The walk's accumulator (`WalkSim::advance_while`), its cap included.
-        accum = (accum + dt).min(core::MAX_FRAME_ACCUM_SECS);
+        accum = match lockstep {
+            Some(_) => core::TICK_DT,
+            None => (accum + dt).fmin(core::MAX_FRAME_ACCUM_SECS),
+        };
         let (mut ticks, mut ticks_ms, mut seat_ms) = (0u32, 0.0f64, 0.0f64);
         while accum >= core::TICK_DT {
             let ts = Instant::now();
@@ -874,7 +897,7 @@ fn pipelined(
             ticks_ms += one;
             accum -= core::TICK_DT;
             ticks += 1;
-            if walk.sim.tick % 30 == 0 {
+            if walk.sim.tick.is_multiple_of(30) {
                 hashes.push(json!([walk.sim.tick, format!("{:016x}", walk.sim.hash())]));
             }
         }
@@ -893,7 +916,11 @@ fn pipelined(
             spawn0 = spawn_model(walk, &frame.feed);
             spawn_up.push(spawn0.is_some());
             for (m, up) in super::super::windowed::split::further_view_models(
-                walk, &mut feeds, &away, aspect, &[],
+                walk,
+                &mut feeds,
+                &away,
+                aspect,
+                &[],
             ) {
                 models.push(m);
                 spawn_up.push(up);
@@ -926,11 +953,13 @@ fn pipelined(
         }
         let wait_ms = ms(tw);
         let td = Instant::now();
+        let id = counter.read();
         let mut build0_ms = 0.0;
         if n == 1 {
             frame.render(r, gpu, walk, view, dt)?;
         } else {
             let tb = Instant::now();
+            frame.fx.share_views = true;
             let cam0 = cameras[0];
             let (mut draws, mut skinned) =
                 frame.build_view(r, gpu, walk, &cam0, false, (cells[0][2], cells[0][3]))?;
@@ -1057,6 +1086,10 @@ fn pipelined(
             .map_err(|e| anyhow!("render: {e}"))?;
         }
         let draw_ms = ms(td);
+        // This thread's user-mode instructions: the frame's, and its draw and submit's.
+        let i1 = counter.read();
+        let instr = i0.zip(i1).map(|(a, b)| b - a);
+        let draw_instr = id.zip(i1).map(|(a, b)| b - a);
         let d = done.clone();
         r.queue().on_submitted_work_done(move || {
             d.fetch_max(k, Ordering::AcqRel);
@@ -1069,6 +1102,7 @@ fn pipelined(
             "t_ms": (t0 - start).as_secs_f64() * 1000.0, "cpu_ms": cpu, "ticks": ticks,
             "tick_ms": ticks_ms, "seat_ms": seat_ms, "ui_ms": ui_ms, "build0_ms": build0_ms,
             "draw_ms": draw_ms, "wait_ms": wait_ms, "gpu_ms": gpu_ms,
+            "instr": instr, "draw_instr": draw_instr,
             "draw_calls": r.frame_stats().draw_calls, "world_scale": r.world_scale(),
         }));
     }
@@ -1082,9 +1116,8 @@ fn pipelined(
     let share = |limit: f64| {
         frame_ms.iter().filter(|&&f| f <= limit).count() as f64 / frame_ms.len().max(1) as f64
     };
-    let sensor_col = |key: &str| -> Vec<f64> {
-        sensors.iter().filter_map(|s| s[key].as_f64()).collect()
-    };
+    let sensor_col =
+        |key: &str| -> Vec<f64> { sensors.iter().filter_map(|s| s[key].as_f64()).collect() };
     let metric_col = |key: &str| -> Vec<f64> {
         sensors
             .iter()
@@ -1100,6 +1133,7 @@ fn pipelined(
         // a window with people at the pads does not do.
         "seat_ms": pct(&col("seat_ms"), &ps),
         "ui_ms": pct(&col("ui_ms"), &ps), "draw_ms": pct(&col("draw_ms"), &ps),
+        "instr": pct(&col("instr"), &ps), "draw_instr": pct(&col("draw_instr"), &ps),
         "wait_ms": pct(&col("wait_ms"), &ps), "gpu_ms": pct(&col("gpu_ms"), &ps),
         "share_within_16_7": share(1000.0 / 60.0), "share_within_33_3": share(1000.0 / 30.0),
         "cpu_mhz": pct(&sensor_col("cpu_mhz_avg"), &ps),

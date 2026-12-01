@@ -764,8 +764,8 @@ impl CampaignSaves {
     /// width - 32 when the popup is never thin, the text is taller than 0.45 x
     /// the height or the box is under 1.5 x `gButtonWidthPad` (pc 0-94); at
     /// least `fMinWidth`; the frame the text + 32 across and the text + 32 +
-    /// `ButtonHeightHint` down, its middle the text's top + half its height
-    /// - 16; the buttons from the text's bottom + 14 (pc 95-135). Buttons are
+    /// `ButtonHeightHint` down, its middle the text's top + half its height -
+    /// 16; the buttons from the text's bottom + 14 (pc 95-135). Buttons are
     /// as wide as the widest label + the pad (`ShowHideVerticalButtons`
     /// f7 pc 36-64); button k sits at `yTop` + (k + 1) x height + k x gutter
     /// (f7 pc 240-265), the bar centred there ([M] the main menu's rows: row 0

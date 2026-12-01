@@ -308,7 +308,7 @@ fn the_lost_cell_draws_its_buttons_glyph_and_a_bright_acting_line() {
     assert!(sheets.contains(&a), "{sheets:?}");
     // The acting line is ITEM-sized (the name's TITLE size) and full white, unlike the old
     // small grey note.
-    assert!(crate::typography::ITEM.size >= crate::typography::TITLE.size);
+    const { assert!(crate::typography::ITEM.size >= crate::typography::TITLE.size) };
     let white = f
         .verts
         .iter()
@@ -1059,8 +1059,8 @@ fn players_regions_stay_put() {
     m.open_page(Page::Players);
     m.on_page = 2.0;
     for n in [0, 1, 2, 4] {
-        for i in 0..n {
-            m.players.cells[i] = players::PlayerCell::Seated {
+        for (i, cell) in m.players.cells[..n].iter_mut().enumerate() {
+            *cell = players::PlayerCell::Seated {
                 name: format!("Rex {i}"),
                 device: "Xbox controller".into(),
                 icons: crate::input_icons::IconSet::XboxOne,

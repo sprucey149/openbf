@@ -73,9 +73,7 @@ impl Property {
     }
 
     fn unload_packs(&mut self) {
-        for slot in &mut self.packs {
-            *slot = None;
-        }
+        self.packs.fill(None);
     }
 }
 

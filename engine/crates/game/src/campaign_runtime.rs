@@ -934,6 +934,7 @@ impl CampaignRuntime {
         }
     }
 
+    #[allow(clippy::too_many_arguments, reason = "the per-tick inputs the runtime reads")]
     pub fn step(
         &mut self,
         sim: &mut Sim,
@@ -1495,7 +1496,7 @@ pub fn launch_problem(
     assets_dir: &std::path::Path,
     entry: &ui::campaign::CampaignMissionEntry,
 ) -> Option<String> {
-    if !pak::is_file(&assets_dir.join(entry.map).join("manifest.ron")) {
+    if !pak::is_file(assets_dir.join(entry.map).join("manifest.ron")) {
         return Some(format!(
             "This mission's map ({}) is not in this build. Run the pack again to bake it.",
             entry.map

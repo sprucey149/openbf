@@ -1724,3 +1724,39 @@ fn hero_assault_sides_read_the_plural_text_keys() {
     assert_eq!(super::side_key("Villain"), "villains");
     assert_eq!(super::side_key("imp"), "imp");
 }
+
+/// Issue #174 (OURS, decision 7): the player destroying a Rebel fambaa gets
+/// a feed line in his own colour and the building-turret destroy credit (the
+/// stats pages' vehicles), and no point.
+#[test]
+fn a_fambaa_kill_is_a_feed_line_and_no_point() {
+    use core::vehicle::{VehicleKind, VehicleSpec};
+    let mut s = scene();
+    let me = s.me;
+    let f = s.sim.add_fambaa(
+        core::sim::FambaaRole::Generator,
+        VehicleSpec {
+            kind: VehicleKind::Turret,
+            class: 0,
+            home_team: Some(0),
+            neutral_when_empty: false,
+            spawn_pad: None,
+            pos: Vec3::new(30.0, 0.0, 0.0),
+            yaw: 0.0,
+            max_health: 10_000.0,
+            health_type: core::weapon::HealthType::Building,
+            seats: Vec::new(),
+        },
+    );
+    let before = s.feed.stats(&s.sim, me);
+    s.sim.destroy_vehicle(f, Some(me));
+    let events = std::mem::take(&mut s.sim.events);
+    assert_eq!(
+        happen(&mut s, &events),
+        [line(
+            "Player 1 destroyed the shield generator",
+            [1, 86, 213]
+        )]
+    );
+    assert_eq!(s.feed.stats(&s.sim, me), before, "no point");
+}

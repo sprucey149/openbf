@@ -429,6 +429,31 @@ struct Burst {
     frame: Frame,
 }
 
+/// Everything [`Instance::particles`] reads besides the emitter template and the era
+/// ([`Instance::inputs`]): the clock, the effect's frame and the instance's multipliers and cache
+/// offset as bits (so a NaN or a signed zero never passes as the same), and the bursts' stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ParticleInputs {
+    t: u32,
+    now: [u32; 15],
+    terms: [u32; 7],
+    bursts: u64,
+}
+
+fn frame_bits(f: Frame) -> [u32; 15] {
+    let mut out = [0u32; 15];
+    for (o, v) in out.iter_mut().zip(
+        f.rot
+            .to_cols_array()
+            .into_iter()
+            .chain(f.pos.to_array())
+            .chain(f.vel.to_array()),
+    ) {
+        *o = v.to_bits();
+    }
+    out
+}
+
 /// One evaluated particle, in the world.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Particle {
@@ -465,6 +490,15 @@ pub struct Instance {
     /// BF1: the cache offset; BF2: the per-particle seed's instance term.
     offset: u32,
     dead: bool,
+    /// The bursts as they are now, named: a number no other burst list has had, taken anew at
+    /// every change to them ([`next_stamp`]). A clone keeps it with the same bursts.
+    stamp: u64,
+}
+
+/// A number never handed out before, in this process.
+fn next_stamp() -> u64 {
+    static STAMPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    STAMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Instance {
@@ -495,6 +529,7 @@ impl Instance {
             inherit: 0.0,
             offset,
             dead: max == 0,
+            stamp: next_stamp(),
         }
     }
 
@@ -516,6 +551,7 @@ impl Instance {
     }
 
     pub(super) fn translate(&mut self, delta: Vec3) {
+        self.stamp = next_stamp();
         for burst in &mut self.bursts {
             burst.frame.pos += delta;
         }
@@ -541,6 +577,7 @@ impl Instance {
         if self.dead {
             return;
         }
+        self.stamp = next_stamp();
         let mut n_bursts = 0;
         while !stopped
             && self.next_burst <= t
@@ -611,6 +648,30 @@ impl Instance {
             }
         }
         out
+    }
+
+    /// What [`Instance::particles`] at `t` and `now` reads besides the emitter template and the
+    /// era ([`ParticleInputs`]).
+    pub(super) fn inputs(&self, t: f32, now: Frame) -> ParticleInputs {
+        ParticleInputs {
+            t: t.to_bits(),
+            now: frame_bits(now),
+            terms: self.term_bits(),
+            bursts: self.stamp,
+        }
+    }
+
+    fn term_bits(&self) -> [u32; 7] {
+        let [r, g, b, a] = self.rgba.map(f32::to_bits);
+        [
+            self.offset,
+            self.inherit.to_bits(),
+            self.size.to_bits(),
+            r,
+            g,
+            b,
+            a,
+        ]
     }
 
     pub(super) fn particle_at(

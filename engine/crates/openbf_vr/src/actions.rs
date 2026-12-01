@@ -119,7 +119,7 @@ impl Input {
         // Use a downward flick to reload without taking either grip button.
         let Vec2 { x, y } = self.right_stick;
         let reload = y < -0.7 && y < -x.abs();
-        self.buttons | u32::from(reload) * core::sim::buttons::RELOAD
+        self.buttons | (u32::from(reload) * core::sim::buttons::RELOAD)
     }
 }
 

@@ -418,8 +418,10 @@ fn synthetic_runtime(script: manifest::script_ir::ScriptDef) -> (WalkSim, Campai
         )"#,
     )
     .expect("empty manifest");
-    let mut spec = crate::mission::CampaignMissionDef::default();
-    spec.script = Some(script);
+    let spec = crate::mission::CampaignMissionDef {
+        script: Some(script),
+        ..Default::default()
+    };
     let mut rt = CampaignRuntime::new(
         spec,
         &layout,

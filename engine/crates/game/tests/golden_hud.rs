@@ -453,8 +453,8 @@ fn jet_fuel_bar_draws_and_disables_offscreen() {
         shots.push(rgba);
     }
     let changed = |a: &[u8], b: &[u8]| {
-        a.chunks_exact(4)
-            .zip(b.chunks_exact(4))
+        a.as_chunks::<4>().0.iter()
+            .zip(b.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count()
     };

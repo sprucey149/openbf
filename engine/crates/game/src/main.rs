@@ -90,6 +90,9 @@
 //!                                 view (two frames in flight), the split UI with --hud;
 //!                                 frame and main-thread CPU percentiles, clocks and power
 //!     --bench-seconds <s>         --bench-pipelined's length (default 90)
+//!     --bench-lockstep <n>        --bench-pipelined for exactly n frames of one tick each,
+//!                                 on a fixed 1/30 s clock: the same frames every run (its
+//!                                 last frame's --capture-frame included), for comparing builds
 //!     --bench-seats <who>         who drives the local players' pads: `idle` (default),
 //!                                 `script` (a fixed walk-and-fire) or `ai` (the bot brain
 //!                                 thinks for each seat, behind the spawn screens)
@@ -192,6 +195,8 @@
 //!                                 a scratch bake's `<map>/sounds`
 //!   SQUAD_TRACE=<any>             with --walk-replay: the squad trace above
 //!                                 (set at all = on, even "0")
+//!   OPENBF_DEV_FAMBAA_DESTROY_AT=<tick>  with --walk-replay on BF1 Naboo Plains:
+//!                                 destroy every fambaa after that tick (captures)
 //!   OPENBF_WALK_STATE_HASHES=1     with --walk-replay: print the complete sim
 //!                                 hash after every tick for capture comparisons
 //!   OPENBF_WALK_FEET_Y=<metres>    with --walk-replay: start at an explicit
@@ -312,6 +317,8 @@ struct ViewerArgs {
     bench_pipelined: bool,
     /// `--bench-seconds <s>`: the pipelined run's length.
     bench_seconds: f32,
+    /// `--bench-lockstep <n>`: the pipelined run is n frames of one tick each on a fixed clock.
+    bench_lockstep: Option<u32>,
     /// `--bench-governor`: the pipelined run's scale follows automatic quality
     /// (`game::quality_governor`) as the window's does, from `--bench-scale` or 1.0.
     bench_governor: bool,
@@ -566,6 +573,7 @@ fn main() -> Result<()> {
                 team_size: None,
                 bench_pipelined: false,
                 bench_seconds: 90.0,
+                bench_lockstep: None,
                 bench_governor: false,
                 bench_seats: "idle",
                 ai: None,
@@ -712,6 +720,11 @@ fn main() -> Result<()> {
                     "--bench-seconds" => {
                         detail_only.push("--bench-seconds");
                         v.bench_seconds = it.next().context("--bench-seconds <s>")?.parse()?
+                    }
+                    "--bench-lockstep" => {
+                        detail_only.push("--bench-lockstep");
+                        v.bench_lockstep =
+                            Some(it.next().context("--bench-lockstep <frames>")?.parse()?)
                     }
                     "--bench-seats" => {
                         detail_only.push("--bench-seats");

@@ -93,8 +93,8 @@ fn donor_materials_resolve_and_normal_water_reaches_pixels() {
                     }
                     if phase == "after" {
                         let changed = times[0]
-                            .chunks_exact(4)
-                            .zip(times[1].chunks_exact(4))
+                            .as_chunks::<4>().0.iter()
+                            .zip(times[1].as_chunks::<4>().0)
                             .filter(|(a, b)| a != b)
                             .count();
                         assert!(

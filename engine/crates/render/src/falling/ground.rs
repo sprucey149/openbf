@@ -285,10 +285,10 @@ mod tests {
             .impulse
             .abs_diff_eq(Vec3::from_slice(&after.impulse), 0.00001));
         let axes = glam::Mat3::from_quat(leaf.rotation);
-        for index in 0..3 {
+        for (index, row) in after.matrix.iter().enumerate().take(3) {
             assert!(axes
                 .col(index)
-                .abs_diff_eq(Vec3::from_slice(&after.matrix[index]), 0.0003));
+                .abs_diff_eq(Vec3::from_slice(row), 0.0003));
         }
     }
 }

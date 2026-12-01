@@ -59,7 +59,7 @@ impl Beam {
         if let Some(s) = self.seat {
             eat(&s.mount.vehicle.index.to_le_bytes());
             eat(&s.mount.vehicle.gen.to_le_bytes());
-            eat(&[s.mount.seat, s.weapon, s.point.map_or(u8::MAX, |p| p)]);
+            eat(&[s.mount.seat, s.weapon, s.point.unwrap_or(u8::MAX)]);
         }
     }
 }
@@ -241,7 +241,10 @@ impl Sim {
             | Target::Turret(_)
             | Target::Guided(_) => Some(t),
             Target::Vehicle(v) => self.collision.turret_instance(v).is_none().then_some(t),
-            Target::Station(_) | Target::Building(_) => None,
+            // Card FAMB-3 (OURS): BF2 has no dome, so the original gives a
+            // beam no answer; a beam stops at it like a bolt. trace: BF2's
+            // beam query mask against layer 0x800.
+            Target::Station(_) | Target::Building(_) | Target::Dome(_) => None,
         }
     }
 

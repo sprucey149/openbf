@@ -798,7 +798,7 @@ mod tests {
         let view_a = capture_target(&r, &target_a);
         let view_b = capture_target(&r, &target_b);
         let has_green_leaf = |rgba: &[u8]| {
-            rgba.chunks_exact(4)
+            rgba.as_chunks::<4>().0.iter()
                 .any(|p| i16::from(p[1]) - i16::from(p[0]) > 40)
         };
         assert!(
@@ -1239,9 +1239,9 @@ mod tests {
             let rgba = capture_target(&r, &eye);
             let center = (48 * 128 + 64) * 4;
             assert_eq!(&rgba[center..center + 4], &[0, 0, 255, 255]);
-            let pixels = rgba.chunks_exact(4);
-            assert!(pixels.clone().any(|p| p == [255, 0, 0, 255]));
-            assert!(pixels.clone().any(|p| p == [0, 255, 0, 255]));
+            let pixels = rgba.as_chunks::<4>().0.iter();
+            assert!(pixels.clone().any(|p| *p == [255, 0, 0, 255]));
+            assert!(pixels.clone().any(|p| *p == [0, 255, 0, 255]));
             assert!(pixels
                 .clone()
                 .any(|p| (125..=129).contains(&p[0]) && p[0] == p[1] && p[2] == 255));

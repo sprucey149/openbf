@@ -169,7 +169,7 @@ pub fn bake_fonts_with_menu_source(
         "--menu-font-core is only for unprefixed BF2 fonts"
     );
     let menu_source = menu_core.map(menu::source).transpose()?;
-    let core = std::fs::read(core_path).with_context(|| core_path.display().to_string())?;
+    let core = crate::safe_names::read_lvl(core_path).with_context(|| core_path.display().to_string())?;
     let core_inner = mungefs::open(&core).map_err(|e| anyhow!("{}: {e}", core_path.display()))?;
     let fonts_dir = out.join("fonts");
     std::fs::create_dir_all(&fonts_dir)?;
@@ -237,7 +237,7 @@ pub fn bake_fonts_with_menu_source(
 /// Bake the HUD of the common LVL at `lvl_path` into `outdir`; `None` when
 /// the LVL has no `hud_` chunk.
 pub fn bake_hud(lvl_path: &str, outdir: &str) -> Result<Option<HudIndex>> {
-    let buf = std::fs::read(lvl_path).with_context(|| lvl_path.to_string())?;
+    let buf = crate::safe_names::read_lvl(lvl_path).with_context(|| lvl_path.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
     let content = mungefs::content_chunks(inner).map_err(|e| anyhow!("{lvl_path}: {e}"))?;
     let geometry = |detect: fn(&mungefs::Chunk<'_>) -> bool| {
@@ -309,7 +309,7 @@ pub fn bake_hud(lvl_path: &str, outdir: &str) -> Result<Option<HudIndex>> {
     let mut textures = Vec::new();
     for src in SHEET_SOURCES {
         let p = crate::join_ci(dir, src);
-        let bytes = std::fs::read(&p).with_context(|| p.display().to_string())?;
+        let bytes = crate::safe_names::read_lvl(&p).with_context(|| p.display().to_string())?;
         let inner = mungefs::open(&bytes).map_err(|e| anyhow!("{}: {e}", p.display()))?;
         for c in mungefs::content_chunks(inner)
             .map_err(|e| anyhow!("{e}"))?
@@ -355,7 +355,7 @@ pub fn bake_locl(core_path: &str, outdir: &str) -> Result<HudLocl> {
 
 /// A CORE.LVL's English table, sorted and deduplicated by hash.
 pub fn read_locl(core_path: &str) -> Result<HudLocl> {
-    let buf = std::fs::read(core_path).with_context(|| core_path.to_string())?;
+    let buf = crate::safe_names::read_lvl(core_path).with_context(|| core_path.to_string())?;
     let inner = mungefs::open(&buf).map_err(|e| anyhow!("{core_path}: {e}"))?;
     let content = mungefs::content_chunks(inner).map_err(|e| anyhow!("{core_path}: {e}"))?;
     let table = mungefs::locl::find(&content, LOCL_LANGUAGE)

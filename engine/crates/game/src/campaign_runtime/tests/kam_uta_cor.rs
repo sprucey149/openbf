@@ -483,9 +483,7 @@ fn cor1c_c_fixes_hero_spawns_door_camera_holocron_flagrunner_and_library_defense
     // Even if team 0 has high AI scores, Points(i32::MAX) keeps it locked and AI never picks Anakin.
     {
         let heroes = walk.sim.heroes.as_mut().unwrap();
-        for p in &mut heroes.points {
-            *p = 500;
-        }
+        heroes.points.fill(500);
     }
     for _ in 0..(4 * core::TICK_HZ) {
         tick(&mut walk, &mut rt, &def);

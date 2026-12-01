@@ -32,7 +32,27 @@ pub fn grown(s: &manifest::FxShield, age: f32) -> f32 {
     shell_scale(true, age, s.turn_on_time, s.turn_off_time).unwrap_or(1.0)
 }
 
+/// The BF1 Naboo Plains dome's record (card FAMB-1's `nab1_h` layer).
+pub const DOME_RECORD: &str = "fambaa_shield";
+
 impl Fx {
+    /// The lavender dome's shell (`crate::viewer::fambaa_dome`) for the view
+    /// `cam` while the sim's dome is up or shrinking; `None` on a map without
+    /// fambaas or without the record.
+    pub(super) fn dome_draw(
+        &mut self,
+        r: &Renderer,
+        cam: &Camera,
+        sim: &core::sim::Sim,
+    ) -> Option<render::EnergyDome> {
+        if sim.fambaas.is_empty() {
+            return None;
+        }
+        let lib = self.library.as_ref()?;
+        let record = lib.shield(DOME_RECORD)?;
+        self.dome.draw(r, cam, sim, record, &lib.texture_dirs)
+    }
+
     /// Append the shells of the rounds in flight to `out`.
     pub(super) fn shell_draws(
         &mut self,

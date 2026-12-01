@@ -441,8 +441,8 @@ impl Ambient {
         }
         self.listener = Some(listener);
         if s >= 1 {
-            for t in 0..2 {
-                if let Some(e) = &mut self.entries[t][s - 1] {
+            for team in &mut self.entries {
+                if let Some(e) = &mut team[s - 1] {
                     e.stop(p);
                 }
             }

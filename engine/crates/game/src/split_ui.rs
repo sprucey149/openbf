@@ -15,6 +15,7 @@
 //! with the Game Menu open, the last view paints the menu over every cell (the menu takes the
 //! HUD's place, as in single player) and the other views paint nothing.
 
+use core::fmath::FloatExt;
 use crate::hud_feed::HudView;
 use crate::split_layout::Cell;
 use ui::hud::HudModel;
@@ -44,10 +45,10 @@ pub fn cell_font(
     cell: Cell,
     style: &ui::typography::TextStyle,
 ) -> ui::egui::FontId {
-    let ppp = ctx.pixels_per_point().max(0.1);
+    let ppp = ctx.pixels_per_point().fmax(0.1);
     let window_h = ctx.content_rect().height() * ppp;
     let mut font = ui::typography::egui_font(ctx, style);
-    font.size = (font.size * crate::name_tags::cell_text_scale(cell, window_h, 1.0)).max(1.0);
+    font.size = (font.size * crate::name_tags::cell_text_scale(cell, window_h, 1.0)).fmax(1.0);
     font
 }
 
@@ -57,7 +58,7 @@ pub fn cell_font(
 pub fn draw_waiting_line(ctx: &ui::egui::Context, cell: Cell, text: &str) {
     use ui::egui::{Align2, Color32, LayerId, Order, Pos2, Rect};
     use ui::typography::{egui_color, tint, LIST};
-    let ppp = ctx.pixels_per_point().max(0.1);
+    let ppp = ctx.pixels_per_point().fmax(0.1);
     let [x, y, w, h] = cell.map(|v| v as f32 / ppp);
     let font = cell_font(ctx, cell, &LIST);
     let band_h = font.size * 2.4;

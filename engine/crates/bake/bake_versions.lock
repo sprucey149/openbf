@@ -1,55 +1,55 @@
 {
  "groups": {
   "beep": {
-   "closure": "03f9a959db4b00eab3e881d59dbeb8f30d269cbe377b3156f89359c6aef3eaf1",
+   "closure": "b6d44ee40d5227adf73705b33abfc6a2cbb544d198ccf24a3ac17b547d8e11b3",
    "version": 2
   },
   "catalog": {
-   "closure": "2127c120f47da0959ab0911f3b16ec8af72d69dba906e08d9e6351409ed4f86a",
+   "closure": "3e2e27798b4fc0aad9c2e7120d4062e4fab5fa87cdeb7535173deb84e1aea473",
    "version": 1
   },
   "classes": {
-   "closure": "2127c120f47da0959ab0911f3b16ec8af72d69dba906e08d9e6351409ed4f86a",
-   "version": 3
+   "closure": "3e2e27798b4fc0aad9c2e7120d4062e4fab5fa87cdeb7535173deb84e1aea473",
+   "version": 4
   },
   "common": {
-   "closure": "ce0c7890be7eb0e61b3885ae2e2ee87d39d66b3b01f75f4567b90620cf3b5d7d",
-   "version": 8
+   "closure": "a81ec1d7a6c944e6e4a286c8ee805ddcbab1ed84fa6845083bb3ec114f1ac893",
+   "version": 9
   },
   "dlc": {
-   "closure": "0f17d5ff19c02fabc93855ec670eb764ac9a39213ffb0749b64743911514d4fa",
+   "closure": "4e76a241fa7746aadde4fcf4594b6b273b5733c0861b0c05811df38c2713d203",
    "version": 6
   },
   "extract-iso": {
-   "closure": "2c26b8e46ba8332b2197c1a652359bbb8a88bd5f98f9f2cd6fa001ab13332ef5",
+   "closure": "8e7e0ee4d5eb18994e676b78bc5b1e91ffa87f05f27f270d101e19b2bb0b9654",
    "version": 2
   },
   "global-sound": {
-   "closure": "6d5ab3b24a77584f7adeaf4c2bc7d726b388eed232353c01a5dbd5449ee174ac",
+   "closure": "7e5edd48ba0986ad5710d80bae6b32cec0647c36c94b123557a5cbc650069439",
    "version": 2
   },
   "load": {
-   "closure": "76d028e680759d709c23f65afd9956bafd0cc6464de631ae81a643899c293f4e",
+   "closure": "9c3a79fe223ae41b1c7592caf1497e10555a1eeff3a4bc0fd92dcc3969fb2a4a",
    "version": 2
   },
   "maps": {
-   "closure": "2127c120f47da0959ab0911f3b16ec8af72d69dba906e08d9e6351409ed4f86a",
+   "closure": "3e2e27798b4fc0aad9c2e7120d4062e4fab5fa87cdeb7535173deb84e1aea473",
    "version": 9
   },
   "side": {
-   "closure": "2127c120f47da0959ab0911f3b16ec8af72d69dba906e08d9e6351409ed4f86a",
-   "version": 6
+   "closure": "3e2e27798b4fc0aad9c2e7120d4062e4fab5fa87cdeb7535173deb84e1aea473",
+   "version": 7
   },
   "sounds": {
-   "closure": "a757b7aefbbaddb8d4a9a4fe0adc8658e3df4d06157169bc3efd349b6106cc1b",
+   "closure": "5ab667b91ea5fc2fa4af7d557c68d669c622b84b8eff96750c73b9f1139e3130",
    "version": 2
   },
   "tat1": {
-   "closure": "2127c120f47da0959ab0911f3b16ec8af72d69dba906e08d9e6351409ed4f86a",
+   "closure": "3e2e27798b4fc0aad9c2e7120d4062e4fab5fa87cdeb7535173deb84e1aea473",
    "version": 6
   },
   "tat2": {
-   "closure": "2127c120f47da0959ab0911f3b16ec8af72d69dba906e08d9e6351409ed4f86a",
+   "closure": "3e2e27798b4fc0aad9c2e7120d4062e4fab5fa87cdeb7535173deb84e1aea473",
    "version": 7
   }
  },

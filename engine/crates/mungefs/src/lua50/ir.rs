@@ -197,6 +197,7 @@ fn use_def(p: &Proto, code: &[Dec], base: usize, pc: usize) -> (Vec<usize>, Vec<
     }
 }
 
+#[allow(clippy::type_complexity, reason = "three per-instruction tables returned together")]
 fn liveness(
     p: &Proto,
     code: &[Dec],
@@ -633,8 +634,8 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
         for &r in live {
             let ea = st_a.get(&r);
             let eb = st_b.get(&r);
-            if ea == eb && ea.is_some() {
-                merged.insert(r, ea.unwrap().clone());
+            if let Some(v) = ea.filter(|_| ea == eb) {
+                merged.insert(r, v.clone());
                 continue;
             }
             if let Some(RegVal::Expr(e)) = ea {

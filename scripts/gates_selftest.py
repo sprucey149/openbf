@@ -235,6 +235,7 @@ for f, want in [
     ("tat1/sounds/sounds.ron", "sounds"), ("core_bf1/sounds/sounds.ron", "sounds"),
     ("side_bf2/vehicles/rep/collision/rep_fly_vwing.glb", "side"), ("classes/bf1_all.ron", "classes"),
     ("audio/global_bf2/1.ogg", "global-sound"), ("audio/ui_load_lp.ogg", "beep"), ("a_new_dir/x.ron", None),
+    ("galactic/galaxy.ron", "common"),
     ("classes/bf2_dlc.ron", "dlc"), ("side_bf2/dlc_heroes.ron", "dlc"), ("side_bf2/dlc_sounds/a.ogg", "dlc"),
     ("side_bf2/effects/dlc/a.ron", "dlc"),
     # what `dlc_output::install` writes among the retail files; the names sit in a real bake's side_bf2/dlc_heroes.ron
@@ -247,6 +248,10 @@ for f, want in [
 ]:
     check(f"bake_group_of {f} == {want}", gates.bake_group_of(f) == want, str(gates.bake_group_of(f)))
 _, _, _, stray_ = gates.bake_verdict("SAME=1 DIFF=1 ONLY_IN_A=0 ONLY_IN_B=0\nDIFF side_bf2/soldiers/rep_inf_kitfisto.glb\n", ["dlc"], True, 2)
+_, _, _, stray_g = gates.bake_verdict("SAME=1 DIFF=0 ONLY_IN_A=1 ONLY_IN_B=0\nONLY_IN_A galactic/galaxy.ron\n", ["common"], True, 1)
+check("a new galaxy.ron under rebake=common strays nowhere", stray_g == [], str(stray_g))
+_, _, _, stray_g = gates.bake_verdict("SAME=1 DIFF=0 ONLY_IN_A=1 ONLY_IN_B=0\nONLY_IN_A galactic/galaxy.ron\n", ["maps"], True, 1)
+check("a new galaxy.ron without rebake=common is a stray in common", stray_g == [("galactic/galaxy.ron", "common")], str(stray_g))
 check("a dlc card moving a hero's body strays nowhere", stray_ == [], str(stray_))
 m_ = __import__("re").search(r'^REBAKE_GROUPS="([^"]*)"', open(os.path.join(HERE, "rebake.sh")).read(), __import__("re").M)
 table = {gates.bake_group_of(f) for f in ["tat1/a", "tat2/a", "bf1_x/a", "common_bf1/a", "side_bf1/a", "classes/a",

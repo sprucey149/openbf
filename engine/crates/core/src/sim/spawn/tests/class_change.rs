@@ -71,10 +71,10 @@ pub(super) fn change_sim(rules: GroundRules) -> Sim {
     s.ground_rules = rules;
     s.heightfield = Some(flat_ground());
     let w1 = s.add_weapon_class(WeaponClass::bf2_rifle());
-    for t in 0..2 {
+    for classes in &mut s.classes {
         let mut second = class_w(1, None, w1);
         second.max_health = 200.0;
-        s.classes[t] = vec![class_w(1, None, 0), second];
+        *classes = vec![class_w(1, None, 0), second];
     }
     for (x, owner) in [(0.0, Some(0u8)), (100.0, Some(1)), (-100.0, None)] {
         let pos = Vec3::new(x, 0.0, 0.0);

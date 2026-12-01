@@ -58,6 +58,7 @@ pub(super) fn read_world(loads: &[AddonWorldLoad], primary: &Path) -> Result<Wor
             "archive {} exceeds the conversion size limit",
             load.rel_path
         );
+        let raw = crate::safe_names::scrub_owned(raw, &load.rel_path);
         let root = mungefs::open(&raw).with_context(|| load.rel_path.clone())?;
         let mut wrapped = BTreeMap::new();
         let is_primary = load.path == primary;
@@ -94,6 +95,9 @@ pub(super) fn read_world(loads: &[AddonWorldLoad], primary: &Path) -> Result<Wor
         }
     }
     finish_chunk(&mut bytes, outer);
+    // Joining moves sub-level content to new depths; check the joined file
+    // the way the map bake will walk it.
+    let bytes = crate::safe_names::scrub_owned(bytes, &primary.display().to_string());
     Ok(WorldInput { bytes, selectors })
 }
 
@@ -141,4 +145,71 @@ pub(super) fn link_tree(source: &Path, destination: &Path) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
+        let mut v = tag.to_vec();
+        v.extend((payload.len() as u32).to_le_bytes());
+        v.extend(payload);
+        while !v.len().is_multiple_of(4) {
+            v.push(0);
+        }
+        v
+    }
+
+    fn named(tag: &[u8; 4], name: &str) -> Vec<u8> {
+        let mut z = name.as_bytes().to_vec();
+        z.push(0);
+        chunk(tag, &chunk(b"NAME", &z))
+    }
+
+    /// Every NAME string in `buf`, depth first.
+    fn names(buf: &[u8], out: &mut Vec<String>) {
+        for c in mungefs::chunks(buf).flatten() {
+            out.extend(c.child_string(b"NAME"));
+            if &c.tag != b"NAME" {
+                names(c.payload, out);
+            }
+        }
+    }
+
+    /// A non-primary load hoists its selected sub-level's children to the
+    /// top; a `lvl_` among them hiding an unsafely named model does not
+    /// reach the joined world.
+    #[test]
+    fn a_hoisted_sublevel_cannot_carry_an_unsafe_name_into_the_world() {
+        let dir = std::env::temp_dir().join(format!("openbf-world-hoist-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let hash = mungefs::fnv1a_lowercase("conquest").to_le_bytes();
+        let mut inner = chunk(b"\x9a\xbc\xde\xf0", &named(b"modl", "../x"));
+        inner.extend(chunk(b"\x9a\xbc\xde\xf1", &named(b"modl", "kept")));
+        let sel = chunk(&hash, &chunk(b"lvl_", &inner));
+        let archive = chunk(b"ucfb", &chunk(b"lvl_", &sel));
+        let primary = dir.join("MAIN.LVL");
+        fs::write(&primary, chunk(b"ucfb", &[])).unwrap();
+        let extra = dir.join("EXTRA.LVL");
+        fs::write(&extra, &archive).unwrap();
+        let loads = [
+            AddonWorldLoad {
+                rel_path: "MAIN.LVL".into(),
+                path: primary.clone(),
+                selectors: vec![],
+            },
+            AddonWorldLoad {
+                rel_path: "EXTRA.LVL".into(),
+                path: extra,
+                selectors: vec!["conquest".into()],
+            },
+        ];
+        let world = read_world(&loads, &primary).unwrap();
+        let mut seen = Vec::new();
+        names(mungefs::open(&world.bytes).unwrap(), &mut seen);
+        assert_eq!(seen, ["kept"]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

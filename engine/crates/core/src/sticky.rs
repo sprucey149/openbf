@@ -36,6 +36,12 @@ pub const FLOOR_NY: f32 = 0.7;
 pub const SLOW_SPEED_SQ: f32 = 1.0;
 /// At this count the grenade is at rest.
 pub const REST_BOUNCES: u8 = 4;
+/// The least speed (m/s) a grenade leaves the dome with along its normal
+/// (card FAMB-3, PROVISIONAL: picked so a grenade never settles on it).
+pub const DOME_PUSH: f32 = 1.0;
+/// The least speed (m/s) a grenade leaves the dome with away from its axis
+/// (card FAMB-3, PROVISIONAL: so one on the crown slides off).
+pub const DOME_SLIDE: f32 = 2.0;
 /// It dies below this height (§4.1; BF2 −2000).
 pub const WORLD_FLOOR: f32 = -500.0;
 /// Under water the shell's update drags instead of falling (§4.1).
@@ -146,6 +152,10 @@ pub enum Surface {
     /// was not read; the destructible buildings the port has are its turrets
     /// ([`Surface::Vehicle`] with `building`).
     World,
+    /// The outside of the Naboo shield dome (card FAMB-3): it never holds a
+    /// grenade and never lets one come to rest, so nothing is left floating
+    /// in the air when the dome drops.
+    Dome,
     /// A soldier; `kind` is [`crate::unit::Unit::kind`].
     Unit {
         handle: UnitHandle,
@@ -314,6 +324,10 @@ impl Sticky {
                 self.armed = true;
                 return Contact::Water;
             }
+            Surface::Dome => {
+                self.glance_off_dome(c, point, n, push_off);
+                return Contact::Bounced;
+            }
             Surface::Terrain => stick::TERRAIN,
             Surface::World => 0,
             Surface::Unit { kind, .. } => 1 << (kind & 7),
@@ -359,6 +373,31 @@ impl Sticky {
         } else {
             Contact::Bounced
         }
+    }
+
+    /// A dome contact (card FAMB-3): the class's rebound on the normal and
+    /// no friction along the surface, counted toward no rest, then at least
+    /// [`DOME_PUSH`] out along the normal and [`DOME_SLIDE`] down the slope,
+    /// so a slow grenade on the crown slides off the dome instead of
+    /// settling on it.
+    fn glance_off_dome(&mut self, c: &StickyClass, point: Vec3, n: Vec3, push_off: f32) {
+        let rebound = c.grenade_bounce.map_or(RESTITUTION, |(r, _)| r);
+        let mut v = self.vel;
+        let vn = v.dot(n);
+        if vn < 0.0 {
+            v -= n * (vn * (1.0 + rebound));
+        }
+        let out = v.dot(n);
+        if out < DOME_PUSH {
+            v += n * (DOME_PUSH - out);
+        }
+        let down = Vec3::new(n.x, 0.0, n.z).try_normalize().unwrap_or(Vec3::X);
+        let slide = v.dot(down);
+        if slide < DOME_SLIDE {
+            v += down * (DOME_SLIDE - slide);
+        }
+        self.pos = point + n * push_off;
+        self.vel = v;
     }
 
     /// Feed into the sim hash.

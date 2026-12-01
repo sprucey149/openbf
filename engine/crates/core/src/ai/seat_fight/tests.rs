@@ -506,7 +506,7 @@ fn a_walker_pilot_engages_an_enemy_hover_in_range() {
     settle(&mut s, 2);
     assert_eq!(target(&s, bot), Some(rider.into()));
     let got = shots_of(&mut s, bot, 8);
-    assert!(got.iter().any(|w| *w == c as u32), "{got:?}");
+    assert!(got.contains(&(c as u32)), "{got:?}");
 }
 
 /// Destructures a scene's classes into a fixed array.

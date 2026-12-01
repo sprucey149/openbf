@@ -504,7 +504,7 @@ pub fn resolve_replacements(
         .map(|s| resolve_one(s, catalogs, choices, declared))
         .collect();
     settle_duplicates(&mut ops);
-    ops.sort_by(|a, b| a.source_key().cmp(&b.source_key()));
+    ops.sort_by_key(|a| a.source_key());
     ops
 }
 

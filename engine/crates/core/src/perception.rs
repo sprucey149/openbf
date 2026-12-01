@@ -305,10 +305,13 @@ pub fn level(eye: Vec3, p: Vec3) -> Vec3 {
 
 /// Where bot sight finds soldier `o` from `eye` (issue #182, BF1 Kashyyyk
 /// Docks: a last enemy against a wall, Wookiees beside him not shooting): his
-/// body centre when the [`los_seat`] ray reaches it, else his head (the top
-/// of his capsule's segment) when that ray does, else `None`. A soldier on
-/// foot whose middle is behind a wall edge or a rail but whose head shows is
-/// seen and aimed at there; a rider is only ever seen by his centre, as before.
+/// body point when the [`los_seat`] ray reaches it, else his head point when
+/// that ray does, else `None`. Both come from [`Sim::aim_points`] (issue
+/// #193): the body point on his posture's prims at his size, the head prim's
+/// centre, an exposed rider's drawn torso, a droideka's centre (or nearest
+/// sphere) and its highest sphere. A soldier on foot whose middle is behind a
+/// wall edge or a rail but whose head shows is seen and aimed at there; a
+/// rider is only ever seen by his body point.
 /// OURS: the PS2's sight ray goes to the target's body centre only; a second
 /// ray to the head is the port's, so a partly covered soldier is not
 /// invisible. measure: SWEEP_EMBED `unseen`/`unhit` runs on bf1_kas2 before
@@ -320,12 +323,10 @@ pub fn sight_point(
     hulls: HullFilter,
     buildings: [Option<u32>; 2],
 ) -> Option<Vec3> {
-    let c = o.capsule().center();
+    let (c, head) = sim.aim_points(o);
     if los_seat(sim, eye, c, hulls, buildings) {
         return Some(c);
     }
-    let cap = o.capsule();
-    let head = cap.base + Vec3::Y * (cap.height - cap.radius).fmax(cap.height * 0.5);
     (o.mount.is_none() && los_seat(sim, eye, head, hulls, buildings)).then_some(head)
 }
 
@@ -1094,6 +1095,10 @@ pub(crate) fn target_admitted(sim: &Sim, me: UnitHandle, contact: &Contact) -> b
         })
 }
 
+/// Card FAMB-3: what a contact behind the fambaa's dome loses in
+/// [`choose_target_with`]'s score (OURS): more than any score's span.
+const DOME_PENALTY: f32 = 1000.0;
+
 /// Target choice over the memory (design decision 3): nearest-first with the
 /// originals' +10 hysteresis and 1.5 s minimum interval, plus the tier's
 /// PRESSURE weight for human targets.
@@ -1146,7 +1151,7 @@ pub fn choose_target_with(
         // Past the clamp a small distance term still ranks several vehicles
         // nearest first, rather than by slot order.
         let (d, far) = if bonus > 0.0 {
-            (d.fmin(scale), (d - scale).max(0.0))
+            (d.fmin(scale), (d - scale).fmax(0.0))
         } else {
             (d, 0.0)
         };
@@ -1156,6 +1161,19 @@ pub fn choose_target_with(
             base + bonus
         } else {
             base - 10.0 * c.age_s(tick)
+        }
+    };
+    // Card FAMB-3 (OURS, with the gunner's hold, `ai::gunner_foot`): a bot
+    // on foot outside the fambaa's up dome ranks a contact behind it below
+    // every contact that is not, so it switches to one it can shoot. No dome
+    // (every other map): no change.
+    let dome = sim.dome().filter(|d| u.mount.is_none() && !d.contains(eye));
+    let score = |c: &Contact| -> f32 {
+        let s = score(c);
+        if dome.is_some_and(|d| d.blocks(eye, c.last_pos)) {
+            s - DOME_PENALTY
+        } else {
+            s
         }
     };
     let open = |c: &Contact| keep(c.last_pos) && target_admitted(sim, me, c);

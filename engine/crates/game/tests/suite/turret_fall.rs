@@ -708,7 +708,7 @@ fn build_hologram_on(map: &'static str) {
         .unwrap();
     let (icon_rgba, _, _) = renderer.capture_rgba().unwrap();
     let icon_green = icon_rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|p| i16::from(p[1]) - i16::from(p[0]) > 20 && p[1] > p[2])
         .count();
     assert!(
@@ -721,7 +721,7 @@ fn build_hologram_on(map: &'static str) {
         .unwrap();
     let (rgba, width, height) = renderer.capture_rgba().unwrap();
     let green = rgba
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|p| i16::from(p[1]) - i16::from(p[0]) > 20 && p[1] > p[2])
         .count();
     assert!(

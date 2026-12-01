@@ -6,6 +6,7 @@
 //! since the busiest core's clock need not be its. Linux only; a source the machine does not have
 //! reads `null`. Nothing here reaches the sim or the frames.
 
+use core::fmath::FloatExt;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,8 +91,8 @@ impl Sources {
         json!({
             "t_ms": t_ms,
             "cpu_mhz_avg": avg,
-            "cpu_mhz_min": mhz.iter().copied().reduce(f64::min),
-            "cpu_mhz_max": mhz.iter().copied().reduce(f64::max),
+            "cpu_mhz_min": mhz.iter().copied().reduce(f64::fmin),
+            "cpu_mhz_max": mhz.iter().copied().reduce(f64::fmax),
             "main_cpu": main_cpu,
             "main_cpu_mhz": main_mhz,
             "gpu_sclk_mhz": hw.and_then(|h| read_num(&h.join("freq1_input"))).map(|hz| hz / 1e6),

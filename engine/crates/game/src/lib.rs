@@ -33,6 +33,7 @@ pub mod dyn_res;
 pub mod engine_sound;
 pub mod event_feed;
 pub mod event_sounds;
+pub mod fambaa;
 pub mod first_person;
 pub mod foley;
 pub mod forest;

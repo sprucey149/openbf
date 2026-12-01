@@ -85,7 +85,7 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         let mut left = 0;
         let mut right = Vec::new();
         let mut interior = 0;
-        for (i, (b, s)) in base.chunks_exact(4).zip(shaded.chunks_exact(4)).enumerate() {
+        for (i, (b, s)) in base.as_chunks::<4>().0.iter().zip(shaded.as_chunks::<4>().0).enumerate() {
             if b[0] > 150 && b[0] == b[1] && b[1] == b[2] && s[0] + 20 < b[0] {
                 if i as u32 % size < size / 2 {
                     left += 1;
@@ -177,8 +177,8 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
     let base = render(&mut r, &world, false, 2.75);
     let shaded = render(&mut r, &world, true, 2.75);
     let overlap = base
-        .chunks_exact(4)
-        .zip(shaded.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(shaded.as_chunks::<4>().0)
         .filter(|(b, s)| b[0] > 150 && b[0] == b[1] && b[1] == b[2] && s[0] + 20 < b[0])
         .map(|(b, s)| {
             assert!(
@@ -189,8 +189,8 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         .count();
     assert!(overlap > 200, "both overhangs should cast onto the scenery");
     let visible_body = base
-        .chunks_exact(4)
-        .zip(shaded.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(shaded.as_chunks::<4>().0)
         .filter(|(b, _)| b[1] > 200 && b[0] < 150)
         .map(|(b, s)| {
             assert_eq!(b, s, "the projection should leave the posed panel alone");
@@ -198,8 +198,8 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         .count();
     assert!(visible_body > 100, "panel should be visible");
     let visible_cloth = base
-        .chunks_exact(4)
-        .zip(shaded.chunks_exact(4))
+        .as_chunks::<4>().0.iter()
+        .zip(shaded.as_chunks::<4>().0)
         .filter(|(b, _)| i16::from(b[2]) - i16::from(b[0]) > 25)
         .map(|(b, s)| {
             assert_eq!(

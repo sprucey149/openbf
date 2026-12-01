@@ -524,7 +524,7 @@ impl PcTextures {
         let mut lossless = std::collections::HashSet::new();
         for lvl_path in donor_paths(lvl_paths) {
             let lvl_path = lvl_path.as_str();
-            let buf = std::fs::read(lvl_path).with_context(|| lvl_path.to_owned())?;
+            let buf = crate::safe_names::read_lvl(lvl_path).with_context(|| lvl_path.to_owned())?;
             let inner = mungefs::open(&buf).map_err(|e| anyhow::anyhow!("{lvl_path}: {e}"))?;
             // Within one LVL a repeated name replaces the earlier copy.
             let mut own = std::collections::HashMap::new();

@@ -68,6 +68,11 @@ fn hash_target(target: &crate::projectile::Target, eat: &mut impl FnMut(&[u8])) 
             eat(&h.index.to_le_bytes());
             eat(&h.gen.to_le_bytes());
         }
+        Target::Dome(h) => {
+            eat(&[9]);
+            eat(&h.index.to_le_bytes());
+            eat(&h.gen.to_le_bytes());
+        }
     }
 }
 

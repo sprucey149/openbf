@@ -416,26 +416,47 @@ fn sort_far_first<T: Copy>(items: &mut Vec<(f32, T)>) {
 }
 
 /// The view's bolts and particles, farthest first, merged into runs.
+#[cfg(test)]
 pub(crate) fn build(bolts: &[BoltDraw], particles: &[ParticleDraw], camera: &Camera) -> BoltFrame {
+    let mut out = BoltFrame::default();
+    build_into(&mut out, bolts, &[particles], camera);
+    out
+}
+
+/// [`build`] appended to `out` (its vertex, run and blur lists reused from frame to frame): the
+/// particles are the slices of `particles` one after another. The new runs never join a run
+/// already in `out`, as joining a separate build would not.
+pub(crate) fn build_into(
+    out: &mut BoltFrame,
+    bolts: &[BoltDraw],
+    particles: &[&[ParticleDraw]],
+    camera: &Camera,
+) {
     let eye = camera.position;
-    let mut items: Vec<(f32, Item)> = bolts
-        .iter()
-        .map(|b| (b.head.distance_squared(eye), Item::Bolt(b)))
-        .chain(
-            particles
-                .iter()
+    // Sized up front: a chain over several slices gives no exact length to collect by.
+    let mut items: Vec<(f32, Item)> =
+        Vec::with_capacity(bolts.len() + particles.iter().map(|l| l.len()).sum::<usize>());
+    items.extend(
+        bolts
+            .iter()
+            .map(|b| (b.head.distance_squared(eye), Item::Bolt(b))),
+    );
+    for list in particles {
+        items.extend(
+            list.iter()
                 .map(|p| (p.key.distance_squared(eye), Item::Particle(p))),
-        )
-        .collect();
+        );
+    }
     // Stable: equal keys keep their order (spawn order within an effect).
     sort_far_first(&mut items);
-    let mut out = BoltFrame::default();
+    let runs_start = out.runs.len();
     let push = |out: &mut BoltFrame, first, tex, additive, solid, cutout, premultiplied| {
         let end = out.vertices.len() as u32;
         if first == end {
             return;
         }
-        match out.runs.last_mut() {
+        let joinable = out.runs.len() > runs_start;
+        match out.runs.last_mut().filter(|_| joinable) {
             Some(r)
                 if r.texture == tex
                     && r.glow == additive
@@ -462,7 +483,7 @@ pub(crate) fn build(bolts: &[BoltDraw], particles: &[ParticleDraw], camera: &Cam
                 for (verts, tex, glow) in crate::bolt::bolt_vertices(b, camera) {
                     let first = out.vertices.len() as u32;
                     out.vertices.extend(verts);
-                    push(&mut out, first, tex, glow, false, false, false);
+                    push(out, first, tex, glow, false, false, false);
                 }
             }
             Item::Particle(p) => {
@@ -489,7 +510,7 @@ pub(crate) fn build(bolts: &[BoltDraw], particles: &[ParticleDraw], camera: &Cam
                     let first = out.vertices.len() as u32;
                     append_particle_vertices(&mut out.vertices, p, camera);
                     push(
-                        &mut out,
+                        out,
                         first,
                         p.texture,
                         p.additive,
@@ -505,7 +526,6 @@ pub(crate) fn build(bolts: &[BoltDraw], particles: &[ParticleDraw], camera: &Cam
             }
         }
     }
-    out
 }
 
 /// This frame's particles, set by [`Renderer::set_particles`].
@@ -515,6 +535,10 @@ pub(crate) struct ParticleState {
     pub cloud: Option<crate::FogCloud>,
     pub dust: Vec<crate::Dust>,
     pub sky: Vec<ParticleDraw>,
+    /// A view's built ribbons and sprites, kept so the next view and frame reuse its lists.
+    pub scratch: BoltFrame,
+    /// A view's falling leaves, fog cloud and dust, kept for the same reason.
+    pub scratch_extra: Vec<ParticleDraw>,
 }
 
 impl Renderer {
@@ -554,6 +578,50 @@ mod tests {
             texture: Some(TextureHandle(0)),
             additive: true,
         }
+    }
+
+    /// Two `build_into` calls into one reused frame (the second's particles in two slices)
+    /// give the lists the two separate builds, joined, gave: the same vertices, runs and
+    /// blur runs, and no run joined across the boundary.
+    #[test]
+    fn building_into_a_reused_frame_matches_separate_builds_joined() {
+        let sprite = |x: f32, tex: u32| ParticleDraw {
+            texture: Some(TextureHandle(tex)),
+            ..draw(
+                ParticleShape::Sprite {
+                    pos: Vec3::new(x, 0.0, -10.0),
+                    half: 0.5,
+                    angle: 0.3,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                },
+                Vec3::new(x, 0.0, -10.0),
+            )
+        };
+        let sky = vec![sprite(0.0, 1), sprite(1.0, 1)];
+        let world = vec![
+            sprite(2.0, 1),
+            sprite(3.0, 2),
+            sprite(-4.0, 1),
+            sprite(6.0, 1),
+        ];
+        let camera = Camera::default();
+        let mut joined = build(&[], &sky, &camera);
+        joined.append(build(&[], &world, &camera));
+        let mut reused = BoltFrame::default();
+        // A previous view's lists are cleared first, as `render_scene` does.
+        build_into(&mut reused, &[], &[&world], &camera);
+        reused.vertices.clear();
+        reused.runs.clear();
+        reused.blur_runs.clear();
+        build_into(&mut reused, &[], &[&sky], &camera);
+        build_into(&mut reused, &[], &[&world[..1], &world[1..]], &camera);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&reused.vertices),
+            bytemuck::cast_slice::<_, u8>(&joined.vertices)
+        );
+        assert_eq!(reused.runs, joined.runs);
+        assert_eq!(reused.blur_runs, joined.blur_runs);
+        assert!(joined.runs.len() >= 2, "{:?}", joined.runs);
     }
 
     #[test]

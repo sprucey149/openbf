@@ -156,6 +156,18 @@ pub fn droid_icon(db: &ClassDb, remote: &str) -> ClassIcon {
     icon
 }
 
+/// A vehicle's icon colour: a building turret's by [`turret_color`], any
+/// other vehicle's its team's. A Turret-kind vehicle with no seat (BF1
+/// Naboo Plains' fambaas, issue #174) is never manned, so it is drawn in its
+/// owner's plain colour rather than as an idle turret.
+fn vehicle_color(v: &core::vehicle::Vehicle, team: [u8; 3]) -> [u8; 3] {
+    if v.kind == core::vehicle::VehicleKind::Turret && !v.seats.is_empty() {
+        turret_color(v, team)
+    } else {
+        team
+    }
+}
+
 /// B2 FUN_003a5940:388779-388817 dims an inactive map object halfway
 /// toward RGB 64. A live gun's refire progress supplies its firing pulse
 /// (FUN_003a68d0:389118-389127), rather than a separate blink clock.
@@ -621,11 +633,7 @@ impl MapStatic {
                 pos: [v.pos.x, v.pos.z],
                 texture,
                 scale: icon.scale,
-                color: if v.kind == core::vehicle::VehicleKind::Turret {
-                    turret_color(v, rel(v.team))
-                } else {
-                    rel(v.team)
-                },
+                color: vehicle_color(v, rel(v.team)),
                 heading: Some(heading([f.x, f.z])),
                 number: None,
             });
@@ -851,6 +859,35 @@ mod command_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #174: a fambaa (Turret kind, no seat) is its owner's plain
+    /// colour; an empty building turret is still dimmed.
+    #[test]
+    fn a_fambaa_is_drawn_in_its_owners_plain_colour() {
+        use core::vehicle::{SeatKind, VehicleKind, VehicleSpec};
+        let mut sim = core::sim::Sim::empty(1);
+        let spec = VehicleSpec {
+            kind: VehicleKind::Turret,
+            class: 0,
+            home_team: Some(0),
+            neutral_when_empty: false,
+            spawn_pad: None,
+            pos: Vec3::ZERO,
+            yaw: 0.0,
+            max_health: 10_000.0,
+            health_type: core::weapon::HealthType::Building,
+            seats: vec![SeatKind::Gunner(0)],
+        };
+        let f = sim.add_fambaa(core::sim::FambaaRole::Shield, spec.clone());
+        let t = sim.spawn_vehicle(&spec);
+        let blue = [70, 140, 255];
+        assert_eq!(vehicle_color(sim.vehicle(f).unwrap(), blue), blue);
+        assert_eq!(
+            vehicle_color(sim.vehicle(t).unwrap(), blue),
+            turret_color(sim.vehicle(t).unwrap(), blue)
+        );
+        assert_ne!(vehicle_color(sim.vehicle(t).unwrap(), blue), blue, "dimmed");
+    }
 
     #[test]
     fn one_flag_markers_follow_the_carriers_team() {

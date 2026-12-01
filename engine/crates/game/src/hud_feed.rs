@@ -940,9 +940,12 @@ impl HudView {
         } else {
             None
         };
-        let mut art = HudArt::default();
-        art.no_bf1_victory_sheet =
-            !pak::is_file(assets_dir.join("common_bf1/textures/ig_victory_defeat.ktx2"));
+        let mut art = HudArt {
+            no_bf1_victory_sheet: !pak::is_file(
+                assets_dir.join("common_bf1/textures/ig_victory_defeat.ktx2"),
+            ),
+            ..Default::default()
+        };
         let mut distance_pages = HashMap::new();
         let fonts_dir = common.join("fonts");
         for f in &index.fonts {

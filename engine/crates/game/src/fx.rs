@@ -401,6 +401,15 @@ impl Library {
                 }
             }
         }
+        // [ours] BF1 Naboo Plains' fambaa dome (issue #174, card FAMB-1's
+        // `side_bf1/effects/nab1_h`), after every retail layer as the DLC
+        // layer: the copies it also holds (FlyerSpray, WalkerStomp,
+        // Hailfire_Wake) stay retail's, and retail's variant caches are
+        // unmoved.
+        let map_layer = map_layer(assets_dir, map_dir, &game);
+        if let Some(set) = map_layer.as_deref().and_then(Self::read_set) {
+            sets.push(set);
+        }
         let mut lib = Library::from_sets(era, sets, &mut Lcg(0x5eed_f00d));
         lib.shield_table = Some(assets_dir.join("common_bf2/specular.ktx2"));
         lib.model_dirs = dirs.iter().map(|d| d.join("models")).collect();
@@ -418,6 +427,10 @@ impl Library {
             lib.texture_dirs.push(v.join("textures"));
         }
         if let Some(d) = aura_dir {
+            lib.model_dirs.push(d.join("models"));
+            lib.texture_dirs.push(d.join("textures"));
+        }
+        if let Some(d) = map_layer {
             lib.model_dirs.push(d.join("models"));
             lib.texture_dirs.push(d.join("textures"));
         }
@@ -444,6 +457,13 @@ impl Library {
     pub fn is_empty(&self) -> bool {
         self.effects.is_empty()
     }
+}
+
+/// A map's own extra effect layer: BF1 Naboo Plains' `side_bf1/effects/nab1_h`
+/// (the fambaa dome's `fambaa_shield`, issue #174); none elsewhere.
+fn map_layer(assets_dir: &Path, map_dir: &Path, game: &str) -> Option<std::path::PathBuf> {
+    let map = map_dir.file_name()?.to_string_lossy().to_ascii_lowercase();
+    (game == "bf1" && map == "bf1_nab1").then(|| assets_dir.join("side_bf1/effects/nab1_h"))
 }
 
 /// One spawned effect: its clock, its frame and one instance per emitter.
@@ -631,10 +651,26 @@ impl LiveEffect {
         assets: &mut dyn FxAssets,
         out: &mut Vec<ParticleDraw>,
     ) {
+        self.draws_shared(eye, forward, zoom, bias, assets, None, out);
+    }
+
+    /// [`LiveEffect::draws_with_bias`], with `shared` holding each emitter's particles for the
+    /// frame's other views ([`Fx::share_views`]). The draws are the same either way.
+    #[allow(clippy::too_many_arguments)]
+    fn draws_shared(
+        &self,
+        eye: Vec3,
+        forward: Vec3,
+        zoom: f32,
+        bias: f32,
+        assets: &mut dyn FxAssets,
+        shared: Option<&mut Vec<Option<SharedParticles>>>,
+        out: &mut Vec<ParticleDraw>,
+    ) {
         let era = self.def.era;
         let d = (self.frame.pos - eye).dot(forward);
         let first = out.len();
-        self.draw_instances(era, d, eye, forward, zoom, bias, assets, out);
+        self.draw_instances(era, d, eye, forward, zoom, bias, assets, shared, out);
         if self.glow < 1.0 {
             let k = self.glow.clamp(0.0, 1.0);
             for draw in &mut out[first..] {
@@ -653,8 +689,13 @@ impl LiveEffect {
         zoom: f32,
         bias: f32,
         assets: &mut dyn FxAssets,
+        mut shared: Option<&mut Vec<Option<SharedParticles>>>,
         out: &mut Vec<ParticleDraw>,
     ) {
+        if let Some(slots) = shared.as_deref_mut() {
+            slots.resize_with(self.instances.len(), || None);
+        }
+        let mut owned = Vec::new();
         for (i, inst) in self.instances.iter().enumerate() {
             if inst.is_dead() {
                 continue;
@@ -665,8 +706,43 @@ impl LiveEffect {
             if terms.fade <= 0.0 {
                 continue;
             }
+            // A split frame's slot, emptied when what this emitter reads has changed since
+            // the last view that drew it.
+            let slot = shared.as_deref_mut().map(|slots| {
+                let inputs = inst.inputs(self.t, self.frame);
+                let slot = slots[i].get_or_insert_with(|| SharedParticles {
+                    def: self.def.clone(),
+                    inputs,
+                    level: None,
+                    particles: Vec::new(),
+                    children: None,
+                });
+                if !Arc::ptr_eq(&slot.def, &self.def) || slot.inputs != inputs {
+                    slot.def = self.def.clone();
+                    slot.inputs = inputs;
+                    slot.level = None;
+                    slot.particles.clear();
+                    slot.children = None;
+                }
+                slot
+            });
             if em.geometry.kind == manifest::FxType::Emitter {
-                children::draw(self, i, era, eye, forward, zoom, bias, assets, out);
+                // The children are the same from every eye; only their draws are the view's.
+                match slot {
+                    None => {
+                        for child in children::build(self, i, era) {
+                            child.draws_with_bias(eye, forward, zoom, bias, assets, out);
+                        }
+                    }
+                    Some(slot) => {
+                        let built = slot
+                            .children
+                            .get_or_insert_with(|| children::build(self, i, era));
+                        for child in built.iter() {
+                            child.draws_with_bias(eye, forward, zoom, bias, assets, out);
+                        }
+                    }
+                }
                 continue;
             }
             if em.geometry.blend == manifest::FxBlend::Blur
@@ -674,9 +750,38 @@ impl LiveEffect {
             {
                 continue;
             }
-            let ps = inst.particles(em, era, self.t, self.frame, self.def.cache(i), |k| {
-                terms.keep(k)
-            });
+            let ps: &[emitter::Particle] = match slot {
+                None => {
+                    owned = inst.particles(em, era, self.t, self.frame, self.def.cache(i), |k| {
+                        terms.keep(k)
+                    });
+                    &owned
+                }
+                Some(slot) => {
+                    if slot.level.is_none_or(|l| l > terms.level) {
+                        slot.level = Some(terms.level);
+                        slot.particles =
+                            inst.particles(em, era, self.t, self.frame, self.def.cache(i), |k| {
+                                terms.keep(k)
+                            });
+                    }
+                    if slot.level == Some(terms.level) {
+                        &slot.particles
+                    } else {
+                        // A sparser level keeps a subset of a denser one's spawn indices
+                        // (`draw::KEEP`), in the same order; a STREAK keeps every particle.
+                        let streak = em.geometry.kind == manifest::FxType::Streak;
+                        owned.clear();
+                        owned.extend(
+                            slot.particles
+                                .iter()
+                                .filter(|p| streak || terms.keep(p.idx & 3))
+                                .copied(),
+                        );
+                        &owned
+                    }
+                }
+            };
             if ps.is_empty() {
                 continue;
             }
@@ -692,7 +797,7 @@ impl LiveEffect {
                     .as_deref()
                     .and_then(|n| assets.model(&n.to_ascii_lowercase()))
                 {
-                    for p in &ps {
+                    for p in ps {
                         if p.rgba[3] > 0.0 {
                             model.draws(
                                 draw::geometry_matrix(p),
@@ -709,7 +814,7 @@ impl LiveEffect {
                 draw::emitter_draws(
                     em,
                     era,
-                    &ps,
+                    ps,
                     terms,
                     self.frame.pos,
                     self.frame.rot,
@@ -721,6 +826,19 @@ impl LiveEffect {
             }
         }
     }
+}
+
+/// One emitter instance's particles or child effects, kept for the other views of a split frame
+/// ([`Fx::share_views`]), with what they were computed from.
+pub(crate) struct SharedParticles {
+    def: Arc<EffectDef>,
+    inputs: emitter::ParticleInputs,
+    /// The `draw::ViewTerms` level `particles` were thinned at, once computed: a view at this
+    /// level or a sparser one filters them, a denser one computes them again.
+    level: Option<usize>,
+    particles: Vec<emitter::Particle>,
+    /// An EMITTER emitter's child effects, once built ([`children::build`]).
+    children: Option<Vec<LiveEffect>>,
 }
 
 pub trait FxAssets {
@@ -877,6 +995,15 @@ pub struct Fx {
     shake_blasts: Vec<(Vec3, core::impact::Shake)>,
     /// The shells' rim sheet and specular table, once uploaded ([`shield`]).
     shell_sheets: Option<shield::Sheets>,
+    /// BF1 Naboo Plains' lavender dome (card FAMB-4): its sheets and on / off clock.
+    dome: crate::viewer::fambaa_dome::DomeVisual,
+    /// Split frames: every view of the frame draws the same live effects at the same clock, so
+    /// each emitter's particles are computed once and the further views reuse them (only the
+    /// eye's thinning, fade and facing are each view's own). The caller sets it for each frame:
+    /// on with more than one view, off with one, which draws exactly as before.
+    pub share_views: bool,
+    /// The kept particles, by live effect and emitter ([`SharedParticles`]).
+    shared: Vec<Vec<Option<SharedParticles>>>,
 }
 
 impl std::fmt::Debug for Fx {
@@ -1257,6 +1384,8 @@ impl Fx {
     /// [`Fx::submit`] with `extra` draws sorted into the same list — the
     /// muzzle flashes (`SoldierVisuals::flash_draws`).
     pub fn submit_with(&mut self, r: &mut Renderer, camera: &Camera, extra: Vec<ParticleDraw>) {
+        // No battle here: no dome either.
+        r.set_energy_dome(None);
         self.submit_zoomed(r, camera, 1.0, extra);
     }
 
@@ -1272,6 +1401,8 @@ impl Fx {
         self.particle_lod_bias = walk.particle_lod_bias;
         let mut extra = extra;
         self.shell_draws(r, camera, &walk.sim, &mut extra);
+        let dome = self.dome_draw(r, camera, &walk.sim);
+        r.set_energy_dome(dome);
         self.tint_underwater(r, camera, &walk.sim);
         let saved = self.drawn_round_frames(&walk.sim);
         self.submit_zoomed(r, camera, walk.zoom_s, extra);
@@ -1305,13 +1436,19 @@ impl Fx {
             if let Some(dust) = &self.space_dust {
                 dust.draws(camera, &mut assets, &mut out);
             }
-            for e in &self.live {
-                e.draws_with_bias(
+            if self.share_views {
+                self.shared.resize_with(self.live.len(), Vec::new);
+            } else {
+                self.shared.clear();
+            }
+            for (k, e) in self.live.iter().enumerate() {
+                e.draws_shared(
                     camera.position,
                     camera.forward(),
                     zoom,
                     bias,
                     &mut assets,
+                    self.shared.get_mut(k),
                     &mut out,
                 );
             }

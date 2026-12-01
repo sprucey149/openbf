@@ -75,7 +75,8 @@ fn read_lvl(lvl_path: &str) -> Result<Vec<u8>> {
             buf.resize(total, 0);
         }
     }
-    Ok(buf)
+    // After the padding: a short file is still read, so it is scrubbed too.
+    Ok(crate::safe_names::scrub_owned(buf, lvl_path))
 }
 
 fn write_texture(dir: &Path, t: &mungefs::texture::Texture) -> Result<()> {

@@ -68,7 +68,7 @@ mod tests {
         assert!(movie_order(b"unknown", "shell_main").is_none());
         let art = backdrop();
         assert_eq!(art.len(), 512 * 512 * 4);
-        assert!(art.chunks_exact(4).all(|p| p[3] == 255));
+        assert!(art.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
         let row = |y: usize| &art[y * 512 * 4..y * 512 * 4 + 3];
         assert_eq!(row(59), [0, 0, 0]);
         assert_eq!(row(60), BODY_RGB);

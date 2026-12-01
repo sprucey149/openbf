@@ -9,7 +9,7 @@ use crate::DrawOrder;
 
 /// The sections of a frame that can be left out, named as the GPU timer names
 /// them (`frame::run_section`).
-const SECTIONS: [&str; 13] = [
+const SECTIONS: [&str; 14] = [
     "sky",
     "terrain",
     "terrain layers",
@@ -20,6 +20,7 @@ const SECTIONS: [&str; 13] = [
     "water",
     "grass",
     "blend",
+    "dome",
     "bolts+particles",
     "bloom",
     "filter",
