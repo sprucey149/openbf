@@ -262,9 +262,9 @@ fn bake_inner(
     Ok((digest, copy))
 }
 
-/// The galaxy RON as the bake writes it.
+/// The galaxy RON as the bake writes it: LF on every OS, so [`PINNED_GALAXY`] holds on Windows.
 pub fn to_ron(def: &GalaxyDef) -> Result<String, String> {
-    ron::ser::to_string_pretty(def, ron::ser::PrettyConfig::default())
+    ron::ser::to_string_pretty(def, crate::pretty())
         .map(|mut s| {
             s.push('\n');
             s

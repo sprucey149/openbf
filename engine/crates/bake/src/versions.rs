@@ -19,7 +19,7 @@ pub const GROUP_VERSIONS: &[(&str, u32)] = &[
     ("tat1", 6),
     ("tat2", 7),
     ("maps", 9),
-    ("common", 9),
+    ("common", 10),
     ("side", 7),
     ("dlc", 6),
     ("classes", 4),
