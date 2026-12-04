@@ -13,7 +13,7 @@ module's `//!` header is its spec.
 | `mungefs` | the LVL (`ucfb`), ISO9660 and XDVDFS readers; the runtime never links it | flate2, thiserror |
 | `bake` | the offline tool: LVL → GLB / KTX2 / OGG / RON in `engine/assets_baked/` | mungefs, manifest; glam, png, serde(_json), ron, anyhow |
 | `manifest` | the bake↔runtime schema, data only | serde |
-| `galactic` | Galactic Conquest state model, frozen galaxy, rules, economy, victory, strategic AI, mod overlays & `.gcs` binary saves | manifest; serde, ron, zstd, crc32fast, sha2 |
+| `galactic` | Galactic Conquest state model, frozen galaxy, rules, economy, victory, strategic AI, mod overlays & `.gcs` binary saves | manifest, pak; serde, ron, zstd, crc32fast, sha2 |
 | `pak` | the game's read-only data: a directory, or the archive appended to the packed game (card PACK) | flate2, zstd, serde_json |
 | `core` | the deterministic sim: soldiers, weapons, AI, posts, collision | glam (`scalar-math`), serde, parry3d, libm |
 | `render` | the wgpu renderer, windowed or headless | wgpu, winit, glam, bytemuck, pollster, image, thiserror |

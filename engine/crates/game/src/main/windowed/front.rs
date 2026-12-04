@@ -127,10 +127,7 @@ impl FrontShell {
                 .bf2_text(key)
                 .map_or_else(|| english.to_owned(), |t| t.trim_end().to_owned())
         });
-        menus.set_galactic_available(
-            assets_dir.join("galactic/galaxy.ron").exists()
-                && assets_dir.join("bf2_gal1/manifest.ron").exists(),
-        );
+        menus.set_galactic_available(::galactic::is_baked(assets_dir));
         menus
     }
 

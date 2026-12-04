@@ -14,13 +14,21 @@ use manifest::galactic::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+/// Whether the baked data under `assets_dir` has Galactic Conquest: the galaxy
+/// and the map scene it is drawn with.
+pub fn is_baked(assets_dir: &Path) -> bool {
+    pak::is_file(assets_dir.join("galactic/galaxy.ron"))
+        && pak::is_file(assets_dir.join("bf2_gal1/manifest.ron"))
+}
+
 /// Load and validate `galactic/galaxy.ron`.
 ///
 /// Any missing file, parse error, format mismatch, or validation error returns
 /// `Err` (meaning "Galactic Conquest unavailable"), never a panic.
 pub fn load_galaxy_def(path: &Path) -> Result<GalaxyDef, String> {
-    let text = std::fs::read_to_string(path)
-        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    // Baked data: a packed game holds it in its archive, not on disk.
+    let text =
+        pak::read_to_string(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let def: GalaxyDef =
         ron::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
     check_loaded(&def)?;

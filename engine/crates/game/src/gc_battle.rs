@@ -183,14 +183,14 @@ pub fn difficulty_to_core(d: GcDifficulty) -> Difficulty {
 pub fn catalog_key_for_map(assets_dir: &Path, map: &MapRef) -> String {
     match (map.game.as_str(), map.code.as_str()) {
         ("bf1", "tat1") => {
-            if assets_dir.join("bf1_tat1").exists() {
+            if pak::exists(assets_dir.join("bf1_tat1")) {
                 "bf1_tat1".into()
             } else {
                 "tat1".into()
             }
         }
         ("bf2", "tat2") => {
-            if assets_dir.join("bf2_tat2").exists() {
+            if pak::exists(assets_dir.join("bf2_tat2")) {
                 "bf2_tat2".into()
             } else {
                 "tat2".into()
