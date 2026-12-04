@@ -28,6 +28,7 @@ pub(super) fn setup(cap: Option<u32>) -> BattleSetup {
         netplay_rows: false,
         opening_humans: [0; 2],
         score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+        gc: None,
     }
 }
 

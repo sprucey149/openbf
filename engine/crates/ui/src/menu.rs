@@ -58,6 +58,21 @@ pub struct PauseTexts {
     pub restart_prompt: String,
 }
 
+/// Disc text key and English fallback for quitting a Galactic Conquest battle
+/// (`GALACTIC_CONQUEST.md` §2.5, §4.6).
+pub const WARN_QUIT_META_KEY: &str = "ifs.pause.warn_quit_meta";
+pub const WARN_QUIT_META_FALLBACK: &str =
+    "Quitting this battle counts as a defeat in Galactic Conquest. Quit anyway?";
+
+impl PauseTexts {
+    /// Override the Quit confirmation prompt with the Galactic Conquest metagame
+    /// warning (`ifs.pause.warn_quit_meta`, or [`WARN_QUIT_META_FALLBACK`]).
+    pub fn with_metagame_quit(mut self, quit_meta_prompt: Option<String>) -> Self {
+        self.quit_prompt = quit_meta_prompt.unwrap_or_else(|| WARN_QUIT_META_FALLBACK.to_owned());
+        self
+    }
+}
+
 impl Default for PauseTexts {
     fn default() -> Self {
         Self {
@@ -169,6 +184,17 @@ pub struct MenuModel {
     /// page is the opener's own, not a host row ([`row_help`],
     /// [`OWN_CHEATS_HELP`]).
     pub own_cheats: bool,
+}
+
+impl MenuModel {
+    /// Apply Galactic Conquest metagame pause rules (`GALACTIC_CONQUEST.md` §2.5, §4.6):
+    /// hide [`Row::Restart`] and replace the Quit confirmation prompt with the metagame
+    /// defeat warning (`ifs.pause.warn_quit_meta`, falling back to [`WARN_QUIT_META_FALLBACK`]).
+    pub fn with_metagame_rules(mut self, quit_meta_prompt: Option<String>) -> Self {
+        self.restart_available = false;
+        self.texts = self.texts.with_metagame_quit(quit_meta_prompt);
+        self
+    }
 }
 
 /// The Splitscreen options page's values (issue #194, `SPLITSCREEN.md`

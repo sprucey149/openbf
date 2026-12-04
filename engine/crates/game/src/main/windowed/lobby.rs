@@ -38,10 +38,12 @@ use super::front::FrontShell;
 use super::lan::{LanArgs, NetLink, NetplaySession};
 use super::{App, Camera, Screen};
 use anyhow::Result;
-use game::netplay::lobby::{self as lb, HostInfo, LobbyPhase, LobbyPlayer, LobbyState};
+use game::netplay::gc::{self as gc_lan, GcLanHost, GcLanPeer, GcLobbyMessage};
+use game::netplay::lobby::{self as lb, GameNotice, HostInfo, LobbyPhase, LobbyPlayer, LobbyState};
 use game::netplay::{reach, ContentManifest, Link, PlayerProfile};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::Instant;
 use ui::shell::{InstantAction, Launch, MapEntry, SessionOptions};
@@ -96,6 +98,30 @@ pub(super) struct Lobby {
     /// The roster panel's pad and key state (issue #168): open or closed,
     /// and the row the pad is on while the list holds the input.
     pub roster_nav: ui::lobby::RosterNav,
+    /// Host session mode toggle: `false` = Instant Action, `true` = Galactic Conquest.
+    pub gc_mode: bool,
+    /// Authoritative Galactic Conquest LAN host session (host only).
+    pub gc_host: Option<GcLanHost>,
+    /// Peer-side Galactic Conquest LAN receiver (guest only).
+    pub gc_peer: Option<GcLanPeer>,
+    /// Seated GC side (`0` or `1`) per human slot on the host.
+    pub gc_peer_sides: BTreeMap<u8, u8>,
+    /// Paced outgoing GC lobby messages (`GalaxyChunk`s then `State`) on the host.
+    pub gc_outbox: VecDeque<GcLobbyMessage>,
+    /// Last time a `gc_outbox` message was dispatched to `SetLobby`.
+    pub gc_last_sent: Option<Instant>,
+    /// Latest GC lobby payload attached to `LobbyState.gc`.
+    pub gc_current_msg: Option<GcLobbyMessage>,
+    /// Deduplication cache for incoming `LobbyState.gc` on peers.
+    pub gc_last_recv: Option<GcLobbyMessage>,
+    /// True on a peer when a new `(Galaxy, State)` snapshot should be auto-saved.
+    pub gc_fork_dirty: bool,
+    /// Path of the most recently written peer fork copy, if any.
+    pub gc_last_fork_path: Option<PathBuf>,
+    /// Currently playing GC battle and its `gc_side_for_team` mapping (host only).
+    pub gc_active_battle: Option<(galactic::GcBattle, [u8; 2])>,
+    /// Set on the host when a GC battle is queued and ready to launch.
+    pub gc_battle_ready: bool,
 }
 
 impl Default for Lobby {
@@ -127,6 +153,18 @@ impl Default for Lobby {
             awards: true,
             over_panel: false,
             roster_nav: Default::default(),
+            gc_mode: false,
+            gc_host: None,
+            gc_peer: None,
+            gc_peer_sides: BTreeMap::new(),
+            gc_outbox: VecDeque::new(),
+            gc_last_sent: None,
+            gc_current_msg: None,
+            gc_last_recv: None,
+            gc_fork_dirty: false,
+            gc_last_fork_path: None,
+            gc_active_battle: None,
+            gc_battle_ready: false,
         }
     }
 }
@@ -147,6 +185,25 @@ impl Lobby {
             if let Some(m) = s.message.clone() {
                 if self.state.as_ref().and_then(|o| o.message.as_ref()) != Some(&m) {
                     self.say(m);
+                }
+            }
+            if let Some(gc_msg) = s.gc.clone() {
+                if self.gc_last_recv.as_ref() != Some(&gc_msg) {
+                    self.gc_last_recv = Some(gc_msg.clone());
+                    let peer = self
+                        .gc_peer
+                        .get_or_insert_with(|| GcLanPeer::new(game::netplay::build_id()));
+                    match peer.on_lobby_message(gc_msg) {
+                        Ok(true) => {
+                            if peer.latest_state().is_some() {
+                                self.gc_fork_dirty = true;
+                            }
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            self.say(format!("GC sync error: {e:#}"));
+                        }
+                    }
                 }
             }
             self.state = Some(s);
@@ -878,11 +935,259 @@ impl App {
         self.sync_grab();
     }
 
+    /// Auto-save the hybrid read-only peer fork copy under
+    /// `openbf_data/galactic/<profile>/lan_forks/` whenever a peer receives a
+    /// new GC state snapshot.
+    pub(super) fn save_gc_peer_fork_if_dirty(&mut self) {
+        let Some(n) = self.netplay.as_mut() else {
+            return;
+        };
+        if n.is_host() || !n.lobby.gc_fork_dirty {
+            return;
+        }
+        n.lobby.gc_fork_dirty = false;
+        if cfg!(test) {
+            return;
+        }
+        let Some(peer) = n.lobby.gc_peer.as_ref() else {
+            return;
+        };
+        let host_name = n
+            .names()
+            .get(&0)
+            .cloned()
+            .unwrap_or_else(|| "host".to_owned());
+        let dir =
+            super::front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name)
+                .join("lan_forks");
+        if let Err(e) = std::fs::create_dir_all(&dir) {
+            eprintln!("lan gc: create fork dir failed: {e}");
+            return;
+        }
+        match peer.save_fork_copy(&dir, &host_name) {
+            Ok(path) => {
+                n.lobby.gc_last_fork_path = Some(path);
+            }
+            Err(e) => {
+                eprintln!("lan gc: save peer fork copy failed: {e:#}");
+            }
+        }
+    }
+
+    /// Start a live LAN Galactic Conquest session on the host from the
+    /// intersected content manifest of all connected peers.
+    pub(super) fn host_start_gc(&mut self) -> Result<()> {
+        let galaxy_path = self.assets_dir.join("galactic/galaxy.ron");
+        let def = galactic::load_galaxy_def(&galaxy_path)
+            .map_err(|e| anyhow::anyhow!("load galaxy.ron: {e}"))?;
+        let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) else {
+            return Ok(());
+        };
+        let common = common_content(n);
+        let installed = gc_lan::installed_maps_from_content(&common);
+        let mod_stamps: Vec<galactic::ModStamp> = game::mods_runtime::active_mods()
+            .into_iter()
+            .map(|m| galactic::ModStamp {
+                id: m.mod_id,
+                version: m.source_fingerprint,
+            })
+            .collect();
+        let kind = if let Some(scen_id) = def.scenarios.keys().next().cloned() {
+            galactic::GcSetupKind::Scenario(scen_id)
+        } else {
+            let era_id = def
+                .eras
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_else(|| "cw".to_owned());
+            galactic::GcSetupKind::Custom(galactic::CustomSetup {
+                era: era_id,
+                layout: galactic::LayoutKind::Fixed,
+                victory: galactic::VictoryRule::TotalConquest,
+                include_mod_sites: true,
+            })
+        };
+        let difficulty = match self.profile.settings.difficulty {
+            core::skill::Difficulty::Easy => galactic::GcDifficulty::Easy,
+            core::skill::Difficulty::Normal => galactic::GcDifficulty::Normal,
+            core::skill::Difficulty::Hard => galactic::GcDifficulty::Hard,
+            core::skill::Difficulty::Elite => galactic::GcDifficulty::Elite,
+        };
+        let setup = galactic::GcSetup {
+            kind,
+            victory: galactic::VictoryRule::TotalConquest,
+            difficulty,
+            seed: net::fresh_u64(),
+            mods: mod_stamps,
+            era_mod: None,
+            splitscreen: false,
+        };
+        let state = galactic::new_game(&def, &installed, setup, game::netplay::build_id())
+            .map_err(|e| anyhow::anyhow!("start LAN GC: {e}"))?;
+
+        let mut side_peers: [BTreeSet<u64>; 2] = [BTreeSet::new(), BTreeSet::new()];
+        let mut peer_sides: BTreeMap<u8, u8> = BTreeMap::new();
+        side_peers[0].insert(0);
+        peer_sides.insert(0, 0);
+        for l in &n.locals {
+            if let Some(slot) = l.slot.filter(|s| n.peer.host_local(*s)) {
+                side_peers[0].insert(u64::from(slot));
+                peer_sides.insert(slot, 0);
+            }
+        }
+        let mut next_side = 1usize;
+        for &slot in n.peer.guests().keys() {
+            side_peers[next_side].insert(u64::from(slot));
+            peer_sides.insert(slot, next_side as u8);
+            next_side = 1 - next_side;
+        }
+
+        let host = GcLanHost::new(state, side_peers);
+        let chunks = host.galaxy_chunks()?;
+        let state_msg = host.state_message();
+        n.lobby.gc_outbox.clear();
+        n.lobby.gc_outbox.extend(chunks);
+        n.lobby.gc_outbox.push_back(state_msg);
+        n.lobby.gc_current_msg = None;
+        n.lobby.gc_last_sent = None;
+        n.lobby.gc_peer_sides = peer_sides;
+        n.lobby.gc_active_battle = None;
+        n.lobby.gc_battle_ready = false;
+        n.lobby.gc_host = Some(host);
+        n.lobby.gc_mode = true;
+        n.lobby
+            .say("Galactic Conquest started — syncing galaxy to peers".into());
+        Ok(())
+    }
+
+    /// Step an AI-controlled GC turn on the host if no human commands the active side.
+    fn host_step_gc_ai(&mut self) {
+        let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) else {
+            return;
+        };
+        if n.lobby.phase != LobbyPhase::Choosing {
+            return;
+        }
+        let Some(gc_host) = n.lobby.gc_host.as_mut() else {
+            return;
+        };
+        if gc_host.state().winner.is_some()
+            || gc_host.state().pending.is_some()
+            || gc_host.active_commander().is_some()
+        {
+            return;
+        }
+        match galactic::ai_turn(gc_host.state_mut()) {
+            Ok(_) => {
+                n.lobby.gc_outbox.push_back(gc_host.state_message());
+                if galactic::next_battle(gc_host.state()).is_some() {
+                    n.lobby.gc_battle_ready = true;
+                }
+            }
+            Err(e) => {
+                n.lobby.say(format!("GC AI turn error: {e}"));
+            }
+        }
+    }
+
+    /// Launch the currently queued Galactic Conquest battle as an ordinary LAN
+    /// `LoadRound` with `RoundSetup.gc = Some(battle)`, benching any peer that
+    /// lacks the battle's map.
+    fn host_launch_gc_battle(&mut self) {
+        let battle = match self
+            .netplay
+            .as_ref()
+            .filter(|n| n.is_host())
+            .and_then(|n| n.lobby.gc_host.as_ref())
+            .and_then(|h| galactic::next_battle(h.state()))
+        {
+            Some(b) => b,
+            None => return,
+        };
+        let setup_res = {
+            let n = self.netplay.as_ref().expect("session");
+            n.host_gc_setup(&battle, &self.assets_dir, &self.missions_dir, &self.profile)
+        };
+        let (setup, gc_side_for_team, benched) = match setup_res {
+            Ok(v) => v,
+            Err(e) => {
+                if let Some(n) = self.netplay.as_mut() {
+                    n.lobby.gc_battle_ready = false;
+                    n.lobby.say(format!("Cannot start GC battle {}: {e:#}", battle.body));
+                }
+                return;
+            }
+        };
+        let label = format!("GC: {}", battle.body);
+        {
+            let n = self.netplay.as_mut().expect("session");
+            for slot in benched {
+                let name = n.name_of(slot);
+                n.bench(
+                    slot,
+                    GameNotice::BackToLobby(gc_lan::bench_notice_text(&battle)),
+                );
+                n.lobby.say(format!("{name} waits for the next round"));
+            }
+            n.lobby.gc_active_battle = Some((battle.clone(), gc_side_for_team));
+            n.lobby.gc_battle_ready = false;
+            n.lobby.phase = LobbyPhase::InRound(label.clone());
+            n.lobby.round_map = Some((setup.map.clone(), label.clone()));
+            n.lobby.round_mode = if battle.kind == galactic::BattleKind::Space {
+                "Space Assault"
+            } else {
+                "Conquest"
+            }
+            .to_owned();
+            n.lobby.ready.clear();
+            n.lobby.results_at = None;
+        }
+        self.host_publish();
+        let n = self.netplay.as_mut().expect("session");
+        match n.host_start(&setup) {
+            Ok(setup) => self.net_load(setup),
+            Err(e) => {
+                n.lobby.gc_active_battle = None;
+                n.lobby.say(format!("Cannot start {label}: {e:#}"));
+            }
+        }
+    }
+
     /// The round's end screens were left (LAN §4.8): to the lobby, ready.
     pub(super) fn net_round_finished(&mut self) {
+        let winning_team = self.walk.as_ref().and_then(|(w, _)| w.sim.outcome);
         self.net_to_lobby(None);
         if let Some(n) = self.netplay.as_mut() {
             if n.is_host() {
+                if let Some((battle, gc_side_for_team)) = n.lobby.gc_active_battle.take() {
+                    let winner_side = match winning_team {
+                        Some(t) => gc_side_for_team.get(usize::from(t)).copied().unwrap_or(0),
+                        None => 1 - battle.attacker.min(1),
+                    };
+                    if let Some(gc_host) = n.lobby.gc_host.as_mut() {
+                        match gc_host.apply_battle_outcome(galactic::GcOutcome {
+                            winner: winner_side,
+                        }) {
+                            Ok((result, state_msg)) => {
+                                n.lobby.gc_outbox.push_back(state_msg);
+                                let line = if let Some(w) = result.campaign_winner {
+                                    format!("Galactic Conquest won by side {}!", w + 1)
+                                } else {
+                                    format!(
+                                        "GC battle at {} won by side {}",
+                                        result.body,
+                                        result.winner + 1
+                                    )
+                                };
+                                n.lobby.say(line);
+                            }
+                            Err(e) => {
+                                n.lobby.say(format!("GC outcome error: {e:#}"));
+                            }
+                        }
+                    }
+                }
                 if !matches!(n.lobby.phase, LobbyPhase::Results { .. }) {
                     n.round_decided();
                 }
@@ -1108,6 +1413,19 @@ impl App {
             }
             front = self.front.take().expect("front");
         }
+        self.host_step_gc_ai();
+        if self
+            .netplay
+            .as_ref()
+            .is_some_and(|n| n.is_host() && n.lobby.gc_battle_ready && n.lobby.phase == LobbyPhase::Choosing)
+        {
+            self.front = Some(front);
+            self.host_launch_gc_battle();
+            if !matches!(self.screen, Screen::Lobby) {
+                return Ok(());
+            }
+            front = self.front.take().expect("front");
+        }
         self.host_publish();
         self.draw_lobby(&mut front, dt)?;
         front.play_cues(self.audio.as_mut(), dt);
@@ -1161,6 +1479,27 @@ impl App {
     /// The host's next playlist row (LAN §4.8), or back to its setup
     /// screen after the last.
     fn host_next_round(&mut self) {
+        if self
+            .netplay
+            .as_ref()
+            .is_some_and(|n| n.is_host() && n.lobby.gc_host.is_some())
+        {
+            let has_pending = self
+                .netplay
+                .as_ref()
+                .and_then(|n| n.lobby.gc_host.as_ref())
+                .and_then(|h| galactic::next_battle(h.state()))
+                .is_some();
+            if let Some(n) = self.netplay.as_mut() {
+                n.lobby.phase = LobbyPhase::Choosing;
+                n.lobby.ready.clear();
+                n.lobby.results_at = None;
+            }
+            if has_pending {
+                self.host_launch_gc_battle();
+            }
+            return;
+        }
         let Some(n) = self.netplay.as_mut() else {
             return;
         };
@@ -1241,6 +1580,25 @@ impl App {
         s.max_players = n.lobby.max_players;
         s.roster = host_roster(n);
         s.message = n.lobby.lines.back().map(|(l, _)| l.clone());
+        // Pace outgoing GC lobby messages (GalaxyChunks then State) slightly
+        // above net::LOBBY_INTERVAL (100 ms) so coalescing SetLobby delivers
+        // every chunk in order.
+        if let Some(gc_host) = n.lobby.gc_host.as_ref() {
+            const GC_CHUNK_PACE_MS: u128 = 120;
+            let due = n
+                .lobby
+                .gc_last_sent
+                .is_none_or(|t| t.elapsed().as_millis() >= GC_CHUNK_PACE_MS);
+            if due {
+                if let Some(next_msg) = n.lobby.gc_outbox.pop_front() {
+                    n.lobby.gc_current_msg = Some(next_msg);
+                    n.lobby.gc_last_sent = Some(Instant::now());
+                } else if n.lobby.gc_current_msg.is_none() {
+                    n.lobby.gc_current_msg = Some(gc_host.state_message());
+                }
+            }
+            s.gc = n.lobby.gc_current_msg.clone();
+        }
         let bytes = s.encode();
         if bytes != n.lobby.sent {
             n.lobby.sent = bytes.clone();
@@ -1331,6 +1689,56 @@ impl App {
             }
             has_movie = m.shown;
         }
+        #[derive(Clone, Copy)]
+        enum GcLobbyUiCmd {
+            ToggleMode,
+            StartGc,
+            StopGc,
+            HostEndTurn,
+            LaunchBattle,
+            PeerEndTurn,
+        }
+        let gc_baked = self.assets_dir.join("galactic/galaxy.ron").is_file();
+        let gc_mode = n.lobby.gc_mode;
+        let gc_active = n.lobby.gc_host.is_some();
+        let choosing_now = phase == Some(LobbyPhase::Choosing);
+        let local_slot = n.peer.local_slot;
+        let gc_summary: Option<(u32, u8, [u32; 2], Option<String>, Option<u8>, bool)> = if host {
+            n.lobby.gc_host.as_ref().map(|h| {
+                let st = h.state();
+                let pending = galactic::next_battle(st).map(|b| b.body);
+                let is_cmd = h.active_commander() == Some(u64::from(local_slot));
+                (
+                    st.turn,
+                    st.active_side,
+                    [st.sides[0].credits, st.sides[1].credits],
+                    pending,
+                    st.winner,
+                    is_cmd,
+                )
+            })
+        } else {
+            n.lobby
+                .gc_peer
+                .as_ref()
+                .and_then(|p| p.latest_state())
+                .map(|st| {
+                    let pending = st.pending.as_ref().map(|p| p.body.clone());
+                    let is_cmd = matches!(
+                        st.sides[usize::from(st.active_side.min(1))].controller,
+                        galactic::SideController::LanCommander(pid) if pid == u64::from(local_slot)
+                    );
+                    (
+                        st.turn,
+                        st.active_side,
+                        [st.sides[0].credits, st.sides[1].credits],
+                        pending,
+                        st.winner,
+                        is_cmd,
+                    )
+                })
+        };
+        let mut gc_ui_cmd: Option<GcLobbyUiCmd> = None;
         let mut kicked = None;
         let mut over_panel = false;
         let mut nav = n.lobby.roster_nav;
@@ -1358,6 +1766,76 @@ impl App {
                     kicked = ui::lobby::draw_roster(
                         ctx, &title, &roster, host, &lines, &mut nav, &prompts,
                     );
+                    if (host && gc_baked) || gc_summary.is_some() {
+                        use ui::egui::{Align2, Area, Color32, Frame, Id, Margin};
+                        Area::new(Id::new("lan_gc_panel"))
+                            .anchor(Align2::LEFT_TOP, ui::egui::vec2(12.0, 12.0))
+                            .show(ctx, |ui| {
+                                Frame::new()
+                                    .fill(Color32::from_black_alpha(190))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        if host && gc_baked && !gc_active && choosing_now {
+                                            let label = if gc_mode {
+                                                "Mode: Galactic Conquest"
+                                            } else {
+                                                "Mode: Instant Action"
+                                            };
+                                            if ui.button(label).clicked() {
+                                                gc_ui_cmd = Some(GcLobbyUiCmd::ToggleMode);
+                                            }
+                                            if gc_mode
+                                                && ui.button("Start Galactic Conquest").clicked()
+                                            {
+                                                gc_ui_cmd = Some(GcLobbyUiCmd::StartGc);
+                                            }
+                                        }
+                                        if let Some((
+                                            turn,
+                                            active_side,
+                                            credits,
+                                            ref pending,
+                                            winner,
+                                            is_cmd,
+                                        )) = gc_summary
+                                        {
+                                            ui.label(format!(
+                                                "Galactic Conquest \u{b7} Turn {turn} \u{b7} Side {}'s turn",
+                                                active_side + 1
+                                            ));
+                                            ui.label(format!(
+                                                "Credits: S1 {} | S2 {}",
+                                                credits[0], credits[1]
+                                            ));
+                                            if let Some(w) = winner {
+                                                ui.label(format!("Winner: Side {}", w + 1));
+                                            } else if let Some(body) = pending {
+                                                ui.label(format!("Battle queued: {body}"));
+                                                if host && choosing_now
+                                                    && ui.button("Launch Battle").clicked()
+                                                {
+                                                    gc_ui_cmd = Some(GcLobbyUiCmd::LaunchBattle);
+                                                }
+                                            } else if is_cmd && choosing_now {
+                                                if ui.button("End Turn").clicked() {
+                                                    gc_ui_cmd = Some(if host {
+                                                        GcLobbyUiCmd::HostEndTurn
+                                                    } else {
+                                                        GcLobbyUiCmd::PeerEndTurn
+                                                    });
+                                                }
+                                            }
+                                            if host
+                                                && gc_active
+                                                && choosing_now
+                                                && ui.button("Exit Galactic Conquest").clicked()
+                                            {
+                                                gc_ui_cmd = Some(GcLobbyUiCmd::StopGc);
+                                            }
+                                        }
+                                    });
+                            });
+                    }
                 }
                 if let Some(t) = &banner {
                     super::lan::draw_banner(ctx, t);
@@ -1383,6 +1861,61 @@ impl App {
             if let Some(slot) = kicked {
                 lobby_kick(n, slot);
             }
+        }
+        match gc_ui_cmd {
+            Some(GcLobbyUiCmd::ToggleMode) => {
+                if let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) {
+                    n.lobby.gc_mode = !n.lobby.gc_mode;
+                }
+            }
+            Some(GcLobbyUiCmd::StartGc) => {
+                if let Err(e) = self.host_start_gc() {
+                    if let Some(n) = self.netplay.as_mut() {
+                        n.lobby.say(format!("Cannot start Galactic Conquest: {e:#}"));
+                    }
+                }
+            }
+            Some(GcLobbyUiCmd::StopGc) => {
+                if let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) {
+                    n.lobby.gc_host = None;
+                    n.lobby.gc_mode = false;
+                    n.lobby.gc_outbox.clear();
+                    n.lobby.gc_current_msg = None;
+                    n.lobby.gc_active_battle = None;
+                    n.lobby.gc_battle_ready = false;
+                    n.lobby.gc_peer_sides.clear();
+                    n.lobby.say("Returned to Instant Action lobby".into());
+                }
+            }
+            Some(GcLobbyUiCmd::HostEndTurn) => {
+                if let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) {
+                    if let Some(gc_host) = n.lobby.gc_host.as_mut() {
+                        match gc_host.handle_action_request(0, galactic::GcAction::Skip) {
+                            Ok((effect, state_msg)) => {
+                                n.lobby.gc_outbox.push_back(state_msg);
+                                if matches!(effect, galactic::ActionEffect::BattleQueued) {
+                                    n.lobby.gc_battle_ready = true;
+                                }
+                            }
+                            Err(e) => n.lobby.say(format!("GC action failed: {e:#}")),
+                        }
+                    }
+                }
+            }
+            Some(GcLobbyUiCmd::LaunchBattle) => {
+                if let Some(n) = self.netplay.as_mut().filter(|n| n.is_host()) {
+                    n.lobby.gc_battle_ready = true;
+                }
+            }
+            Some(GcLobbyUiCmd::PeerEndTurn) => {
+                if let Some(n) = self.netplay.as_mut().filter(|n| !n.is_host()) {
+                    match gc_lan::encode_gc_action_request(&galactic::GcAction::Skip) {
+                        Ok(bytes) => n.link.request(bytes),
+                        Err(e) => n.lobby.say(format!("GC request error: {e:#}")),
+                    }
+                }
+            }
+            None => {}
         }
         Ok(())
     }

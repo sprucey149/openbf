@@ -1337,6 +1337,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "galactic"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "manifest",
+ "ron",
+ "serde",
+ "sha2",
+ "zstd",
+]
+
+[[package]]
 name = "game"
 version = "0.1.0"
 dependencies = [
@@ -1345,6 +1357,7 @@ dependencies = [
  "bake",
  "core",
  "extensions",
+ "galactic",
  "gilrs",
  "glam",
  "gltf",
@@ -1368,6 +1381,7 @@ dependencies = [
  "winit",
  "x11rb",
  "zbus",
+ "zstd",
  "zune-jpeg",
 ]
 

@@ -407,3 +407,42 @@ fn the_player_name_row_shows_the_profile_name_read_only() {
         "a locked row answers with the denied sound"
     );
 }
+
+/// P4 (`GALACTIC_CONQUEST.md` §2.5, §4.6): non-GC pause menu is unchanged (Restart
+/// shown, standard quit prompt), while a GC metagame battle hides Restart and shows
+/// the metagame quit defeat warning (`ifs.pause.warn_quit_meta` or fallback).
+#[test]
+fn metagame_pause_menu_hides_restart_and_warns_quit_defeat() {
+    let normal = ground();
+    assert!(rows(&normal).contains(&Row::Restart));
+    let normal_quit = MenuModel {
+        popup: Some(Popup::Quit),
+        ..normal.clone()
+    };
+    assert_eq!(
+        popup_prompt(&normal_quit),
+        Some(PauseTexts::default().quit_prompt.as_str())
+    );
+    assert_ne!(popup_prompt(&normal_quit), Some(WARN_QUIT_META_FALLBACK));
+
+    // GC metagame with fallback text:
+    let gc_fallback = normal.clone().with_metagame_rules(None);
+    assert!(!rows(&gc_fallback).contains(&Row::Restart));
+    assert!(rows(&gc_fallback).contains(&Row::Quit));
+    let gc_quit_popup = MenuModel {
+        popup: Some(Popup::Quit),
+        ..gc_fallback
+    };
+    assert_eq!(popup_prompt(&gc_quit_popup), Some(WARN_QUIT_META_FALLBACK));
+
+    // GC metagame with localized text override (e.g. from `ifs.pause.warn_quit_meta`):
+    let custom_msg = "Surrender this Galactic Conquest battle?".to_owned();
+    let gc_localized = normal.with_metagame_rules(Some(custom_msg.clone()));
+    assert!(!rows(&gc_localized).contains(&Row::Restart));
+    let gc_loc_popup = MenuModel {
+        popup: Some(Popup::Quit),
+        ..gc_localized
+    };
+    assert_eq!(popup_prompt(&gc_loc_popup), Some(custom_msg.as_str()));
+    assert_eq!(WARN_QUIT_META_KEY, "ifs.pause.warn_quit_meta");
+}

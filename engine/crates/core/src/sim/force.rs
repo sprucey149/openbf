@@ -262,9 +262,10 @@ impl Sim {
                 });
             }
         }
+        let team_bonus = self.team_bonuses.has_advanced_blasters(self.units[i].team);
         let desc_has_damage = self.weapon_classes[class]
             .ordnance
-            .damage_desc_charged(0.0, false, charge)
+            .damage_desc_charged(0.0, team_bonus, charge)
             .damage
             > 0.0;
         // [ours] (the maintainer, 2026-10-30): "Make sure lightsabers and heroes
@@ -304,7 +305,7 @@ impl Sim {
         targets.truncate(96);
         let mut desc = self.weapon_classes[class]
             .ordnance
-            .damage_desc_charged(0.0, false, charge);
+            .damage_desc_charged(0.0, team_bonus, charge);
         let mut damage = desc.damage;
         if emitter.hit_all && !targets.is_empty() {
             damage = (damage / targets.len() as f32)

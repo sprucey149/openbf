@@ -26,6 +26,7 @@ fn walk_for(map: &str, mode: &str) -> WalkSim {
         ticket_pct: 100,
         time_limit: 0,
         score_limit: 180,
+        gc: None,
         space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
         cheats: Default::default(),
         teams: Some(mission.factions()),

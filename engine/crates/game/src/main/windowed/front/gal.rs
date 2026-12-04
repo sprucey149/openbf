@@ -32,12 +32,12 @@ const PLANET_GLOBES: &[&str] = &[
 ];
 
 /// `GAL1.LVL` `anmg` `rotate` / `tilt`: 0..2π over 120.0s, ±5° X-axis axial tilt.
-const PLANET_SPIN_RAD_PER_SEC: f32 = TAU / 120.0;
-const PLANET_AXIAL_TILT_RAD: f32 = 0.087_266_46;
+pub(super) const PLANET_SPIN_RAD_PER_SEC: f32 = TAU / 120.0;
+pub(super) const PLANET_AXIAL_TILT_RAD: f32 = 0.087_266_46;
 /// `GAL1.LVL` `anmg` `gal_rotate`: 0..2π over 300.0s.
-const GALAXY_SPIN_RAD_PER_SEC: f32 = TAU / 300.0;
+pub(super) const GALAXY_SPIN_RAD_PER_SEC: f32 = TAU / 300.0;
 /// `slot8` `eeMemory.bin` (`0x15ce370`): projection `Y_scale = 2.9299` -> `2 * atan(1/2.9299)`.
-const PS2_GAL_FOV_Y_RAD: f32 = 0.657_782_2;
+pub(super) const PS2_GAL_FOV_Y_RAD: f32 = 0.657_782_2;
 
 struct PlanetGroup {
     center: Vec3,
@@ -64,10 +64,10 @@ pub(super) struct GalPlanetView {
     galaxy_angle: f32,
 }
 
-fn planet_anim(name: &str) -> (f32, f32) {
+pub(super) fn planet_anim(name: &str) -> (f32, f32) {
     match name {
         // `GAL1.LVL` `anmg` `tilt`: `rhn`, `yav`, `nab`, `bes`
-        "yav" | "nab" => (-PLANET_AXIAL_TILT_RAD, PLANET_SPIN_RAD_PER_SEC),
+        "yav" | "nab" | "rhn" | "bes" => (-PLANET_AXIAL_TILT_RAD, PLANET_SPIN_RAD_PER_SEC),
         // `gal_prp_death_star` has no rotation animation in `GAL1.LVL`.
         "dea" => (0.0, 0.0),
         // `GAL1.LVL` `anmg` `rotate`: all other campaign globes + `yav_giant`.
@@ -77,7 +77,7 @@ fn planet_anim(name: &str) -> (f32, f32) {
 
 /// Converts a PS2 `gal_prp_camera_pos` instance (`+Z` forward, `+Y` up, `-X` right)
 /// into a [`render::Camera`] (`-Z` forward).
-fn camera_from_instance(rotation: [[f32; 3]; 3], translation: [f32; 3]) -> Camera {
+pub(super) fn camera_from_instance(rotation: [[f32; 3]; 3], translation: [f32; 3]) -> Camera {
     let right = -Vec3::from(rotation[0]).normalize_or(Vec3::X);
     let fwd = Vec3::from(rotation[2]).normalize_or(Vec3::NEG_Z);
     let pitch = fwd.y.clamp(-1.0, 1.0).asin();

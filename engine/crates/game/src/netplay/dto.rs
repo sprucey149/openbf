@@ -292,6 +292,9 @@ pub struct RoundSetup {
     /// The Instant Action playlist row this round plays.
     pub playlist_pos: u32,
     pub env: EnvSwitches,
+    /// Optional Galactic Conquest battle descriptor (omitted for Instant Action rounds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc: Option<galactic::GcBattle>,
 }
 
 impl RoundSetup {
@@ -318,6 +321,7 @@ impl RoundSetup {
             humans: Vec::new(),
             playlist_pos: 0,
             env: EnvSwitches::local(),
+            gc: None,
         }
     }
 
@@ -344,5 +348,137 @@ impl RoundSetup {
 
     pub fn human(&self, slot: u8) -> Option<&HumanSeat> {
         self.humans.iter().find(|h| h.slot == slot)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use galactic::{BattleKind, GcBattle, GcDifficulty, GcMutableState, GcSetup, GcSetupKind, SideController};
+    use manifest::galactic::{MapRef, DEFAULT_SKY_WORLD};
+
+    use super::*;
+    use crate::netplay::gc::GcLobbyMessage;
+    use crate::netplay::lobby::LobbyState;
+
+    fn sample_gc_battle() -> GcBattle {
+        let mut units = BTreeSet::new();
+        units.insert("soldier".to_owned());
+        units.insert("pilot".to_owned());
+        GcBattle {
+            kind: BattleKind::Ground,
+            body: "naboo".to_owned(),
+            site: Some("nab2".to_owned()),
+            map: MapRef {
+                game: "bf2".to_owned(),
+                code: "nab2".to_owned(),
+            },
+            sky_world: DEFAULT_SKY_WORLD.to_owned(),
+            era_id: "cw".to_owned(),
+            era_sides: ["rep".to_owned(), "cis".to_owned()],
+            attacker: 0,
+            per_side_units: [units.clone(), units],
+            per_side_card: [None, None],
+            per_side_bonus: [None, None],
+            difficulty: GcDifficulty::Normal,
+            seed: 12345,
+        }
+    }
+
+    #[test]
+    fn round_setup_gc_none_omits_key_and_some_round_trips() {
+        let plain = RoundSetup::instant_action(
+            "bf2_nab2",
+            "con",
+            ["rep".into(), "cis".into()],
+            &SessionOptions::default(),
+            &crate::profile::Profile::default(),
+        );
+        let plain_bytes = plain.encode();
+        let plain_json: serde_json::Value = serde_json::from_slice(&plain_bytes).unwrap();
+        assert!(
+            plain_json.get("gc").is_none(),
+            "non-GC RoundSetup must omit the \"gc\" key for byte-identical JSON"
+        );
+        assert_eq!(RoundSetup::decode(&plain_bytes).unwrap(), plain);
+
+        let mut with_gc = plain.clone();
+        with_gc.gc = Some(sample_gc_battle());
+        let gc_bytes = with_gc.encode();
+        let gc_json: serde_json::Value = serde_json::from_slice(&gc_bytes).unwrap();
+        assert!(gc_json.get("gc").is_some());
+        let decoded = RoundSetup::decode(&gc_bytes).unwrap();
+        assert_eq!(decoded, with_gc);
+        assert_eq!(decoded.gc, Some(sample_gc_battle()));
+    }
+
+    #[test]
+    fn lobby_state_gc_none_omits_key_and_state_round_trips_under_max_lobby() {
+        let ia = ui::shell::InstantAction::new(
+            Vec::new(),
+            ui::shell::IaTexts::new(&|_, e| e.to_owned()),
+            SessionOptions::default(),
+        );
+        let plain = LobbyState::from_ia(&ia);
+        let plain_bytes = plain.encode();
+        let plain_json: serde_json::Value = serde_json::from_slice(&plain_bytes).unwrap();
+        assert!(
+            plain_json.get("gc").is_none(),
+            "non-GC LobbyState must omit the \"gc\" key for byte-identical JSON"
+        );
+        assert_eq!(LobbyState::decode(&plain_bytes).unwrap(), plain);
+
+        let mutable = GcMutableState {
+            galaxy_digest: "0123456789abcdef".to_owned(),
+            setup: GcSetup {
+                kind: GcSetupKind::Scenario("clone_wars".to_owned()),
+                victory: galactic::VictoryRule::TotalConquest,
+                difficulty: GcDifficulty::Normal,
+                seed: 7,
+                mods: Vec::new(),
+                era_mod: None,
+                splitscreen: false,
+            },
+            rng: galactic::GcRng::from_seed(7),
+            turn: 1,
+            active_side: 0,
+            sides: [
+                galactic::SideState {
+                    code: "rep".to_owned(),
+                    credits: 200,
+                    owned_units: BTreeSet::from(["soldier".to_owned()]),
+                    cards: [None, None, None],
+                    controller: SideController::LanCommander(0),
+                    recent_battles: Vec::new(),
+                },
+                galactic::SideState {
+                    code: "cis".to_owned(),
+                    credits: 200,
+                    owned_units: BTreeSet::from(["soldier".to_owned()]),
+                    cards: [None, None, None],
+                    controller: SideController::Ai,
+                    recent_battles: Vec::new(),
+                },
+            ],
+            sites: BTreeMap::new(),
+            fleets: BTreeMap::new(),
+            space_recent: Vec::new(),
+            pending: None,
+            winner: None,
+            log: Vec::new(),
+            seats: BTreeMap::new(),
+        };
+        let mut with_gc = plain.clone();
+        with_gc.gc = Some(GcLobbyMessage::State(mutable));
+        let gc_bytes = with_gc.encode();
+        assert!(
+            gc_bytes.len() <= net::msg::MAX_LOBBY,
+            "LobbyState with GcLobbyMessage::State ({} bytes) must fit MAX_LOBBY ({})",
+            gc_bytes.len(),
+            net::msg::MAX_LOBBY
+        );
+        let decoded = LobbyState::decode(&gc_bytes).expect("decode LobbyState with GC");
+        assert_eq!(decoded, with_gc);
     }
 }

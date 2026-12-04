@@ -55,6 +55,7 @@
 
 mod campaign;
 pub mod campaign_saves;
+pub mod galactic;
 pub mod players;
 pub mod profiles;
 
@@ -139,6 +140,8 @@ pub enum Page {
     Players,
     /// `[ours]` issue #194: the modes several players here can play.
     SplitModes,
+    /// `[ours]` Galactic Conquest screens ([`galactic`]).
+    GalacticConquest,
 }
 
 /// Every button the port shows; the label is the disc's text.
@@ -311,10 +314,14 @@ impl Stack {
 const DELETE_HELP_LIFT: f32 = 25.0;
 
 /// What a step asks the game to do.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShellCommand {
     /// Singleplayer → Instant Action: today's IA setup (until card BSHLB).
     InstantAction,
+    /// Singleplayer / Splitscreen → Galactic Conquest: opens [`Page::GalacticConquest`].
+    OpenGalacticConquest,
+    /// Action emitted from a Galactic Conquest shell screen ([`galactic`]).
+    Galactic(galactic::GcUiCommand),
     /// Rise of the Empire → New Game: plays opening crawl (`crawl1`) and opens Turn 1 planet briefing.
     StartCampaignNewGame,
     /// The save screen's name keyboard, for [`campaign_saves::CampaignSaves::pending`].
@@ -358,6 +365,8 @@ pub struct ShellMenus {
     /// Issue #194: the Players screen's cells, set by the game each frame.
     pub players: players::PlayersView,
     pub players_texts: players::Texts,
+    /// Galactic Conquest shell screens state ([`galactic`]).
+    pub galactic: galactic::GcUiState,
     pub campaign_unlocked: u8,
     pub campaign_selected: usize,
     pub campaign_view_all: bool,
@@ -592,6 +601,7 @@ impl ShellMenus {
             ),
             players: Default::default(),
             players_texts: players::Texts::new(text),
+            galactic: galactic::GcUiState::default(),
             campaign_unlocked: 1,
             campaign_selected: 0,
             campaign_view_all: false,
@@ -647,6 +657,21 @@ impl ShellMenus {
         }
     }
 
+    /// Enable or disable `RowId::GalacticConquest` in Singleplayer and Splitscreen
+    /// (disabled by default until `galactic/galaxy.ron` + `bf2_gal1` are baked).
+    pub fn set_galactic_available(&mut self, available: bool) {
+        for stack in [&mut self.singleplayer, &mut self.split_modes] {
+            if let Some(k) = stack.rows.iter().position(|r| r.id == RowId::GalacticConquest) {
+                if stack.rows[k].enabled != available {
+                    stack.rows[k].enabled = available;
+                    if !available && stack.focus == k {
+                        stack.focus = stack.follow(1);
+                    }
+                }
+            }
+        }
+    }
+
     /// The Players screen's Back with nobody seated: the main menu.
     pub fn leave_players(&mut self) {
         self.cues.play(MenuSound::Exit);
@@ -691,7 +716,11 @@ impl ShellMenus {
 
     pub fn stack(&self) -> Option<&Stack> {
         match self.page {
-            Page::Title | Page::CampaignBattle | Page::Credits | Page::Players => None,
+            Page::Title
+            | Page::CampaignBattle
+            | Page::Credits
+            | Page::Players
+            | Page::GalacticConquest => None,
             Page::SplitModes => Some(&self.split_modes),
             Page::Main => Some(&self.main),
             Page::Singleplayer => Some(&self.singleplayer),
@@ -711,7 +740,11 @@ impl ShellMenus {
 
     fn stack_mut(&mut self) -> Option<&mut Stack> {
         match self.page {
-            Page::Title | Page::CampaignBattle | Page::Credits | Page::Players => None,
+            Page::Title
+            | Page::CampaignBattle
+            | Page::Credits
+            | Page::Players
+            | Page::GalacticConquest => None,
             Page::SplitModes => Some(&mut self.split_modes),
             Page::Main => Some(&mut self.main),
             Page::Singleplayer => Some(&mut self.singleplayer),
@@ -866,6 +899,9 @@ impl ShellMenus {
         if self.page == Page::CampaignSaves {
             return self.step_campaign_saves(input);
         }
+        if self.page == Page::GalacticConquest {
+            return self.step_galactic(input, start);
+        }
         if self.page == Page::Players {
             // The game drives it (`leave_players`, `players_continue`): the
             // merged menu input cannot tell one pad from another.
@@ -1010,6 +1046,12 @@ impl ShellMenus {
             RowId::Splitscreen => self.go(Page::Players),
             RowId::LanHost => return Some(ShellCommand::HostGame),
             RowId::LanJoin => return Some(ShellCommand::JoinGame),
+            RowId::GalacticConquest => {
+                self.galactic.from_split = self.page == Page::SplitModes;
+                self.galactic.set_screen(galactic::GcScreen::ScenarioSelect);
+                self.go(Page::GalacticConquest);
+                return Some(ShellCommand::OpenGalacticConquest);
+            }
             RowId::InstantAction => return Some(ShellCommand::InstantAction),
             RowId::GameOptions => {
                 return Some(ShellCommand::Settings(crate::menu::SettingsPage::Game))
@@ -1050,6 +1092,7 @@ impl ShellMenus {
     pub fn over_planet(&self) -> bool {
         match self.page {
             Page::CampaignBattle | Page::CampaignMenu => true,
+            Page::GalacticConquest => self.galactic.uses_galaxy_scene(),
             Page::CampaignSaves => {
                 self.campaign_saves.back_to != campaign_saves::SaveReturn::NewLoad
             }
@@ -1072,6 +1115,7 @@ impl ShellMenus {
                 }
             }
             Page::CampaignSaves if !self.over_planet() => MOVIE_SUB,
+            Page::GalacticConquest if self.galactic.uses_galaxy_scene() => "",
             Page::CampaignBattle | Page::CampaignMenu | Page::CampaignSaves | Page::Credits => "",
             Page::Singleplayer
             | Page::AskTraining
@@ -1079,7 +1123,8 @@ impl ShellMenus {
             | Page::Options
             | Page::Multiplayer
             | Page::Players
-            | Page::SplitModes => MOVIE_SUB,
+            | Page::SplitModes
+            | Page::GalacticConquest => MOVIE_SUB,
         }
     }
 
@@ -1244,6 +1289,10 @@ impl Ctx<'_> {
         }
         if m.page == Page::Players {
             self.players_page(m, size);
+            return;
+        }
+        if m.page == Page::GalacticConquest {
+            self.galactic_page(m, size);
             return;
         }
         let Some(stack) = m.stack() else {

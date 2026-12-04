@@ -987,6 +987,8 @@ struct BattleSetup {
     /// `[0; 2]` for single player.
     opening_humans: [u8; 2],
     score_limit: u32,
+    /// Galactic Conquest round configuration (`None` for Instant Action / Campaign).
+    gc: Option<game::gc_battle::GcRound>,
 }
 
 /// A path's last component as text.
@@ -1073,6 +1075,7 @@ impl BattleSetup {
                     .map(|p| p.join("classes"))
                     .unwrap_or_else(|| PathBuf::from("classes"))
             }),
+            gc: None,
         })
     }
 }

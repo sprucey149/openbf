@@ -43,6 +43,7 @@ pub mod content;
 pub mod desync;
 pub mod diag;
 pub mod dto;
+pub mod gc;
 pub mod link;
 pub mod lobby;
 pub mod meter;

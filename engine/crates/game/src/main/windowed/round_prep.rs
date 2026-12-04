@@ -44,6 +44,8 @@ pub(super) struct RoundJob {
     pub net: Option<(game::netplay::RoundSetup, u8)>,
     /// Index into `ui::campaign::RISE_OF_THE_EMPIRE` when launching a campaign mission.
     pub campaign_index: Option<usize>,
+    /// Active Galactic Conquest battle hand-off when launching a GC battle.
+    pub gc_battle: Option<galactic::GcBattle>,
 }
 
 /// The CPU-only battle resources the event thread used to load after the
@@ -83,7 +85,19 @@ impl RoundJob {
 
     /// The setup and the walk, exactly as `App::start_battle` built them.
     pub fn walk(&self, scene: &game::assets::Scene) -> Result<(BattleSetup, WalkSim)> {
-        use super::super::round_setup::{battle_setup, build_round, campaign_setup, shell_setup};
+        use super::super::round_setup::{
+            battle_setup, build_round, campaign_setup, gc_setup, shell_setup,
+        };
+        if let Some(battle) = &self.gc_battle {
+            let (_, setup) = gc_setup(
+                &self.missions_dir,
+                &self.assets_dir,
+                battle,
+                self.net.is_some(),
+            )?;
+            let walk = super::make_walk(scene, &setup)?;
+            return Ok((setup, walk));
+        }
         if let Some(idx) = self.campaign_index {
             anyhow::ensure!(self.net.is_none(), "campaign is single-player only");
             let entry = &ui::campaign::RISE_OF_THE_EMPIRE[idx];
@@ -261,6 +275,7 @@ mod tests {
             difficulty: core::skill::Difficulty::Normal,
             net,
             campaign_index: None,
+            gc_battle: None,
         }
     }
 

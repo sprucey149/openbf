@@ -202,6 +202,7 @@ impl Sim {
         let slot = self.vehicles.iter().position(|v| !v.alive);
         let gen = slot.map_or(1, |i| self.vehicles[i].gen + 1);
         let mut v = spec.build(gen);
+        self.apply_vehicle_spawn_bonuses(&mut v);
         let index = slot.unwrap_or(self.vehicles.len());
         // PROVISIONAL: the spring jitter's LCG per vehicle, seeded by slot.
         v.hover.jitter = (index as u32).wrapping_mul(0x9E37_79B9) ^ gen;

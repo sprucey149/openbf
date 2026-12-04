@@ -12,6 +12,10 @@ const XBOX_SHELL: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../extracted/xbox_bf2/shell.lvl"
 );
+const PC_SHELL: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../iso/PC_swbf2_exe/Star Wars Battlefront II Classic/GameData/data/_lvl_pc/shell.lvl"
+);
 const MISSIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions");
 /// The baked galaxy scene the scene-name check reads.
 const GAL1: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets_baked/bf2_gal1");
@@ -408,10 +412,46 @@ fn xbox_copy_bakes_the_same_galaxy() {
 }
 
 #[test]
+fn pc_copy_bakes_the_same_galaxy() {
+    let Some(pc) = read(PC_SHELL) else { return };
+    let Some(scene) = scene() else { return };
+    let (pc_def, pc_digest, pc_copy) = build(&pc, &scene).expect("PC galaxy");
+    let pc_ron = to_ron(&pc_def).unwrap();
+    let pc_sha = sha256_hex(pc_ron.as_bytes());
+    assert_eq!(pc_sha, PINNED_GALAXY, "PC galaxy matches pinned sha256");
+    assert_eq!(pc_copy.as_deref(), Some("BF2 PC"));
+    if let Some(ps2) = read(PS2_SHELL) {
+        let (ps2_def, ps2_digest, _) = build(&ps2, &scene).unwrap();
+        assert_ne!(pc_digest, ps2_digest, "PC and PS2 scripts differ");
+        assert_eq!(pc_ron, to_ron(&ps2_def).unwrap());
+    }
+    if let Some(xbox) = read(XBOX_SHELL) {
+        let (xbox_def, xbox_digest, _) = build(&xbox, &scene).unwrap();
+        assert_ne!(pc_digest, xbox_digest, "PC and Xbox scripts differ");
+        assert_eq!(pc_ron, to_ron(&xbox_def).unwrap());
+    }
+    // End-to-end bake with Source::PcLvlDir writes the byte-identical pinned galaxy.
+    let dir = scratch("pc-bake");
+    let out = dir.join("galactic");
+    let Outcome::Written {
+        path,
+        digest,
+        copy,
+    } = bake(Path::new(PC_SHELL), Path::new(GAL1), &out, Source::PcLvlDir)
+    else {
+        panic!("PC LVL dir did not bake")
+    };
+    assert_eq!(digest, pc_digest);
+    assert_eq!(copy.as_deref(), Some("BF2 PC"));
+    assert_eq!(std::fs::read(&path).unwrap(), pc_ron.as_bytes());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn known_copies_are_named() {
     let layer = openbf_layer().unwrap();
     let Some(scene) = scene() else { return };
-    for path in [PS2_SHELL, XBOX_SHELL] {
+    for path in [PS2_SHELL, XBOX_SHELL, PC_SHELL] {
         let Some(bytes) = read(path) else { continue };
         let (_, digest, copy) = build(&bytes, &scene).unwrap();
         assert!(
@@ -525,7 +565,7 @@ fn bake_writes_deterministically_and_a_corrupt_copy_writes_nothing() {
     };
     assert!(reason.contains("not in the galaxy scene"), "{reason}");
 
-    // A truncated LVL, a missing file, no baked scene and a PC LVL directory: no galaxy.
+    // A truncated LVL, a missing file, and no baked scene: no galaxy.
     std::fs::write(&shell, &bytes[..bytes.len() / 3]).unwrap();
     assert!(matches!(
         bake(&shell, gal1, &out, Source::Console),
@@ -540,10 +580,6 @@ fn bake_writes_deterministically_and_a_corrupt_copy_writes_nothing() {
         panic!("baked without a galaxy scene")
     };
     assert!(reason.starts_with("no galaxy scene"), "{reason}");
-    let Outcome::Skipped(reason) = bake(&shell, gal1, &out, Source::PcLvlDir) else {
-        panic!("PC LVL dir baked")
-    };
-    assert!(reason.starts_with("unsupported source"));
     assert!(!path.exists());
     let _ = std::fs::remove_dir_all(&dir);
 }

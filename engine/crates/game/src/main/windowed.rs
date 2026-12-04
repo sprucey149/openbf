@@ -674,6 +674,10 @@ struct App {
     current: Option<ui::shell::Launch>,
     /// Active mission index in `ui::campaign::RISE_OF_THE_EMPIRE`.
     active_campaign: Option<usize>,
+    /// Active Galactic Conquest session (persists across GC battles).
+    active_gc: Option<front::galactic::GcSession>,
+    /// Active Galactic Conquest battle bridge (present while a GC battle is running).
+    active_gc_round: Option<game::gc_battle::GcRound>,
     session: ui::shell::SessionOptions,
     /// The round ended and its end screens were left (the next playlist
     /// row loads); a pause-menu Quit leaves it false and ends the list.
@@ -1112,6 +1116,8 @@ impl App {
             playlist: std::collections::VecDeque::new(),
             current: None,
             active_campaign: None,
+            active_gc: None,
+            active_gc_round: None,
             session: ui::shell::SessionOptions::default(),
             round_over: false,
             loading: None,
@@ -1532,6 +1538,59 @@ impl App {
         self.next_round();
     }
 
+    /// Launch the pending Galactic Conquest battle from `self.active_gc`.
+    pub(super) fn start_gc_battle(&mut self) {
+        if self.netplay.is_some() {
+            return;
+        }
+        let Some((battle, splitscreen)) = self
+            .active_gc
+            .as_ref()
+            .and_then(|gc| Some((gc.next_battle()?, gc.splitscreen)))
+        else {
+            return;
+        };
+        let (map_key, setup) = match super::round_setup::gc_setup(
+            &self.missions_dir,
+            &self.assets_dir,
+            &battle,
+            false,
+        ) {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("galactic battle setup failed: {e:#}");
+                if let Some(f) = self.front.as_mut() {
+                    f.menus.galactic.status_message =
+                        Some(format!("Battle could not start: {e}"));
+                }
+                return;
+            }
+        };
+        let mode = match battle.kind {
+            galactic::BattleKind::Space => "ass".to_owned(),
+            galactic::BattleKind::Ground => "con".to_owned(),
+        };
+        self.playlist.clear();
+        self.current = None;
+        self.active_campaign = None;
+        if !splitscreen {
+            self.split_party = None;
+        }
+        self.active_gc_round = setup.gc.clone();
+        if self.begin_loading_key(&map_key, mode, None) {
+            if splitscreen {
+                self.lend_split_profiles();
+            }
+        } else {
+            self.active_gc_round = None;
+            if let Some(f) = self.front.as_mut() {
+                f.menus.galactic.status_message =
+                    Some("This Galactic Conquest map could not load.".to_owned());
+            }
+            self.init_shell();
+        }
+    }
+
     /// Launch Rise of the Empire campaign mission `index` after its opening movies.
     pub(super) fn start_campaign(&mut self, index: usize) {
         if self.netplay.is_some() {
@@ -1622,6 +1681,10 @@ impl App {
             campaign_index: (mode == "campaign")
                 .then_some(self.active_campaign)
                 .flatten(),
+            gc_battle: self
+                .active_gc_round
+                .as_ref()
+                .and_then(|_| self.active_gc.as_ref().and_then(|gc| gc.next_battle())),
         }
     }
 
@@ -2361,6 +2424,22 @@ impl App {
             self.profile.settings.viewpoint,
             self.split_party.as_ref(),
         );
+        if let (Some(gc_round), Some(gc_state)) = (
+            setup.gc.as_ref(),
+            self.active_gc.as_ref().and_then(|g| g.state.as_ref()),
+        ) {
+            let forced = gc_round.forced_seat_teams(gc_state);
+            for local_idx in 0..walk.local_count() {
+                let seat = self
+                    .split
+                    .as_ref()
+                    .map_or(local_idx, |s| s.seats.seat_number(local_idx));
+                if let Some(team) = forced.get(seat).copied().flatten() {
+                    let slot = usize::from(walk.local_slot_of(local_idx));
+                    game::gc_battle::assign_gc_player_team(&mut walk.sim, slot, team);
+                }
+            }
+        }
         self.say_split_seat_failed(&walk);
         self.install_seat_profiles(&mut walk);
         self.name_split_players(&walk);
@@ -2474,12 +2553,22 @@ impl App {
         if let Some(a) = self.audio.as_mut() {
             a.set_game_paused(paused);
         }
+        if !paused {
+            if let (Some(gc_round), Some((walk, _))) =
+                (self.active_gc_round.as_mut(), self.walk.as_mut())
+            {
+                gc_round.maybe_announce_bonuses(walk);
+            }
+        }
     }
 
     /// Restart Mission: the battle in play again from its loading screen, the
     /// rest of the playlist after it and the session's cheats kept. The left
     /// round is recorded as a Quit's is.
     fn restart_round(&mut self) {
+        if self.active_gc_round.is_some() {
+            return;
+        }
         if let Some(idx) = self.active_campaign.take() {
             self.leave_battle();
             self.start_campaign(idx);
@@ -2568,6 +2657,38 @@ impl App {
         }
     }
 
+    /// Back on the shell after a Galactic Conquest battle: apply outcome, autosave,
+    /// and reopen `Page::GalacticConquest` on `BattleResult` or `CampaignEnd`.
+    fn finish_gc_round(
+        &mut self,
+        gc_round: game::gc_battle::GcRound,
+        winning_team: Option<u8>,
+    ) {
+        let Some(gc) = self.active_gc.as_mut() else {
+            return;
+        };
+        let winner_side = match winning_team {
+            Some(t) => gc_round.gc_winner_for_team(t),
+            None => {
+                // Early quit before round completion counts as defeat for the human side.
+                let human_side = gc.human_side_for_quit(gc_round.gc_winner_for_team(0));
+                1 - human_side
+            }
+        };
+        let assets_dir = self.assets_dir.clone();
+        let save_dir = front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let front = self
+            .front
+            .get_or_insert_with(|| front::FrontShell::new(&assets_dir));
+        front
+            .menus
+            .open_page(ui::shell_ps2::Page::GalacticConquest);
+        if let Err(e) = gc.apply_battle_outcome(winner_side, &mut front.menus.galactic, &save_dir) {
+            eprintln!("galactic outcome apply failed: {e}");
+            front.menus.galactic.status_message = Some(format!("Outcome error: {e}"));
+        }
+    }
+
     /// Battle → shell (records the round). A LAN session ends with it
     /// (issue #168).
     fn leave_battle(&mut self) {
@@ -2600,6 +2721,12 @@ impl App {
             }
         }
         let finished_campaign = self.active_campaign.take();
+        let finished_gc = self.active_gc_round.take();
+        let gc_winning_team = if finished_gc.is_some() && self.round_over {
+            self.walk.as_ref().and_then(|(w, _)| w.sim.outcome)
+        } else {
+            None
+        };
         let finished_round = finished_campaign.is_some() && self.round_over;
         let won_campaign = finished_round
             && self
@@ -2677,6 +2804,9 @@ impl App {
         self.init_shell();
         if let Some(idx) = finished_campaign {
             self.finish_campaign_round(idx, won_campaign, finished_round, outro_played);
+        }
+        if let Some(gc_round) = finished_gc {
+            self.finish_gc_round(gc_round, gc_winning_team);
         }
     }
 
@@ -3117,6 +3247,7 @@ fn shell_app(
         netplay_rows: false,
         opening_humans: [0; 2],
         score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+        gc: None,
     };
     let autopilot = game::dev::on() && std::env::var("OPENBF_AUTOPILOT").is_ok_and(|v| v == "1");
     let quit_at = quit_at();

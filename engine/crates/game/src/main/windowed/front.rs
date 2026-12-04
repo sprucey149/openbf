@@ -28,6 +28,10 @@ mod controls;
 mod credits;
 #[path = "front/gal.rs"]
 mod gal;
+#[path = "front/galactic.rs"]
+pub(super) mod galactic;
+#[path = "front/galaxy.rs"]
+pub(super) mod galaxy;
 #[path = "front/players.rs"]
 mod players;
 #[path = "front/profiles.rs"]
@@ -74,6 +78,9 @@ pub(super) struct FrontShell {
     /// Lazy 3D spinning planet backdrop (`bf2_gal1`) for the campaign battle screen.
     gal: Option<gal::GalPlanetView>,
     gal_load_failed: bool,
+    /// Lazy 3D whole-galaxy backdrop (`bf2_gal1`) for Galactic Conquest.
+    galaxy_view: Option<galaxy::GalaxyView>,
+    galaxy_load_failed: bool,
     /// `metagame_menu_music` from `bf2_gal1/sounds`, played over the planet screen.
     gal_music: Option<(f32, Vec<audio::StreamTake>)>,
     /// Whether `self.music` currently plays `gal_music` instead of `shell_soundtrack`.
@@ -115,11 +122,16 @@ impl FrontShell {
     /// The front screens' menus, with the texts of whatever is mounted now.
     fn menus(assets_dir: &std::path::Path) -> ui::shell_ps2::ShellMenus {
         let texts = game::event_feed::Texts::load(assets_dir, "bf2");
-        ui::shell_ps2::ShellMenus::new(&|key: &str, english: &str| {
+        let mut menus = ui::shell_ps2::ShellMenus::new(&|key: &str, english: &str| {
             texts
                 .bf2_text(key)
                 .map_or_else(|| english.to_owned(), |t| t.trim_end().to_owned())
-        })
+        });
+        menus.set_galactic_available(
+            assets_dir.join("galactic/galaxy.ron").exists()
+                && assets_dir.join("bf2_gal1/manifest.ron").exists(),
+        );
+        menus
     }
 
     /// `[ours]` The mods finished mounting behind the title screen: their
@@ -144,7 +156,12 @@ impl FrontShell {
             .as_ref()
             .and_then(|sl| sl.stream_takes(ui::shell_ps2::MUSIC));
         let gal_music = game::sounds::SoundLib::load(&assets_dir.join("bf2_gal1"))
-            .and_then(|sl| sl.stream_takes("metagame_menu_music"));
+            .and_then(|sl| sl.stream_takes("metagame_menu_music"))
+            .or_else(|| {
+                sounds
+                    .as_ref()
+                    .and_then(|sl| sl.stream_takes("metagame_menu_music"))
+            });
         FrontShell {
             menus: Self::menus(assets_dir),
             picker: None,
@@ -164,6 +181,8 @@ impl FrontShell {
             credits: None,
             gal: None,
             gal_load_failed: false,
+            galaxy_view: None,
+            galaxy_load_failed: false,
             gal_music,
             active_gal_music: false,
             music_takes,
@@ -226,6 +245,8 @@ impl FrontShell {
     pub(super) fn clear_gal(&mut self) {
         self.gal = None;
         self.gal_load_failed = false;
+        self.galaxy_view = None;
+        self.galaxy_load_failed = false;
     }
 
     /// Tests: the shell music's takes in place of the bank's.
@@ -921,6 +942,7 @@ impl App {
         let mut launch = None;
         // Both branches of the movie step below assign it.
         let launch_campaign;
+        let mut launch_gc = false;
         let mut quit = false;
         let mut settings_model = None;
         let mut controls_model = None;
@@ -1142,7 +1164,17 @@ impl App {
             },
         ) {
             self.sync_campaign_menu_state(&mut front, edges);
-            let cmd = front.menus.step(input, start, dt);
+            let cmd = if front.menus.page == ui::shell_ps2::Page::GalacticConquest {
+                let extra = ui::shell_ps2::galactic::GcExtraInput {
+                    shop: edges & game::kbm::MENU_NORTH != 0,
+                    prev_fleet: edges & game::kbm::MENU_L1 != 0,
+                    next_fleet: edges & game::kbm::MENU_R1 != 0,
+                    delete: edges & game::kbm::MENU_SQUARE != 0,
+                };
+                front.menus.step_galactic_with_extra(input, start, extra)
+            } else {
+                front.menus.step(input, start, dt)
+            };
             self.save_campaign_menu_state(&mut front);
             match cmd {
                 Some(ui::shell_ps2::ShellCommand::InstantAction) => {
@@ -1188,7 +1220,30 @@ impl App {
                     front.mp = Some(super::lobby::MpPage::join(self.recent_rows()));
                 }
                 Some(ui::shell_ps2::ShellCommand::Quit) => quit = true,
+                Some(ui::shell_ps2::ShellCommand::OpenGalacticConquest) => {
+                    self.open_galactic_conquest(&mut front);
+                }
+                Some(ui::shell_ps2::ShellCommand::Galactic(gc_cmd)) => {
+                    launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
+                }
                 None => {}
+            }
+        }
+        if front.menus.page == ui::shell_ps2::Page::GalacticConquest
+            && front.menus.galactic.screen == ui::shell_ps2::galactic::GcScreen::CampaignEnd
+        {
+            if let Some(movie_name) = self
+                .active_gc
+                .as_mut()
+                .and_then(|gc| gc.take_victory_movie())
+            {
+                if front.movie.as_ref().is_some_and(|m| m.has(&movie_name)) {
+                    front.cutscenes.push_back(movie_name);
+                    if let Some(m) = front.movie.as_mut() {
+                        m.stop();
+                    }
+                    front.stop_music();
+                }
             }
         }
         let mut has_movie = false;
@@ -1204,9 +1259,10 @@ impl App {
         } else {
             front.movie_audio = None;
             launch_campaign = front.pending_campaign.take();
-            let launching = launch.is_some() || launch_campaign.is_some();
+            let launching = launch.is_some() || launch_campaign.is_some() || launch_gc;
             let on_planet_music = !launching
-                && front.menus.over_planet()
+                && (front.menus.over_planet()
+                    || front.menus.page == ui::shell_ps2::Page::GalacticConquest)
                 && !front.ia_open
                 && front.settings.is_none()
                 && self.controls.is_none()
@@ -1267,7 +1323,7 @@ impl App {
                 has_movie = m.shown;
             }
         }
-        let launching = launch.is_some() || launch_campaign.is_some();
+        let launching = launch.is_some() || launch_campaign.is_some() || launch_gc;
         front.menus.covered = front.ia_open
             || front.settings.is_some()
             || self.controls.is_some()
@@ -1288,6 +1344,7 @@ impl App {
         let mut setting_clicked = Vec::new();
         let mut pending_mp = None;
         let mut pending_name = None;
+        let mut gc_egui_cmd = None;
         if let (Some(r), Some(overlay), Some(window)) =
             (&mut self.renderer, &mut self.overlay, &self.window)
         {
@@ -1322,9 +1379,31 @@ impl App {
             let notice = &mut self.load_notice;
             let mp = &mut front.mp;
             let name_edit = &mut front.name_edit;
+            let draw_gc_egui = front.menus.page == ui::shell_ps2::Page::GalacticConquest
+                && !front.menus.covered;
+            if draw_gc_egui {
+                let scale = window.scale_factor().max(0.5) as f32;
+                let logical_vp = [
+                    window.inner_size().width as f32 / scale,
+                    window.inner_size().height as f32 / scale,
+                ];
+                if let (Some(gv), Some(state)) = (
+                    front.galaxy_view.as_ref(),
+                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                ) {
+                    front.menus.galactic.overlay =
+                        gv.build_ui_overlay(state, &front.menus.galactic, logical_vp);
+                } else {
+                    front.menus.galactic.overlay = Default::default();
+                }
+            }
+            let gc_ui = &mut front.menus.galactic;
             let mut mp_draw = None;
             let mut name_done = None;
             let paint = overlay.begin(window, |ctx| {
+                if draw_gc_egui {
+                    gc_egui_cmd = ui::shell_ps2::galactic::draw_galactic_egui(ctx, gc_ui);
+                }
                 if let Some(page) = mp.as_mut() {
                     mp_draw = Some(super::lobby::draw_mp(ctx, page));
                 }
@@ -1365,8 +1444,53 @@ impl App {
             if let Some(keep) = name_done {
                 pending_name = Some(keep);
             }
-            let (cam, planet_draws) =
-                campaign::planet_for_frame(&mut front, &self.assets_dir, r, dt);
+            let (cam, planet_draws) = if front.menus.page
+                == ui::shell_ps2::Page::GalacticConquest
+                && front.menus.galactic.uses_galaxy_scene()
+                && !front.menus.covered
+            {
+                if front.gal.take().is_some() {
+                    r.clear_scene();
+                    r.set_particles(Vec::new());
+                }
+                front.gal_load_failed = false;
+                if front.galaxy_view.is_none() && !front.galaxy_load_failed {
+                    front.galaxy_view = galaxy::GalaxyView::load(&self.assets_dir, r);
+                    front.galaxy_load_failed = front.galaxy_view.is_none();
+                }
+                if let (Some(gv), Some(state)) = (
+                    front.galaxy_view.as_mut(),
+                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                ) {
+                    let mode = if front.menus.galactic.screen
+                        == ui::shell_ps2::galactic::GcScreen::BodyView
+                    {
+                        front
+                            .menus
+                            .galactic
+                            .current_body()
+                            .map(|b| galaxy::GalaxyCameraMode::Body(b.id.clone()))
+                            .unwrap_or(galaxy::GalaxyCameraMode::Overview)
+                    } else {
+                        galaxy::GalaxyCameraMode::Overview
+                    };
+                    gv.set_camera_mode(mode);
+                    (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);
+                    let frame = gv.advance_and_build(state, dt);
+                    r.set_point_lights(frame.lights);
+                    r.set_particles(frame.particles);
+                    (frame.camera, frame.draws)
+                } else {
+                    (Camera::default(), Vec::new())
+                }
+            } else {
+                front.galaxy_load_failed = false;
+                if front.galaxy_view.take().is_some() {
+                    r.clear_scene();
+                    r.set_particles(Vec::new());
+                }
+                campaign::planet_for_frame(&mut front, &self.assets_dir, r, dt)
+            };
             let view = &mut front.view;
             if let Err(e) = r.render_with_overlay(
                 &cam,
@@ -1382,6 +1506,9 @@ impl App {
                 eprintln!("render: {e}");
                 self.request_close(super::CloseReason::Error);
             }
+        }
+        if let Some(gc_cmd) = gc_egui_cmd {
+            launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
         }
         if let Some(sound) = control_clicked.and_then(|row| self.activate_control_row(row)) {
             front.cue(sound);
@@ -1418,6 +1545,8 @@ impl App {
         let split_launch = (front.menus.page == ui::shell_ps2::Page::SplitModes
             && front.party.can_start())
         .then(|| front.party.owners().clone());
+        let gc_split_launch = (front.menus.galactic.from_split && front.party.can_start())
+            .then(|| front.party.owners().clone());
         self.front = Some(front);
         if quit {
             self.request_close(super::CloseReason::Quit);
@@ -1429,8 +1558,97 @@ impl App {
         if let Some(index) = launch_campaign {
             self.start_campaign(index);
         }
+        if launch_gc {
+            if let Some(party) = gc_split_launch {
+                self.split_party = Some(party);
+            }
+            self.start_gc_battle();
+        }
         if let Some(done) = mp_done {
             self.mp_done(done);
+        }
+    }
+
+    /// Initialize Galactic Conquest session state when entering `Page::GalacticConquest`.
+    fn open_galactic_conquest(&mut self, front: &mut FrontShell) {
+        let from_split = front.menus.galactic.from_split;
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        match galactic::GcSession::load_from_assets(&self.assets_dir, from_split) {
+            Ok(mut session) => {
+                if from_split {
+                    let names = self.party_seat_names(&front.party);
+                    let seated = party_seated(front.party.owners());
+                    let mut seats = Vec::new();
+                    for seat in 0..4u8 {
+                        if seated[seat as usize] {
+                            let name = names[seat as usize]
+                                .clone()
+                                .unwrap_or_else(|| format!("P{}", seat + 1));
+                            seats.push(ui::shell_ps2::galactic::GcSeatAssignment {
+                                seat,
+                                name,
+                                side: 0,
+                            });
+                        }
+                    }
+                    if !seats.is_empty() {
+                        front.menus.galactic.seats = seats;
+                    }
+                } else {
+                    front.menus.galactic.seats = vec![ui::shell_ps2::galactic::GcSeatAssignment {
+                        seat: 0,
+                        name: if self.profile.name.is_empty() {
+                            "P1".into()
+                        } else {
+                            self.profile.name.clone()
+                        },
+                        side: 0,
+                    }];
+                }
+                session.refresh_saves(&save_dir);
+                front
+                    .menus
+                    .galactic
+                    .set_screen(ui::shell_ps2::galactic::GcScreen::ScenarioSelect);
+                front.menus.galactic.status_message = None;
+                session.sync_ui(&mut front.menus.galactic);
+                self.active_gc = Some(session);
+            }
+            Err(e) => {
+                eprintln!("galactic conquest unavailable: {e}");
+                front.menus.galactic.status_message =
+                    Some(format!("Galactic Conquest unavailable: {e}"));
+                self.active_gc = None;
+            }
+        }
+    }
+
+    /// Dispatch a `GcUiCommand` to `self.active_gc`, returning `true` if a battle should launch.
+    fn dispatch_gc_command(
+        &mut self,
+        front: &mut FrontShell,
+        cmd: ui::shell_ps2::galactic::GcUiCommand,
+    ) -> bool {
+        if self.active_gc.is_none() {
+            self.open_galactic_conquest(front);
+        }
+        let Some(gc) = self.active_gc.as_mut() else {
+            return false;
+        };
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        match gc.handle_command(cmd, &mut front.menus.galactic, &save_dir, &self.profile.name) {
+            galactic::GcCommandResult::Stay => false,
+            galactic::GcCommandResult::LaunchBattle => true,
+            galactic::GcCommandResult::ReturnToShell => {
+                let back = if front.menus.galactic.from_split {
+                    ui::shell_ps2::Page::SplitModes
+                } else {
+                    ui::shell_ps2::Page::Singleplayer
+                };
+                self.active_gc = None;
+                front.menus.open_page(back);
+                false
+            }
         }
     }
 

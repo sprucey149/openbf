@@ -203,7 +203,10 @@ impl Sim {
                 }
             }
             if let Some(target) = channel.target.filter(|&h| self.unit(h).is_some()) {
-                let mut desc = self.weapon_classes[class].ordnance.damage_desc(0.0, false);
+                let team_bonus = self.team_bonuses.has_advanced_blasters(self.units[i].team);
+                let mut desc = self.weapon_classes[class]
+                    .ordnance
+                    .damage_desc(0.0, team_bonus);
                 let attenuation = if falloff < 1.0 {
                     if channel.target_score < 1.0 {
                         let a = (1.0 - channel.target_score) * (1.0 - channel.target_score);

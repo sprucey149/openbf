@@ -328,6 +328,11 @@ pub struct Sim {
     pub ai_spawn_allowed: [bool; 2],
     /// BF2 mission hero classes and offer lifecycle; absent on other content.
     pub heroes: Option<super::heroes::Heroes>,
+    /// Galactic Conquest metagame hero gating: when true, heroes unlock per
+    /// team only if that team holds the `leader` bonus and its timer has elapsed.
+    pub metagame_heroes: bool,
+    /// Galactic Conquest per-team battle bonuses; empty outside GC.
+    pub team_bonuses: super::team_bonus::TeamBonuses,
     pub deathmatch: Option<super::deathmatch::Deathmatch>,
     pub space_assault: Option<super::space_assault::SpaceAssault>,
     pub ctf: Option<super::ctf::CtfState>,
@@ -1291,6 +1296,8 @@ impl Sim {
             class_enabled: [Vec::new(), Vec::new()],
             ai_spawn_allowed: [true, true],
             heroes: None,
+            metagame_heroes: false,
+            team_bonuses: super::team_bonus::TeamBonuses::default(),
             deathmatch: None,
             space_assault: None,
             ctf: None,

@@ -1,0 +1,975 @@
+//! Galactic Conquest 3D galaxy renderer, screen-space projection, picking, and
+//! stick-direction lane navigation (`analysis/plan/GALACTIC_CONQUEST.md` §4.3, §4.5, §4.13).
+//!
+//! Grown from [`super::gal::GalPlanetView`]: loads `bf2_gal1` with all planet globes,
+//! the Death Star (`dea`), Tantive IV (`tantive`), `gal_prp_galaxy` backdrop + glow stars,
+//! all four fleet model classes, `<node>_camera` poses, `<node>_fleet1`/`<node>_fleet2`
+//! anchor transforms, and `star01..star20` slot positions.
+
+#![allow(dead_code)]
+
+use std::collections::{BTreeMap, HashMap};
+use std::f32::consts::{FRAC_PI_2, PI, TAU};
+use std::path::Path;
+
+use galactic::{GcState, SiteOwner};
+use glam::{Mat4, Vec2, Vec3};
+use manifest::galactic::{Anchor, Body, BodyKind, SiteMarker, SiteRole};
+use manifest::ManifestInstance;
+use render::{Camera, DrawCmd, ParticleDraw, PointLight, Renderer};
+
+use super::gal::{
+    camera_from_instance, planet_anim, GALAXY_SPIN_RAD_PER_SEC, PLANET_SPIN_RAD_PER_SEC,
+    PS2_GAL_FOV_Y_RAD,
+};
+
+#[path = "galaxy/nav.rs"]
+mod nav;
+#[cfg(test)]
+#[path = "galaxy/tests.rs"]
+mod tests;
+
+#[allow(unused_imports)]
+pub(super) use nav::{GalaxyNavEvent, GalaxyNavInput, GalaxyNavState, StickNav};
+
+/// All planet, moon, and station globe instances in `bf2_gal1`.
+const ALL_PLANET_GLOBES: &[&str] = &[
+    "cor", "dag", "dea", "end", "end_giant", "fel", "geo", "hot", "kam", "kas", "mus", "myg",
+    "nab", "pol", "tat", "uta", "yav", "yav_giant",
+];
+
+/// Orbital ship marker instances in `bf2_gal1`.
+const ORBITAL_PROPS: &[&str] = &["tantive"];
+
+/// Fleet model classes available in `bf2_gal1/classes.ron`.
+const FLEET_MODEL_CLASSES: &[&str] = &[
+    "gal_prp_assaultship",
+    "gal_prp_fedcruiser",
+    "gal_prp_moncalamaricruiser",
+    "gal_prp_stardestroyer",
+];
+
+const FLEET_TPL_PREFIX: &str = "__fleet_tpl::";
+const STANDIN_GLOBE_NAME: &str = "__standin_globe";
+const STANDIN_GLOBE_CLASS: &str = "gal_prp_yavin";
+
+/// Default overview framing of the `bf2_gal1` XZ plane (X in [-175, 217], Z in [-121, 164]).
+const OVERVIEW_EYE: Vec3 = Vec3::new(10.0, 460.0, 320.0);
+const OVERVIEW_TARGET: Vec3 = Vec3::new(10.0, 0.0, 15.0);
+const CAMERA_LERP_SPEED: f32 = 7.0;
+
+/// Screen-space picking radii (pixels) and site-beacon ring radii.
+pub(super) const DEFAULT_BODY_HIT_RADIUS_PX: f32 = 28.0;
+pub(super) const DEFAULT_SITE_HIT_RADIUS_PX: f32 = 18.0;
+const OVERVIEW_BEACON_RING_PX: f32 = 18.0;
+const BODY_BEACON_RING_PX: f32 = 72.0;
+
+/// Camera framing mode for [`GalaxyView`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GalaxyCameraMode {
+    /// Elevated whole-galaxy overview pose.
+    Overview,
+    /// Zoomed to a specific body's `<anchor>_camera` (or computed fallback pose).
+    Body(String),
+}
+
+/// Output of one [`GalaxyView::advance_and_build`] step, ready for [`Renderer`].
+pub(super) struct GalaxyFrame {
+    pub(super) camera: Camera,
+    pub(super) draws: Vec<DrawCmd>,
+    pub(super) lights: Vec<PointLight>,
+    pub(super) particles: Vec<ParticleDraw>,
+}
+
+/// Visual state of a projected site beacon (§4.3, §4.10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BeaconVisual {
+    /// Owned by GC side `0` or `1`.
+    Side(u8),
+    /// Neutral or out-of-play (grey).
+    Neutral,
+    /// Dormant site whose mod/map is currently missing (hollow ring).
+    Dormant,
+}
+
+/// Projected 2D screen position and summary state of a galaxy body or star node.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ProjectedBody {
+    pub(super) body_id: String,
+    pub(super) kind: BodyKind,
+    pub(super) screen_pos: [f32; 2],
+    pub(super) world_pos: Vec3,
+    /// `Some(side)` when all active non-space sites on this body belong to `side`.
+    pub(super) held_by: Option<u8>,
+    pub(super) fleets: [bool; 2],
+}
+
+/// Projected 2D screen position of a site beacon around a body.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ProjectedSiteBeacon {
+    pub(super) body_id: String,
+    pub(super) site_id: String,
+    pub(super) role: SiteRole,
+    pub(super) screen_pos: [f32; 2],
+    pub(super) visual: BeaconVisual,
+    pub(super) is_orbital: bool,
+}
+
+/// Projected 2D endpoints of an era-filtered hyperspace lane.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ProjectedLane {
+    pub(super) a: String,
+    pub(super) b: String,
+    pub(super) start: [f32; 2],
+    pub(super) end: [f32; 2],
+}
+
+struct ModelGroup {
+    center: Vec3,
+    draws: Vec<(usize, Mat4)>,
+}
+
+struct GalaxyBackdrop {
+    pivot: Vec3,
+    base_matrix: Mat4,
+    draws: Vec<(usize, Mat4)>,
+    effects: Vec<manifest::ManifestAttachedEffect>,
+}
+
+/// Whole-galaxy 3D renderer for Galactic Conquest (`bf2_gal1`).
+pub(super) struct GalaxyView {
+    gpu: game::viewer::SceneGpu,
+    planets: HashMap<String, ModelGroup>,
+    orbital_props: HashMap<String, ModelGroup>,
+    fleet_templates: HashMap<String, Vec<(usize, Mat4)>>,
+    standin_globe: Vec<(usize, Mat4)>,
+    /// `<node>_camera` poses (keyed by lowercase node stem).
+    cameras: HashMap<String, Camera>,
+    /// `<node>_fleet1` (side 0) and `<node>_fleet2` (side 1) transforms.
+    fleet_anchors: HashMap<(String, u8), Mat4>,
+    /// World positions of every named entity and `star01..star20` slot.
+    node_positions: HashMap<String, Vec3>,
+    lights: HashMap<String, Vec<PointLight>>,
+    overview_lights: Vec<PointLight>,
+    galaxy: Option<GalaxyBackdrop>,
+    fx_lib: game::fx::Library,
+    overview_camera: Camera,
+    camera_mode: GalaxyCameraMode,
+    camera: Camera,
+    spin_angle: f32,
+    galaxy_angle: f32,
+}
+
+/// Constructs a [`render::Camera`] positioned at `eye` looking toward `target`.
+pub(super) fn camera_looking_at(eye: Vec3, target: Vec3, fov_y: f32) -> Camera {
+    let fwd = (target - eye).normalize_or(Vec3::NEG_Z);
+    Camera {
+        position: eye,
+        yaw: (-fwd.x).atan2(-fwd.z),
+        pitch: fwd.y.clamp(-0.999, 0.999).asin(),
+        roll: 0.0,
+        fov_y,
+        near: 0.1,
+        far: 2000.0,
+    }
+}
+
+fn lerp_angle(a: f32, b: f32, t: f32) -> f32 {
+    let mut diff = (b - a).rem_euclid(TAU);
+    if diff > PI {
+        diff -= TAU;
+    }
+    a + diff * t
+}
+
+/// Smoothly interpolates two cameras with shortest-arc yaw/roll blending.
+pub(super) fn lerp_camera(cur: Camera, target: Camera, alpha: f32) -> Camera {
+    let t = alpha.clamp(0.0, 1.0);
+    Camera {
+        position: cur.position.lerp(target.position, t),
+        yaw: lerp_angle(cur.yaw, target.yaw, t),
+        pitch: cur.pitch + (target.pitch - cur.pitch) * t,
+        roll: lerp_angle(cur.roll, target.roll, t),
+        fov_y: cur.fov_y + (target.fov_y - cur.fov_y) * t,
+        near: cur.near + (target.near - cur.near) * t,
+        far: cur.far + (target.far - cur.far) * t,
+    }
+}
+
+/// Projects a 3D world position into 2D screen pixels (`+x` right, `+y` down).
+///
+/// Returns `None` if the point is behind the camera or outside `[near, far]`.
+pub(super) fn project_world_to_screen(
+    camera: &Camera,
+    world_pos: Vec3,
+    viewport: [f32; 2],
+) -> Option<[f32; 2]> {
+    if viewport[0] <= 0.0 || viewport[1] <= 0.0 {
+        return None;
+    }
+    let clip = camera.view_proj(viewport[0] / viewport[1]) * world_pos.extend(1.0);
+    if clip.w <= 1e-5 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    // Reverse-Z: 1.0 at near plane, 0.0 at far plane.
+    if !(0.0..=1.0).contains(&ndc.z) {
+        return None;
+    }
+    Some([
+        (ndc.x * 0.5 + 0.5) * viewport[0],
+        (0.5 - ndc.y * 0.5) * viewport[1],
+    ])
+}
+
+fn body_held_by(state: &GcState, body_id: &str) -> Option<u8> {
+    let body = state.galaxy.bodies.get(body_id)?;
+    let mut holder: Option<u8> = None;
+    let mut active = 0usize;
+    for (site_id, site) in &body.sites {
+        if site.role == SiteRole::Space {
+            continue;
+        }
+        let Some(st) = state.sites.get(site_id) else {
+            continue;
+        };
+        if st.dormant || st.owner == SiteOwner::OutOfPlay {
+            continue;
+        }
+        active += 1;
+        match st.owner {
+            SiteOwner::Side(s) if holder.is_none() || holder == Some(s) => holder = Some(s),
+            _ => return None,
+        }
+    }
+    (active > 0).then_some(holder).flatten()
+}
+
+fn standin_tint(body_id: &str) -> [f32; 4] {
+    match body_id {
+        "bes" => [0.95, 0.68, 0.45, 1.0],
+        "rhn" => [0.72, 0.88, 1.0, 1.0],
+        _ => [0.68, 0.80, 0.90, 1.0],
+    }
+}
+
+/// Pure projection of all bodies in `state` given a camera and world-position lookup.
+pub(super) fn project_bodies_with_positions(
+    camera: &Camera,
+    state: &GcState,
+    positions: &BTreeMap<String, Vec3>,
+    viewport: [f32; 2],
+) -> Vec<ProjectedBody> {
+    let mut out = Vec::with_capacity(state.galaxy.bodies.len());
+    for (body_id, body) in &state.galaxy.bodies {
+        let Some(&world_pos) = positions.get(body_id) else {
+            continue;
+        };
+        let Some(screen_pos) = project_world_to_screen(camera, world_pos, viewport) else {
+            continue;
+        };
+        let fleets = state.fleets.get(body_id).map_or([false, false], |f| f.sides);
+        out.push(ProjectedBody {
+            body_id: body_id.clone(),
+            kind: body.kind,
+            screen_pos,
+            world_pos,
+            held_by: body_held_by(state, body_id),
+            fleets,
+        });
+    }
+    out
+}
+
+/// Pure projection of site beacons around `body_id`.
+pub(super) fn project_beacons_with_positions(
+    camera: &Camera,
+    state: &GcState,
+    body_id: &str,
+    body_positions: &BTreeMap<String, Vec3>,
+    orbital_positions: &BTreeMap<String, Vec3>,
+    ring_radius_px: f32,
+    viewport: [f32; 2],
+) -> Vec<ProjectedSiteBeacon> {
+    let (Some(body), Some(&body_world)) =
+        (state.galaxy.bodies.get(body_id), body_positions.get(body_id))
+    else {
+        return Vec::new();
+    };
+    let Some(center_px) = project_world_to_screen(camera, body_world, viewport) else {
+        return Vec::new();
+    };
+
+    let ring_count = body
+        .sites
+        .values()
+        .filter(|s| s.role != SiteRole::Space && matches!(s.marker, SiteMarker::Ring))
+        .count()
+        .max(1);
+
+    let mut out = Vec::new();
+    let mut ring_idx = 0usize;
+    for (site_id, site) in &body.sites {
+        if site.role == SiteRole::Space {
+            continue;
+        }
+        let visual = match state.sites.get(site_id) {
+            Some(st) if st.dormant => BeaconVisual::Dormant,
+            Some(st) => match st.owner {
+                SiteOwner::Side(s) => BeaconVisual::Side(s),
+                SiteOwner::Neutral | SiteOwner::OutOfPlay => BeaconVisual::Neutral,
+            },
+            None => BeaconVisual::Neutral,
+        };
+        let (screen_pos, is_orbital) = match &site.marker {
+            SiteMarker::Entity(ent_name) => {
+                let pos = orbital_positions
+                    .get(&ent_name.to_ascii_lowercase())
+                    .and_then(|&w| project_world_to_screen(camera, w, viewport))
+                    .unwrap_or([center_px[0] + ring_radius_px * 1.35, center_px[1]]);
+                (pos, true)
+            }
+            SiteMarker::Ring => {
+                let angle = -FRAC_PI_2 + TAU * (ring_idx as f32 / ring_count as f32);
+                ring_idx += 1;
+                (
+                    [
+                        center_px[0] + angle.cos() * ring_radius_px,
+                        center_px[1] + angle.sin() * ring_radius_px,
+                    ],
+                    site.role == SiteRole::Orbital,
+                )
+            }
+        };
+        out.push(ProjectedSiteBeacon {
+            body_id: body_id.to_owned(),
+            site_id: site_id.clone(),
+            role: site.role,
+            screen_pos,
+            visual,
+            is_orbital,
+        });
+    }
+    out
+}
+
+/// Pure projection of era-filtered hyperspace lanes.
+pub(super) fn project_lanes_with_positions(
+    camera: &Camera,
+    state: &GcState,
+    positions: &BTreeMap<String, Vec3>,
+    viewport: [f32; 2],
+) -> Vec<ProjectedLane> {
+    let mut out = Vec::with_capacity(state.galaxy.lanes.len());
+    for (a, b) in &state.galaxy.lanes {
+        let (Some(&wa), Some(&wb)) = (positions.get(a), positions.get(b)) else {
+            continue;
+        };
+        let (Some(start), Some(end)) = (
+            project_world_to_screen(camera, wa, viewport),
+            project_world_to_screen(camera, wb, viewport),
+        ) else {
+            continue;
+        };
+        out.push(ProjectedLane {
+            a: a.clone(),
+            b: b.clone(),
+            start,
+            end,
+        });
+    }
+    out
+}
+
+/// Picks the nearest projected body within `hit_radius` pixels of `screen_pos`.
+pub(super) fn pick_nearest_body(
+    bodies: &[ProjectedBody],
+    screen_pos: [f32; 2],
+    hit_radius: f32,
+) -> Option<String> {
+    let (max_d2, p) = (hit_radius * hit_radius, Vec2::from(screen_pos));
+    bodies
+        .iter()
+        .filter_map(|b| {
+            let d2 = Vec2::from(b.screen_pos).distance_squared(p);
+            (d2 <= max_d2).then_some((d2, b.body_id.as_str()))
+        })
+        .min_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)))
+        .map(|(_, id)| id.to_owned())
+}
+
+/// Picks the nearest projected site beacon within `hit_radius` pixels of `screen_pos`.
+pub(super) fn pick_nearest_site(
+    beacons: &[ProjectedSiteBeacon],
+    screen_pos: [f32; 2],
+    hit_radius: f32,
+) -> Option<String> {
+    let (max_d2, p) = (hit_radius * hit_radius, Vec2::from(screen_pos));
+    beacons
+        .iter()
+        .filter_map(|b| {
+            let d2 = Vec2::from(b.screen_pos).distance_squared(p);
+            (d2 <= max_d2).then_some((d2, b.site_id.as_str()))
+        })
+        .min_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)))
+        .map(|(_, id)| id.to_owned())
+}
+
+fn collect_range(
+    gpu_draws: &[DrawCmd],
+    range: std::ops::Range<usize>,
+    dst: &mut Vec<(usize, Mat4)>,
+) {
+    for idx in range {
+        if let Some(cmd) = gpu_draws.get(idx) {
+            dst.push((idx, cmd.model));
+        }
+    }
+}
+
+impl GalaxyView {
+    /// Loads `bf2_gal1` with all planets, stations, orbital markers, fleet classes,
+    /// camera poses, fleet anchors, star slots, local lights, and galaxy glow stars.
+    pub(super) fn load(assets_dir: &Path, r: &mut Renderer) -> Option<Self> {
+        let dir = assets_dir.join("bf2_gal1");
+        let mut scene = match game::assets::load_scene(&dir) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("galactic conquest scene load failed: {e:#}");
+                return None;
+            }
+        };
+
+        let mut cameras = HashMap::new();
+        let mut fleet_anchors = HashMap::new();
+        let mut node_positions = HashMap::new();
+        let mut galaxy_inst = None;
+
+        for inst in &scene.manifest.instances {
+            let lower = inst.name.to_ascii_lowercase();
+            let pos = Vec3::from(inst.translation);
+            if let Some(stem) = lower
+                .strip_suffix("_camera_pos")
+                .or_else(|| lower.strip_suffix("_camera"))
+            {
+                cameras.insert(
+                    stem.to_owned(),
+                    camera_from_instance(inst.rotation, inst.translation),
+                );
+            } else if let Some(stem) = lower.strip_suffix("_fleet1") {
+                fleet_anchors.insert(
+                    (stem.to_owned(), 0u8),
+                    game::viewer::instance_matrix(inst.rotation, inst.translation),
+                );
+            } else if let Some(stem) = lower.strip_suffix("_fleet2") {
+                fleet_anchors.insert(
+                    (stem.to_owned(), 1u8),
+                    game::viewer::instance_matrix(inst.rotation, inst.translation),
+                );
+            } else if lower == "gal_prp_galaxy" {
+                galaxy_inst = Some((
+                    pos,
+                    game::viewer::instance_matrix(inst.rotation, inst.translation),
+                ));
+            } else if !lower.ends_with("_system") {
+                node_positions.insert(lower, pos);
+            }
+        }
+
+        let galaxy_effects = scene
+            .resolve_class("gal_prp_galaxy")
+            .map(|c| c.effects.clone())
+            .unwrap_or_default();
+        let fx_lib = game::fx::Library::load(assets_dir, &dir, "bf2", &[]);
+
+        let mut lights: HashMap<String, Vec<PointLight>> = HashMap::new();
+        let mut overview_lights = Vec::new();
+        let authored = game::point_light::authored(&scene.manifest);
+        for (raw, light) in scene.manifest.point_lights.iter().zip(authored) {
+            let lower = raw.name.to_ascii_lowercase();
+            if let Some(stem) = lower
+                .strip_suffix("_star")
+                .or_else(|| lower.strip_suffix("_amb"))
+            {
+                lights.entry(stem.to_owned()).or_default().push(light);
+            }
+            if overview_lights.len() < 16 {
+                overview_lights.push(light);
+            }
+        }
+
+        scene.manifest.instances.retain(|inst| {
+            if inst.class.eq_ignore_ascii_case("gal_prp_camera_pos") {
+                return false;
+            }
+            let lower = inst.name.to_ascii_lowercase();
+            ALL_PLANET_GLOBES.contains(&lower.as_str())
+                || ORBITAL_PROPS.contains(&lower.as_str())
+                || lower == "gal_prp_galaxy"
+        });
+
+        let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        for &class_name in FLEET_MODEL_CLASSES {
+            if scene.resolve_class(class_name).is_some() {
+                scene.manifest.instances.push(ManifestInstance {
+                    class: class_name.to_owned(),
+                    name: format!("{FLEET_TPL_PREFIX}{class_name}"),
+                    rotation: identity_rot,
+                    translation: [0.0, 0.0, 0.0],
+                    props: Vec::new(),
+                });
+            }
+        }
+        if scene.resolve_class(STANDIN_GLOBE_CLASS).is_some() {
+            scene.manifest.instances.push(ManifestInstance {
+                class: STANDIN_GLOBE_CLASS.to_owned(),
+                name: STANDIN_GLOBE_NAME.to_owned(),
+                rotation: identity_rot,
+                translation: [0.0, 0.0, 0.0],
+                props: Vec::new(),
+            });
+        }
+
+        let gpu = match game::viewer::upload_scene(r, &scene) {
+            Ok(gpu) => gpu,
+            Err(e) => {
+                eprintln!("galactic conquest scene upload failed: {e:#}");
+                return None;
+            }
+        };
+
+        let mut planets: HashMap<String, ModelGroup> = HashMap::new();
+        let mut orbital_props: HashMap<String, ModelGroup> = HashMap::new();
+        let mut fleet_templates: HashMap<String, Vec<(usize, Mat4)>> = HashMap::new();
+        let mut standin_globe = Vec::new();
+        let mut galaxy_draws = Vec::new();
+
+        for &(inst_idx, ref range) in &gpu.instance_draws {
+            let Some(inst) = scene.manifest.instances.get(inst_idx as usize) else {
+                continue;
+            };
+            let key = inst.name.to_ascii_lowercase();
+            let center = Vec3::from(inst.translation);
+            if let Some(class_key) = key.strip_prefix(FLEET_TPL_PREFIX) {
+                let dst = fleet_templates.entry(class_key.to_owned()).or_default();
+                collect_range(&gpu.draws, range.clone(), dst);
+            } else if key == STANDIN_GLOBE_NAME {
+                collect_range(&gpu.draws, range.clone(), &mut standin_globe);
+            } else if key == "gal_prp_galaxy" {
+                collect_range(&gpu.draws, range.clone(), &mut galaxy_draws);
+            } else if ORBITAL_PROPS.contains(&key.as_str()) {
+                let grp = orbital_props.entry(key).or_insert_with(|| ModelGroup {
+                    center,
+                    draws: Vec::new(),
+                });
+                collect_range(&gpu.draws, range.clone(), &mut grp.draws);
+            } else {
+                let grp = planets.entry(key).or_insert_with(|| ModelGroup {
+                    center,
+                    draws: Vec::new(),
+                });
+                collect_range(&gpu.draws, range.clone(), &mut grp.draws);
+            }
+        }
+
+        let galaxy = galaxy_inst.map(|(pivot, base_matrix)| GalaxyBackdrop {
+            pivot,
+            base_matrix,
+            draws: galaxy_draws,
+            effects: galaxy_effects,
+        });
+        let overview_camera = camera_looking_at(OVERVIEW_EYE, OVERVIEW_TARGET, PS2_GAL_FOV_Y_RAD);
+
+        Some(Self {
+            gpu,
+            planets,
+            orbital_props,
+            fleet_templates,
+            standin_globe,
+            cameras,
+            fleet_anchors,
+            node_positions,
+            lights,
+            overview_lights,
+            galaxy,
+            fx_lib,
+            overview_camera,
+            camera_mode: GalaxyCameraMode::Overview,
+            camera: overview_camera,
+            spin_angle: 0.0,
+            galaxy_angle: 0.0,
+        })
+    }
+
+    pub(super) fn camera_mode(&self) -> &GalaxyCameraMode {
+        &self.camera_mode
+    }
+
+    pub(super) fn set_camera_mode(&mut self, mode: GalaxyCameraMode) {
+        self.camera_mode = mode;
+    }
+
+    pub(super) fn camera(&self) -> Camera {
+        self.camera
+    }
+
+    /// Immediately snaps the camera to the active mode's target pose.
+    pub(super) fn snap_camera(&mut self, state: &GcState) {
+        self.camera = self.target_camera(state);
+    }
+
+    /// Resolves a body's 3D world position from its [`Anchor`].
+    pub(super) fn body_world_pos(&self, body: &Body) -> Vec3 {
+        match &body.anchor {
+            Anchor::Entity(name) | Anchor::Slot(name) => {
+                let key = name.to_ascii_lowercase();
+                self.planets
+                    .get(&key)
+                    .map(|g| g.center)
+                    .or_else(|| self.node_positions.get(&key).copied())
+                    .unwrap_or(Vec3::ZERO)
+            }
+            Anchor::Pos(p) => Vec3::from(*p),
+        }
+    }
+
+    fn target_camera(&self, state: &GcState) -> Camera {
+        match &self.camera_mode {
+            GalaxyCameraMode::Overview => self.overview_camera,
+            GalaxyCameraMode::Body(body_id) => {
+                let Some(body) = state.galaxy.bodies.get(body_id) else {
+                    return self.overview_camera;
+                };
+                if let Anchor::Entity(name) | Anchor::Slot(name) = &body.anchor {
+                    if let Some(&cam) = self.cameras.get(&name.to_ascii_lowercase()) {
+                        return cam;
+                    }
+                }
+                let pos = self.body_world_pos(body);
+                camera_looking_at(pos + Vec3::new(0.0, 3.0, 12.0), pos, PS2_GAL_FOV_Y_RAD)
+            }
+        }
+    }
+
+    fn fleet_anchor_matrix(&self, body: &Body, side: u8) -> Mat4 {
+        if let Anchor::Entity(name) | Anchor::Slot(name) = &body.anchor {
+            if let Some(&mat) = self.fleet_anchors.get(&(name.to_ascii_lowercase(), side)) {
+                return mat;
+            }
+        }
+        let pos = self.body_world_pos(body);
+        let offset = if side == 0 {
+            Vec3::new(-4.5, 1.5, 3.0)
+        } else {
+            Vec3::new(4.5, 1.5, -3.0)
+        };
+        Mat4::from_translation(pos + offset)
+    }
+
+    fn body_positions_map(&self, state: &GcState) -> BTreeMap<String, Vec3> {
+        state
+            .galaxy
+            .bodies
+            .iter()
+            .map(|(id, body)| (id.clone(), self.body_world_pos(body)))
+            .collect()
+    }
+
+    fn orbital_positions_map(&self) -> BTreeMap<String, Vec3> {
+        self.orbital_props
+            .iter()
+            .map(|(k, g)| (k.clone(), g.center))
+            .collect()
+    }
+
+    fn push_xform_draws(
+        &self,
+        entries: &[(usize, Mat4)],
+        xform: Mat4,
+        tint: Option<[f32; 4]>,
+        out: &mut Vec<DrawCmd>,
+    ) {
+        for &(idx, base_model) in entries {
+            let mut cmd = self.gpu.draws[idx];
+            cmd.model = xform * base_model;
+            if let Some(color) = tint {
+                cmd.color = color;
+            }
+            cmd.cull = None;
+            cmd.lod = None;
+            out.push(cmd);
+        }
+    }
+
+    fn push_planet_group(&self, name: &str, out: &mut Vec<DrawCmd>) {
+        let Some(group) = self.planets.get(name) else {
+            return;
+        };
+        let (tilt, spin_rate) = planet_anim(name);
+        let spin = if spin_rate == 0.0 && tilt == 0.0 {
+            Mat4::IDENTITY
+        } else {
+            let angle = if spin_rate == 0.0 { 0.0 } else { self.spin_angle };
+            Mat4::from_translation(group.center)
+                * Mat4::from_rotation_x(tilt)
+                * Mat4::from_rotation_y(angle)
+                * Mat4::from_translation(-group.center)
+        };
+        self.push_xform_draws(&group.draws, spin, None, out);
+    }
+
+    /// Advances animations & camera interpolation and builds draw commands for `state`.
+    pub(super) fn advance_and_build(&mut self, state: &GcState, dt: f32) -> GalaxyFrame {
+        self.spin_angle = (self.spin_angle + dt * PLANET_SPIN_RAD_PER_SEC).rem_euclid(TAU);
+        self.galaxy_angle = (self.galaxy_angle + dt * GALAXY_SPIN_RAD_PER_SEC).rem_euclid(TAU);
+
+        let target_cam = self.target_camera(state);
+        self.camera = if dt <= 0.0 {
+            target_cam
+        } else {
+            lerp_camera(self.camera, target_cam, 1.0 - (-dt * CAMERA_LERP_SPEED).exp())
+        };
+
+        let mut draws = Vec::new();
+        if matches!(self.camera_mode, GalaxyCameraMode::Overview) {
+            if let Some(gal) = &self.galaxy {
+                let gal_spin = Mat4::from_translation(gal.pivot)
+                    * Mat4::from_rotation_y(self.galaxy_angle)
+                    * Mat4::from_translation(-gal.pivot);
+                self.push_xform_draws(&gal.draws, gal_spin, None, &mut draws);
+            }
+        }
+
+        for (body_id, body) in &state.galaxy.bodies {
+            if body.kind != BodyKind::Star {
+                let entity_key = match &body.anchor {
+                    Anchor::Entity(name) => Some(name.to_ascii_lowercase()),
+                    _ => None,
+                };
+                if let Some(ref key) = entity_key.filter(|k| self.planets.contains_key(k)) {
+                    self.push_planet_group(key, &mut draws);
+                    if key == "yav" {
+                        self.push_planet_group("yav_giant", &mut draws);
+                    } else if key == "end" {
+                        self.push_planet_group("end_giant", &mut draws);
+                    }
+                } else if !self.standin_globe.is_empty() {
+                    let (tilt, spin_rate) = planet_anim(body_id);
+                    let angle = if spin_rate == 0.0 { 0.0 } else { self.spin_angle };
+                    let xform = Mat4::from_translation(self.body_world_pos(body))
+                        * Mat4::from_rotation_x(tilt)
+                        * Mat4::from_rotation_y(angle);
+                    self.push_xform_draws(
+                        &self.standin_globe,
+                        xform,
+                        Some(standin_tint(body_id)),
+                        &mut draws,
+                    );
+                }
+            }
+            for site in body.sites.values() {
+                if let SiteMarker::Entity(ent_name) = &site.marker {
+                    if let Some(group) = self.orbital_props.get(&ent_name.to_ascii_lowercase()) {
+                        self.push_xform_draws(&group.draws, Mat4::IDENTITY, None, &mut draws);
+                    }
+                }
+            }
+        }
+
+        for (body_id, presence) in &state.fleets {
+            let Some(body) = state.galaxy.bodies.get(body_id) else {
+                continue;
+            };
+            for side in [0u8, 1u8] {
+                if !presence.has(side) {
+                    continue;
+                }
+                let class_name = state
+                    .galaxy
+                    .era
+                    .sides
+                    .get(side as usize)
+                    .and_then(|code| state.galaxy.era.side_defs.get(code))
+                    .map(|d| d.fleet_class.to_ascii_lowercase())
+                    .unwrap_or_else(|| {
+                        if side == 0 {
+                            "gal_prp_moncalamaricruiser".to_owned()
+                        } else {
+                            "gal_prp_stardestroyer".to_owned()
+                        }
+                    });
+                if let Some(tpl) = self.fleet_templates.get(&class_name) {
+                    let anchor_mat = self.fleet_anchor_matrix(body, side);
+                    self.push_xform_draws(tpl, anchor_mat, None, &mut draws);
+                }
+            }
+        }
+
+        let lights = match &self.camera_mode {
+            GalaxyCameraMode::Overview => self.overview_lights.clone(),
+            GalaxyCameraMode::Body(body_id) => state
+                .galaxy
+                .bodies
+                .get(body_id)
+                .and_then(|b| match &b.anchor {
+                    Anchor::Entity(n) | Anchor::Slot(n) => self.lights.get(&n.to_ascii_lowercase()),
+                    Anchor::Pos(_) => None,
+                })
+                .cloned()
+                .unwrap_or_else(|| self.overview_lights.clone()),
+        };
+
+        let particles = self
+            .galaxy
+            .as_ref()
+            .map(|gal| {
+                let gal_spin = Mat4::from_translation(gal.pivot)
+                    * Mat4::from_rotation_y(self.galaxy_angle)
+                    * Mat4::from_translation(-gal.pivot);
+                let gal_matrix = gal_spin * gal.base_matrix;
+                gal.effects
+                    .iter()
+                    .filter_map(|eff| game::fx::prop_glow_draw(&self.fx_lib, gal_matrix, eff, None))
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        GalaxyFrame {
+            camera: self.camera,
+            draws,
+            lights,
+            particles,
+        }
+    }
+
+    pub(super) fn project_body_positions(
+        &self,
+        state: &GcState,
+        viewport: [f32; 2],
+    ) -> Vec<ProjectedBody> {
+        let positions = self.body_positions_map(state);
+        project_bodies_with_positions(&self.camera, state, &positions, viewport)
+    }
+
+    pub(super) fn project_site_beacons(
+        &self,
+        state: &GcState,
+        body_id: &str,
+        viewport: [f32; 2],
+    ) -> Vec<ProjectedSiteBeacon> {
+        let positions = self.body_positions_map(state);
+        let orbitals = self.orbital_positions_map();
+        let ring_px = match &self.camera_mode {
+            GalaxyCameraMode::Body(focused) if focused == body_id => BODY_BEACON_RING_PX,
+            _ => OVERVIEW_BEACON_RING_PX,
+        };
+        project_beacons_with_positions(
+            &self.camera,
+            state,
+            body_id,
+            &positions,
+            &orbitals,
+            ring_px,
+            viewport,
+        )
+    }
+
+    /// Project all era lanes, body markers, and (in BodyView) site beacons into the UI overlay.
+    pub(super) fn build_ui_overlay(
+        &self,
+        state: &GcState,
+        gc_ui: &ui::shell_ps2::galactic::GcUiState,
+        viewport: [f32; 2],
+    ) -> ui::shell_ps2::galactic::GcViewportOverlay {
+        use ui::shell_ps2::galactic::{
+            GcProjectedBeacon, GcProjectedBody, GcProjectedLane, GcScreen, GcViewportOverlay,
+        };
+
+        let mut overlay = GcViewportOverlay::default();
+        let selected_body_id = gc_ui.current_body().map(|b| b.id.as_str());
+        let selected_fleet_body = gc_ui.selected_fleet_body.as_deref();
+
+        if gc_ui.screen == GcScreen::GalaxyOverview {
+            for lane in self.project_lanes(state, viewport) {
+                let highlighted = selected_fleet_body
+                    .is_some_and(|fb| fb == lane.a || fb == lane.b)
+                    || selected_body_id.is_some_and(|sb| sb == lane.a || sb == lane.b);
+                overlay.lanes.push(GcProjectedLane {
+                    a_id: lane.a,
+                    b_id: lane.b,
+                    a: lane.start,
+                    b: lane.end,
+                    highlighted,
+                });
+            }
+            for pb in self.project_body_positions(state, viewport) {
+                let summary = gc_ui.bodies.iter().find(|b| b.id == pb.body_id);
+                let name = summary
+                    .map(|b| b.name.clone())
+                    .or_else(|| state.galaxy.bodies.get(&pb.body_id).map(|b| b.name.clone()))
+                    .unwrap_or_else(|| pb.body_id.clone());
+                let active = usize::from(state.active_side.min(1));
+                overlay.bodies.push(GcProjectedBody {
+                    id: pb.body_id,
+                    name,
+                    pos: pb.screen_pos,
+                    owner_side: summary.and_then(|b| b.owner_side),
+                    held_by: pb.held_by,
+                    has_own_fleet: pb.fleets[active],
+                    has_enemy_fleet: pb.fleets[1 - active],
+                    can_move_here: summary.is_some_and(|b| b.can_move_here),
+                    is_star: pb.kind == BodyKind::Star,
+                });
+            }
+        } else if gc_ui.screen == GcScreen::BodyView {
+            if let Some(body) = gc_ui.current_body() {
+                for bcn in self.project_site_beacons(state, &body.id, viewport) {
+                    let site_summary = body.sites.iter().find(|s| s.id == bcn.site_id);
+                    let name = site_summary
+                        .map(|s| s.name.clone())
+                        .unwrap_or_else(|| bcn.site_id.clone());
+                    let (owner_side, dormant) = match bcn.visual {
+                        BeaconVisual::Side(s) => (Some(s), false),
+                        BeaconVisual::Neutral => (None, false),
+                        BeaconVisual::Dormant => (site_summary.and_then(|s| s.owner_side), true),
+                    };
+                    overlay.beacons.push(GcProjectedBeacon {
+                        site_id: bcn.site_id,
+                        name,
+                        pos: bcn.screen_pos,
+                        owner_side,
+                        dormant,
+                        out_of_play: site_summary.is_some_and(|s| s.out_of_play),
+                    });
+                }
+            }
+        }
+        overlay
+    }
+
+    pub(super) fn project_lanes(&self, state: &GcState, viewport: [f32; 2]) -> Vec<ProjectedLane> {
+        let positions = self.body_positions_map(state);
+        project_lanes_with_positions(&self.camera, state, &positions, viewport)
+    }
+
+    pub(super) fn pick_body_at(
+        &self,
+        state: &GcState,
+        screen_pos: [f32; 2],
+        viewport: [f32; 2],
+    ) -> Option<String> {
+        let bodies = self.project_body_positions(state, viewport);
+        pick_nearest_body(&bodies, screen_pos, DEFAULT_BODY_HIT_RADIUS_PX)
+    }
+
+    pub(super) fn pick_site_at(
+        &self,
+        state: &GcState,
+        body_id: &str,
+        screen_pos: [f32; 2],
+        viewport: [f32; 2],
+    ) -> Option<String> {
+        let beacons = self.project_site_beacons(state, body_id, viewport);
+        pick_nearest_site(&beacons, screen_pos, DEFAULT_SITE_HIT_RADIUS_PX)
+    }
+}

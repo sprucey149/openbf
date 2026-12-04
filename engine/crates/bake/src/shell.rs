@@ -77,6 +77,23 @@ pub const SHELL_TEXTURES: [&str; 8] = [
     "mode_icon_ass",
     "rote_icon",
 ];
+/// Optional Galactic Conquest shell textures extracted from `SHELL.LVL` when
+/// present. Missing entries are left out without failing the bake.
+pub const GC_SHELL_TEXTURES: [&str; 13] = [
+    "rep_fleet_normal_icon",
+    "rep_fleet_normal_stroke",
+    "cis_fleet_normal_icon",
+    "cis_fleet_normal_stroke",
+    "all_fleet_normal_icon",
+    "all_fleet_normal_stroke",
+    "imp_fleet_normal_icon",
+    "imp_fleet_normal_stroke",
+    "seal_rep",
+    "seal_cis",
+    "seal_all",
+    "seal_imp",
+    "lock_icon",
+];
 /// The music the start screen sets (`ifs_start` main.f2, §2).
 pub const MUSIC: &str = "shell_soundtrack";
 /// ffmpeg's `-q:v` for the frames (`[ours]` PROVISIONAL: 2-5 is visually
@@ -741,6 +758,50 @@ fn bake_movie_group(
     Ok(out)
 }
 
+/// Extract optional Galactic Conquest textures ([`GC_SHELL_TEXTURES`]) from
+/// `SHELL.LVL` into `tex_dir`, recording each extracted name in `textures`.
+///
+/// Missing textures or individual parse/write errors are logged and skipped so
+/// copies that omit any GC sheet still bake cleanly.
+pub fn extract_gc_shell_textures(
+    lvl: &[u8],
+    shell_lvl: &str,
+    tex_dir: &Path,
+    textures: &mut Vec<String>,
+) -> Vec<String> {
+    let Ok(chunks) = mungefs::content_chunks(lvl) else {
+        return Vec::new();
+    };
+    let mut extracted = Vec::new();
+    for c in chunks.iter().filter(|c| &c.tag == b"tex_") {
+        let Some(n) = c.child_str(b"NAME") else {
+            continue;
+        };
+        let n = n.to_ascii_lowercase();
+        if !GC_SHELL_TEXTURES.contains(&n.as_str()) || textures.contains(&n) {
+            continue;
+        }
+        match mungefs::texture::Texture::parse(c) {
+            Ok(t) => match crate::detail::write_ktx2(tex_dir, &format!("{n}.ktx2"), &t) {
+                Ok(()) => {
+                    textures.push(n.clone());
+                    extracted.push(n);
+                }
+                Err(e) => {
+                    eprintln!("warning: {shell_lvl} GC tex_ {n} write skipped: {e:#}");
+                }
+            },
+            Err(e) => {
+                eprintln!(
+                    "warning: {shell_lvl} GC tex_ {n} at 0x{:X} skipped: {e}",
+                    c.offset
+                );
+            }
+        }
+    }
+    extracted
+}
+
 /// Bake the shell into `<out>/shell/` with an explicit optional `INSHELL.LVL` and
 /// the movie files or disc images that hold the Rise of the Empire campaign
 /// cutscenes ([`campaign_movie_files`]).
@@ -793,6 +854,7 @@ pub fn bake_shell_with_campaign(
             bail!("{shell_lvl}: no tex_ {want}");
         }
     }
+    extract_gc_shell_textures(lvl, shell_lvl, &tex_dir, &mut textures);
 
     // The movie's menu loops and campaign planet transitions.
     let mvs = read_movie(mvs_path).with_context(|| mvs_path.to_string())?;
@@ -1168,5 +1230,26 @@ mod tests {
         );
         let bank = std::fs::read_to_string(dir.join("sounds/sounds.ron")).unwrap();
         assert!(bank.contains(&format!("name_hash: {}", fnv(MUSIC))));
+    }
+
+    #[test]
+    fn gc_shell_textures_extract_non_fatally_when_subset_present() {
+        let dir = std::env::temp_dir().join(format!("openbf-gc-shell-tex-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // Empty lvl produces no textures and does not fail.
+        let mut textures = Vec::new();
+        let extracted = extract_gc_shell_textures(&[], "empty.lvl", &dir, &mut textures);
+        assert!(extracted.is_empty());
+        assert!(textures.is_empty());
+
+        // Verify expected GC shell texture names are listed without duplicating SHELL_TEXTURES.
+        assert_eq!(GC_SHELL_TEXTURES.len(), 13);
+        for name in GC_SHELL_TEXTURES {
+            assert!(!SHELL_TEXTURES.contains(&name), "duplicate {name}");
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

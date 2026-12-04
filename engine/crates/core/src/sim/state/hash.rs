@@ -66,6 +66,13 @@ impl Sim {
         if let Some(heroes) = &self.heroes {
             heroes.hash_into(&mut eat);
         }
+        if self.metagame_heroes {
+            eat(b"METAGAME_HEROES");
+        }
+        if !self.team_bonuses.is_empty() {
+            eat(b"TEAM_BONUSES");
+            self.team_bonuses.hash_into(&mut eat);
+        }
         if let Some(deathmatch) = &self.deathmatch {
             deathmatch.hash_into(&mut eat);
         }

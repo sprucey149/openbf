@@ -67,6 +67,8 @@ impl Sim {
             tick: _,
             difficulty: _,
             team_difficulty: _,
+            metagame_heroes: _,
+            team_bonuses: _,
             // Adaptive difficulty: live state `Sim::hash` covers while its
             // factor is off 0; `enabled` is on for every peer (only a sweep
             // turns it off).

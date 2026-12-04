@@ -537,17 +537,24 @@ impl Sim {
             let humans: Vec<_> = members.iter().filter(|(_, u)| u.is_player).collect();
             let score = |i: usize| heroes.points.get(i).copied().unwrap_or(0);
             if !state.unlocked {
-                state.unlocked = match heroes.rules.unlock {
-                    HeroUnlock::Points(n) => {
-                        let earned = if humans.is_empty() {
-                            members.iter().map(|(i, _)| score(*i)).sum()
-                        } else {
-                            humans.iter().map(|(i, _)| score(*i)).max().unwrap_or(0)
-                        };
-                        earned >= n
-                    }
-                    HeroUnlock::Timer(secs) => self.tick > u64::from(secs) * u64::from(TICK_HZ),
-                };
+                if self.metagame_heroes {
+                    state.unlocked = self
+                        .team_bonuses
+                        .leader_unlock_secs(team as u8)
+                        .is_some_and(|secs| self.tick > u64::from(secs) * u64::from(TICK_HZ));
+                } else {
+                    state.unlocked = match heroes.rules.unlock {
+                        HeroUnlock::Points(n) => {
+                            let earned = if humans.is_empty() {
+                                members.iter().map(|(i, _)| score(*i)).sum()
+                            } else {
+                                humans.iter().map(|(i, _)| score(*i)).max().unwrap_or(0)
+                            };
+                            earned >= n
+                        }
+                        HeroUnlock::Timer(secs) => self.tick > u64::from(secs) * u64::from(TICK_HZ),
+                    };
+                }
             }
             if !state.unlocked {
                 continue;

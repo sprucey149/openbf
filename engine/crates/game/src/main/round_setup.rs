@@ -186,6 +186,7 @@ fn setup_for(
         } else {
             session.ass_score.max(0) as u32
         },
+        gc: None,
     };
     Ok(setup)
 }
@@ -204,21 +205,29 @@ pub(super) fn battle_setup(
         round.mode != ui::shell::Mode::Xl.subst(),
         "XL is available in single-player Instant Action"
     );
-    let session = round
-        .options
-        .to_session(ui::shell::SessionOptions::default());
-    let mut setup = setup_for(
-        missions_dir,
-        assets_dir,
-        &round.map,
-        &round.mode,
-        &round.armies,
-        round.era.as_deref(),
-        &session,
-        round.seed,
-        round.difficulty,
-        true,
-    )?;
+    let mut setup = if let Some(battle) = round.gc.as_ref() {
+        let (_, mut s) = gc_setup(missions_dir, assets_dir, battle, true)?;
+        if let Some(team) = round.human(0).and_then(|h| h.team).filter(|t| *t < 2) {
+            s.player_team = team;
+        }
+        s
+    } else {
+        let session = round
+            .options
+            .to_session(ui::shell::SessionOptions::default());
+        setup_for(
+            missions_dir,
+            assets_dir,
+            &round.map,
+            &round.mode,
+            &round.armies,
+            round.era.as_deref(),
+            &session,
+            round.seed,
+            round.difficulty,
+            true,
+        )?
+    };
     // Issue #171: the LAN marker from the opening wave on, and the
     // opening wave counts every round-start human, not only slot 0.
     setup.netplay_rows = true;
@@ -294,7 +303,62 @@ pub(super) fn campaign_setup(
         netplay_rows: false,
         opening_humans: [0; 2],
         score_limit: 0,
+        gc: None,
     })
+}
+
+/// Galactic Conquest battle setup (§4.6, §7 P4): builds a `BattleSetup` from
+/// `galactic::GcBattle`, applying the era's armies (with cross-era fallback),
+/// unlocked unit class whitelist, team bonuses, difficulty tier, and metagame rules.
+pub(super) fn gc_setup(
+    missions_dir: &Path,
+    assets_dir: &Path,
+    battle: &galactic::GcBattle,
+    multiplayer: bool,
+) -> Result<(String, BattleSetup)> {
+    let map_key = game::gc_battle::catalog_key_for_map(assets_dir, &battle.map);
+    let mode = match battle.kind {
+        galactic::BattleKind::Space => "ass",
+        galactic::BattleKind::Ground => "con",
+    };
+    let session = ui::shell::SessionOptions::default();
+    let difficulty = game::gc_battle::difficulty_to_core(battle.difficulty);
+    let mut setup = setup_for(
+        missions_dir,
+        assets_dir,
+        &map_key,
+        mode,
+        &battle.era_sides,
+        Some(&battle.era_id),
+        &session,
+        battle.seed as u32,
+        difficulty,
+        multiplayer,
+    )?;
+    // §4.10, D23: if a custom era has no dedicated mission file for a stock map,
+    // fall back to `pick_for_era(..., None)` so custom-era GCs can play every stock site.
+    if setup.mission.is_none() {
+        setup = setup_for(
+            missions_dir,
+            assets_dir,
+            &map_key,
+            mode,
+            &battle.era_sides,
+            None,
+            &session,
+            battle.seed as u32,
+            difficulty,
+            multiplayer,
+        )?;
+    }
+    let gc_round = game::gc_battle::GcRound::from_battle(battle, setup.player_team);
+    if let Some(mission) = setup.mission.as_mut() {
+        game::gc_battle::filter_mission_classes(mission, &gc_round.allowed_units);
+    }
+    // Metagame rules: heroes are gated by `sim.metagame_heroes` + `leader` bonus (§4.6, D7).
+    setup.heroes = Some(core::sim::heroes::HeroRules::default());
+    setup.gc = Some(gc_round);
+    Ok((map_key, setup))
 }
 
 /// World sublevel layers requested by a campaign mission script, if any.

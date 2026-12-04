@@ -369,7 +369,8 @@ impl Sim {
 
     pub(super) fn bolt_desc(&self, b: &Bolt) -> DamageDesc {
         let ord = &self.weapon_classes[b.weapon_class].ordnance;
-        let mut desc = ord.damage_desc_charged(b.age, false, b.charge);
+        let team_bonus = self.team_bonuses.has_advanced_blasters(b.team);
+        let mut desc = ord.damage_desc_charged(b.age, team_bonus, b.charge);
         if let Some(beam) = &ord.beam {
             desc.damage *= beam.share(crate::TICK_DT);
         }

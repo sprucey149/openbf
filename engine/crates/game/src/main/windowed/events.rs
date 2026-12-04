@@ -1115,6 +1115,17 @@ impl winit::application::ApplicationHandler for App {
                             shared_rows: false,
                             own_cheats: self.netplay.is_some(),
                         };
+                        if self
+                            .active_gc_round
+                            .as_ref()
+                            .is_some_and(|r| r.metagame_rules)
+                        {
+                            let warn = self.feed.text_by_hash(
+                                game::classdb::fnv1a_lowercase("ifs.pause.warn_quit_meta"),
+                                ui::menu::WARN_QUIT_META_FALLBACK,
+                            );
+                            model = model.with_metagame_rules(Some(warn));
+                        }
                         // Split: a player after the first sees their own settings (issue #194 B10).
                         if let (Some(o), Some(s)) = (menu_owner, self.split.as_ref()) {
                             let settings = super::split::seat_settings(
@@ -1396,6 +1407,17 @@ impl winit::application::ApplicationHandler for App {
                                 shared_rows: false,
                                 ..model
                             };
+                            if self
+                                .active_gc_round
+                                .as_ref()
+                                .is_some_and(|r| r.metagame_rules)
+                            {
+                                let warn = self.feed.text_by_hash(
+                                    game::classdb::fnv1a_lowercase("ifs.pause.warn_quit_meta"),
+                                    ui::menu::WARN_QUIT_META_FALLBACK,
+                                );
+                                after = after.with_metagame_rules(Some(warn));
+                            }
                             if let (Some(o), Some(s)) = (menu_owner, self.split.as_ref()) {
                                 let settings = super::split::seat_settings(
                                     &self.profile,

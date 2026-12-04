@@ -397,6 +397,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             dlc_heroes: false,
             netplay_rows: false,
             opening_humans: [0; 2],
+            gc: None,
             score_limit: score_limit.unwrap_or(if mode == "hunt" {
                 0
             } else {

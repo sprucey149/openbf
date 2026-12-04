@@ -790,8 +790,10 @@ responses, in order of preference:
   - The host's network thread is already the tick server.
   - A relay would run that same code headless, with NAT traversal and
     public addressing.
-- **Galactic Conquest in multiplayer.** Turn order and the galaxy map would be
-  driven by the host, as the setup screens are.
+- **Galactic Conquest in multiplayer.** Implemented per [GALACTIC_CONQUEST.md](GALACTIC_CONQUEST.md) §4.9:
+  host-authoritative `GcLanHost` (`game/src/netplay/gc.rs`), chunked `Galaxy` sync and `GcMutableState`
+  envelopes over `HostCommand::SetLobby`, `GcAction` requests, `ContentManifest::intersect`, late-joiner
+  benching, disconnect AI fallback, and solo-loadable hybrid peer fork `.gcs` saves.
 - **Splitscreen players in a LAN game.** Up to two local players would share
   one connection, each in their own slot.
 - **Host migration.** It needs state snapshots (below) and a re-handshake to

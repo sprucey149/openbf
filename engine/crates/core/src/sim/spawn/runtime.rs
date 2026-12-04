@@ -660,6 +660,7 @@ impl Sim {
             None => 1,
         };
         let mut unit = spec.build(gen, &self.weapon_classes);
+        self.apply_soldier_spawn_bonuses(&mut unit);
         if self.weapon_classes[unit.weapon_class].saber.is_some()
             || unit
                 .held
@@ -1254,6 +1255,7 @@ impl Sim {
         let old = self.handle(i);
         let gen = old.gen + 1;
         let mut unit = spec.build(gen, &self.weapon_classes);
+        self.apply_soldier_spawn_bonuses(&mut unit);
         // An AI respawn re-derives the tier's skill (D2): a difficulty change
         // between deaths reaches the bot at its next life, and a bot never
         // comes back with a stale level.

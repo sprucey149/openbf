@@ -250,6 +250,7 @@ pub const OPENBF_LAYER: &str = r##"
     known_sources: {
         "cc263e55e0a15a5706d5afddc0dafeb8a1ca3f7b31953a289b9f30725a0eb2ad": "BF2 PS2 (USA)",
         "77877f654d5de330c58896803d5d9a12645042a8cdd534a93daabc7bc447998b": "BF2 Xbox (USA)",
+        "ce5e5e18cd76b82398433918e548d8f5e0d5d337b851bce3320fbe9d58b8a6ab": "BF2 PC",
     },
 )
 "##;

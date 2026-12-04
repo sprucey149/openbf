@@ -1,0 +1,13 @@
+[package]
+name = "galactic"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+manifest = { path = "../manifest" }
+serde = { workspace = true }
+ron = { workspace = true }
+zstd = { workspace = true }
+crc32fast = "1"
+sha2 = "0.10"

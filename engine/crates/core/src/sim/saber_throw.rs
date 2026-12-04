@@ -343,7 +343,10 @@ impl Sim {
         }
         let owner = self.handle(i);
         let team = self.units[i].team;
-        let desc = self.weapon_classes[class].ordnance.damage_desc(0.0, false);
+        let team_bonus = self.team_bonuses.has_advanced_blasters(team);
+        let desc = self.weapon_classes[class]
+            .ordnance
+            .damage_desc(0.0, team_bonus);
         let direction = flight.velocity.normalize_or_zero();
         let blade = flight.blade_class as u32;
         // Soldiers, bare droidekas and remote droids take one hit per leg.

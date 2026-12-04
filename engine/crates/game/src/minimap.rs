@@ -484,9 +484,13 @@ impl MapStatic {
             (None, None) => (soldier(own).view, me.soldier.vel),
         };
         let (centre, extent) = self.bounds.unwrap_or_else(|| Self::post_bounds(walk));
-        // Detected: near, or ahead inside the cone, or firing.
+        // Detected: near, or ahead inside the cone, or firing, or Sensor Array team bonus.
         let firing = (FIRING_SECONDS * core::TICK_HZ as f32) as u64;
+        let sensor_array = sim.team_has_sensor_array(own);
         let detected = |pos: Vec3, last_shot: Option<u64>| {
+            if sensor_array {
+                return true;
+            }
             let d = [pos.x - eye[0], pos.z - eye[1]];
             let len = (d[0] * d[0] + d[1] * d[1]).sqrt();
             len <= NEAR
@@ -1554,5 +1558,48 @@ mod tests {
                 ([500.0, 0.0], 600.0),
             );
         }
+    }
+
+    #[test]
+    fn sensor_array_reveals_distant_non_firing_enemy_only_for_owning_team() {
+        let mut w = WalkSim::new(7, Vec3::ZERO, None);
+        // Distant non-firing enemy behind the viewer (well outside NEAR=15m and FAR=60m).
+        w.sim
+            .spawn(&core::unit::UnitSpec::trooper(1, Vec3::new(0.0, 0.0, 200.0)))
+            .unwrap();
+        let soldier_icon = ClassIcon {
+            texture: Some("troop_icon".into()),
+            scale: 1.4,
+            view: VIEW_DEFAULT,
+        };
+        let st = MapStatic {
+            bounds: Some(([0.0, 0.0], 300.0)),
+            soldiers: vec![soldier_icon.clone(), soldier_icon],
+            ..MapStatic::default()
+        };
+
+        // Non-GC baseline: distant non-firing enemy is hidden.
+        assert!(
+            st.model(&w).units.is_empty(),
+            "distant non-firing enemy should not appear without Sensor Array"
+        );
+
+        // Enemy team having Sensor Array must not reveal enemies to team 0.
+        w.sim
+            .team_bonuses
+            .activate(1, core::sim::TeamBonusConfig::SensorArray);
+        assert!(
+            st.model(&w).units.is_empty(),
+            "opposing team's Sensor Array must not reveal enemies to viewer"
+        );
+
+        // Viewer's team (team 0) having Sensor Array reveals the distant enemy.
+        w.sim
+            .team_bonuses
+            .activate(0, core::sim::TeamBonusConfig::SensorArray);
+        let model = st.model(&w);
+        assert_eq!(model.units.len(), 1);
+        assert_eq!(model.units[0].color, ENEMY);
+        assert_eq!(model.units[0].pos, [0.0, 200.0]);
     }
 }

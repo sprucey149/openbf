@@ -293,11 +293,12 @@ fn team_templates(
 /// screens stand over the mission's camera shots until the first spawn (card SSELB,
 /// `game::spawn_backdrop`).
 pub(super) fn open_spawn_screens(walk: &mut WalkSim, mission: Option<&game::mission::MissionDef>) {
-    let side_choice = walk
-        .campaign
-        .as_ref()
-        .and_then(|c| c.can_switch_sides())
-        .unwrap_or_else(|| mission.is_none_or(|m| m.allows_side_select()));
+    let side_choice = !walk.sim.metagame_heroes
+        && walk
+            .campaign
+            .as_ref()
+            .and_then(|c| c.can_switch_sides())
+            .unwrap_or_else(|| mission.is_none_or(|m| m.allows_side_select()));
     if !walk.sim.open_spawn_screens(0, side_choice) {
         eprintln!("spawn screens: slot 0 holds no live unit; the respawn stays automatic");
         return;
@@ -317,11 +318,12 @@ pub(super) fn seat_local_players(
     players: usize,
     mission: Option<&game::mission::MissionDef>,
 ) {
-    let side_choice = walk
-        .campaign
-        .as_ref()
-        .and_then(|c| c.can_switch_sides())
-        .unwrap_or_else(|| mission.is_none_or(|m| m.allows_side_select()));
+    let side_choice = !walk.sim.metagame_heroes
+        && walk
+            .campaign
+            .as_ref()
+            .and_then(|c| c.can_switch_sides())
+            .unwrap_or_else(|| mission.is_none_or(|m| m.allows_side_select()));
     for slot in 1..players.min(4) as u8 {
         if let Err(e) = walk.add_local_player(slot, None) {
             eprintln!("splitscreen: player slot {slot} could not be seated: {e:?}");
@@ -452,6 +454,12 @@ pub(super) fn make_walk_with_counts(
     }
     sim.item_pool = game::roster::item_pool(&scene.manifest.source_game, &scene.manifest.map);
     sim.cheats = b.cheats;
+    if let Some(gc) = &b.gc {
+        gc.apply_to_sim(&mut sim);
+        if let Some(sky_world) = gc.sky_world.as_deref() {
+            println!("galactic space battle sky_world: {sky_world}");
+        }
+    }
     // Map defaults belong to a conquest (a mission); a plain map walk has none.
     // The mission carries the game's unique key (bf1_nab2), not the manifest's
     // world name (naboo2).
@@ -2065,6 +2073,7 @@ mod tests {
             netplay_rows: false,
             opening_humans: [0; 2],
             score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
         };
         let mut walk = make_walk(&scene, &setup).unwrap();
         assert_eq!(walk.vehicle_classes, ["fixture_dish"]);
@@ -2130,6 +2139,7 @@ mod tests {
             netplay_rows: false,
             opening_humans: [0; 2],
             score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
         };
         // Resolve missions independently of the bake location.
         setup.mission = Some(
@@ -2292,6 +2302,7 @@ mod tests {
                 netplay_rows: false,
                 opening_humans: [0; 2],
                 score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+                gc: None,
             };
             walks.push(make_walk(&scene, &setup).unwrap());
         }

@@ -35,6 +35,15 @@ fn endurance(c: &mut crate::soldier::SoldierConstants) {
     c.energy_override = c.energy_override.map(up);
 }
 
+/// Scale positive stamina refill rates by `scale` (`energy_boost` team bonus);
+/// negative drains (sprint) stay untouched.
+fn scale_energy_restore(c: &mut crate::soldier::SoldierConstants, scale: f32) {
+    let up = |rate: f32| if rate >= 0.0 { rate * scale } else { rate };
+    c.energy_restore = up(c.energy_restore);
+    c.energy_restore_idle = up(c.energy_restore_idle);
+    c.energy_override = c.energy_override.map(up);
+}
+
 fn resolve_soldier_walls(
     collision: &crate::collision::CollisionWorld,
     soldier: &mut crate::soldier::Soldier,
@@ -1277,6 +1286,9 @@ impl Sim {
                     if self.medal_effect(&self.units[i], super::awards::ENDURANCE_MEDAL) {
                         endurance(&mut consts);
                     }
+                    if let Some(scale) = self.team_bonuses.stamina_regen_scale(self.units[i].team) {
+                        scale_energy_restore(&mut consts, scale);
+                    }
                     // The zoom press and its cancels, then the turn: zoomed,
                     // the yaw and pitch rates are divided by the weapon's
                     // turn divisor (`re-zoom.md` §4, §6).
@@ -1785,6 +1797,7 @@ impl Sim {
 
         // 5c'. The health / ammo droids (PWST): each station's clock and pass.
         self.tick_stations(dt);
+        self.tick_team_bonuses(dt);
 
         // 6. Command posts → bleed → domination → outcome.
         self.tick_space_assault(dt);

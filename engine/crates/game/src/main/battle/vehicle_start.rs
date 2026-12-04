@@ -242,6 +242,7 @@ mod tests {
             netplay_rows: false,
             opening_humans: [0; 2],
             score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
         };
         let walk = super::super::make_walk(&scene, &setup).unwrap();
         let (h, _) = walk.sim.seat_of(walk.player).expect("player starts seated");

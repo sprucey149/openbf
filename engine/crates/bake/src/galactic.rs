@@ -94,9 +94,7 @@ pub const PINNED_GALAXY: &str = "0f1b9612a4f17c480284c1b84fb270759ffcc506ade3a74
 pub const PINNED_HOPS: [(&str, &str, &str, usize); 2] =
     [("gcw", "hot", "end", 9), ("cw", "geo", "kam", 2)];
 
-/// Where the shell came from: the PC's loose LVL directory has script chunks this reader
-/// has not been checked against yet [H], so it writes no galaxy (a tracked follow-up,
-/// `analysis/plan/GALACTIC_CONQUEST.md` §7 P1b).
+/// Where the shell came from (console disc extraction or PC loose LVL directory).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Source {
     Console,
@@ -246,11 +244,8 @@ fn bake_inner(
     shell_lvl: &Path,
     scene_dir: &Path,
     path: &Path,
-    source: Source,
+    _source: Source,
 ) -> Result<(String, Option<String>), String> {
-    if source == Source::PcLvlDir {
-        return Err("unsupported source: the PC shell's scripts have not been checked".into());
-    }
     let scene = SceneNames::read(scene_dir)?;
     let bytes = std::fs::read(shell_lvl)
         .map_err(|e| format!("cannot read {}: {e}", shell_lvl.display()))?;

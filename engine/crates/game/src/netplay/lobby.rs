@@ -342,6 +342,9 @@ pub struct LobbyState {
     pub roster: Vec<LobbyPlayer>,
     /// The latest lobby message (an entry removed, a player benched).
     pub message: Option<String>,
+    /// Optional Galactic Conquest lobby payload (chunked galaxy or mutable state).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc: Option<super::gc::GcLobbyMessage>,
 }
 
 const STATES: [State; 5] = [
@@ -412,6 +415,7 @@ impl LobbyState {
             max_players: 0,
             roster: Vec::new(),
             message: None,
+            gc: None,
         }
     }
 

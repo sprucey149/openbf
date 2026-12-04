@@ -280,6 +280,7 @@ impl Sim {
             base,
         );
         let mut unit = spec.build(old.gen + 1, &self.weapon_classes);
+        self.apply_soldier_spawn_bonuses(&mut unit);
         unit.skill = crate::skill_for(spec.controller, base);
         unit.spec.skill = unit.skill;
         unit.soldier.pos = old.soldier.pos;

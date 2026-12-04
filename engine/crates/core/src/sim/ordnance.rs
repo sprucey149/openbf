@@ -712,9 +712,10 @@ impl Sim {
         // BF2 FUN_00320fe8 and BF1 FUN_0027f1e8 apply direct damage on
         // entity contact, whether the projectile sticks or bounces.
         if let Some((charge, age, player)) = g.direct {
+            let team_bonus = self.team_bonuses.has_advanced_blasters(g.team);
             let desc = self.weapon_classes[wc]
                 .ordnance
-                .damage_desc_charged(age, false, charge);
+                .damage_desc_charged(age, team_bonus, charge);
             match what {
                 Surface::Unit { handle, .. } => {
                     let scale = self.buff_scale(Some(g.owner), handle);

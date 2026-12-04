@@ -40,6 +40,7 @@ pub mod forest;
 pub mod frame_profile;
 pub mod fx;
 pub mod gallery;
+pub mod gc_battle;
 pub mod hero_blades;
 mod hero_riders;
 pub mod heroes;

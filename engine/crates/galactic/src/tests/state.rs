@@ -1,0 +1,187 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use manifest::galactic::MapRef;
+
+use crate::{
+    load_galaxy_def, new_game, BattleKind, CustomSetup, Galaxy, GcDifficulty, GcSetup, GcSetupKind,
+    LayoutKind, ModStamp, PendingBattle, SiteOwner, VictoryRule,
+};
+
+use super::{all_maps, baked_galaxy_path, synthetic_def};
+
+#[test]
+fn galaxy_drops_missing_maps_and_empty_bodies() {
+    let def = synthetic_def();
+    let mut maps = all_maps(&def);
+    // Remove both Bespin maps -> Bespin body should be dropped cleanly.
+    maps.remove(&MapRef {
+        game: "bf1".into(),
+        code: "bes1".into(),
+    });
+    maps.remove(&MapRef {
+        game: "bf1".into(),
+        code: "bes2".into(),
+    });
+    let g = Galaxy::build(&def, "gcw", &maps).expect("build");
+    assert!(!g.bodies.contains_key("bes"));
+    assert!(g.lanes.iter().all(|(a, b)| a != "bes" && b != "bes"));
+    assert!(g.bodies.contains_key("hot"));
+}
+
+#[test]
+fn dormancy_marks_missing_sites_and_wakes_on_return() {
+    let def = synthetic_def();
+    let maps = all_maps(&def);
+    let setup = GcSetup {
+        kind: GcSetupKind::Scenario("all".into()),
+        victory: VictoryRule::TotalConquest,
+        difficulty: GcDifficulty::Hard,
+        seed: 42,
+        mods: vec![ModStamp {
+            id: "test_mod".into(),
+            version: "1.0".into(),
+        }],
+        era_mod: None,
+        splitscreen: false,
+    };
+    let mut state = new_game(&def, &maps, setup, "test").expect("new_game");
+    assert_eq!(state.setup.difficulty, GcDifficulty::Hard);
+    assert_eq!(state.setup.mods.len(), 1);
+    assert!(!state.sites["bf1.bes1"].dormant);
+
+    // Put a pending battle on bf1.bes1 with a played card and moved fleet.
+    state.sides[0].cards[0] = None;
+    state.set_fleet("bes", 0, true);
+    state.pending = Some(PendingBattle {
+        kind: BattleKind::Ground,
+        body: "bes".into(),
+        site: Some("bf1.bes1".into()),
+        attacker: 0,
+        map: MapRef {
+            game: "bf1".into(),
+            code: "bes1".into(),
+        },
+        sky_world: "spa".into(),
+        mission_seed: 99,
+        cards: [Some("adrenaline".into()), None],
+        then_ground: None,
+        origin_body: Some("hot".into()),
+    });
+
+    let mut reduced = maps.clone();
+    reduced.remove(&MapRef {
+        game: "bf1".into(),
+        code: "bes1".into(),
+    });
+    state.sync_installed_maps(&reduced);
+    assert!(state.sites["bf1.bes1"].dormant);
+    assert!(!state.sites["bf1.bes2"].dormant);
+    assert!(state.pending.is_none());
+    assert_eq!(state.sides[0].cards[0].as_deref(), Some("adrenaline"));
+    assert!(state.has_fleet("hot", 0));
+
+    // Reinstall -> wakes up with owner preserved.
+    let prev_owner = state.sites["bf1.bes1"].owner;
+    state.sync_installed_maps(&maps);
+    assert!(!state.sites["bf1.bes1"].dormant);
+    assert_eq!(state.sites["bf1.bes1"].owner, prev_owner);
+}
+
+#[test]
+fn custom_setup_fixed_and_random_no_starting_fleets() {
+    let def = synthetic_def();
+    let maps = all_maps(&def);
+    for layout in [LayoutKind::Fixed, LayoutKind::Random] {
+        let setup = GcSetup {
+            kind: GcSetupKind::Custom(CustomSetup {
+                era: "gcw".into(),
+                layout,
+                victory: VictoryRule::TurnLimit(10),
+                include_mod_sites: false,
+            }),
+            victory: VictoryRule::TurnLimit(10),
+            difficulty: GcDifficulty::Normal,
+            seed: 7,
+            mods: Vec::new(),
+            era_mod: None,
+            splitscreen: false,
+        };
+        let state = new_game(&def, &maps, setup, "test").expect("custom new_game");
+        assert!(state.fleets.is_empty());
+        assert_eq!(state.sites["bf2.hot1"].owner, SiteOwner::Side(0));
+        assert_eq!(state.sites["bf2.end1"].owner, SiteOwner::Side(1));
+    }
+}
+
+#[test]
+fn load_galaxy_def_refuses_missing_or_corrupt_without_panicking() {
+    assert!(load_galaxy_def(Path::new("/nonexistent/galaxy.ron")).is_err());
+
+    let dir = std::env::temp_dir().join("openbf_gc_test_bad_def");
+    let _ = std::fs::create_dir_all(&dir);
+    let bad = dir.join("bad.ron");
+    std::fs::write(&bad, "not valid ron {{{").unwrap();
+    assert!(load_galaxy_def(&bad).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_serde_default_or_hashmap_in_galactic_crate() {
+    let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    fn visit(dir: &Path) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                if path.file_name().and_then(|n| n.to_str()) == Some("state.rs")
+                    && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+                        == Some("tests")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                for (lineno, line) in text.lines().enumerate() {
+                    let code = line.split("//").next().unwrap_or("");
+                    assert!(
+                        !code.contains("serde(default"),
+                        "{}:{} must not contain serde(default)",
+                        path.display(),
+                        lineno + 1
+                    );
+                    assert!(
+                        !code.contains("HashMap"),
+                        "{}:{} must not contain HashMap",
+                        path.display(),
+                        lineno + 1
+                    );
+                }
+            }
+        }
+    }
+    visit(&src_dir);
+}
+
+#[test]
+fn baked_galaxy_loads_if_present() {
+    let path = baked_galaxy_path();
+    if !path.exists() {
+        return;
+    }
+    let def = load_galaxy_def(&path).expect("baked galaxy.ron must validate");
+    let maps: BTreeSet<MapRef> = all_maps(&def);
+    for scen_id in def.scenarios.keys() {
+        let setup = GcSetup {
+            kind: GcSetupKind::Scenario(scen_id.clone()),
+            victory: VictoryRule::TotalConquest,
+            difficulty: GcDifficulty::Normal,
+            seed: 123,
+            mods: Vec::new(),
+            era_mod: None,
+            splitscreen: false,
+        };
+        let state = new_game(&def, &maps, setup, "test").expect("scenario new_game");
+        assert_eq!(state.header.galaxy_digest, state.galaxy.digest);
+    }
+}

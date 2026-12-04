@@ -141,6 +141,74 @@ impl Link for NetLink {
     }
 }
 
+/// Thin [`Link`] wrapper used during [`NetplaySession::poll`] to intercept
+/// Galactic Conquest `GcAction` payloads carried over `Msg::Request` before
+/// `Peer::poll` treats them as malformed Instant Action `GameRequest`s.
+struct GcPollLink<'a> {
+    inner: &'a mut NetLink,
+    gc_actions: &'a mut Vec<(u8, galactic::GcAction)>,
+}
+
+impl Link for GcPollLink<'_> {
+    fn is_host(&self) -> bool {
+        self.inner.is_host()
+    }
+    fn poll(&mut self) -> Option<LinkEvent> {
+        loop {
+            let ev = self.inner.poll()?;
+            if let LinkEvent::Host(net::NetEvent::Request { slot, ref data }) = ev {
+                if GameRequest::decode(data).is_none() {
+                    if let Ok(action) = game::netplay::gc::decode_gc_action_request(data) {
+                        self.gc_actions.push((slot, action));
+                        continue;
+                    }
+                }
+            }
+            return Some(ev);
+        }
+    }
+    fn submit_input(&mut self, pad: PadState, view_tick: u32) {
+        self.inner.submit_input(pad, view_tick);
+    }
+    fn submit_inputs(&mut self, pads: &[(u8, PadState)], view_tick: u32) {
+        self.inner.submit_inputs(pads, view_tick);
+    }
+    fn pacing(&self) -> (u8, u32) {
+        self.inner.pacing()
+    }
+    fn slack_us(&self) -> Option<i64> {
+        self.inner.slack_us()
+    }
+    fn jitter_ticks(&self) -> f64 {
+        self.inner.jitter_ticks()
+    }
+    fn report_hash(&mut self, tick: u32, hash: u64) {
+        self.inner.report_hash(tick, hash);
+    }
+    fn loaded(&mut self, round_id: u32, static_digest: u64, hash0: u64) {
+        self.inner.loaded(round_id, static_digest, hash0);
+    }
+    fn caught_up(&mut self, tick: u32) {
+        self.inner.caught_up(tick);
+    }
+    fn request(&mut self, data: Vec<u8>) {
+        self.inner.request(data);
+    }
+    fn request_resync(&mut self) {
+        self.inner.request_resync();
+    }
+    fn desync_hashes(&mut self, tick: u32, first_tick: u32, width: u8, values: Vec<u64>) {
+        self.inner
+            .desync_hashes(tick, first_tick, width, values);
+    }
+    fn host(&mut self, cmd: HostCommand) {
+        self.inner.host(cmd);
+    }
+    fn set_local_away(&mut self, local: u8, slot: u8, away: bool) {
+        self.inner.set_local_away(local, slot, away);
+    }
+}
+
 /// `--lan-host` / `--lan-join`'s flags (module header).
 #[derive(Clone, Debug)]
 pub(super) struct LanArgs {
@@ -534,6 +602,91 @@ impl NetplaySession {
         self.seat_humans(setup, profile)
     }
 
+    /// The host's round setup for a Galactic Conquest battle: maps each seated
+    /// human to their GC side's mission team, attaches `setup.gc = Some(battle)`,
+    /// and returns `(RoundSetup, gc_side_for_team, benched_guest_slots)`.
+    pub fn host_gc_setup(
+        &self,
+        battle: &galactic::GcBattle,
+        assets_dir: &std::path::Path,
+        missions_dir: &std::path::Path,
+        profile: &game::profile::Profile,
+    ) -> Result<(RoundSetup, [u8; 2], Vec<u8>)> {
+        let (map_key, preview) =
+            super::super::round_setup::gc_setup(missions_dir, assets_dir, battle, true)?;
+        let gc_side_for_team = preview.gc.as_ref().map_or([0, 1], |g| g.gc_side_for_team);
+        let team_for_gc_side = |gc_side: u8| -> u8 {
+            if gc_side_for_team[0] == gc_side {
+                0
+            } else {
+                1
+            }
+        };
+        let side_of = |slot: u8| -> u8 {
+            self.lobby
+                .gc_peer_sides
+                .get(&slot)
+                .copied()
+                .unwrap_or(slot % 2)
+        };
+        let mode = match battle.kind {
+            galactic::BattleKind::Space => "ass",
+            galactic::BattleKind::Ground => "con",
+        };
+        let mut setup = RoundSetup::instant_action(
+            &map_key,
+            mode,
+            battle.era_sides.clone(),
+            &ui::shell::SessionOptions::default(),
+            profile,
+        );
+        setup.era = Some(battle.era_id.clone());
+        setup.seed = battle.seed as u32;
+        setup.difficulty = game::gc_battle::difficulty_to_core(battle.difficulty);
+        setup.cheat_policy = self.args.cheats;
+        setup.awards = self.lobby.awards;
+        setup.gc = Some(battle.clone());
+
+        let host_team = team_for_gc_side(side_of(0));
+        setup.humans.push(HumanSeat {
+            slot: 0,
+            name: self.profile.name.clone(),
+            team: Some(host_team),
+            cheats: 0,
+            profile: self.current_profile(profile),
+        });
+        for l in &self.locals {
+            if let Some(slot) = l.slot.filter(|s| self.peer.host_local(*s)) {
+                setup.humans.push(HumanSeat {
+                    slot,
+                    name: l.name.clone(),
+                    team: Some(host_team),
+                    cheats: 0,
+                    profile: l.profile.clone(),
+                });
+            }
+        }
+        let mut benched = Vec::new();
+        for (&slot, g) in self.peer.guests() {
+            let can_play = g
+                .content
+                .as_ref()
+                .is_none_or(|c| game::netplay::gc::peer_can_play_battle(c, battle));
+            if can_play {
+                setup.humans.push(HumanSeat {
+                    slot,
+                    name: g.name.clone(),
+                    team: Some(team_for_gc_side(side_of(slot))),
+                    cheats: 0,
+                    profile: g.profile.clone(),
+                });
+            } else {
+                benched.push(slot);
+            }
+        }
+        Ok((setup, gc_side_for_team, benched))
+    }
+
     pub(super) fn current_profile(&self, profile: &game::profile::Profile) -> PlayerProfile {
         let mut current = PlayerProfile::from_profile(profile);
         current.name.clone_from(&self.profile.name);
@@ -666,7 +819,7 @@ impl NetplaySession {
     }
 
     /// The host sends `slot` to the lobby with `notice` (LAN §4.3).
-    fn bench(&mut self, slot: u8, notice: GameNotice) {
+    pub(super) fn bench(&mut self, slot: u8, notice: GameNotice) {
         self.link.host(HostCommand::Notice {
             slot: Some(slot),
             data: notice.encode(),
@@ -685,7 +838,7 @@ impl NetplaySession {
         }
     }
 
-    fn name_of(&self, slot: u8) -> String {
+    pub(super) fn name_of(&self, slot: u8) -> String {
         self.peer
             .guests()
             .get(&slot)
@@ -730,7 +883,37 @@ impl NetplaySession {
         // Before this frame's notices: a guest who leaves now keeps the
         // name the roster gave him.
         self.learn_names();
-        for n in self.peer.poll(&mut self.link) {
+        let mut gc_actions = Vec::new();
+        let notices = {
+            let mut adapter = GcPollLink {
+                inner: &mut self.link,
+                gc_actions: &mut gc_actions,
+            };
+            self.peer.poll(&mut adapter)
+        };
+        if self.is_host() {
+            for (slot, action) in gc_actions {
+                if let Some(gc_host) = self.lobby.gc_host.as_mut() {
+                    match gc_host.handle_action_request(u64::from(slot), action) {
+                        Ok((effect, state_msg)) => {
+                            self.lobby.gc_outbox.push_back(state_msg);
+                            if matches!(effect, galactic::ActionEffect::BattleQueued)
+                                || galactic::next_battle(gc_host.state()).is_some()
+                            {
+                                self.lobby.gc_battle_ready = true;
+                            }
+                        }
+                        Err(e) => {
+                            let line =
+                                format!("GC action from {} rejected: {e}", self.name_of(slot));
+                            self.lobby.say(line.clone());
+                            out.push(NetAction::Line(line));
+                        }
+                    }
+                }
+            }
+        }
+        for n in notices {
             match n {
                 Notice::Welcome { slot } => {
                     // A guest's further players' slots, in its `Hello`'s order (B19).
@@ -817,6 +1000,18 @@ impl NetplaySession {
                         if self.lobby.round_map.is_some() {
                             self.bench(slot, GameNotice::BackToLobby(reason));
                         }
+                    } else if let Some((battle, _)) = self.lobby.gc_active_battle.clone() {
+                        if guest_content
+                            .is_some_and(|c| !game::netplay::gc::peer_can_play_battle(c, &battle))
+                        {
+                            self.bench(
+                                slot,
+                                GameNotice::BackToLobby(game::netplay::gc::bench_notice_text(
+                                    &battle,
+                                )),
+                            );
+                            self.lobby.say(format!("{name} waits for the next round"));
+                        }
                     } else if let Some((key, label)) = self.lobby.round_map.clone() {
                         // A mid-round joiner without the map waits in the lobby
                         // (one with it is checked by its build's digests).
@@ -828,6 +1023,34 @@ impl NetplaySession {
                                 )),
                             );
                             self.lobby.say(format!("{name} waits for the next round"));
+                        }
+                    }
+                    if self.is_host() && self.lobby.gc_host.is_some() {
+                        let side = if let Some(&existing) = self.lobby.gc_peer_sides.get(&slot) {
+                            existing
+                        } else {
+                            let c0 = self
+                                .lobby
+                                .gc_peer_sides
+                                .values()
+                                .filter(|&&s| s == 0)
+                                .count();
+                            let c1 = self
+                                .lobby
+                                .gc_peer_sides
+                                .values()
+                                .filter(|&&s| s == 1)
+                                .count();
+                            let chosen = if c1 < c0 { 1 } else { 0 };
+                            self.lobby.gc_peer_sides.insert(slot, chosen);
+                            chosen
+                        };
+                        if let Some(gc_host) = self.lobby.gc_host.as_mut() {
+                            let _ = gc_host.assign_peer(u64::from(slot), side);
+                            if let Ok(chunks) = gc_host.galaxy_chunks() {
+                                self.lobby.gc_outbox.extend(chunks);
+                            }
+                            self.lobby.gc_outbox.push_back(gc_host.state_message());
                         }
                     }
                 }
@@ -849,6 +1072,14 @@ impl NetplaySession {
                         "{name} {}",
                         Self::left_text(reason)
                     )));
+                    if self.is_host() {
+                        self.lobby.gc_peer_sides.remove(&slot);
+                        if let Some(gc_host) = self.lobby.gc_host.as_mut() {
+                            if gc_host.handle_peer_disconnect(u64::from(slot)).is_some() {
+                                self.lobby.gc_outbox.push_back(gc_host.state_message());
+                            }
+                        }
+                    }
                 }
                 Notice::GuestTrouble { slot, on } => {
                     let (t, name) = (self.now_s(), self.name_of(slot));
@@ -1606,6 +1837,7 @@ impl App {
             }
         }
         self.note_recent_game(false);
+        self.save_gc_peer_fork_if_dirty();
         // The guests' lobby follows the host in a battle too (its roster,
         // the decided round's ready check).
         self.host_publish();

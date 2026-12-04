@@ -104,6 +104,7 @@ mod state;
 mod stations;
 mod step;
 mod target_hints;
+pub mod team_bonus;
 pub mod think_pool;
 mod tow;
 pub mod trace;
@@ -177,6 +178,7 @@ pub use stations::{
     DELAY_DEFAULT as STATION_DELAY_DEFAULT, GATHER_MAX as STATION_GATHER_MAX,
 };
 pub use target_hints::{TargetHint, TargetHints};
+pub use team_bonus::{TeamBonusConfig, TeamBonusKind, TeamBonuses};
 pub use tow::TowCable;
 pub use weak_lock::{GROUND_WEAK_SPOT_FACTOR, HEAVY_WALKER_WEAK_SPOT_FACTOR};
 

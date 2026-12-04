@@ -1,0 +1,613 @@
+use super::*;
+use galactic::{
+    GcDifficulty, GcHeader, GcRng, GcSetup, GcSetupKind, GcState, SideController, SideState,
+    SiteState, VictoryRule, STATE_FORMAT_VERSION,
+};
+use manifest::galactic::{
+    AiTuning, Economy, EraDef, MapRef, SideDef, Site, SiteValues, DEFAULT_SKY_WORLD,
+};
+use std::collections::BTreeSet;
+
+fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
+    let mut bodies = BTreeMap::new();
+    let make_site = |code: &str, role: SiteRole, marker: SiteMarker| Site {
+        map: MapRef {
+            game: "bf2".into(),
+            code: code.into(),
+        },
+        role,
+        marker,
+        values: None,
+        tags: Vec::new(),
+        links: None,
+    };
+
+    let mut tat_sites = BTreeMap::new();
+    tat_sites.insert(
+        "bf2.tat2".into(),
+        make_site("tat2", SiteRole::Ground, SiteMarker::Ring),
+    );
+    tat_sites.insert(
+        "bf2.tat3".into(),
+        make_site("tat3", SiteRole::Ground, SiteMarker::Ring),
+    );
+    tat_sites.insert(
+        "bf2.tan1".into(),
+        make_site(
+            "tan1",
+            SiteRole::Orbital,
+            SiteMarker::Entity("tantive".into()),
+        ),
+    );
+    bodies.insert(
+        "tat".into(),
+        Body {
+            kind: BodyKind::Planet,
+            name: "Tatooine".into(),
+            name_key: None,
+            anchor: Anchor::Entity("tat".into()),
+            model: Some("gal_prp_tatooine".into()),
+            sky_world: "tat".into(),
+            hold_bonus: None,
+            sites: tat_sites,
+        },
+    );
+
+    let mut nab_sites = BTreeMap::new();
+    nab_sites.insert(
+        "bf2.nab2".into(),
+        make_site("nab2", SiteRole::Ground, SiteMarker::Ring),
+    );
+    bodies.insert(
+        "nab".into(),
+        Body {
+            kind: BodyKind::Planet,
+            name: "Naboo".into(),
+            name_key: None,
+            anchor: Anchor::Entity("nab".into()),
+            model: Some("gal_prp_naboo".into()),
+            sky_world: "nab".into(),
+            hold_bonus: None,
+            sites: nab_sites,
+        },
+    );
+
+    let mut bes_sites = BTreeMap::new();
+    bes_sites.insert(
+        "bf1.bes1".into(),
+        make_site("bes1", SiteRole::Ground, SiteMarker::Ring),
+    );
+    bodies.insert(
+        "bes".into(),
+        Body {
+            kind: BodyKind::Planet,
+            name: "Bespin".into(),
+            name_key: None,
+            anchor: Anchor::Slot("star01".into()),
+            model: None,
+            sky_world: DEFAULT_SKY_WORLD.into(),
+            hold_bonus: None,
+            sites: bes_sites,
+        },
+    );
+
+    let mut side_defs = BTreeMap::new();
+    side_defs.insert(
+        "all".into(),
+        SideDef {
+            name_key: "common.sides.all.name".into(),
+            fleet_name_key: "ifs.freeform.all.fleet".into(),
+            base_name_key: "ifs.freeform.all.base".into(),
+            fleet_class: "gal_prp_moncalamaricruiser".into(),
+            fleet_icon: "all_fleet".into(),
+            fleet_stroke: "all_stroke".into(),
+            fleet_explosion: "exp".into(),
+        },
+    );
+    side_defs.insert(
+        "imp".into(),
+        SideDef {
+            name_key: "common.sides.imp.name".into(),
+            fleet_name_key: "ifs.freeform.imp.fleet".into(),
+            base_name_key: "ifs.freeform.imp.base".into(),
+            fleet_class: "gal_prp_stardestroyer".into(),
+            fleet_icon: "imp_fleet".into(),
+            fleet_stroke: "imp_stroke".into(),
+            fleet_explosion: "exp".into(),
+        },
+    );
+
+    let galaxy = galactic::Galaxy {
+        scene: "bf2_gal1".into(),
+        era_id: "gcw".into(),
+        era: EraDef {
+            sides: ["all".into(), "imp".into()],
+            side_defs,
+            bases: BTreeMap::new(),
+            starts: BTreeMap::new(),
+        },
+        bodies,
+        lanes: vec![
+            ("bes".into(), "nab".into()),
+            ("nab".into(), "tat".into()),
+        ],
+        economy: Economy {
+            start_credits: 100,
+            fleet_cost_step: 100,
+            units: BTreeMap::new(),
+            cards: BTreeMap::new(),
+            card_slots: 3,
+            site_values: SiteValues {
+                victory: 50,
+                defeat: 20,
+                turn: 2,
+            },
+            base_values: SiteValues {
+                victory: 100,
+                defeat: 35,
+                turn: 6,
+            },
+            space_values: SiteValues {
+                victory: 30,
+                defeat: 10,
+                turn: 0,
+            },
+            hold_bonus: 2,
+            base_hold_bonus: 4,
+        },
+        bonuses: BTreeMap::new(),
+        ai: AiTuning {
+            turn_count: 5,
+            fleet_score: 15,
+            enemy_value_scale_permille: 500,
+            threat_scale_permille: 500,
+            aggression_permille: 1000,
+        },
+        space_pool: Vec::new(),
+        digest: "test_digest".into(),
+    };
+
+    let mut sites = BTreeMap::new();
+    sites.insert(
+        "bf2.tat2".into(),
+        SiteState {
+            owner: SiteOwner::Side(0),
+            dormant: false,
+        },
+    );
+    sites.insert(
+        "bf2.tat3".into(),
+        SiteState {
+            owner: SiteOwner::Side(1),
+            dormant: false,
+        },
+    );
+    sites.insert(
+        "bf2.tan1".into(),
+        SiteState {
+            owner: SiteOwner::Side(0),
+            dormant: true,
+        },
+    );
+    sites.insert(
+        "bf2.nab2".into(),
+        SiteState {
+            owner: SiteOwner::Side(0),
+            dormant: false,
+        },
+    );
+    sites.insert(
+        "bf1.bes1".into(),
+        SiteState {
+            owner: SiteOwner::Neutral,
+            dormant: false,
+        },
+    );
+
+    let mut state = GcState {
+        header: GcHeader {
+            format: STATE_FORMAT_VERSION,
+            build_id: "test".into(),
+            galaxy_digest: "test_digest".into(),
+        },
+        galaxy,
+        setup: GcSetup {
+            kind: GcSetupKind::Scenario("all".into()),
+            victory: VictoryRule::TotalConquest,
+            difficulty: GcDifficulty::Normal,
+            seed: 1,
+            mods: Vec::new(),
+            era_mod: None,
+            splitscreen: false,
+        },
+        rng: GcRng::from_seed(1),
+        turn: 1,
+        active_side: 0,
+        sides: [
+            SideState {
+                code: "all".into(),
+                controller: SideController::Local(vec![0]),
+                credits: 100,
+                owned_units: BTreeSet::new(),
+                cards: [None, None, None],
+                recent_battles: Vec::new(),
+            },
+            SideState {
+                code: "imp".into(),
+                controller: SideController::Ai,
+                credits: 100,
+                owned_units: BTreeSet::new(),
+                cards: [None, None, None],
+                recent_battles: Vec::new(),
+            },
+        ],
+        sites,
+        fleets: BTreeMap::new(),
+        space_recent: Vec::new(),
+        pending: None,
+        winner: None,
+        log: Vec::new(),
+        seats: BTreeMap::new(),
+    };
+    state.set_fleet("nab", 0, true);
+
+    let mut positions = BTreeMap::new();
+    positions.insert("bes".into(), Vec3::new(-40.0, 0.0, 0.0));
+    positions.insert("nab".into(), Vec3::new(0.0, 0.0, 0.0));
+    positions.insert("tat".into(), Vec3::new(40.0, 0.0, 0.0));
+
+    let mut orbitals = BTreeMap::new();
+    orbitals.insert("tantive".into(), Vec3::new(45.0, 0.0, 0.0));
+
+    (state, positions, orbitals)
+}
+
+#[test]
+fn project_world_to_screen_center_offset_and_behind_camera() {
+    let cam = Camera::default();
+    let vp = [1280.0, 720.0];
+
+    let center = project_world_to_screen(&cam, Vec3::new(0.0, 0.0, -10.0), vp).unwrap();
+    assert!((center[0] - 640.0).abs() < 1e-3);
+    assert!((center[1] - 360.0).abs() < 1e-3);
+
+    let right_up = project_world_to_screen(&cam, Vec3::new(2.0, 2.0, -10.0), vp).unwrap();
+    assert!(right_up[0] > 640.0, "positive X projects right of center");
+    assert!(right_up[1] < 360.0, "positive Y projects above center");
+
+    assert!(
+        project_world_to_screen(&cam, Vec3::new(0.0, 0.0, 10.0), vp).is_none(),
+        "point behind camera must not project"
+    );
+}
+
+#[test]
+fn pick_body_at_selects_nearest_within_radius_and_rejects_outside() {
+    let (state, positions, _) = sample_state();
+    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
+    let vp = [1280.0, 720.0];
+    let projected = project_bodies_with_positions(&cam, &state, &positions, vp);
+    assert_eq!(projected.len(), 3);
+
+    let nab = projected.iter().find(|b| b.body_id == "nab").unwrap();
+    let hit = pick_nearest_body(
+        &projected,
+        [nab.screen_pos[0] + 6.0, nab.screen_pos[1] - 4.0],
+        DEFAULT_BODY_HIT_RADIUS_PX,
+    );
+    assert_eq!(hit.as_deref(), Some("nab"));
+
+    let miss = pick_nearest_body(&projected, [10.0, 10.0], DEFAULT_BODY_HIT_RADIUS_PX);
+    assert_eq!(miss, None);
+
+    let lanes = project_lanes_with_positions(&cam, &state, &positions, vp);
+    assert_eq!(lanes.len(), 2);
+}
+
+#[test]
+fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
+    let (state, positions, orbitals) = sample_state();
+    let cam = camera_looking_at(
+        Vec3::new(40.0, 0.0, 60.0),
+        Vec3::new(40.0, 0.0, 0.0),
+        PS2_GAL_FOV_Y_RAD,
+    );
+    let vp = [1280.0, 720.0];
+    let beacons = project_beacons_with_positions(
+        &cam,
+        &state,
+        "tat",
+        &positions,
+        &orbitals,
+        BODY_BEACON_RING_PX,
+        vp,
+    );
+    assert_eq!(beacons.len(), 3);
+
+    let tat2 = beacons.iter().find(|b| b.site_id == "bf2.tat2").unwrap();
+    let tat3 = beacons.iter().find(|b| b.site_id == "bf2.tat3").unwrap();
+    let tan1 = beacons.iter().find(|b| b.site_id == "bf2.tan1").unwrap();
+    assert_eq!(tat2.visual, BeaconVisual::Side(0));
+    assert_eq!(tat3.visual, BeaconVisual::Side(1));
+    assert_eq!(tan1.visual, BeaconVisual::Dormant);
+    assert!(tan1.is_orbital);
+
+    let picked = pick_nearest_site(
+        &beacons,
+        [tat3.screen_pos[0] + 3.0, tat3.screen_pos[1]],
+        DEFAULT_SITE_HIT_RADIUS_PX,
+    );
+    assert_eq!(picked.as_deref(), Some("bf2.tat3"));
+    assert_eq!(
+        pick_nearest_site(&beacons, [0.0, 0.0], DEFAULT_SITE_HIT_RADIUS_PX),
+        None
+    );
+}
+
+#[test]
+fn stick_nav_press_and_release_hysteresis() {
+    let mut nav = StickNav::new();
+    let cur = [640.0, 360.0];
+    let neighbours = [("east", [800.0, 360.0]), ("west", [480.0, 360.0])];
+
+    assert_eq!(nav.step([0.63, 0.0], cur, &neighbours), None);
+    assert!(nav.is_armed());
+
+    assert_eq!(
+        nav.step([0.64, 0.0], cur, &neighbours).as_deref(),
+        Some("east")
+    );
+    assert!(!nav.is_armed());
+
+    assert_eq!(nav.step([0.90, 0.0], cur, &neighbours), None);
+    assert_eq!(nav.step([0.11, 0.0], cur, &neighbours), None);
+    assert!(!nav.is_armed());
+
+    assert_eq!(nav.step([0.10, 0.0], cur, &neighbours), None);
+    assert!(nav.is_armed());
+
+    assert_eq!(
+        nav.step([-0.80, 0.0], cur, &neighbours).as_deref(),
+        Some("west")
+    );
+    assert!(!nav.is_armed());
+}
+
+#[test]
+fn stick_nav_picks_best_matching_lane_neighbour_by_screen_direction() {
+    let mut nav = StickNav::new();
+    let cur = [640.0, 360.0];
+    let neighbours = [
+        ("north", [640.0, 200.0]),
+        ("east", [820.0, 360.0]),
+        ("south", [640.0, 520.0]),
+        ("west", [460.0, 360.0]),
+    ];
+
+    assert_eq!(
+        nav.step([0.0, 0.9], cur, &neighbours).as_deref(),
+        Some("north")
+    );
+    nav.reset();
+
+    assert_eq!(
+        nav.step([0.85, -0.25], cur, &neighbours).as_deref(),
+        Some("east")
+    );
+    nav.reset();
+    assert_eq!(
+        nav.step([0.20, -0.90], cur, &neighbours).as_deref(),
+        Some("south")
+    );
+    nav.reset();
+
+    let east_only = [("east", [820.0, 360.0])];
+    assert_eq!(nav.step([-1.0, 0.0], cur, &east_only), None);
+}
+
+#[test]
+fn camera_lerp_and_fallback_body_camera_frame_target() {
+    let a = camera_looking_at(Vec3::new(0.0, 100.0, 100.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
+    let b = camera_looking_at(Vec3::new(20.0, 10.0, 30.0), Vec3::new(20.0, 0.0, 0.0), 0.8);
+    let mid = lerp_camera(a, b, 0.5);
+    assert!((mid.position.x - 10.0).abs() < 1e-4);
+    assert!((mid.position.y - 55.0).abs() < 1e-4);
+    assert!((mid.fov_y - (PS2_GAL_FOV_Y_RAD + 0.8) * 0.5).abs() < 1e-4);
+
+    let pos = Vec3::new(-145.0, 6.0, -51.0);
+    let fallback = camera_looking_at(pos + Vec3::new(0.0, 3.0, 12.0), pos, PS2_GAL_FOV_Y_RAD);
+    let projected = project_world_to_screen(&fallback, pos, [1280.0, 720.0]).unwrap();
+    assert!((projected[0] - 640.0).abs() < 1.0);
+    assert!((projected[1] - 360.0).abs() < 1.0);
+}
+
+#[test]
+fn pad_only_navigation_sequence_move_select_fleet_move_and_open_body() {
+    let (mut state, positions, _) = sample_state();
+    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
+    let vp = [1280.0, 720.0];
+    let mut nav = GalaxyNavState::new("bes");
+
+    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
+    let ev = nav.step(
+        GalaxyNavInput {
+            stick: [0.95, 0.0],
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("nab".into())));
+
+    assert_eq!(nav.step(GalaxyNavInput::default(), &state, &proj), None);
+
+    let ev = nav.step(
+        GalaxyNavInput {
+            confirm: true,
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::FleetSelected("nab".into())));
+
+    let ev = nav.step(
+        GalaxyNavInput {
+            stick: [0.95, 0.0],
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("tat".into())));
+
+    let ev = nav.step(
+        GalaxyNavInput {
+            confirm: true,
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(
+        ev,
+        Some(GalaxyNavEvent::MoveFleet {
+            from: "nab".into(),
+            to: "tat".into(),
+        })
+    );
+    state.set_fleet("nab", 0, false);
+    state.set_fleet("tat", 0, true);
+
+    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
+    assert_eq!(
+        nav.step(
+            GalaxyNavInput {
+                confirm: true,
+                ..Default::default()
+            },
+            &state,
+            &proj,
+        ),
+        Some(GalaxyNavEvent::FleetSelected("tat".into()))
+    );
+    let ev = nav.step(
+        GalaxyNavInput {
+            confirm: true,
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::OpenedBody("tat".into())));
+    assert_eq!(nav.camera_mode, GalaxyCameraMode::Body("tat".into()));
+
+    let ev = nav.step(
+        GalaxyNavInput {
+            back: true,
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::ClosedBody));
+    assert_eq!(nav.camera_mode, GalaxyCameraMode::Overview);
+}
+
+#[test]
+fn keyboard_only_navigation_sequence_move_select_fleet_move_and_open_body() {
+    let (mut state, positions, _) = sample_state();
+    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
+    let vp = [1280.0, 720.0];
+    let mut nav = GalaxyNavState::new("tat");
+
+    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
+    let ev = nav.step(
+        GalaxyNavInput {
+            cycle_fleet_next: true,
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::FleetSelected("nab".into())));
+    assert_eq!(nav.cursor_body, "nab");
+
+    let ev = nav.step(
+        GalaxyNavInput {
+            stick: [-1.0, 0.0],
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("bes".into())));
+
+    let ev = nav.step(
+        GalaxyNavInput {
+            confirm: true,
+            ..Default::default()
+        },
+        &state,
+        &proj,
+    );
+    assert_eq!(
+        ev,
+        Some(GalaxyNavEvent::MoveFleet {
+            from: "nab".into(),
+            to: "bes".into(),
+        })
+    );
+    state.set_fleet("nab", 0, false);
+    state.set_fleet("bes", 0, true);
+
+    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
+    assert_eq!(
+        nav.step(
+            GalaxyNavInput {
+                confirm: true,
+                ..Default::default()
+            },
+            &state,
+            &proj,
+        ),
+        Some(GalaxyNavEvent::FleetSelected("bes".into()))
+    );
+    assert_eq!(
+        nav.step(
+            GalaxyNavInput {
+                confirm: true,
+                ..Default::default()
+            },
+            &state,
+            &proj,
+        ),
+        Some(GalaxyNavEvent::OpenedBody("bes".into()))
+    );
+    assert_eq!(nav.camera_mode, GalaxyCameraMode::Body("bes".into()));
+}
+
+#[test]
+#[ignore = "requires GPU adapter and baked bf2_gal1"]
+fn galaxy_view_renders_overview_and_body_zoom() {
+    let root = game::assets::baked_root();
+    let mut r = Renderer::new_headless(640, 480).expect("headless GPU");
+    let mut view = GalaxyView::load(&root, &mut r).expect("bf2_gal1 loads");
+    let (state, _, _) = sample_state();
+
+    let overview = view.advance_and_build(&state, 0.0);
+    assert!(!overview.draws.is_empty(), "overview should emit draws");
+    r.set_point_lights(overview.lights);
+    r.set_particles(overview.particles);
+    r.render(&overview.camera, &overview.draws, [0.0, 0.0, 0.0, 1.0])
+        .expect("render overview");
+
+    view.set_camera_mode(GalaxyCameraMode::Body("tat".into()));
+    view.snap_camera(&state);
+    let body = view.advance_and_build(&state, 0.1);
+    assert!(!body.draws.is_empty(), "body view should emit draws");
+    r.set_point_lights(body.lights);
+    r.set_particles(body.particles);
+    r.render(&body.camera, &body.draws, [0.0, 0.0, 0.0, 1.0])
+        .expect("render body view");
+}
