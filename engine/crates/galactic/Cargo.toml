@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 manifest = { path = "../manifest" }
+pak = { path = "../pak" }
 serde = { workspace = true }
 ron = { workspace = true }
 zstd = { workspace = true }
