@@ -1698,7 +1698,7 @@ impl App {
             LaunchBattle,
             PeerEndTurn,
         }
-        let gc_baked = self.assets_dir.join("galactic/galaxy.ron").is_file();
+        let gc_baked = pak::is_file(self.assets_dir.join("galactic/galaxy.ron"));
         let gc_mode = n.lobby.gc_mode;
         let gc_active = n.lobby.gc_host.is_some();
         let choosing_now = phase == Some(LobbyPhase::Choosing);

@@ -1342,6 +1342,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "manifest",
+ "pak",
  "ron",
  "serde",
  "sha2",

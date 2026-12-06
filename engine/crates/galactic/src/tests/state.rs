@@ -1,11 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use manifest::galactic::MapRef;
 
 use crate::{
-    load_galaxy_def, new_game, BattleKind, CustomSetup, Galaxy, GcDifficulty, GcSetup, GcSetupKind,
-    LayoutKind, ModStamp, PendingBattle, SiteOwner, VictoryRule,
+    is_baked, load_galaxy_def, new_game, BattleKind, CustomSetup, Galaxy, GcDifficulty, GcSetup,
+    GcSetupKind, LayoutKind, ModStamp, PendingBattle, SiteOwner, VictoryRule,
 };
 
 use super::{all_maps, baked_galaxy_path, synthetic_def};
@@ -124,6 +124,40 @@ fn load_galaxy_def_refuses_missing_or_corrupt_without_panicking() {
     std::fs::write(&bad, "not valid ron {{{").unwrap();
     assert!(load_galaxy_def(&bad).is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_packed_builds_galaxy_is_read_through_pak() {
+    // A packed build has no baked files on disk: `pak` serves them. An override
+    // layer stands in for the archive here.
+    let dir = std::env::temp_dir().join(format!("openbf_gc_pak_{}", std::process::id()));
+    let assets = dir.join("assets_baked");
+    std::fs::create_dir_all(&assets).unwrap();
+    let galaxy = dir.join("galaxy.ron");
+    let scene = dir.join("manifest.ron");
+    std::fs::write(&galaxy, ron::to_string(&synthetic_def()).unwrap()).unwrap();
+    std::fs::write(&scene, "()").unwrap();
+    assert!(!is_baked(&assets));
+
+    pak::mount(&assets, "gc_pak_test");
+    pak::overlay::set_overlays(vec![pak::overlay::OverlayLayer {
+        id: "gc_pak_test".into(),
+        mount_name: "gc_pak_test".into(),
+        rule: pak::overlay::OverlayRule::Overrides {
+            entries: BTreeMap::from([
+                ("galactic/galaxy.ron".into(), Some(galaxy)),
+                ("bf2_gal1/manifest.ron".into(), Some(scene)),
+            ]),
+            scope: None,
+        },
+    }]);
+    let found = is_baked(&assets);
+    let def = load_galaxy_def(&assets.join("galactic/galaxy.ron"));
+    pak::overlay::clear_overlays();
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    assert!(found);
+    assert_eq!(def.expect("read through pak").scene, synthetic_def().scene);
 }
 
 #[test]
