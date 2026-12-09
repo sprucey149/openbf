@@ -534,6 +534,33 @@ class VorbisCheck(unittest.TestCase):
             run.assert_not_called()
 
 
+class CmakeCheck(unittest.TestCase):
+    """Windows builds the bundled VR extension's OpenXR loader with CMake; say so before cargo fails."""
+
+    def args(self, **kw):
+        base = dict(bake_only=False, game_bin=None, no_vr=False)
+        base.update(kw)
+        return mock.Mock(**base)
+
+    def problem(self, windows=True, cmake=None, environ=None, **kw):
+        return pack.cmake_problem(self.args(**kw), windows=windows, which=lambda tool: cmake, environ=environ or {})
+
+    def test_windows_without_cmake_names_the_install_and_no_vr(self):
+        problem = self.problem()
+        self.assertIn("winget install Kitware.CMake", problem)
+        self.assertIn("--no-vr", problem)
+
+    def test_cmake_on_path_or_named_by_env_passes(self):
+        self.assertIsNone(self.problem(cmake="C:/cmake/bin/cmake.exe"))
+        self.assertIsNone(self.problem(environ={"CMAKE": "C:/cmake/bin/cmake.exe"}))
+
+    def test_other_systems_and_builds_without_vr_need_no_cmake(self):
+        self.assertIsNone(self.problem(windows=False))
+        self.assertIsNone(self.problem(no_vr=True))
+        self.assertIsNone(self.problem(bake_only=True))
+        self.assertIsNone(self.problem(game_bin="game.exe"))
+
+
 class MacWarnings(unittest.TestCase):
     HOME = "/u/b"  # mac_warnings takes home as a parameter; a neutral path keeps the public export scrub quiet
     HEALTHY = dict(python_machine="arm64", arm64_hardware=True, translated=False, rustc_host="aarch64-apple-darwin",

@@ -479,6 +479,20 @@ DARWIN_FFMPEG = ("On macOS: `brew install ffmpeg-full` (plain `brew install ffmp
                  "Terminal window.")
 
 
+def cmake_problem(a, windows=None, which=None, environ=None):
+    """Why the Windows game build would stop for want of CMake, or None. The bundled VR extension links the OpenXR
+    loader statically on Windows, and that loader is compiled with CMake; Linux and macOS builds do not need it."""
+    windows = WINDOWS if windows is None else windows
+    which, environ = which or shutil.which, os.environ if environ is None else environ
+    if not windows or a.bake_only or a.game_bin or a.no_vr:
+        return None
+    if environ.get("CMAKE") or which("cmake"):
+        return None
+    return ("pack: `cmake` is not on PATH. On Windows the game bundles OpenBF VR, whose OpenXR loader is built with "
+            "CMake. Install it with `winget install Kitware.CMake` and open a new terminal, or build without VR: "
+            "`python scripts\\pack.py --no-vr`.")
+
+
 def ffmpeg_problem(which=None, run=None, platform=None):
     """Why the ffmpeg on PATH cannot make the bake's OGGs, or None. The bake asks for `-c:a libvorbis`; ffmpeg's own
     `vorbis` encoder makes different bytes (and a different global-sound cache identity), so it is never a fallback."""
@@ -1109,6 +1123,9 @@ def build(a, out, plan, packs, visual_report):
     # Both are needed by every run (the global-sound step always runs), so check before the first cargo build.
     need_ffmpeg()
     warn_mac()
+    problem = cmake_problem(a)
+    if problem:
+        sys.exit(problem)
 
     step("1/6 build bake + game + launcher (release)")
     launcher_bin = None
