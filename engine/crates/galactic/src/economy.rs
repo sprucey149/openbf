@@ -24,7 +24,12 @@ pub fn fleet_cost(state: &GcState, side: u8) -> u32 {
     state.galaxy.economy.fleet_cost_step * state.fleet_count(side)
 }
 
+/// Cost of building a fleet for `side` at `body_id`, or why it is refused. The rules, the
+/// AI and the UI all ask this one function.
 pub fn can_build_fleet(state: &GcState, side: u8, body_id: &str) -> Result<u32, String> {
+    if side > 1 {
+        return Err(format!("invalid side {side}"));
+    }
     if !state.galaxy.bodies.contains_key(body_id) {
         return Err(format!("unknown body {body_id}"));
     }
@@ -35,6 +40,10 @@ pub fn can_build_fleet(state: &GcState, side: u8, body_id: &str) -> Result<u32, 
     }
     if state.has_fleet(body_id, side) {
         return Err(format!("side {side} already has a fleet at {body_id}"));
+    }
+    // Two opposing fleets never share a body without a battle (§4.3).
+    if state.has_fleet(body_id, 1 - side) {
+        return Err(format!("an enemy fleet is at {body_id}"));
     }
     let cost = fleet_cost(state, side);
     if state.sides[side as usize].credits < cost {
@@ -65,6 +74,15 @@ pub fn can_buy_unit(state: &GcState, side: u8, unit: &str) -> Result<u32, String
     Ok(cost)
 }
 
+/// Team bonuses the battle engine does not build yet. Their cards stay in the galaxy data
+/// but are not sold: the defense grid needs the posts' baked turret paths (plan 2.5/4.7).
+pub const UNBUILT_BONUSES: &[&str] = &["autoturrets"];
+
+/// Whether the shop sells this card (its bonus has a battle effect).
+pub fn card_on_sale(card: &manifest::galactic::Card) -> bool {
+    !UNBUILT_BONUSES.contains(&card.bonus.as_str())
+}
+
 pub fn can_buy_card(state: &GcState, side: u8, card_id: &str) -> Result<(u32, usize), String> {
     let card = state
         .galaxy
@@ -72,6 +90,9 @@ pub fn can_buy_card(state: &GcState, side: u8, card_id: &str) -> Result<(u32, us
         .cards
         .get(card_id)
         .ok_or_else(|| format!("unknown card {card_id}"))?;
+    if !card_on_sale(card) {
+        return Err(format!("card {card_id} is not on sale yet"));
+    }
     let slot = state.sides[side as usize]
         .cards
         .iter()
@@ -95,9 +116,8 @@ pub fn apply_space_income(state: &mut GcState, winner: u8, loser: u8) -> IncomeB
     state.sides[winner as usize].credits = state.sides[winner as usize]
         .credits
         .saturating_add(v.victory);
-    state.sides[loser as usize].credits = state.sides[loser as usize]
-        .credits
-        .saturating_add(v.defeat);
+    state.sides[loser as usize].credits =
+        state.sides[loser as usize].credits.saturating_add(v.defeat);
     IncomeBreakdown {
         battle_credits,
         site_income: [0, 0],

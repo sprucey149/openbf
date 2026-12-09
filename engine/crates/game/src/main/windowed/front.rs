@@ -10,7 +10,7 @@
 //! through `ShellMenus::cues` (the select click's 0.1 s limit) and play from
 //! the CORE.LVL bank (`SoundLib::load_shell`).
 
-use super::{App, Camera};
+use super::{App, Camera, Screen};
 use core::fmath::FloatExt;
 use ui::menu::PausePage;
 // The extracted `front/tests.rs` reaches these through `use super::*`.
@@ -780,6 +780,24 @@ impl App {
     /// Shell frame: the PS2 front screens (card BSHLA), the Instant Action
     /// screen or the settings page; navigate, maybe launch, draw.
     pub(super) fn redraw_shell(&mut self, dt: f32) {
+        // LAN Galactic Conquest runs on these pages (`lan_gc`): the session's
+        // events first, and its end.
+        if self.netplay.is_some() {
+            self.net_idle();
+            if !matches!(self.screen, Screen::Shell) {
+                return;
+            }
+            if let Some(why) = self
+                .netplay
+                .as_ref()
+                .filter(|n| n.ended_done())
+                .map(|n| n.ended.as_ref().map(|(t, _)| t.clone()))
+            {
+                self.active_gc = None;
+                self.leave_lobby(why);
+                return;
+            }
+        }
         let mut edges = self.menu_edges();
         let mut front = self
             .front
@@ -1161,13 +1179,18 @@ impl App {
             },
         ) {
             self.sync_campaign_menu_state(&mut front, edges);
-            let cmd = if front.menus.page == ui::shell_ps2::Page::GalacticConquest {
-                let extra = ui::shell_ps2::galactic::GcExtraInput {
-                    shop: edges & game::kbm::MENU_NORTH != 0,
-                    prev_fleet: edges & game::kbm::MENU_L1 != 0,
-                    next_fleet: edges & game::kbm::MENU_R1 != 0,
-                    delete: edges & game::kbm::MENU_SQUARE != 0,
-                };
+            let gc_seats = self.gc_local_seats(&front);
+            let cmd = if let Some((owners, ids)) = gc_seats {
+                // Several players here (splitscreen, a LAN machine with further players;
+                // section 4.9): each seat's own pad, not the merged edges.
+                let keys =
+                    self.key_menu_edges | front.party_key_repeat.step(self.prev_key_menu & 15, dt);
+                let presses = galactic::gc_seat_presses(&owners, &ids, &party_presses, keys);
+                galactic::step_gc_seats(&mut front.menus, self.active_gc.as_ref(), &presses)
+            } else if front.menus.page == ui::shell_ps2::Page::GalacticConquest {
+                // One player here: no seat of its own to open a view-only menu.
+                front.menus.galactic.view_menus.clear();
+                let extra = galactic::gc_extra_input(edges);
                 front.menus.step_galactic_with_extra(input, start, extra)
             } else {
                 front.menus.step(input, start, dt)
@@ -1342,6 +1365,10 @@ impl App {
         let mut pending_mp = None;
         let mut pending_name = None;
         let mut gc_egui_cmd = None;
+        // Several players here: the mouse acts only for its own seat (section 4.9).
+        let gc_mouse_seat = self
+            .gc_local_seats(&front)
+            .map(|(owners, ids)| galactic::gc_seat_id(&ids, galactic::gc_keyboard_seat(&owners)));
         if let (Some(r), Some(overlay), Some(window)) =
             (&mut self.renderer, &mut self.overlay, &self.window)
         {
@@ -1379,7 +1406,7 @@ impl App {
             let draw_gc_egui = front.menus.page == ui::shell_ps2::Page::GalacticConquest
                 && !front.menus.covered;
             if draw_gc_egui {
-                let scale = window.scale_factor().max(0.5) as f32;
+                let scale = window.scale_factor().fmax(0.5) as f32;
                 let logical_vp = [
                     window.inner_size().width as f32 / scale,
                     window.inner_size().height as f32 / scale,
@@ -1394,12 +1421,16 @@ impl App {
                     front.menus.galactic.overlay = Default::default();
                 }
             }
+            let gc_session = self.active_gc.as_ref();
             let gc_ui = &mut front.menus.galactic;
             let mut mp_draw = None;
             let mut name_done = None;
             let paint = overlay.begin(window, |ctx| {
                 if draw_gc_egui {
-                    gc_egui_cmd = ui::shell_ps2::galactic::draw_galactic_egui(ctx, gc_ui);
+                    gc_egui_cmd = match gc_mouse_seat {
+                        Some(seat) => galactic::draw_gc_seats_egui(ctx, gc_ui, gc_session, seat),
+                        None => ui::shell_ps2::galactic::draw_galactic_egui(ctx, gc_ui),
+                    };
                 }
                 if let Some(page) = mp.as_mut() {
                     mp_draw = Some(super::lobby::draw_mp(ctx, page));
@@ -1564,6 +1595,7 @@ impl App {
         if let Some(done) = mp_done {
             self.mp_done(done);
         }
+        self.gc_lan_after_shell();
     }
 
     /// Initialize Galactic Conquest session state when entering `Page::GalacticConquest`.
@@ -1585,6 +1617,7 @@ impl App {
                                 seat,
                                 name,
                                 side: 0,
+                                editable: true,
                             });
                         }
                     }
@@ -1600,6 +1633,7 @@ impl App {
                             self.profile.name.clone()
                         },
                         side: 0,
+                        editable: true,
                     }];
                 }
                 session.refresh_saves(&save_dir);
@@ -1627,6 +1661,10 @@ impl App {
         cmd: ui::shell_ps2::galactic::GcUiCommand,
     ) -> bool {
         if self.active_gc.is_none() {
+            // A LAN campaign that ended is not reopened as a local one.
+            if self.netplay.is_some() {
+                return false;
+            }
             self.open_galactic_conquest(front);
         }
         let Some(gc) = self.active_gc.as_mut() else {
@@ -1636,6 +1674,11 @@ impl App {
         match gc.handle_command(cmd, &mut front.menus.galactic, &save_dir, &self.profile.name) {
             galactic::GcCommandResult::Stay => false,
             galactic::GcCommandResult::LaunchBattle => true,
+            // LAN: `gc_lan_after_shell` ends it (host) or leaves the game (guest).
+            galactic::GcCommandResult::ReturnToShell if self.netplay.is_some() => {
+                front.menus.open_page(ui::shell_ps2::Page::Multiplayer);
+                false
+            }
             galactic::GcCommandResult::ReturnToShell => {
                 let back = if front.menus.galactic.from_split {
                     ui::shell_ps2::Page::SplitModes

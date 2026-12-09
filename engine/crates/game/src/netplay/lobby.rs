@@ -342,9 +342,10 @@ pub struct LobbyState {
     pub roster: Vec<LobbyPlayer>,
     /// The latest lobby message (an entry removed, a player benched).
     pub message: Option<String>,
-    /// Optional Galactic Conquest lobby payload (chunked galaxy or mutable state).
+    /// The LAN Galactic Conquest campaign, while one runs (`gc` module rules):
+    /// its phase, seats, latest state and one galaxy chunk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gc: Option<super::gc::GcLobbyMessage>,
+    pub gc: Option<super::gc::GcEnvelope>,
 }
 
 const STATES: [State; 5] = [

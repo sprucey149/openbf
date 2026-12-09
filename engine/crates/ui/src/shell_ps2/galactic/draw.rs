@@ -1,8 +1,9 @@
 //! 2D HUD and interactive egui rendering for Galactic Conquest screens.
 
 use super::{
-    difficulty_label, execute_body_action, step_gc_pause, wrap_step, GcPurchaseTab, GcScreen,
-    GcUiCommand, GcUiState,
+    difficulty_label, execute_body_action, gc_view_menu_reason, gc_view_menu_rows,
+    pick_view_menu_row, step_gc_pause, wrap_step, GcPurchaseTab, GcScreen, GcUiCommand,
+    GcUiState, GC_MENU_ROWS,
 };
 use crate::hud_draw::Ctx;
 use crate::hud_tree::HAlign;
@@ -22,7 +23,11 @@ impl Ctx<'_> {
             GcScreen::GalaxyOverview => {
                 let hud = format!(
                     "{}  |  Credits: {}  |  Turn {}  |  Fleets: {}  |  {}",
-                    gc.active_side_name, gc.credits, gc.turn, gc.fleet_count, gc.victory_goal
+                    side_with_commander(gc),
+                    gc.credits,
+                    gc.turn,
+                    gc.fleet_count,
+                    gc.victory_goal
                 );
                 self.bordered(&centre, [16.0, 16.0, 496.0, 44.0]);
                 self.text(&centre, &LIST, &hud, (256.0, 24.0), HAlign::Center, tint::TITLE);
@@ -40,7 +45,7 @@ impl Ctx<'_> {
                 self.text(
                     &centre,
                     &LIST,
-                    "[A] Select   [Y] Shop   [L1/R1] Fleets   [Start] Menu",
+                    "[A] Select  [Y] Shop  [X] End Turn  [L1/R1] Fleets  [Start] Menu",
                     (256.0, 412.0),
                     HAlign::Center,
                     tint::HELP,
@@ -113,6 +118,12 @@ impl Ctx<'_> {
 
 /// Interactive egui overlay for every `GcScreen` (mouse + keyboard + pad visual feedback).
 pub fn draw_galactic_egui(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand> {
+    if matches!(
+        gc.screen,
+        GcScreen::GalaxyOverview | GcScreen::BodyView | GcScreen::Purchase | GcScreen::CardPick
+    ) {
+        draw_waiting(ctx, gc);
+    }
     match gc.screen {
         GcScreen::ScenarioSelect => draw_scenario_select(ctx, gc),
         GcScreen::CustomSetup => draw_custom_setup(ctx, gc),
@@ -126,6 +137,21 @@ pub fn draw_galactic_egui(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcU
         GcScreen::GcPause => draw_gc_pause(ctx, gc),
         GcScreen::Saves => draw_saves(ctx, gc),
     }
+}
+
+/// "Waiting for <name>" while this machine cannot act (a LAN watcher).
+fn draw_waiting(ctx: &egui::Context, gc: &GcUiState) {
+    let Some(who) = gc.waiting_for.as_deref().filter(|_| !gc.can_act) else {
+        return;
+    };
+    egui::Area::new(egui::Id::new("gc_waiting"))
+        .interactable(false)
+        .anchor(Align2::CENTER_TOP, Vec2::new(0.0, 64.0))
+        .show(ctx, |ui| {
+            panel_frame().show(ui, |ui| {
+                ui.label(RichText::new(format!("Waiting for {who}")).color(Color32::from_rgb(255, 220, 95)));
+            });
+        });
 }
 
 fn panel_frame() -> egui::Frame {
@@ -222,6 +248,14 @@ fn draw_custom_setup(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiComm
     cmd
 }
 
+/// The active side's name, and in splitscreen whose turn it is ("Republic - P2's turn").
+fn side_with_commander(gc: &GcUiState) -> String {
+    match &gc.commander {
+        Some(name) => format!("{} - {name}'s turn", gc.active_side_name),
+        None => gc.active_side_name.clone(),
+    }
+}
+
 fn draw_sides(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand> {
     let mut cmd = None;
     egui::Area::new(egui::Id::new("gc_sides"))
@@ -231,14 +265,25 @@ fn draw_sides(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand> {
                 ui.set_min_width(420.0);
                 ui.heading("Choose Sides");
                 ui.separator();
-                for (i, seat) in gc.seats.iter_mut().enumerate() {
+                let mut toggled = None;
+                for (i, seat) in gc.seats.iter().enumerate() {
                     let side_name = &gc.side_names[usize::from(seat.side % 2)];
-                    if ui.selectable_label(gc.cursor == i, format!("{} -> {}", seat.name, side_name)).clicked() {
-                        seat.side = 1 - (seat.side % 2);
+                    let label = egui::Button::selectable(
+                        gc.cursor == i,
+                        format!("{} -> {}", seat.name, side_name),
+                    );
+                    if ui.add_enabled(seat.editable, label).clicked() {
+                        toggled = Some(i);
                     }
                 }
+                if let Some(i) = toggled {
+                    gc.cursor = i;
+                    cmd = super::toggle_seat(gc, i).0;
+                }
                 ui.separator();
-                if ui.button("Confirm Sides").clicked() {
+                if gc.lan_guest {
+                    ui.label("Waiting for the host to start");
+                } else if ui.button("Confirm Sides").clicked() {
                     let pairs = gc.seats.iter().map(|s| (s.seat, s.side)).collect();
                     cmd = Some(GcUiCommand::ConfirmSides(pairs));
                 }
@@ -460,7 +505,7 @@ fn draw_galaxy_overview(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiC
         .show(ctx, |ui| {
             panel_frame().show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.strong(&gc.active_side_name);
+                    ui.strong(side_with_commander(gc));
                     ui.separator();
                     ui.label(format!("Credits: {}", gc.credits));
                     ui.separator();
@@ -499,6 +544,9 @@ fn draw_galaxy_overview(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiC
                         gc.return_screen = GcScreen::GalaxyOverview;
                         gc.set_screen(GcScreen::Purchase);
                         cmd = Some(GcUiCommand::OpenPurchase);
+                    }
+                    if ui.add_enabled(gc.can_act, egui::Button::new("[X] End Turn")).clicked() {
+                        cmd = Some(GcUiCommand::SkipTurn);
                     }
                     if ui.button("[L1/R1] Fleets").clicked() {
                         cmd = Some(GcUiCommand::CycleFleet { delta: 1 });
@@ -597,6 +645,7 @@ fn draw_purchase(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand>
                             if ui.selectable_label(gc.cursor == i, format!("{} — {}", item.name, tag)).clicked()
                                 && !item.owned
                                 && item.affordable
+                                && gc.can_act
                             {
                                 cmd = Some(GcUiCommand::BuyUnit { unit_id: item.id.clone() });
                             }
@@ -609,6 +658,7 @@ fn draw_purchase(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand>
                             if ui.selectable_label(gc.cursor == i, format!("{} — {} cr", item.name, item.cost)).clicked()
                                 && item.affordable
                                 && gc.has_free_card_slot()
+                                && gc.can_act
                             {
                                 cmd = Some(GcUiCommand::BuyCard { card_id: item.id.clone() });
                             }
@@ -616,7 +666,7 @@ fn draw_purchase(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand>
                     }
                     GcPurchaseTab::Fleet => {
                         let label = format!("Build Fleet ({} cr)", gc.fleet_cost);
-                        if ui.add_enabled(gc.can_build_fleet_here && gc.credits >= gc.fleet_cost, egui::Button::new(label)).clicked() {
+                        if ui.add_enabled(gc.can_act && gc.can_build_fleet_here && gc.credits >= gc.fleet_cost, egui::Button::new(label)).clicked() {
                             let body_id = gc.current_body().map(|b| b.id.clone()).unwrap_or_default();
                             cmd = Some(GcUiCommand::BuildFleet { body_id });
                         }
@@ -637,14 +687,16 @@ fn draw_card_pick(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand
                 ui.heading(format!("Select Bonus Card ({})", gc.card_pick_role_label));
                 ui.separator();
                 for (i, card) in gc.card_pick_choices.iter().enumerate() {
-                    if ui.selectable_label(gc.cursor == i, format!("{} — {}", card.name, card.description)).clicked() {
+                    let label = egui::Button::selectable(gc.cursor == i, format!("{} — {}", card.name, card.description));
+                    if ui.add_enabled(gc.can_act, label).clicked() {
                         cmd = Some(GcUiCommand::PickCard {
                             side: gc.card_pick_side,
                             card_id: Some(card.id.clone()),
                         });
                     }
                 }
-                if ui.selectable_label(gc.cursor == gc.card_pick_choices.len(), "No Card").clicked() {
+                let none = egui::Button::selectable(gc.cursor == gc.card_pick_choices.len(), "No Card");
+                if ui.add_enabled(gc.can_act, none).clicked() {
                     cmd = Some(GcUiCommand::PickCard {
                         side: gc.card_pick_side,
                         card_id: None,
@@ -718,32 +770,108 @@ fn draw_gc_pause(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand>
     egui::Area::new(egui::Id::new("gc_pause"))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
-            panel_frame().show(ui, |ui| {
-                ui.set_min_width(340.0);
-                ui.heading("Galactic Conquest Menu");
-                ui.separator();
-                let labels = ["Resume", "Save Game", "Save As New", "Load Game", "Quit to Shell"];
-                for (i, label) in labels.iter().enumerate() {
-                    if ui.selectable_label(gc.cursor == i, *label).clicked() {
-                        gc.cursor = i;
-                        cmd = step_gc_pause(
-                            gc,
-                            MenuInput {
-                                confirm: true,
-                                ..Default::default()
-                            },
-                            false,
-                        )
-                        .0;
-                    }
-                }
-            });
+            let rows: Vec<(&str, bool)> = GC_MENU_ROWS.iter().map(|r| (*r, true)).collect();
+            if let Some(i) = gc_menu_panel(ui, gc, None, &rows, gc.cursor, None) {
+                gc.cursor = i;
+                cmd = step_gc_pause(
+                    gc,
+                    MenuInput {
+                        confirm: true,
+                        ..Default::default()
+                    },
+                    false,
+                )
+                .0;
+            }
         });
     cmd
 }
 
+/// The GC menu's panel, shared by the commander's menu and every view-only one: the heading,
+/// the opener's name (view-only), the campaign's status line, the rows (disabled ones greyed)
+/// and why some are off. The clicked row, if any.
+fn gc_menu_panel(
+    ui: &mut egui::Ui,
+    gc: &GcUiState,
+    opener: Option<&str>,
+    rows: &[(&str, bool)],
+    cursor: usize,
+    reason: Option<&str>,
+) -> Option<usize> {
+    let mut clicked = None;
+    panel_frame().show(ui, |ui| {
+        ui.set_min_width(340.0);
+        ui.heading("Galactic Conquest Menu");
+        if let Some(name) = opener {
+            ui.label(RichText::new(name).color(Color32::from_rgb(255, 220, 95)));
+        }
+        ui.label(campaign_status(gc));
+        ui.separator();
+        for (i, (label, enabled)) in rows.iter().enumerate() {
+            if ui
+                .add_enabled(*enabled, egui::Button::selectable(cursor == i, *label))
+                .clicked()
+            {
+                clicked = Some(i);
+            }
+        }
+        if let Some(why) = reason {
+            ui.separator();
+            ui.label(RichText::new(why).small());
+        }
+    });
+    clicked
+}
+
+/// The campaign at a glance, as the overview's bar shows it.
+fn campaign_status(gc: &GcUiState) -> String {
+    format!(
+        "{}  |  Credits: {}  |  Turn {}  |  {}",
+        side_with_commander(gc),
+        gc.credits,
+        gc.turn,
+        gc.victory_goal
+    )
+}
+
+/// Every open view-only GC menu (section 4.13), each in its opener's corner over the live
+/// screens, drawn with the GC menu's own panel. Only `mouse_seat`'s menu takes clicks (the
+/// keyboard and mouse belong to one seat); the others are shown only. A click on Leave Game
+/// gives the guest's Quit.
+pub fn draw_gc_view_menus(
+    ctx: &egui::Context,
+    gc: &mut GcUiState,
+    mouse_seat: Option<u8>,
+) -> Option<GcUiCommand> {
+    let rows = gc_view_menu_rows(gc);
+    let reason = gc_view_menu_reason(gc);
+    let mut picked = None;
+    for menu in &gc.view_menus {
+        let (anchor, offset) = match menu.pane % 4 {
+            0 => (Align2::LEFT_TOP, Vec2::new(24.0, 72.0)),
+            1 => (Align2::RIGHT_TOP, Vec2::new(-24.0, 72.0)),
+            2 => (Align2::LEFT_BOTTOM, Vec2::new(24.0, -72.0)),
+            _ => (Align2::RIGHT_BOTTOM, Vec2::new(-24.0, -72.0)),
+        };
+        let mouse = mouse_seat == Some(menu.seat);
+        egui::Area::new(egui::Id::new(("gc_view_menu", menu.seat)))
+            .anchor(anchor, offset)
+            .interactable(mouse)
+            .show(ctx, |ui| {
+                let hit = gc_menu_panel(ui, gc, Some(&menu.name), &rows, menu.cursor, Some(&reason));
+                if let Some(row) = hit.filter(|_| mouse) {
+                    picked = Some((menu.seat, row));
+                }
+            });
+    }
+    let (seat, row) = picked?;
+    pick_view_menu_row(gc, seat, row).0
+}
+
 fn draw_saves(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand> {
     let mut cmd = None;
+    let mut ask = None;
+    let mut answer = None;
     egui::Area::new(egui::Id::new("gc_saves"))
         .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
         .show(ctx, |ui| {
@@ -763,6 +891,9 @@ fn draw_saves(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand> {
                     if save.splitscreen {
                         badges.push_str(" · [Splitscreen]");
                     }
+                    if save.lan {
+                        badges.push_str(" · [LAN]");
+                    }
                     if !save.missing_mods.is_empty() {
                         badges.push_str(&format!(" · [Missing: {}]", save.missing_mods.join(", ")));
                     }
@@ -774,14 +905,32 @@ fn draw_saves(ctx: &egui::Context, gc: &mut GcUiState) -> Option<GcUiCommand> {
                                 GcUiCommand::LoadGame { save_id: save.id.clone() }
                             });
                         }
-                        if ui.small_button("Delete").clicked() {
-                            cmd = Some(GcUiCommand::DeleteSave { save_id: save.id.clone() });
+                        if gc.delete_confirm.as_deref() == Some(save.id.as_str()) {
+                            ui.label("Delete?");
+                            if ui.small_button("Yes").clicked() {
+                                answer = Some(true);
+                            }
+                            if ui.small_button("No").clicked() {
+                                answer = Some(false);
+                            }
+                        } else if ui.small_button("Delete").clicked() {
+                            ask = Some(save.id.clone());
                         }
                     });
                     row += 1;
                 }
+                if gc.delete_confirm.is_some() {
+                    ui.separator();
+                    ui.label("[X] / [A] Delete   [B] Keep");
+                }
             });
         });
+    if let Some(yes) = answer {
+        cmd = gc.answer_delete(yes);
+    }
+    if let Some(id) = ask {
+        gc.ask_delete(&id);
+    }
     cmd
 }
 

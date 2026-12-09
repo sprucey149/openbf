@@ -4,8 +4,8 @@ use std::path::Path;
 use manifest::galactic::MapRef;
 
 use crate::{
-    is_baked, load_galaxy_def, new_game, BattleKind, CustomSetup, Galaxy, GcDifficulty, GcSetup,
-    GcSetupKind, LayoutKind, ModStamp, PendingBattle, SiteOwner, VictoryRule,
+    is_baked, load_galaxy_def, new_game, Approach, BattleKind, CustomSetup, Galaxy, GcDifficulty,
+    GcSetup, GcSetupKind, LayoutKind, ModStamp, PendingBattle, SiteOwner, VictoryRule,
 };
 
 use super::{all_maps, baked_galaxy_path, synthetic_def};
@@ -58,6 +58,7 @@ fn dormancy_marks_missing_sites_and_wakes_on_return() {
         body: "bes".into(),
         site: Some("bf1.bes1".into()),
         attacker: 0,
+        approach: Approach::Fleet,
         map: MapRef {
             game: "bf1".into(),
             code: "bes1".into(),
@@ -170,7 +171,10 @@ fn no_serde_default_or_hashmap_in_galactic_crate() {
                 visit(&path);
             } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
                 if path.file_name().and_then(|n| n.to_str()) == Some("state.rs")
-                    && path.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str())
+                    && path
+                        .parent()
+                        .and_then(|p| p.file_name())
+                        .and_then(|n| n.to_str())
                         == Some("tests")
                 {
                     continue;

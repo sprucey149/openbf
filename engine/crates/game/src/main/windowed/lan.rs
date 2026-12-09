@@ -141,12 +141,13 @@ impl Link for NetLink {
     }
 }
 
-/// Thin [`Link`] wrapper used during [`NetplaySession::poll`] to intercept
-/// Galactic Conquest `GcAction` payloads carried over `Msg::Request` before
-/// `Peer::poll` treats them as malformed Instant Action `GameRequest`s.
+/// Thin [`Link`] wrapper used during [`NetplaySession::poll`] to take
+/// Galactic Conquest requests (`netplay::gc::GcRequest`) carried over
+/// `Msg::Request` before `Peer::poll` treats them as malformed Instant Action
+/// `GameRequest`s.
 struct GcPollLink<'a> {
     inner: &'a mut NetLink,
-    gc_actions: &'a mut Vec<(u8, galactic::GcAction)>,
+    gc_requests: &'a mut Vec<(u8, game::netplay::gc::GcRequest)>,
 }
 
 impl Link for GcPollLink<'_> {
@@ -158,8 +159,8 @@ impl Link for GcPollLink<'_> {
             let ev = self.inner.poll()?;
             if let LinkEvent::Host(net::NetEvent::Request { slot, ref data }) = ev {
                 if GameRequest::decode(data).is_none() {
-                    if let Ok(action) = game::netplay::gc::decode_gc_action_request(data) {
-                        self.gc_actions.push((slot, action));
+                    if let Ok(req) = game::netplay::gc::GcRequest::decode(data) {
+                        self.gc_requests.push((slot, req));
                         continue;
                     }
                 }
@@ -608,6 +609,7 @@ impl NetplaySession {
     pub fn host_gc_setup(
         &self,
         battle: &galactic::GcBattle,
+        seats: &[game::netplay::gc::GcLanSeat],
         assets_dir: &std::path::Path,
         missions_dir: &std::path::Path,
         profile: &game::profile::Profile,
@@ -622,12 +624,14 @@ impl NetplaySession {
                 1
             }
         };
+        // Every human plays on its seat's GC side (a seat the campaign has
+        // not met yet: the host's).
+        let host_side = seats.iter().find(|s| s.slot == 0).map_or(0, |s| s.side);
         let side_of = |slot: u8| -> u8 {
-            self.lobby
-                .gc_peer_sides
-                .get(&slot)
-                .copied()
-                .unwrap_or(slot % 2)
+            seats
+                .iter()
+                .find(|s| s.slot == slot)
+                .map_or(host_side, |s| s.side)
         };
         let mode = match battle.kind {
             galactic::BattleKind::Space => "ass",
@@ -647,11 +651,10 @@ impl NetplaySession {
         setup.awards = self.lobby.awards;
         setup.gc = Some(battle.clone());
 
-        let host_team = team_for_gc_side(side_of(0));
         setup.humans.push(HumanSeat {
             slot: 0,
             name: self.profile.name.clone(),
-            team: Some(host_team),
+            team: Some(team_for_gc_side(side_of(0))),
             cheats: 0,
             profile: self.current_profile(profile),
         });
@@ -660,7 +663,7 @@ impl NetplaySession {
                 setup.humans.push(HumanSeat {
                     slot,
                     name: l.name.clone(),
-                    team: Some(host_team),
+                    team: Some(team_for_gc_side(side_of(slot))),
                     cheats: 0,
                     profile: l.profile.clone(),
                 });
@@ -883,34 +886,18 @@ impl NetplaySession {
         // Before this frame's notices: a guest who leaves now keeps the
         // name the roster gave him.
         self.learn_names();
-        let mut gc_actions = Vec::new();
+        let mut gc_requests = Vec::new();
         let notices = {
             let mut adapter = GcPollLink {
                 inner: &mut self.link,
-                gc_actions: &mut gc_actions,
+                gc_requests: &mut gc_requests,
             };
             self.peer.poll(&mut adapter)
         };
         if self.is_host() {
-            for (slot, action) in gc_actions {
-                if let Some(gc_host) = self.lobby.gc_host.as_mut() {
-                    match gc_host.handle_action_request(u64::from(slot), action) {
-                        Ok((effect, state_msg)) => {
-                            self.lobby.gc_outbox.push_back(state_msg);
-                            if matches!(effect, galactic::ActionEffect::BattleQueued)
-                                || galactic::next_battle(gc_host.state()).is_some()
-                            {
-                                self.lobby.gc_battle_ready = true;
-                            }
-                        }
-                        Err(e) => {
-                            let line =
-                                format!("GC action from {} rejected: {e}", self.name_of(slot));
-                            self.lobby.say(line.clone());
-                            out.push(NetAction::Line(line));
-                        }
-                    }
-                }
+            for (slot, req) in gc_requests {
+                let machine = self.peer.machine_of(slot);
+                out.push(NetAction::GcRequest { machine, req });
             }
         }
         for n in notices {
@@ -1025,33 +1012,8 @@ impl NetplaySession {
                             self.lobby.say(format!("{name} waits for the next round"));
                         }
                     }
-                    if self.is_host() && self.lobby.gc_host.is_some() {
-                        let side = if let Some(&existing) = self.lobby.gc_peer_sides.get(&slot) {
-                            existing
-                        } else {
-                            let c0 = self
-                                .lobby
-                                .gc_peer_sides
-                                .values()
-                                .filter(|&&s| s == 0)
-                                .count();
-                            let c1 = self
-                                .lobby
-                                .gc_peer_sides
-                                .values()
-                                .filter(|&&s| s == 1)
-                                .count();
-                            let chosen = if c1 < c0 { 1 } else { 0 };
-                            self.lobby.gc_peer_sides.insert(slot, chosen);
-                            chosen
-                        };
-                        if let Some(gc_host) = self.lobby.gc_host.as_mut() {
-                            let _ = gc_host.assign_peer(u64::from(slot), side);
-                            if let Ok(chunks) = gc_host.galaxy_chunks() {
-                                self.lobby.gc_outbox.extend(chunks);
-                            }
-                            self.lobby.gc_outbox.push_back(gc_host.state_message());
-                        }
+                    if self.is_host() {
+                        out.push(NetAction::GcJoined { slot });
                     }
                 }
                 Notice::DesyncReport(path) => out.push(NetAction::Line(format!(
@@ -1073,12 +1035,7 @@ impl NetplaySession {
                         Self::left_text(reason)
                     )));
                     if self.is_host() {
-                        self.lobby.gc_peer_sides.remove(&slot);
-                        if let Some(gc_host) = self.lobby.gc_host.as_mut() {
-                            if gc_host.handle_peer_disconnect(u64::from(slot)).is_some() {
-                                self.lobby.gc_outbox.push_back(gc_host.state_message());
-                            }
-                        }
+                        out.push(NetAction::GcLeft { slot });
                     }
                 }
                 Notice::GuestTrouble { slot, on } => {
@@ -1731,6 +1688,15 @@ pub(super) enum NetAction {
     /// This machine's further players changed (splitscreen B19): a round
     /// in play makes its walk's locals the peer's.
     LocalsChanged,
+    /// The host: a guest machine's Galactic Conquest request.
+    GcRequest {
+        machine: u8,
+        req: game::netplay::gc::GcRequest,
+    },
+    /// The host: a player joined (or rejoined); its machine joins a LAN campaign.
+    GcJoined { slot: u8 },
+    /// The host: a player left; its machine's seats leave a LAN campaign.
+    GcLeft { slot: u8 },
 }
 
 /// Draws the net meter panel (top right, under the FPS counter's corner);
@@ -1834,9 +1800,13 @@ impl App {
                         }
                     }
                 }
+                NetAction::GcRequest { machine, req } => self.gc_lan_request(machine, req),
+                NetAction::GcJoined { slot } => self.gc_lan_joined(slot),
+                NetAction::GcLeft { slot } => self.gc_lan_left(slot),
             }
         }
         self.note_recent_game(false);
+        self.gc_lan_step();
         self.save_gc_peer_fork_if_dirty();
         // The guests' lobby follows the host in a battle too (its roster,
         // the decided round's ready check).

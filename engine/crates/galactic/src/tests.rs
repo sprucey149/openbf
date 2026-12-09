@@ -13,8 +13,7 @@ mod state;
 
 /// Locate the baked `galactic/galaxy.ron` if present in the workspace.
 pub fn baked_galaxy_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets_baked/galactic/galaxy.ron")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets_baked/galactic/galaxy.ron")
 }
 
 /// All `MapRef`s present in a `GalaxyDef`.
@@ -42,8 +41,14 @@ pub fn synthetic_def() -> GalaxyDef {
 
     // Planet A (base for side 0 in gcw, side 0 in cw): 2 ground sites + 1 space site
     let mut a_sites = BTreeMap::new();
-    a_sites.insert("bf2.hot1".into(), make_site("bf2", "hot1", SiteRole::Ground));
-    a_sites.insert("bf1.hot1".into(), make_site("bf1", "hot1", SiteRole::Ground));
+    a_sites.insert(
+        "bf2.hot1".into(),
+        make_site("bf2", "hot1", SiteRole::Ground),
+    );
+    a_sites.insert(
+        "bf1.hot1".into(),
+        make_site("bf1", "hot1", SiteRole::Ground),
+    );
     a_sites.insert("bf2.spa8".into(), make_site("bf2", "spa8", SiteRole::Space));
     bodies.insert(
         "hot".into(),
@@ -61,9 +66,18 @@ pub fn synthetic_def() -> GalaxyDef {
 
     // Planet B (Tatooine): 2 ground + 1 orbital + 1 space
     let mut b_sites = BTreeMap::new();
-    b_sites.insert("bf2.tat2".into(), make_site("bf2", "tat2", SiteRole::Ground));
-    b_sites.insert("bf1.tat1".into(), make_site("bf1", "tat1", SiteRole::Ground));
-    b_sites.insert("bf2.tan1".into(), make_site("bf2", "tan1", SiteRole::Orbital));
+    b_sites.insert(
+        "bf2.tat2".into(),
+        make_site("bf2", "tat2", SiteRole::Ground),
+    );
+    b_sites.insert(
+        "bf1.tat1".into(),
+        make_site("bf1", "tat1", SiteRole::Ground),
+    );
+    b_sites.insert(
+        "bf2.tan1".into(),
+        make_site("bf2", "tan1", SiteRole::Orbital),
+    );
     b_sites.insert("bf2.spa9".into(), make_site("bf2", "spa9", SiteRole::Space));
     bodies.insert(
         "tat".into(),
@@ -81,8 +95,14 @@ pub fn synthetic_def() -> GalaxyDef {
 
     // Planet C (Endor, base for side 1): 2 ground sites
     let mut c_sites = BTreeMap::new();
-    c_sites.insert("bf2.end1".into(), make_site("bf2", "end1", SiteRole::Ground));
-    c_sites.insert("bf1.end1".into(), make_site("bf1", "end1", SiteRole::Ground));
+    c_sites.insert(
+        "bf2.end1".into(),
+        make_site("bf2", "end1", SiteRole::Ground),
+    );
+    c_sites.insert(
+        "bf1.end1".into(),
+        make_site("bf1", "end1", SiteRole::Ground),
+    );
     bodies.insert(
         "end".into(),
         Body {
@@ -99,8 +119,14 @@ pub fn synthetic_def() -> GalaxyDef {
 
     // Planet D (Bespin, BF1-only): 2 ground sites
     let mut d_sites = BTreeMap::new();
-    d_sites.insert("bf1.bes1".into(), make_site("bf1", "bes1", SiteRole::Ground));
-    d_sites.insert("bf1.bes2".into(), make_site("bf1", "bes2", SiteRole::Ground));
+    d_sites.insert(
+        "bf1.bes1".into(),
+        make_site("bf1", "bes1", SiteRole::Ground),
+    );
+    d_sites.insert(
+        "bf1.bes2".into(),
+        make_site("bf1", "bes2", SiteRole::Ground),
+    );
     bodies.insert(
         "bes".into(),
         Body {

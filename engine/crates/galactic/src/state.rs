@@ -11,7 +11,10 @@ use crate::galaxy::Galaxy;
 use crate::rng::GcRng;
 
 /// Current `GcState` format version.
-pub const STATE_FORMAT_VERSION: u16 = 1;
+///
+/// 2: `PendingBattle` records how the attacker arrived (`approach`), which decides
+/// whose fleet a battle destroys.
+pub const STATE_FORMAT_VERSION: u16 = 2;
 
 /// Difficulty tier frozen in `GcSetup` (mirrors `core::skill::Difficulty`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -142,6 +145,16 @@ pub enum BattleKind {
     Ground,
 }
 
+/// How the attacker reached a battle; decides whose fleet the battle can destroy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Approach {
+    /// The attacker's fleet carried the attack: a space battle, a landing from a move or
+    /// from orbit, or the landing that follows a won space battle.
+    Fleet,
+    /// A ground push from a linked owned site; no fleet takes part.
+    Push,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingBattle {
     pub kind: BattleKind,
@@ -149,6 +162,8 @@ pub struct PendingBattle {
     /// Ground/orbital site id (`None` for a space battle).
     pub site: Option<String>,
     pub attacker: u8,
+    /// How the attacker arrived (fleet or ground push).
+    pub approach: Approach,
     pub map: MapRef,
     pub sky_world: String,
     pub mission_seed: u64,
@@ -233,7 +248,8 @@ impl GcState {
         }
     }
 
-    /// Apply a mutable snapshot from the LAN host, verifying its galaxy digest.
+    /// Apply a mutable snapshot from the LAN host, verifying its galaxy digest and that
+    /// every side index in it is 0 or 1. A refused snapshot leaves `self` unchanged.
     pub fn apply_mutable(&mut self, m: GcMutableState) -> Result<(), String> {
         if m.galaxy_digest != self.galaxy.digest {
             return Err(format!(
@@ -241,6 +257,14 @@ impl GcState {
                 self.galaxy.digest, m.galaxy_digest
             ));
         }
+        check_side_indices(SideFields {
+            active_side: m.active_side,
+            sites: &m.sites,
+            pending: m.pending.as_ref(),
+            winner: m.winner,
+            log: &m.log,
+            seats: &m.seats,
+        })?;
         self.setup = m.setup;
         self.rng = m.rng;
         self.turn = m.turn;
@@ -254,6 +278,19 @@ impl GcState {
         self.log = m.log;
         self.seats = m.seats;
         Ok(())
+    }
+
+    /// Check that every side index in the state is 0 or 1, so the rules can index
+    /// `sides[..]` and compute `1 - side` without panicking. Run on every loaded save.
+    pub fn check_side_indices(&self) -> Result<(), String> {
+        check_side_indices(SideFields {
+            active_side: self.active_side,
+            sites: &self.sites,
+            pending: self.pending.as_ref(),
+            winner: self.winner,
+            log: &self.log,
+            seats: &self.seats,
+        })
     }
 
     /// Synchronize site dormancy against currently installed maps (§4.10).
@@ -284,10 +321,8 @@ impl GcState {
             if let Some(p) = self.pending.take() {
                 for (side_idx, card_opt) in p.cards.into_iter().enumerate() {
                     if let Some(card_id) = card_opt {
-                        if let Some(slot) = self.sides[side_idx]
-                            .cards
-                            .iter_mut()
-                            .find(|c| c.is_none())
+                        if let Some(slot) =
+                            self.sides[side_idx].cards.iter_mut().find(|c| c.is_none())
                         {
                             *slot = Some(card_id);
                         }
@@ -302,9 +337,7 @@ impl GcState {
     }
 
     pub fn has_fleet(&self, body_id: &str, side: u8) -> bool {
-        self.fleets
-            .get(body_id)
-            .is_some_and(|f| f.has(side))
+        self.fleets.get(body_id).is_some_and(|f| f.has(side))
     }
 
     pub fn set_fleet(&mut self, body_id: &str, side: u8, present: bool) {
@@ -333,9 +366,10 @@ impl GcState {
         };
         body.sites.iter().any(|(site_id, site)| {
             site.role != SiteRole::Space
-                && self.sites.get(site_id).is_some_and(|s| {
-                    !s.dormant && s.owner != SiteOwner::OutOfPlay
-                })
+                && self
+                    .sites
+                    .get(site_id)
+                    .is_some_and(|s| !s.dormant && s.owner != SiteOwner::OutOfPlay)
         })
     }
 
@@ -379,6 +413,48 @@ impl GcState {
         }
         any_active
     }
+}
+
+/// The side-index fields shared by `GcState` and `GcMutableState`.
+struct SideFields<'a> {
+    active_side: u8,
+    sites: &'a BTreeMap<String, SiteState>,
+    pending: Option<&'a PendingBattle>,
+    winner: Option<u8>,
+    log: &'a [BattleLogEntry],
+    seats: &'a BTreeMap<String, u8>,
+}
+
+fn check_side_indices(f: SideFields<'_>) -> Result<(), String> {
+    let side_ok = |side: u8, what: &str| -> Result<(), String> {
+        if side > 1 {
+            Err(format!(
+                "{what} names side {side}; only sides 0 and 1 exist"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    side_ok(f.active_side, "active_side")?;
+    for (site_id, st) in f.sites {
+        if let SiteOwner::Side(n) = st.owner {
+            side_ok(n, &format!("site {site_id}'s owner"))?;
+        }
+    }
+    if let Some(p) = f.pending {
+        side_ok(p.attacker, "the pending battle's attacker")?;
+    }
+    if let Some(w) = f.winner {
+        side_ok(w, "winner")?;
+    }
+    for entry in f.log {
+        side_ok(entry.attacker, "a battle log attacker")?;
+        side_ok(entry.winner, "a battle log winner")?;
+    }
+    for (profile, &side) in f.seats {
+        side_ok(side, &format!("seat {profile}"))?;
+    }
+    Ok(())
 }
 
 /// Free starting units (soldier and pilot, or any unit with cost 0 in economy).

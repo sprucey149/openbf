@@ -79,8 +79,8 @@ impl GcRound {
     /// Co-op seats on the same GC side map to the same mission team; versus seats map to opposing teams.
     pub fn forced_seat_teams(&self, state: &GcState) -> [Option<u8>; 4] {
         let mut out = [None; 4];
-        for gc_side in 0..2usize {
-            if let SideController::Local(seats) = &state.sides[gc_side].controller {
+        for (gc_side, side) in state.sides.iter().enumerate() {
+            if let SideController::Local(seats) = &side.controller {
                 let mission_team = self.team_for_gc_side(gc_side as u8);
                 for &seat in seats {
                     if let Some(slot) = out.get_mut(usize::from(seat)) {
@@ -127,7 +127,7 @@ impl GcRound {
     pub fn apply_to_sim(&self, sim: &mut Sim) {
         let mut tb = TeamBonuses::default();
         for (team_idx, bonus) in self.bonuses.iter().enumerate() {
-            if let Some(cfg) = bonus.clone() {
+            if let Some(cfg) = *bonus {
                 tb.activate(team_idx as u8, cfg);
             }
         }

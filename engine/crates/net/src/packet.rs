@@ -43,7 +43,10 @@ pub const MAGIC: [u8; 4] = *b"OBF1";
 /// a `LocalInputs` chunk carries each extra local's pads, and
 /// `LocalAway` / `LocalBack` take a local whose pad dropped out of the
 /// round and seat it again.
-pub const PROTOCOL: u16 = 12;
+/// 13: the lobby state's Galactic Conquest field is the campaign envelope
+/// (seats, phase, cut state, galaxy chunks) and guests' GC requests are
+/// actions, galaxy reports and side picks.
+pub const PROTOCOL: u16 = 13;
 /// The largest datagram either side sends or accepts.
 pub const MAX_DATAGRAM: usize = 1200;
 pub const HEADER_LEN: usize = 18;

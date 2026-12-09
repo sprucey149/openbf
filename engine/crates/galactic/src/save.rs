@@ -2,7 +2,7 @@
 //!
 //! Layout:
 //!   [0..4]   magic `b"OBGC"`
-//!   [4..6]   format version (`u16` LE, currently `1`)
+//!   [4..6]   format version (`u16` LE, `STATE_FORMAT_VERSION`)
 //!   [6..10]  payload length (`u32` LE)
 //!   [10..10+len] zstd-compressed canonical RON payload
 //!   [10+len..14+len] CRC-32 (`u32` LE) over the compressed payload
@@ -28,10 +28,24 @@ const MAX_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 pub enum SaveError {
     Io(String),
     BadMagic,
-    UnsupportedVersion { found: u16, expected: u16 },
+    UnsupportedVersion {
+        found: u16,
+        expected: u16,
+    },
     Truncated,
-    ChecksumMismatch { expected: u32, actual: u32 },
+    ChecksumMismatch {
+        expected: u32,
+        actual: u32,
+    },
     Codec(String),
+    /// The header's galaxy digest, the stored galaxy digest and the digest of the stored
+    /// galaxy do not all agree.
+    GalaxyDigestMismatch {
+        header: String,
+        galaxy: String,
+    },
+    /// The decoded state holds a value the rules cannot use (such as side 2).
+    Invalid(String),
 }
 
 impl fmt::Display for SaveError {
@@ -48,6 +62,11 @@ impl fmt::Display for SaveError {
                 "save checksum mismatch (expected {expected:#010x}, got {actual:#010x})"
             ),
             Self::Codec(s) => write!(f, "save decode error: {s}"),
+            Self::GalaxyDigestMismatch { header, galaxy } => write!(
+                f,
+                "save galaxy digest mismatch (header {header}, galaxy {galaxy})"
+            ),
+            Self::Invalid(s) => write!(f, "save holds an invalid state: {s}"),
         }
     }
 }
@@ -59,8 +78,8 @@ pub fn encode_save(state: &GcState) -> Result<Vec<u8>, SaveError> {
     let ron_str = ron::to_string(state).map_err(|e| SaveError::Codec(e.to_string()))?;
     let payload = zstd::bulk::compress(ron_str.as_bytes(), ZSTD_LEVEL)
         .map_err(|e| SaveError::Codec(e.to_string()))?;
-    let payload_len = u32::try_from(payload.len())
-        .map_err(|_| SaveError::Codec("payload exceeds u32".into()))?;
+    let payload_len =
+        u32::try_from(payload.len()).map_err(|_| SaveError::Codec("payload exceeds u32".into()))?;
     let crc = crc32fast::hash(&payload);
 
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len() + TRAILER_LEN);
@@ -116,14 +135,22 @@ pub fn decode_save(bytes: &[u8]) -> Result<GcState, SaveError> {
         .map_err(|e| SaveError::Codec(e.to_string()))?;
     let ron_str =
         std::str::from_utf8(&decompressed).map_err(|e| SaveError::Codec(e.to_string()))?;
-    let state: GcState =
-        ron::from_str(ron_str).map_err(|e| SaveError::Codec(e.to_string()))?;
+    let state: GcState = ron::from_str(ron_str).map_err(|e| SaveError::Codec(e.to_string()))?;
     if state.header.format != STATE_FORMAT_VERSION {
         return Err(SaveError::UnsupportedVersion {
             found: state.header.format,
             expected: STATE_FORMAT_VERSION,
         });
     }
+    // The frozen galaxy must be the one the header names, unedited.
+    let computed = state.galaxy.compute_digest().map_err(SaveError::Codec)?;
+    if state.header.galaxy_digest != state.galaxy.digest || computed != state.galaxy.digest {
+        return Err(SaveError::GalaxyDigestMismatch {
+            header: state.header.galaxy_digest,
+            galaxy: computed,
+        });
+    }
+    state.check_side_indices().map_err(SaveError::Invalid)?;
     Ok(state)
 }
 
@@ -139,8 +166,7 @@ pub fn write_save(path: &Path, state: &GcState) -> Result<usize, SaveError> {
             std::fs::File::create(&tmp_path).map_err(|e| SaveError::Io(e.to_string()))?;
         file.write_all(&bytes)
             .map_err(|e| SaveError::Io(e.to_string()))?;
-        file.sync_all()
-            .map_err(|e| SaveError::Io(e.to_string()))?;
+        file.sync_all().map_err(|e| SaveError::Io(e.to_string()))?;
     }
     std::fs::rename(&tmp_path, path).map_err(|e| SaveError::Io(e.to_string()))?;
     Ok(bytes.len())

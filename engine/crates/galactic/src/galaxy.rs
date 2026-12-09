@@ -171,7 +171,9 @@ impl Galaxy {
 
     pub fn are_lane_linked(&self, a: &str, b: &str) -> bool {
         let (x, y) = if a < b { (a, b) } else { (b, a) };
-        self.lanes.binary_search(&(x.to_owned(), y.to_owned())).is_ok()
+        self.lanes
+            .binary_search(&(x.to_owned(), y.to_owned()))
+            .is_ok()
     }
 
     /// Locate a site and its parent body id.

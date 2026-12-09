@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::economy::{apply_planet_income, apply_space_income, IncomeBreakdown};
 use crate::state::{
-    BattleKind, BattleLogEntry, GcDifficulty, GcState, PendingBattle, SiteOwner,
+    Approach, BattleKind, BattleLogEntry, GcDifficulty, GcState, PendingBattle, SiteOwner,
 };
 use crate::victory::check_victory;
 
@@ -42,6 +42,8 @@ pub struct BattleResult {
     pub site: Option<String>,
     pub winner: u8,
     pub loser: u8,
+    /// True if the battle destroyed the loser's fleet at `body` (a space battle, or a
+    /// landing the attacker lost).
     pub fleet_destroyed: bool,
     pub base_destroyed: bool,
     pub income: IncomeBreakdown,
@@ -138,10 +140,19 @@ pub fn apply_outcome(state: &mut GcState, outcome: GcOutcome) -> Result<BattleRe
         side.recent_battles.truncate(3);
     }
 
-    // Destroy loser's fleet at the battle body if present (§2.6).
-    let fleet_destroyed = state.has_fleet(&pending.body, loser);
-    if fleet_destroyed {
-        state.set_fleet(&pending.body, loser, false);
+    // Whose fleet this battle can destroy (§2.6, §4.3):
+    // - a space battle destroys the loser's fleet;
+    // - a landing destroys the attacker's fleet only if the attacker loses;
+    // - a ground push involves no fleet, and a defender's fleet in orbit is never
+    //   destroyed by a ground battle.
+    let doomed = match (pending.kind, pending.approach) {
+        (BattleKind::Space, _) => Some(loser),
+        (BattleKind::Ground, Approach::Fleet) if loser == pending.attacker => Some(loser),
+        (BattleKind::Ground, _) => None,
+    };
+    let fleet_destroyed = doomed.is_some_and(|side| state.has_fleet(&pending.body, side));
+    if let (true, Some(side)) = (fleet_destroyed, doomed) {
+        state.set_fleet(&pending.body, side, false);
     }
 
     let mut base_destroyed = false;
@@ -174,6 +185,7 @@ pub fn apply_outcome(state: &mut GcState, outcome: GcOutcome) -> Result<BattleRe
                                 body: body_id,
                                 site: Some(site_id),
                                 attacker: pending.attacker,
+                                approach: Approach::Fleet,
                                 map,
                                 sky_world: sky,
                                 mission_seed: seed,

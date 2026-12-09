@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::battle::{advance_turn, pick_space_map, sky_world_for_body};
 use crate::economy::{can_build_fleet, can_buy_card, can_buy_unit};
-use crate::state::{BattleKind, GcState, PendingBattle, SiteOwner};
+use crate::state::{Approach, BattleKind, GcState, PendingBattle, SiteOwner};
 use crate::victory::check_victory;
 
 /// Closed action set for Galactic Conquest (also sent over LAN in `Msg::Request`).
@@ -256,6 +256,7 @@ pub fn apply(state: &mut GcState, action: GcAction) -> Result<ActionEffect, Stri
                     body: to,
                     site: None,
                     attacker: side,
+                    approach: Approach::Fleet,
                     map,
                     sky_world,
                     mission_seed,
@@ -277,6 +278,7 @@ pub fn apply(state: &mut GcState, action: GcAction) -> Result<ActionEffect, Stri
                     body: to,
                     site: Some(site_id),
                     attacker: side,
+                    approach: Approach::Fleet,
                     map,
                     sky_world,
                     mission_seed,
@@ -317,6 +319,7 @@ pub fn apply(state: &mut GcState, action: GcAction) -> Result<ActionEffect, Stri
                 body,
                 site: Some(site),
                 attacker: side,
+                approach: Approach::Fleet,
                 map,
                 sky_world,
                 mission_seed,
@@ -354,6 +357,7 @@ pub fn apply(state: &mut GcState, action: GcAction) -> Result<ActionEffect, Stri
                 body: body_from,
                 site: Some(to_site),
                 attacker: side,
+                approach: Approach::Push,
                 map,
                 sky_world,
                 mission_seed,
@@ -379,8 +383,6 @@ fn finish_non_battle_turn(state: &mut GcState) -> Result<ActionEffect, String> {
 
 pub(crate) fn is_attackable_site(state: &GcState, site_id: &str, attacker: u8) -> bool {
     state.sites.get(site_id).is_some_and(|st| {
-        !st.dormant
-            && st.owner != SiteOwner::Side(attacker)
-            && st.owner != SiteOwner::OutOfPlay
+        !st.dormant && st.owner != SiteOwner::Side(attacker) && st.owner != SiteOwner::OutOfPlay
     })
 }

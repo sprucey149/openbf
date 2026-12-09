@@ -3,12 +3,15 @@
 //! Pure, deterministic Rust with no `HashMap` and no `serde(default)`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use manifest::galactic::{
-    apply_layer_bodies, union_lanes, validate, validate_era, Anchor, Body, BodyKind, EraDef,
-    GalaxyDef, GalaxyLayer, Lane, LaneEras, MapRef, SideDef, Site, SiteMarker, SiteRole,
+    apply_layer_bodies, mod_site_id, union_lanes, validate, validate_era, Anchor, Body, BodyKind,
+    EraDef, GalaxyDef, GalaxyLayer, Lane, LaneEras, MapRef, SideDef, Site, SiteMarker, SiteRole,
     BF1_ONLY_BODIES, DEFAULT_SKY_WORLD,
 };
+
+use serde::Deserialize;
 
 use crate::state::GcState;
 
@@ -43,13 +46,16 @@ pub struct ModEraInput {
 
 /// Merge mod overlays, auto-placed mod maps, and custom eras into a base [`GalaxyDef`] (§4.10).
 ///
-/// Returns the validated merged definition along with any non-fatal warnings (such as a custom
-/// era whose graph failed `validate_era` and was left out).
+/// `scene_positions` maps lowercase galaxy-scene entity names (`tat`, `star08`) to their
+/// positions, as [`scene_positions`] reads them; frontier bodies link to their nearest
+/// neighbours by it. Returns the validated merged definition along with any non-fatal warnings
+/// (such as a custom era whose graph failed `validate_era` and was left out).
 pub fn apply_mod_content(
     def: &GalaxyDef,
     overlays: &[GalaxyLayer],
     mod_maps: &[ModMapInput],
     mod_eras: &[ModEraInput],
+    scene_positions: &BTreeMap<String, [f32; 3]>,
 ) -> Result<(GalaxyDef, Vec<String>), String> {
     let mut merged = def.clone();
     let mut warnings: Vec<String> = Vec::new();
@@ -79,16 +85,23 @@ pub fn apply_mod_content(
             continue;
         }
 
-        let site_id = format!("mod.{}.{}", input.mod_id, input.map_code);
-        if merged.bodies.values().any(|b| b.sites.contains_key(&site_id)) {
+        let map = MapRef {
+            game,
+            code: input.map_code.clone(),
+        };
+        // The same map listed twice is already placed; nothing is lost by skipping it.
+        if merged
+            .bodies
+            .values()
+            .any(|b| b.sites.values().any(|s| s.map == map))
+        {
             continue;
         }
+        // Two different maps never share an id, so no map is ever dropped (§4.10).
+        let site_id = unique_site_id(&merged, &mod_site_id(&input.mod_id, &input.map_code));
 
         let site = Site {
-            map: MapRef {
-                game,
-                code: input.map_code.clone(),
-            },
+            map,
             role: SiteRole::Ground,
             marker: SiteMarker::Ring,
             values: None,
@@ -113,9 +126,12 @@ pub fn apply_mod_content(
             }
         }
 
-        // Precedence 5: create a new frontier body with >=2 All-era lanes.
-        let link_targets = pick_frontier_link_targets(&merged);
+        // Precedence 5: create a new frontier body linked to its two nearest bodies or star
+        // nodes by galaxy position.
         let anchor = next_frontier_anchor(&merged, &mut outer_ring_index);
+        let own_pos = anchor_position(&anchor, scene_positions);
+        let link_targets =
+            pick_frontier_link_targets(&merged, &extra_lanes, own_pos, scene_positions);
         let body_id = unique_frontier_body_id(&merged, &input.mod_id, &input.map_code);
         let body_name = if input.name.is_empty() {
             input.map_code.clone()
@@ -244,8 +260,7 @@ fn match_legacy_code(def: &GalaxyDef, legacy_code: Option<&str>) -> Option<Strin
         return None;
     }
     let is_stock_site = body.sites.values().any(|s| {
-        (s.map.game == "bf1" || s.map.game == "bf2")
-            && s.map.code.eq_ignore_ascii_case(&legacy_lc)
+        (s.map.game == "bf1" || s.map.game == "bf2") && s.map.code.eq_ignore_ascii_case(&legacy_lc)
     });
     if is_stock_site {
         return None;
@@ -288,35 +303,93 @@ fn is_slot_used(def: &GalaxyDef, slot: &str) -> bool {
     })
 }
 
-fn pick_frontier_link_targets(def: &GalaxyDef) -> Vec<String> {
-    // Prefer non-star bodies that are not BF1-only, so the frontier body keeps >= 2 lanes
-    // even when BF1-only bodies (Bespin, Rhen Var) are omitted during `validate_era`.
-    let mut targets: Vec<String> = def
+/// Galaxy-scene positions by lowercase entity name, read from a baked scene directory
+/// (`bf2_gal1`). Only the instance names and translations are read.
+pub fn scene_positions(scene_dir: &Path) -> Result<BTreeMap<String, [f32; 3]>, String> {
+    #[derive(Deserialize)]
+    struct SceneInstance {
+        name: String,
+        translation: [f32; 3],
+    }
+    #[derive(Deserialize)]
+    struct SceneInstances {
+        instances: Vec<SceneInstance>,
+    }
+    let path = scene_dir.join("manifest.ron");
+    let text =
+        pak::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let scene: SceneInstances =
+        ron::from_str(&text).map_err(|e| format!("cannot parse {}: {e}", path.display()))?;
+    Ok(scene
+        .instances
+        .into_iter()
+        .map(|i| (i.name.to_ascii_lowercase(), i.translation))
+        .collect())
+}
+
+fn anchor_position(anchor: &Anchor, scene: &BTreeMap<String, [f32; 3]>) -> Option<[f32; 3]> {
+    match anchor {
+        Anchor::Pos(p) => Some(*p),
+        Anchor::Entity(name) | Anchor::Slot(name) => scene.get(&name.to_ascii_lowercase()).copied(),
+    }
+}
+
+fn distance_sq(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]) * (a[i] - b[i])).sum()
+}
+
+/// The two bodies or star nodes a new frontier body links to (§4.10): the nearest by galaxy
+/// position, ties broken by id. Candidates are left out where a lane to them could break the
+/// two-lane rule of `validate_era`:
+/// - BF1-only bodies (Bespin, Rhen Var), which drop out of some graphs;
+/// - star nodes without a lane for every era (an `All` lane to a body that is not BF1-only),
+///   which would otherwise become a node with one lane in some era.
+///
+/// Bodies with no known position (no scene data) come after every positioned one, by id.
+fn pick_frontier_link_targets(
+    def: &GalaxyDef,
+    pending_lanes: &[Lane],
+    own_pos: Option<[f32; 3]>,
+    scene: &BTreeMap<String, [f32; 3]>,
+) -> Vec<String> {
+    let bf1_only = |id: &str| BF1_ONLY_BODIES.contains(&id);
+    let in_every_era = |id: &str| {
+        def.lanes.iter().chain(pending_lanes).any(|l| {
+            l.eras == LaneEras::All
+                && ((l.a == id && !bf1_only(&l.b)) || (l.b == id && !bf1_only(&l.a)))
+        })
+    };
+    let mut ranked: Vec<(Option<f32>, &String)> = def
         .bodies
         .iter()
-        .filter(|(id, b)| b.kind != BodyKind::Star && !BF1_ONLY_BODIES.contains(&id.as_str()))
-        .map(|(id, _)| id.clone())
+        .filter(|(id, b)| !bf1_only(id) && (b.kind != BodyKind::Star || in_every_era(id)))
+        .map(|(id, b)| {
+            let dist = own_pos
+                .zip(anchor_position(&b.anchor, scene))
+                .map(|(own, pos)| distance_sq(own, pos));
+            (dist, id)
+        })
+        .collect();
+    // Positioned first, nearest first; then the rest; ids break every tie.
+    ranked.sort_by(|(da, ia), (db, ib)| match (da, db) {
+        (Some(a), Some(b)) => a.total_cmp(b).then_with(|| ia.cmp(ib)),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => ia.cmp(ib),
+    });
+    let mut targets: Vec<String> = ranked
+        .into_iter()
         .take(2)
+        .map(|(_, id)| id.clone())
         .collect();
 
-    if targets.len() < 2 {
-        for (id, b) in &def.bodies {
-            if targets.len() >= 2 {
-                break;
-            }
-            if b.kind != BodyKind::Star && !targets.contains(id) {
-                targets.push(id.clone());
-            }
+    // A galaxy too small for two such candidates falls back to any body, by id.
+    for id in def.bodies.keys() {
+        if targets.len() >= 2 {
+            break;
         }
-    }
-    if targets.len() < 2 {
-        for id in def.bodies.keys() {
-            if targets.len() >= 2 {
-                break;
-            }
-            if !targets.contains(id) {
-                targets.push(id.clone());
-            }
+        if !targets.contains(id) {
+            targets.push(id.clone());
         }
     }
     targets
@@ -333,6 +406,22 @@ fn sanitize_id(raw: &str) -> String {
             }
         })
         .collect()
+}
+
+/// `base`, or `base_2`, `base_3`, ... if a site already uses it.
+fn unique_site_id(def: &GalaxyDef, base: &str) -> String {
+    let taken = |id: &str| def.bodies.values().any(|b| b.sites.contains_key(id));
+    if !taken(base) {
+        return base.to_owned();
+    }
+    let mut suffix = 2u32;
+    loop {
+        let candidate = format!("{base}_{suffix}");
+        if !taken(&candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
 }
 
 fn unique_frontier_body_id(def: &GalaxyDef, mod_id: &str, map_code: &str) -> String {

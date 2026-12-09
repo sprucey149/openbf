@@ -359,7 +359,7 @@ mod tests {
     use manifest::galactic::{MapRef, DEFAULT_SKY_WORLD};
 
     use super::*;
-    use crate::netplay::gc::GcLobbyMessage;
+    use crate::netplay::gc::GcEnvelope;
     use crate::netplay::lobby::LobbyState;
 
     fn sample_gc_battle() -> GcBattle {
@@ -470,11 +470,14 @@ mod tests {
             seats: BTreeMap::new(),
         };
         let mut with_gc = plain.clone();
-        with_gc.gc = Some(GcLobbyMessage::State(mutable));
+        let mut env = GcEnvelope::setup();
+        env.phase = crate::netplay::gc::GcLanPhase::Playing;
+        env.state = Some(Box::new(mutable));
+        with_gc.gc = Some(env);
         let gc_bytes = with_gc.encode();
         assert!(
             gc_bytes.len() <= net::msg::MAX_LOBBY,
-            "LobbyState with GcLobbyMessage::State ({} bytes) must fit MAX_LOBBY ({})",
+            "LobbyState with a GC state ({} bytes) must fit MAX_LOBBY ({})",
             gc_bytes.len(),
             net::msg::MAX_LOBBY
         );

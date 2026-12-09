@@ -14,7 +14,7 @@ const XBOX_SHELL: &str = concat!(
 );
 const PC_SHELL: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../iso/PC_swbf2_exe/Star Wars Battlefront II Classic/GameData/data/_lvl_pc/shell.lvl"
+    "/../../../PC_swbf2_exe/Star Wars Battlefront II Classic/GameData/data/_lvl_pc/shell.lvl"
 );
 const MISSIONS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions");
 /// The baked galaxy scene the scene-name check reads.

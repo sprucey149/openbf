@@ -19,6 +19,64 @@ use super::{
 /// The bodies that need BF1: each era's graph must survive leaving any of them out.
 pub const BF1_ONLY_BODIES: [&str; 2] = ["bes", "rhn"];
 
+/// The site id an auto-placed mod map gets (plan 4.10).
+///
+/// A mod id and map code made only of `[a-z0-9_]` give `mod.<mod>.<code>`, the form overlays
+/// write by hand. Anything else (a dot, a capital, a space) is sanitised to `_` and tagged with
+/// a stable hash of the raw pair, so mod `x.y` with map `z` and mod `x` with map `y.z` get
+/// different ids instead of both claiming `mod.x.y.z`.
+pub fn mod_site_id(mod_id: &str, map_code: &str) -> String {
+    let clean = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    };
+    if clean(mod_id) && clean(map_code) {
+        return format!("mod.{mod_id}.{map_code}");
+    }
+    let sanitise = |s: &str| -> String {
+        s.chars()
+            .map(|c| {
+                let lc = c.to_ascii_lowercase();
+                if lc.is_ascii_lowercase() || lc.is_ascii_digit() || lc == '_' {
+                    lc
+                } else {
+                    '_'
+                }
+            })
+            .collect()
+    };
+    // FNV-1a over `mod \0 code`: stable across builds and platforms.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in mod_id.bytes().chain([0u8]).chain(map_code.bytes()) {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!(
+        "mod.{}.{}_{:08x}",
+        sanitise(mod_id),
+        sanitise(map_code),
+        hash as u32
+    )
+}
+
+/// Whether `id` is an acceptable site id for map `code` of mod `mod_id`: the literal
+/// `mod.<mod>.<code>`, the [`mod_site_id`] form, or that form with a `_<n>` suffix the mod
+/// merge adds if two maps still meet on one id.
+fn is_mod_site_id(id: &str, mod_id: &str, code: &str) -> bool {
+    if id == format!("mod.{mod_id}.{code}") {
+        return true;
+    }
+    let canonical = mod_site_id(mod_id, code);
+    match id.strip_prefix(canonical.as_str()) {
+        Some("") => true,
+        Some(rest) => rest
+            .strip_prefix('_')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => false,
+    }
+}
+
 /// Apply one layer's bodies to `bodies`.
 pub fn apply_layer_bodies(
     bodies: &mut BTreeMap<String, Body>,
@@ -295,14 +353,14 @@ pub fn validate(def: &GalaxyDef) -> Result<(), String> {
             return Err(format!("body {body_id} has no sites"));
         }
         for (id, site) in &body.sites {
-            let prefix = match site.map.game.as_str() {
-                "bf1" | "bf2" => format!("{}.", site.map.game),
+            let matches = match site.map.game.as_str() {
+                "bf1" | "bf2" => *id == format!("{}.{}", site.map.game, site.map.code),
                 game => match game.strip_prefix("mod:") {
-                    Some(m) if !m.is_empty() => format!("mod.{m}."),
+                    Some(m) if !m.is_empty() => is_mod_site_id(id, m, &site.map.code),
                     _ => return Err(format!("site {id}: unknown game {game}")),
                 },
             };
-            if *id != format!("{prefix}{}", site.map.code) {
+            if !matches {
                 return Err(format!("site {id} does not match its map"));
             }
             if !site_ids.insert(id.clone()) {

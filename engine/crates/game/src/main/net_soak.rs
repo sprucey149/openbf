@@ -46,6 +46,13 @@
 //!     `round_setup::rebuilder`, without one) instead of inline; the run
 //!     then depends on wall time. `host_check` in the summary gives each
 //!     check's wall time and where its replay started
+//!   --gc: the round is a LAN Galactic Conquest battle: a campaign of the
+//!     baked galaxy (`--assets`/galactic) runs AI against AI until its first
+//!     ground battle, which replaces --map / --mode and is played as the
+//!     host launches one (`RoundSetup::gc`, the host on side 0, every guest on
+//!     side 1, teams only from the seats). Afterwards the host and guest 1
+//!     each apply the outcome their own sim reached to their own copy of the
+//!     campaign, and the two must agree (`gc` in the summary)
 //! Events are at host ticks; a time past --ticks is skipped. The last
 //! guest joins mid-round, guest 1 asks for cheats, guest 2 is cut and
 //! reconnects (with 2 or fewer guests the roles fold onto the ones there).
@@ -90,6 +97,7 @@ pub(super) struct SoakArgs {
     pub peer_missions: Vec<PathBuf>,
     pub report_dir: Option<PathBuf>,
     pub locals: usize,
+    pub gc: bool,
     pub away_at: u32,
     pub back_at: u32,
 }
@@ -126,6 +134,7 @@ impl Default for SoakArgs {
             peer_missions: Vec::new(),
             report_dir: None,
             locals: 1,
+            gc: false,
             away_at: 1300,
             back_at: 1500,
         }
@@ -176,6 +185,7 @@ impl SoakArgs {
                 "--locals" => a.locals = val()?.parse()?,
                 "--away-at" => a.away_at = val()?.parse()?,
                 "--back-at" => a.back_at = val()?.parse()?,
+                "--gc" => a.gc = true,
                 other => bail!("unknown --net-soak flag: {other}"),
             }
         }
@@ -302,6 +312,16 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let host_perturbed = a.perturb_host;
     let mut host_nudged: Option<u32> = None;
     let wall = std::time::Instant::now();
+    // `--gc`: the campaign's first ground battle is the round.
+    let gc = if a.gc {
+        let (state, battle) = gc_campaign_battle(&a)?;
+        a.map = game::gc_battle::catalog_key_for_map(&a.assets, &battle.map);
+        a.mode = "con".to_owned();
+        a.teams = Some(battle.era_sides.clone());
+        Some((state, battle))
+    } else {
+        None
+    };
     let dir = a.assets.join(&a.map);
     let (scene, load) = game::assets::load_battle_scene(&dir, &a.mode)
         .with_context(|| format!("load {}", dir.display()))?;
@@ -435,6 +455,24 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             });
         }
     }
+    // `--gc`: the battle rides on the round, each human on its seat's side.
+    let gc_side_for_team = match &gc {
+        Some((_, battle)) => {
+            let (_, preview) =
+                super::round_setup::gc_setup(&a.missions, &a.assets, battle, true)?;
+            let map = preview.gc.as_ref().map_or([0, 1], |g| g.gc_side_for_team);
+            setup.era = Some(battle.era_id.clone());
+            setup.seed = battle.seed as u32;
+            setup.difficulty = game::gc_battle::difficulty_to_core(battle.difficulty);
+            setup.gc = Some(battle.clone());
+            let team_of = |side: u8| u8::from(map[0] != side);
+            for h in &mut setup.humans {
+                h.team = Some(team_of(u8::from(h.slot != 0)));
+            }
+            Some(map)
+        }
+        None => None,
+    };
     vnet.host_load(&setup);
     let report_dir = a
         .report_dir
@@ -613,7 +651,121 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         (row_us, nudged_tick, host_nudged),
         &check_wall_ms,
         &away,
+        gc.as_ref().zip(gc_side_for_team).map(|((state, _), map)| gc_agreement(&vnet, state, map)),
     )
+}
+
+/// `--gc`: a campaign of the baked galaxy, AI against AI, up to its first
+/// ground battle (space battles on the way are given to their attacker),
+/// with both sides' cards picked.
+fn gc_campaign_battle(a: &SoakArgs) -> Result<(galactic::GcState, galactic::GcBattle)> {
+    use galactic::{GcAction, GcOutcome, SideController};
+    let def = galactic::load_galaxy_def(&a.assets.join("galactic/galaxy.ron"))
+        .map_err(|e| anyhow::anyhow!(e))?;
+    let installed: std::collections::BTreeSet<manifest::galactic::MapRef> =
+        game::assets::discover_maps(&a.assets)
+            .into_iter()
+            .filter_map(|(key, _, _)| {
+                let (game, code) = match key.as_str() {
+                    "tat1" => ("bf1", "tat1"),
+                    "tat2" => ("bf2", "tat2"),
+                    k => k
+                        .strip_prefix("bf1_")
+                        .map(|c| ("bf1", c))
+                        .or_else(|| k.strip_prefix("bf2_").map(|c| ("bf2", c)))?,
+                };
+                Some(manifest::galactic::MapRef {
+                    game: game.into(),
+                    code: code.into(),
+                })
+            })
+            .collect();
+    let scenario = def
+        .scenarios
+        .keys()
+        .next()
+        .cloned()
+        .context("the baked galaxy has no scenario")?;
+    let setup = galactic::GcSetup {
+        kind: galactic::GcSetupKind::Scenario(scenario),
+        victory: galactic::VictoryRule::TotalConquest,
+        difficulty: galactic::GcDifficulty::Normal,
+        seed: a.seed,
+        mods: Vec::new(),
+        era_mod: None,
+        splitscreen: false,
+    };
+    let mut state = galactic::new_game(&def, &installed, setup, env!("CARGO_PKG_VERSION"))
+        .map_err(|e| anyhow::anyhow!(e))?;
+    for side in &mut state.sides {
+        side.controller = SideController::Ai;
+    }
+    for _ in 0..400 {
+        if state.winner.is_some() {
+            break;
+        }
+        match state.pending.as_ref().map(|p| (p.kind, p.attacker)) {
+            None => {
+                galactic::ai_turn(&mut state).map_err(|e| anyhow::anyhow!(e))?;
+            }
+            Some((galactic::BattleKind::Space, attacker)) => {
+                galactic::apply_outcome(&mut state, GcOutcome { winner: attacker })
+                    .map_err(|e| anyhow::anyhow!(e))?;
+            }
+            Some((galactic::BattleKind::Ground, _)) => {
+                for side in [0, 1] {
+                    let slot = galactic::choose_battle_card(&mut state, side);
+                    galactic::apply(&mut state, GcAction::PlayCard { side, slot })
+                        .map_err(|e| anyhow::anyhow!(e))?;
+                }
+                let battle = galactic::next_battle(&state).context("no battle")?;
+                return Ok((state, battle));
+            }
+        }
+    }
+    bail!("the campaign reached no ground battle")
+}
+
+/// `--gc`: the host and guest 1 each turn the outcome their own sim reached
+/// into the campaign's next state; both must be the same.
+fn gc_agreement(
+    vnet: &VirtualNet,
+    state: &galactic::GcState,
+    gc_side_for_team: [u8; 2],
+) -> (serde_json::Value, Vec<String>) {
+    let mut failures = Vec::new();
+    let mut seen = Vec::new();
+    for node in [0usize, 1] {
+        let outcome = vnet
+            .nodes
+            .get(node)
+            .and_then(|n| n.walk.as_ref())
+            .and_then(|w| w.sim.outcome);
+        // A round left undecided is the host's side's loss, as the window has it.
+        let winner = game::netplay::gc::lan_battle_winner(outcome, gc_side_for_team, Some(0));
+        let mut s = state.clone();
+        match galactic::apply_outcome(&mut s, galactic::GcOutcome { winner }) {
+            Ok(res) => {
+                let (m, tally) = game::netplay::gc::wire_state(&s);
+                let text = serde_json::to_string(&m).unwrap_or_default();
+                seen.push((outcome, winner, res.body.clone(), tally.battles, text));
+            }
+            Err(e) => failures.push(format!("node {node}: GC outcome refused: {e}")),
+        }
+    }
+    let agree = seen.len() == 2 && seen[0] == seen[1];
+    if !agree {
+        failures.push("the host and guest 1 disagree on the Galactic Conquest result".to_owned());
+    }
+    let report = serde_json::json!({
+        "gc_side_for_team": gc_side_for_team,
+        "body": seen.first().map(|s| s.2.clone()),
+        "outcomes": seen.iter().map(|s| s.0).collect::<Vec<_>>(),
+        "winners": seen.iter().map(|s| s.1).collect::<Vec<_>>(),
+        "battles": seen.first().map(|s| s.3),
+        "agree": agree,
+    });
+    (report, failures)
 }
 
 /// `--locals`: guest 1's second player's pad goes and comes back (module
@@ -713,6 +865,7 @@ fn summarize(
     (row_us, nudged_tick, host_nudged): (Option<f64>, Option<u32>, Option<u32>),
     check_wall_ms: &[f64],
     away: &LocalsAway,
+    gc: Option<(serde_json::Value, Vec<String>)>,
 ) -> Result<()> {
     let cut = usize::from(vnet.nodes[cut_node].peer.local_slot);
     let asker = vnet.nodes[asker_node].peer.local_slot;
@@ -893,6 +1046,10 @@ fn summarize(
         }
     }
     let locals = (a.locals > 1).then(|| away.report(a, host, ran, &mut failures));
+    let gc_report = gc.map(|(report, gc_failures)| {
+        failures.extend(gc_failures);
+        report
+    });
     let mut summary = serde_json::json!({
         "map": a.map,
         "game": game_name,
@@ -951,6 +1108,9 @@ fn summarize(
     });
     if let Some(l) = locals {
         summary["locals"] = l;
+    }
+    if let Some(report) = gc_report {
+        summary["gc"] = report;
     }
     let text = serde_json::to_string_pretty(&summary)?;
     println!("{text}");

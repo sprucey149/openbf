@@ -9,11 +9,9 @@ use std::collections::BTreeMap;
 
 use super::state::Sim;
 use crate::fmath::FloatExt;
-use crate::projectile::Shooter;
-use crate::unit::{Unit, UnitHandle};
+use crate::unit::Unit;
 use crate::vehicle::{Vehicle, VehicleKind};
-use crate::weapon::{ShotSpec, WeaponState, SPARE_INFINITE};
-use glam::Vec3;
+use crate::weapon::{WeaponState, SPARE_INFINITE};
 
 pub const DEFAULT_ENERGY_BOOST_PERMILLE: u32 = 3000;
 pub const DEFAULT_SUPPLIES_PERMILLE: u32 = 2000;
@@ -23,12 +21,6 @@ pub const DEFAULT_BACTA_REGEN_PERMILLE_PER_SEC: u32 = 10;
 pub const DEFAULT_COMBAT_SHIELDING_PERMILLE: u32 = 1250;
 pub const DEFAULT_SABOTAGE_PERMILLE: u32 = 250;
 pub const DEFAULT_LEADER_UNLOCK_SECS: u32 = 120;
-/// Automated defense-grid turret range (metres) around each held command post.
-pub const AUTOTURRET_RANGE: f32 = 45.0;
-/// Automated defense-grid turret refire interval (seconds) per held command post.
-pub const AUTOTURRET_REFIRE_SECS: f32 = 0.5;
-/// Automated defense-grid turret muzzle elevation above a command post origin.
-pub const AUTOTURRET_MUZZLE_Y: f32 = 2.2;
 
 /// The ten engine team bonus kinds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -223,8 +215,6 @@ pub struct TeamBonuses {
     garrison_initial: [Option<f32>; 2],
     /// Whether Garrison has already fired for each team this battle.
     garrison_fired: [bool; 2],
-    /// Per-CP defense-grid refire cooldowns (populated only when `Autoturrets` is active).
-    autoturret_cooldown: Vec<f32>,
 }
 
 impl TeamBonuses {
@@ -369,12 +359,6 @@ impl TeamBonuses {
                 None => eat(&[0]),
             }
         }
-        if !self.autoturret_cooldown.is_empty() {
-            eat(&(self.autoturret_cooldown.len() as u32).to_le_bytes());
-            for &cd in &self.autoturret_cooldown {
-                eat(&cd.hash_bits().to_le_bytes());
-            }
-        }
     }
 }
 
@@ -468,88 +452,8 @@ impl Sim {
                 }
             }
         }
-        // Autoturrets: automated defense-grid fire from held command posts.
-        if (self.team_bonuses.has_autoturrets(0) || self.team_bonuses.has_autoturrets(1))
-            && !self.cps.is_empty()
-            && !self.weapon_classes.is_empty()
-        {
-            self.tick_autoturrets_bonus(dt);
-        }
-    }
-
-    fn tick_autoturrets_bonus(&mut self, dt: f32) {
-        let cp_count = self.cps.len();
-        if self.team_bonuses.autoturret_cooldown.len() != cp_count {
-            self.team_bonuses.autoturret_cooldown.resize(cp_count, 0.0);
-        }
-        let mut pending: Vec<(u8, Vec3, Vec3)> = Vec::new();
-        for cp_idx in 0..cp_count {
-            let cd = (self.team_bonuses.autoturret_cooldown[cp_idx] - dt).fmax(0.0);
-            self.team_bonuses.autoturret_cooldown[cp_idx] = cd;
-            let cp = &self.cps[cp_idx];
-            if cp.killed {
-                continue;
-            }
-            let Some(owner) = cp.owner else {
-                continue;
-            };
-            if !self.team_bonuses.has_autoturrets(owner) || cd > 0.0 {
-                continue;
-            }
-            let muzzle = cp.def.pos + Vec3::Y * AUTOTURRET_MUZZLE_Y;
-            let mut best: Option<(f32, usize, Vec3)> = None;
-            for (u_idx, u) in self.units.iter().enumerate() {
-                if !u.alive || u.mount.is_some() || !u.cloak.visible() {
-                    continue;
-                }
-                if !self.hostile(owner, u.team) {
-                    continue;
-                }
-                let target_pos = u.capsule().center();
-                let dist = target_pos.distance(muzzle);
-                if dist > AUTOTURRET_RANGE || dist <= 1e-3 {
-                    continue;
-                }
-                if best.is_some_and(|(bd, bi, _)| {
-                    dist.total_cmp(&bd).then_with(|| u_idx.cmp(&bi)).is_ge()
-                }) {
-                    continue;
-                }
-                if crate::perception::los(self, muzzle, target_pos) {
-                    best = Some((dist, u_idx, target_pos));
-                }
-            }
-            if let Some((_, _, target_pos)) = best {
-                let dir = (target_pos - muzzle).normalize_or_zero();
-                if dir.length_squared() > 0.5 {
-                    self.team_bonuses.autoturret_cooldown[cp_idx] = AUTOTURRET_REFIRE_SECS;
-                    pending.push((owner, muzzle, dir));
-                }
-            }
-        }
-        const SENTINEL_OWNER: UnitHandle = UnitHandle {
-            index: u32::MAX,
-            gen: 0,
-        };
-        let shot = [ShotSpec {
-            tilt: (0.0, 0.0),
-            charge: 0.0,
-            stage: 0,
-            pitch_spread: 0.0,
-            yaw_spread: 0.0,
-        }];
-        for (owner, muzzle, fwd) in pending {
-            let up_ref = if fwd.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
-            let right = fwd.cross(up_ref).normalize_or_zero();
-            let up = right.cross(fwd).normalize_or_zero();
-            let who = Shooter {
-                owner: SENTINEL_OWNER,
-                team: owner,
-                weapon_class: 0,
-                is_player: false,
-            };
-            self.free_shots(who, muzzle, (fwd, right, up), &shot);
-        }
+        // Autoturrets has no battle effect yet: the defense grid's turrets need the posts'
+        // baked turret paths (plan 2.5/4.7), and the shop does not sell it until then.
     }
 }
 
@@ -900,7 +804,7 @@ mod tests {
     }
 
     #[test]
-    fn autoturrets_defends_held_command_posts_deterministically() {
+    fn autoturrets_does_nothing_until_turret_paths_are_baked() {
         use crate::cp::{CommandPost, CpDef};
         use crate::region::Region;
 
@@ -943,12 +847,10 @@ mod tests {
             "without Autoturrets, CP should not fire on foe"
         );
 
-        let (turret_start, turret_end, hash_a) = run(true);
-        let (_, _, hash_b) = run(true);
+        let (turret_start, turret_end, _) = run(true);
         assert!(
-            turret_end < turret_start,
-            "Autoturrets defense grid should damage enemy near held CP: start={turret_start} end={turret_end}"
+            (turret_end - turret_start).abs() < 1e-3,
+            "Autoturrets has no effect until the posts' turret paths are baked"
         );
-        assert_eq!(hash_a, hash_b, "Autoturrets defense grid must be deterministic");
     }
 }

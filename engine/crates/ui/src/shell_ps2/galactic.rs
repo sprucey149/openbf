@@ -160,6 +160,8 @@ pub struct GcSeatAssignment {
     pub seat: u8,
     pub name: String,
     pub side: u8,
+    /// This machine may move the seat (a LAN guest moves only its own seats).
+    pub editable: bool,
 }
 
 /// Display snapshot for one battle site on a body (`GcScreen::BodyView`).
@@ -263,6 +265,8 @@ pub struct GcSaveSummary {
     pub era: String,
     pub turn: u32,
     pub splitscreen: bool,
+    /// A LAN campaign's save (its sides were commanded over LAN).
+    pub lan: bool,
     pub missing_mods: Vec<String>,
     pub read_only: bool,
 }
@@ -278,6 +282,9 @@ pub struct GcExtraInput {
     pub next_fleet: bool,
     /// Pad X / Keyboard Delete: delete selected save in `Saves`.
     pub delete: bool,
+    /// Pad X / Keyboard Space: end the turn on `GalaxyOverview` (the shell's
+    /// Square is its Done, as on the stats pages).
+    pub end_turn: bool,
 }
 
 /// Commands emitted from the Galactic Conquest UI back to `game`.
@@ -289,6 +296,11 @@ pub enum GcUiCommand {
     },
     StartCustom(GcCustomSetup),
     ConfirmSides(Vec<(u8, u8)>),
+    /// One seat moved to `side` on the sides screen (LAN: sent to the host).
+    SetSeatSide {
+        seat: u8,
+        side: u8,
+    },
     SelectBody(String),
     OpenBody(String),
     CloseBody,
@@ -412,6 +424,49 @@ pub struct GcViewportOverlay {
     pub beacons: Vec<GcProjectedBeacon>,
 }
 
+/// One seat's view-only GC menu (section 4.13): a seat that may not act opens it with Start
+/// (keyboard: Esc) over the live screens, which the commander keeps driving. Only Resume,
+/// and on a LAN guest Leave Game, can be chosen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GcViewMenu {
+    /// The seat that opened it (the screens' seat id: party seat, or LAN slot).
+    pub seat: u8,
+    /// The opener's local seat (0-3): which corner the overlay takes.
+    pub pane: u8,
+    /// The opener's name, shown on the overlay.
+    pub name: String,
+    /// The highlighted row among the menu's rows ([`gc_menu_rows`]).
+    pub cursor: usize,
+}
+
+/// The GC menu's rows, shared by the commander's menu and the view-only one.
+pub const GC_MENU_ROWS: [&str; 5] = ["Resume", "Save Game", "Save As New", "Load Game", "Quit to Shell"];
+
+/// The view-only menu's extra row on a LAN guest: leaving the LAN game is its own choice.
+pub const GC_MENU_LEAVE: &str = "Leave Game";
+
+/// The view-only menu's rows and whether each can be chosen: the GC menu's rows, only Resume
+/// enabled, and on a LAN guest Leave Game.
+pub fn gc_view_menu_rows(gc: &GcUiState) -> Vec<(&'static str, bool)> {
+    let mut rows: Vec<(&'static str, bool)> = GC_MENU_ROWS.iter().map(|r| (*r, false)).collect();
+    rows[0].1 = true;
+    if gc.lan_guest {
+        rows.push((GC_MENU_LEAVE, true));
+    }
+    rows
+}
+
+/// Why the view-only menu's Save and Quit are off.
+pub fn gc_view_menu_reason(gc: &GcUiState) -> String {
+    if gc.lan_guest {
+        return "The host runs this campaign; your copy is in your save list".into();
+    }
+    match &gc.focus_name {
+        Some(who) => format!("Only {who} can save or quit"),
+        None => "Only the commander can save or quit".into(),
+    }
+}
+
 /// Full display and navigation state for Galactic Conquest screens.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GcUiState {
@@ -422,6 +477,9 @@ pub struct GcUiState {
     pub secondary_cursor: usize,
     pub active_side: u8,
     pub active_side_name: String,
+    /// Splitscreen: the seat commanding the active side ("P2" or its profile name), shown
+    /// beside the side's name on the overview (section 4.9). `None` alone.
+    pub commander: Option<String>,
     pub era_name: String,
     pub side_names: [String; 2],
     pub credits: u32,
@@ -449,8 +507,23 @@ pub struct GcUiState {
     pub campaign_end: Option<GcEndSummary>,
     pub saves: Vec<GcSaveSummary>,
     pub saves_mode_save: bool,
+    /// The save `Saves` asks about before deleting it (pad Square or the
+    /// row's Delete button once; Square, A or Yes again deletes it).
+    pub delete_confirm: Option<String>,
     pub status_message: Option<String>,
     pub overlay: GcViewportOverlay,
+    /// This machine may act now (single player: always). A LAN watcher, or a
+    /// commander whose turn it is not, browses: turn actions, purchases and
+    /// card picks are shown disabled.
+    pub can_act: bool,
+    /// Whom this machine waits for while it cannot act ("Waiting for <name>").
+    pub waiting_for: Option<String>,
+    /// A LAN guest: the setup and sides are the host's to start.
+    pub lan_guest: bool,
+    /// The seat that may act now, by name (`None`: nobody here), for the view-only menu.
+    pub focus_name: Option<String>,
+    /// Open view-only GC menus, one per seat that opened one (section 4.13).
+    pub view_menus: Vec<GcViewMenu>,
 }
 
 impl Default for GcUiState {
@@ -463,6 +536,7 @@ impl Default for GcUiState {
             secondary_cursor: 0,
             active_side: 0,
             active_side_name: "Republic".into(),
+            commander: None,
             era_name: "Clone Wars".into(),
             side_names: ["Republic".into(), "CIS".into()],
             credits: 100,
@@ -477,6 +551,7 @@ impl Default for GcUiState {
                 seat: 0,
                 name: "P1".into(),
                 side: 0,
+                editable: true,
             }],
             bodies: Vec::new(),
             selected_body: 0,
@@ -494,8 +569,14 @@ impl Default for GcUiState {
             campaign_end: None,
             saves: Vec::new(),
             saves_mode_save: false,
+            delete_confirm: None,
             status_message: None,
             overlay: GcViewportOverlay::default(),
+            can_act: true,
+            waiting_for: None,
+            lan_guest: false,
+            focus_name: None,
+            view_menus: Vec::new(),
         }
     }
 }
@@ -556,6 +637,18 @@ impl GcUiState {
         self.screen = screen;
         self.cursor = 0;
         self.secondary_cursor = 0;
+        self.delete_confirm = None;
+    }
+
+    /// First step of deleting save `id`: ask, delete nothing yet.
+    pub fn ask_delete(&mut self, id: &str) {
+        self.delete_confirm = Some(id.to_owned());
+    }
+
+    /// The answer to [`Self::ask_delete`]: yes deletes the save asked about.
+    pub fn answer_delete(&mut self, yes: bool) -> Option<GcUiCommand> {
+        let save_id = self.delete_confirm.take()?;
+        yes.then_some(GcUiCommand::DeleteSave { save_id })
     }
 
     /// Currently focused body summary, if any.
@@ -571,6 +664,12 @@ impl GcUiState {
     /// Context-sensitive action list for `GcScreen::BodyView`.
     pub fn body_actions(&self) -> Vec<BodyAction> {
         let mut actions = Vec::new();
+        if !self.can_act {
+            // A watcher browses the body and the shop; it acts on neither.
+            actions.push(BodyAction::Shop);
+            actions.push(BodyAction::Back);
+            return actions;
+        }
         if let Some(site) = self.current_site() {
             if !site.dormant && !site.out_of_play {
                 if site.can_attack {
@@ -787,11 +886,28 @@ fn step_custom_setup(
     }
 }
 
+/// Move seat row `i` to the other side, if this machine may (LAN: its own seats).
+fn toggle_seat(gc: &mut GcUiState, i: usize) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
+    let Some(seat) = gc.seats.get_mut(i).filter(|s| s.editable) else {
+        return (None, false, None);
+    };
+    seat.side = 1 - (seat.side % 2);
+    let cmd = GcUiCommand::SetSeatSide {
+        seat: seat.seat,
+        side: seat.side,
+    };
+    (Some(cmd), false, Some(MenuSound::Select))
+}
+
 fn step_sides(
     gc: &mut GcUiState,
     input: MenuInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
     if input.back {
+        // A LAN guest's sides screen is the host's: it stays until the host starts.
+        if gc.lan_guest {
+            return (None, false, None);
+        }
         gc.set_screen(GcScreen::CustomSetup);
         return (None, false, Some(MenuSound::Exit));
     }
@@ -805,15 +921,16 @@ fn step_sides(
         return (None, false, Some(MenuSound::Select));
     }
     if (input.left || input.right) && gc.cursor < gc.seats.len() {
-        gc.seats[gc.cursor].side = 1 - (gc.seats[gc.cursor].side % 2);
-        return (None, false, Some(MenuSound::Select));
+        return toggle_seat(gc, gc.cursor);
     }
     if !input.confirm {
         return (None, false, None);
     }
     if gc.cursor < gc.seats.len() {
-        gc.seats[gc.cursor].side = 1 - (gc.seats[gc.cursor].side % 2);
-        return (None, false, Some(MenuSound::Select));
+        return toggle_seat(gc, gc.cursor);
+    }
+    if gc.lan_guest {
+        return (None, false, None);
     }
     let pairs = gc.seats.iter().map(|s| (s.seat, s.side)).collect();
     (
@@ -821,6 +938,37 @@ fn step_sides(
         false,
         Some(MenuSound::Accept),
     )
+}
+
+/// Splitscreen sides: one seat's own press (section 4.9). Left, Right or A flips that seat's
+/// own side; the host seat's Start (or its A on the Confirm row it holds) confirms, and its
+/// Back returns to the setup. The other seats' Back and Start do nothing here.
+pub fn step_sides_for_seat(
+    gc: &mut GcUiState,
+    seat: u8,
+    host: bool,
+    input: MenuInput,
+    start: bool,
+) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
+    if host && input.back {
+        gc.set_screen(GcScreen::CustomSetup);
+        return (None, false, Some(MenuSound::Exit));
+    }
+    if host && start {
+        let pairs = gc.seats.iter().map(|s| (s.seat, s.side)).collect();
+        return (
+            Some(GcUiCommand::ConfirmSides(pairs)),
+            false,
+            Some(MenuSound::Accept),
+        );
+    }
+    if input.left || input.right || input.confirm {
+        if let Some(row) = gc.seats.iter_mut().find(|s| s.seat == seat) {
+            row.side = 1 - (row.side % 2);
+            return (None, false, Some(MenuSound::Select));
+        }
+    }
+    (None, false, None)
 }
 
 fn step_galaxy_overview(
@@ -852,6 +1000,9 @@ fn step_galaxy_overview(
             false,
             Some(MenuSound::Select),
         );
+    }
+    if extra.end_turn && gc.can_act {
+        return (Some(GcUiCommand::SkipTurn), false, Some(MenuSound::Accept));
     }
     let n = gc.bodies.len();
     if n > 0 && (input.up || input.left || input.down || input.right) {
@@ -1000,7 +1151,7 @@ fn step_purchase(
         gc.cursor = wrap_step(gc.cursor, count, delta);
         return (None, false, Some(MenuSound::Select));
     }
-    if !input.confirm {
+    if !input.confirm || !gc.can_act {
         return (None, false, None);
     }
     match gc.purchase_tab {
@@ -1064,7 +1215,7 @@ fn step_card_pick(
         gc.cursor = wrap_step(gc.cursor, count, 1);
         return (None, false, Some(MenuSound::Select));
     }
-    if !input.confirm {
+    if !input.confirm || !gc.can_act {
         return (None, false, None);
     }
     let card_id = gc.card_pick_choices.get(gc.cursor).map(|c| c.id.clone());
@@ -1112,7 +1263,7 @@ fn step_gc_pause(
     input: MenuInput,
     start: bool,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    const ROWS: usize = 5;
+    const ROWS: usize = GC_MENU_ROWS.len();
     if input.back || (start && !input.confirm) {
         let to = gc.return_screen;
         gc.screen = to;
@@ -1162,11 +1313,93 @@ fn step_gc_pause(
     }
 }
 
+/// Open `seat`'s view-only menu (none twice), on Resume.
+pub fn open_view_menu(gc: &mut GcUiState, seat: u8, pane: u8, name: String) -> Option<MenuSound> {
+    if gc.view_menus.iter().any(|m| m.seat == seat) {
+        return None;
+    }
+    gc.view_menus.push(GcViewMenu {
+        seat,
+        pane,
+        name,
+        cursor: 0,
+    });
+    Some(MenuSound::Select)
+}
+
+/// One press on `seat`'s open view-only menu. B or Start closes it, Up / Down move among the
+/// rows that can be chosen, A on Resume closes it and on Leave Game asks to leave (the
+/// guest's Quit, `QuitToShell`).
+pub fn step_view_menu(
+    gc: &mut GcUiState,
+    seat: u8,
+    input: MenuInput,
+    start: bool,
+) -> (Option<GcUiCommand>, Option<MenuSound>) {
+    let rows = gc_view_menu_rows(gc);
+    let Some(i) = gc.view_menus.iter().position(|m| m.seat == seat) else {
+        return (None, None);
+    };
+    if input.back || (start && !input.confirm) {
+        gc.view_menus.remove(i);
+        return (None, Some(MenuSound::Exit));
+    }
+    let live: Vec<usize> = (0..rows.len()).filter(|&r| rows[r].1).collect();
+    let at = live.iter().position(|&r| r == gc.view_menus[i].cursor).unwrap_or(0);
+    if input.up || input.down {
+        let next = wrap_step(at, live.len(), if input.up { -1 } else { 1 });
+        gc.view_menus[i].cursor = live[next];
+        return (None, Some(MenuSound::Select));
+    }
+    if !input.confirm {
+        return (None, None);
+    }
+    pick_view_menu_row(gc, seat, live[at])
+}
+
+/// Choose `row` on `seat`'s view-only menu (pad A or a click); disabled rows do nothing.
+pub fn pick_view_menu_row(
+    gc: &mut GcUiState,
+    seat: u8,
+    row: usize,
+) -> (Option<GcUiCommand>, Option<MenuSound>) {
+    let rows = gc_view_menu_rows(gc);
+    let Some(i) = gc.view_menus.iter().position(|m| m.seat == seat) else {
+        return (None, None);
+    };
+    match rows.get(row) {
+        Some((GC_MENU_LEAVE, true)) => {
+            gc.view_menus.clear();
+            (Some(GcUiCommand::QuitToShell), Some(MenuSound::Accept))
+        }
+        Some((_, true)) => {
+            gc.view_menus.remove(i);
+            (None, Some(MenuSound::Accept))
+        }
+        _ => (None, None),
+    }
+}
+
 fn step_saves(
     gc: &mut GcUiState,
     input: MenuInput,
     extra: GcExtraInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
+    // Asking before a delete: Square or A deletes, anything else keeps it.
+    if gc.delete_confirm.is_some() {
+        let yes = extra.delete || input.confirm;
+        let no = input.back || input.up || input.down || input.left || input.right;
+        if yes || no {
+            let cmd = gc.answer_delete(yes);
+            let cue = if yes {
+                MenuSound::Accept
+            } else {
+                MenuSound::Exit
+            };
+            return (cmd, false, Some(cue));
+        }
+        return (None, false, None);
+    }
     if input.back {
         let to = if gc.return_screen == GcScreen::ScenarioSelect {
             GcScreen::ScenarioSelect
@@ -1188,14 +1421,9 @@ fn step_saves(
         Some(gc.cursor)
     };
     if extra.delete {
-        if let Some(save) = save_idx.and_then(|i| gc.saves.get(i)) {
-            return (
-                Some(GcUiCommand::DeleteSave {
-                    save_id: save.id.clone(),
-                }),
-                false,
-                Some(MenuSound::Accept),
-            );
+        if let Some(id) = save_idx.and_then(|i| gc.saves.get(i)).map(|s| s.id.clone()) {
+            gc.ask_delete(&id);
+            return (None, false, Some(MenuSound::Select));
         }
     }
     if !input.confirm {
@@ -1263,8 +1491,49 @@ impl ShellMenus {
     }
 }
 
+impl ShellMenus {
+    /// Open `seat`'s view-only GC menu ([`open_view_menu`]).
+    pub fn open_galactic_view_menu(&mut self, seat: u8, pane: u8, name: String) {
+        if let Some(sound) = open_view_menu(&mut self.galactic, seat, pane, name) {
+            self.cues.play(sound);
+        }
+    }
+
+    /// One press on `seat`'s view-only GC menu ([`step_view_menu`]).
+    pub fn step_galactic_view_menu(
+        &mut self,
+        seat: u8,
+        input: MenuInput,
+        start: bool,
+    ) -> Option<ShellCommand> {
+        let (cmd, cue) = step_view_menu(&mut self.galactic, seat, input, start);
+        if let Some(sound) = cue {
+            self.cues.play(sound);
+        }
+        cmd.map(ShellCommand::Galactic)
+    }
+
+    /// Splitscreen `GcScreen::Sides`: one seat's own press ([`step_sides_for_seat`]).
+    pub fn step_galactic_sides_for_seat(
+        &mut self,
+        seat: u8,
+        host: bool,
+        input: MenuInput,
+        start: bool,
+    ) -> Option<ShellCommand> {
+        if self.page != Page::GalacticConquest || self.galactic.screen != GcScreen::Sides {
+            return None;
+        }
+        let (cmd, _, cue) = step_sides_for_seat(&mut self.galactic, seat, host, input, start);
+        if let Some(sound) = cue {
+            self.cues.play(sound);
+        }
+        cmd.map(ShellCommand::Galactic)
+    }
+}
+
 mod draw;
-pub use draw::draw_galactic_egui;
+pub use draw::{draw_galactic_egui, draw_gc_view_menus};
 
 #[cfg(test)]
 mod tests;

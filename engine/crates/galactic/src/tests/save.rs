@@ -64,7 +64,10 @@ fn save_refuses_corrupt_version_truncated_and_bad_magic() {
     assert_eq!(decode_save(&bad_magic), Err(SaveError::BadMagic));
 
     // Truncated.
-    assert_eq!(decode_save(&bytes[..bytes.len() - 5]), Err(SaveError::Truncated));
+    assert_eq!(
+        decode_save(&bytes[..bytes.len() - 5]),
+        Err(SaveError::Truncated)
+    );
     assert_eq!(decode_save(&bytes[..4]), Err(SaveError::Truncated));
 
     // Trailing garbage.
@@ -132,4 +135,82 @@ fn full_18_body_baked_galaxy_save_under_16kb() {
         let decoded = decode_save(&bytes).expect("decode");
         assert_eq!(decoded, state);
     }
+}
+
+fn small_state() -> crate::GcState {
+    let def = synthetic_def();
+    let maps = all_maps(&def);
+    let setup = GcSetup {
+        kind: GcSetupKind::Scenario("all".into()),
+        victory: VictoryRule::TotalConquest,
+        difficulty: GcDifficulty::Normal,
+        seed: 3,
+        mods: Vec::new(),
+        era_mod: None,
+        splitscreen: false,
+    };
+    new_game(&def, &maps, setup, "test").expect("new_game")
+}
+
+#[test]
+fn save_refuses_out_of_range_sides() {
+    let mut bad_active = small_state();
+    bad_active.active_side = 2;
+    let bytes = encode_save(&bad_active).expect("encode");
+    assert!(matches!(decode_save(&bytes), Err(SaveError::Invalid(_))));
+
+    let mut bad_owner = small_state();
+    let site = bad_owner.sites.keys().next().unwrap().clone();
+    bad_owner.sites.get_mut(&site).unwrap().owner = crate::SiteOwner::Side(7);
+    let bytes = encode_save(&bad_owner).expect("encode");
+    assert!(matches!(decode_save(&bytes), Err(SaveError::Invalid(_))));
+
+    let mut bad_winner = small_state();
+    bad_winner.winner = Some(255);
+    let bytes = encode_save(&bad_winner).expect("encode");
+    assert!(matches!(decode_save(&bytes), Err(SaveError::Invalid(_))));
+}
+
+#[test]
+fn save_refuses_galaxy_digest_mismatch() {
+    // Header names another galaxy.
+    let mut wrong_header = small_state();
+    wrong_header.header.galaxy_digest = "0".repeat(64);
+    let bytes = encode_save(&wrong_header).expect("encode");
+    assert!(matches!(
+        decode_save(&bytes),
+        Err(SaveError::GalaxyDigestMismatch { .. })
+    ));
+
+    // Galaxy edited after the digest was taken.
+    let mut edited = small_state();
+    edited.galaxy.economy.start_credits += 1;
+    let bytes = encode_save(&edited).expect("encode");
+    assert!(matches!(
+        decode_save(&bytes),
+        Err(SaveError::GalaxyDigestMismatch { .. })
+    ));
+}
+
+#[test]
+fn apply_mutable_refuses_out_of_range_sides_and_leaves_state_alone() {
+    let mut state = small_state();
+    let before = state.clone();
+
+    let mut m = state.to_mutable();
+    m.active_side = 2;
+    assert!(state.apply_mutable(m).is_err());
+    assert_eq!(state, before);
+
+    let mut m = state.to_mutable();
+    let site = m.sites.keys().next().unwrap().clone();
+    m.sites.get_mut(&site).unwrap().owner = crate::SiteOwner::Side(2);
+    assert!(state.apply_mutable(m).is_err());
+    assert_eq!(state, before);
+
+    // A sound snapshot still applies.
+    let mut m = state.to_mutable();
+    m.turn += 1;
+    state.apply_mutable(m).expect("valid snapshot");
+    assert_eq!(state.turn, before.turn + 1);
 }

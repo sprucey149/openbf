@@ -1,14 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use manifest::galactic::{
-    Anchor, BodyKind, GalaxyLayer, Lane, LaneEras, LayerBody, LayerSite, MapRef, SiteMarker,
-    SiteRole,
+    mod_site_id, Anchor, BodyKind, GalaxyLayer, Lane, LaneEras, LayerBody, LayerSite, MapRef,
+    SiteMarker, SiteRole,
 };
 
 use crate::{
-    apply_mod_content, missing_era_mod, missing_mods, new_game, CustomSetup, GcDifficulty,
-    GcSetup, GcSetupKind, LayoutKind, ModEraInput, ModMapInput, ModStamp, VictoryRule,
-    FRONTIER_SLOTS,
+    apply_mod_content, missing_era_mod, missing_mods, new_game, CustomSetup, GcDifficulty, GcSetup,
+    GcSetupKind, LayoutKind, ModEraInput, ModMapInput, ModStamp, VictoryRule, FRONTIER_SLOTS,
 };
 
 use super::{all_maps, synthetic_def};
@@ -70,8 +69,8 @@ fn explicit_overlay_places_mod_map_on_chosen_body_without_duplicating() {
         sound_planets: Vec::new(),
     }];
 
-    let (merged, warnings) =
-        apply_mod_content(&def, &[overlay], &mod_maps, &[]).expect("apply_mod_content");
+    let (merged, warnings) = apply_mod_content(&def, &[overlay], &mod_maps, &[], &BTreeMap::new())
+        .expect("apply_mod_content");
     assert!(warnings.is_empty());
     assert!(merged.bodies["tat"].sites.contains_key("mod.dune.my_map"));
     // Must not create a second frontier body for the overlay-placed map.
@@ -91,7 +90,7 @@ fn stock_row_does_not_create_duplicate_site() {
     }];
 
     let (merged, warnings) =
-        apply_mod_content(&def, &[], &mod_maps, &[]).expect("apply_mod_content");
+        apply_mod_content(&def, &[], &mod_maps, &[], &BTreeMap::new()).expect("apply_mod_content");
     assert!(warnings.is_empty());
     assert_eq!(merged.bodies.len(), def.bodies.len());
     assert!(!merged.bodies["tat"]
@@ -124,7 +123,7 @@ fn legacy_code_prefix_joins_matching_body_unless_stock_site() {
     ];
 
     let (merged, warnings) =
-        apply_mod_content(&def, &[], &mod_maps, &[]).expect("apply_mod_content");
+        apply_mod_content(&def, &[], &mod_maps, &[], &BTreeMap::new()).expect("apply_mod_content");
     assert!(warnings.is_empty());
     assert!(merged.bodies["tat"]
         .sites
@@ -132,9 +131,7 @@ fn legacy_code_prefix_joins_matching_body_unless_stock_site() {
     assert!(!merged.bodies["tat"]
         .sites
         .contains_key("mod.tatooine_pack.stock_clash"));
-    assert!(merged
-        .bodies
-        .contains_key("mod_tatooine_pack_stock_clash"));
+    assert!(merged.bodies.contains_key("mod_tatooine_pack_stock_clash"));
 }
 
 #[test]
@@ -161,7 +158,7 @@ fn single_sound_planet_joins_matching_body() {
     ];
 
     let (merged, warnings) =
-        apply_mod_content(&def, &[], &mod_maps, &[]).expect("apply_mod_content");
+        apply_mod_content(&def, &[], &mod_maps, &[], &BTreeMap::new()).expect("apply_mod_content");
     assert!(warnings.is_empty());
     assert!(merged.bodies["hot"]
         .sites
@@ -188,7 +185,7 @@ fn unmatched_mod_maps_get_frontier_slots_then_outer_ring_with_two_lanes() {
         .collect();
 
     let (merged, warnings) =
-        apply_mod_content(&def, &[], &mod_maps, &[]).expect("apply_mod_content");
+        apply_mod_content(&def, &[], &mod_maps, &[], &BTreeMap::new()).expect("apply_mod_content");
     assert!(warnings.is_empty());
 
     for (i, expected_slot) in FRONTIER_SLOTS.iter().enumerate() {
@@ -199,9 +196,10 @@ fn unmatched_mod_maps_get_frontier_slots_then_outer_ring_with_two_lanes() {
             .unwrap_or_else(|| panic!("missing frontier body {body_id}"));
         assert_eq!(body.kind, BodyKind::Planet);
         assert_eq!(body.anchor, Anchor::Slot((*expected_slot).to_owned()));
-        assert!(body
-            .sites
-            .contains_key(&format!("mod.Frontier-Mod.map{i}")));
+        // A mod id with capitals and a dash is sanitised and tagged with its hash.
+        let site_id = mod_site_id("Frontier-Mod", &format!("map{i}"));
+        assert!(site_id.starts_with(&format!("mod.frontier_mod.map{i}_")));
+        assert!(body.sites.contains_key(&site_id));
 
         let lane_count = merged
             .lanes
@@ -243,7 +241,7 @@ fn custom_era_valid_uses_fallbacks_and_refuses_base_conquest() {
     }];
 
     let (merged, warnings) =
-        apply_mod_content(&def, &[], &[], &mod_eras).expect("apply_mod_content");
+        apply_mod_content(&def, &[], &[], &mod_eras, &BTreeMap::new()).expect("apply_mod_content");
     assert!(warnings.is_empty());
 
     let era = merged
@@ -406,8 +404,8 @@ fn custom_era_with_invalid_graph_warns_instead_of_failing_galaxy() {
         side_names: ["Side 1".into(), "Side 2".into()],
     }];
 
-    let (merged, warnings) =
-        apply_mod_content(&def, &[], &[], &mod_eras).expect("galaxy should still succeed");
+    let (merged, warnings) = apply_mod_content(&def, &[], &[], &mod_eras, &BTreeMap::new())
+        .expect("galaxy should still succeed");
     assert!(!merged.eras.contains_key("custom_x"));
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("custom_x"));
@@ -422,7 +420,8 @@ fn missing_era_mod_and_missing_mods_detect_removed_mods() {
         sides: ["or_rep".into(), "or_sith".into()],
         side_names: ["Old Republic".into(), "Sith Empire".into()],
     }];
-    let (merged, _) = apply_mod_content(&def, &[], &[], &mod_eras).expect("apply_mod_content");
+    let (merged, _) =
+        apply_mod_content(&def, &[], &[], &mod_eras, &BTreeMap::new()).expect("apply_mod_content");
     let maps = all_maps(&merged);
 
     let setup = GcSetup {
@@ -470,4 +469,190 @@ fn missing_era_mod_and_missing_mods_detect_removed_mods() {
     let all_active = BTreeSet::from(["kotor".to_owned(), "extra_maps".to_owned()]);
     assert_eq!(missing_era_mod(&state, &all_active), None);
     assert!(missing_mods(&state, &all_active).is_empty());
+}
+
+#[test]
+fn mod_maps_whose_raw_ids_collide_both_get_sites() {
+    let def = synthetic_def();
+    let input = |mod_id: &str, map_code: &str| ModMapInput {
+        mod_id: mod_id.into(),
+        map_code: map_code.into(),
+        name: String::new(),
+        stock_row: None,
+        legacy_code: None,
+        sound_planets: Vec::new(),
+    };
+    // Both spell `mod.x.y.z` before sanitising.
+    let mod_maps = vec![input("x.y", "z"), input("x", "y.z")];
+    let (merged, _) =
+        apply_mod_content(&def, &[], &mod_maps, &[], &BTreeMap::new()).expect("apply_mod_content");
+
+    let mut found: Vec<(String, MapRef)> = Vec::new();
+    for body in merged.bodies.values() {
+        for (id, site) in &body.sites {
+            if site.map.game.starts_with("mod:") {
+                found.push((id.clone(), site.map.clone()));
+            }
+        }
+    }
+    assert_eq!(found.len(), 2, "both maps keep a site: {found:?}");
+    assert_ne!(found[0].0, found[1].0);
+    let maps: BTreeSet<MapRef> = found.iter().map(|(_, m)| m.clone()).collect();
+    assert!(maps.contains(&MapRef {
+        game: "mod:x.y".into(),
+        code: "z".into()
+    }));
+    assert!(maps.contains(&MapRef {
+        game: "mod:x".into(),
+        code: "y.z".into()
+    }));
+    // Sanitised ids hold no dots inside the mod or map part.
+    for (id, _) in &found {
+        assert_eq!(id.matches('.').count(), 2, "{id}");
+    }
+
+    // The ids are stable whatever else is installed.
+    let (alone, _) = apply_mod_content(&def, &[], &mod_maps[1..], &[], &BTreeMap::new())
+        .expect("apply_mod_content");
+    let alone_id = alone
+        .bodies
+        .values()
+        .flat_map(|b| b.sites.iter())
+        .find(|(_, s)| s.map.game == "mod:x")
+        .map(|(id, _)| id.clone())
+        .unwrap();
+    assert!(found.iter().any(|(id, _)| *id == alone_id));
+
+    // The same map listed twice is placed once.
+    let twice = vec![input("x", "y.z"), input("x", "y.z")];
+    let (merged, _) =
+        apply_mod_content(&def, &[], &twice, &[], &BTreeMap::new()).expect("apply_mod_content");
+    let count = merged
+        .bodies
+        .values()
+        .flat_map(|b| b.sites.values())
+        .filter(|s| s.map.game == "mod:x")
+        .count();
+    assert_eq!(count, 1);
+}
+
+/// Bodies joined to `body` by a lane.
+fn lane_neighbours(def: &manifest::galactic::GalaxyDef, body: &str) -> BTreeSet<String> {
+    def.lanes
+        .iter()
+        .filter_map(|l| {
+            if l.a == body {
+                Some(l.b.clone())
+            } else if l.b == body {
+                Some(l.a.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn frontier_bodies_link_to_their_two_nearest_neighbours() {
+    let def = synthetic_def();
+    // Synthetic positions on the galaxy plane (x, z). bes (BF1-only) sits on star01.
+    let scene: BTreeMap<String, [f32; 3]> = [
+        ("hot", [0.0, 0.0, 0.0]),
+        ("tat", [100.0, 0.0, 0.0]),
+        ("end", [0.0, 0.0, 100.0]),
+        ("star01", [-50.0, 0.0, 0.0]),
+        ("star02", [50.0, 0.0, -50.0]),
+        // Frontier slots, filled in FRONTIER_SLOTS order.
+        ("star08", [110.0, 0.0, 10.0]),
+        ("star09", [-10.0, 0.0, 110.0]),
+        ("star11", [50.0, 0.0, 0.0]),
+        ("star14", [-50.0, 0.0, 1.0]),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v))
+    .collect();
+    let input = |code: &str| ModMapInput {
+        mod_id: "front".into(),
+        map_code: code.into(),
+        name: String::new(),
+        stock_row: None,
+        legacy_code: None,
+        sound_planets: Vec::new(),
+    };
+    let mod_maps = vec![input("a"), input("b"), input("c"), input("d")];
+    let (merged, _) =
+        apply_mod_content(&def, &[], &mod_maps, &[], &scene).expect("apply_mod_content");
+    let set = |ids: &[&str]| ids.iter().map(|s| (*s).to_owned()).collect::<BTreeSet<_>>();
+
+    // star08 (110, 10): tat at 14, star02 at 85; hot, end and the rest are further.
+    assert_eq!(
+        lane_neighbours(&merged, "mod_front_a"),
+        set(&["tat", "star02"])
+    );
+    // star09 (-10, 110): end at 14, hot at 110; nothing shared with the first.
+    assert_eq!(
+        lane_neighbours(&merged, "mod_front_b"),
+        set(&["end", "hot"])
+    );
+    assert!(lane_neighbours(&merged, "mod_front_a")
+        .is_disjoint(&lane_neighbours(&merged, "mod_front_b")));
+    // star11 (50, 0): hot, star02 and tat all at 50; ids break the tie. (The body placed
+    // after it links back to it, which is that body's own pick.)
+    let mut c = lane_neighbours(&merged, "mod_front_c");
+    assert!(c.remove("mod_front_d"));
+    assert_eq!(c, set(&["hot", "star02"]));
+    // star14 (-50, 1): bes sits at 1 but is BF1-only; hot at 50, then the frontier body on
+    // star11 at 100 beats end (111) and star02 (112).
+    assert_eq!(
+        lane_neighbours(&merged, "mod_front_d"),
+        set(&["hot", "mod_front_c"])
+    );
+}
+
+#[test]
+fn baked_galaxy_takes_frontier_bodies_at_their_nearest_neighbours() {
+    let path = super::baked_galaxy_path();
+    let scene_dir = path.parent().unwrap().parent().unwrap().join("bf2_gal1");
+    if !path.exists() || !scene_dir.join("manifest.ron").exists() {
+        eprintln!("skipped: baked galaxy or bf2_gal1 not present");
+        return;
+    }
+    let def = crate::load_galaxy_def(&path).expect("baked galaxy.ron");
+    let scene = crate::scene_positions(&scene_dir).expect("bf2_gal1 positions");
+    let mod_maps: Vec<ModMapInput> = (0..7)
+        .map(|i| ModMapInput {
+            mod_id: "front".into(),
+            map_code: format!("m{i}"),
+            name: String::new(),
+            stock_row: None,
+            legacy_code: None,
+            sound_planets: Vec::new(),
+        })
+        .collect();
+    // Passes validate (two lanes per node in every era, BF1 bodies in or out).
+    let (merged, _) =
+        apply_mod_content(&def, &[], &mod_maps, &[], &scene).expect("apply_mod_content");
+    // The first frontier body sits on star08; its two links are the two nearest eligible
+    // bodies, measured here independently.
+    let own = scene["star08"];
+    let dist = |id: &str| -> f32 {
+        let p = match &merged.bodies[id].anchor {
+            Anchor::Pos(p) => *p,
+            Anchor::Entity(n) | Anchor::Slot(n) => scene[&n.to_ascii_lowercase()],
+        };
+        (0..3).map(|i| (p[i] - own[i]).powi(2)).sum()
+    };
+    let linked = lane_neighbours(&merged, "mod_front_m0");
+    let worst_linked = linked.iter().map(|id| dist(id)).fold(0.0f32, f32::max);
+    for (id, body) in &def.bodies {
+        if linked.contains(id) || manifest::galactic::BF1_ONLY_BODIES.contains(&id.as_str()) {
+            continue;
+        }
+        if body.kind == BodyKind::Planet {
+            assert!(
+                dist(id) >= worst_linked,
+                "{id} is nearer star08 than a linked body ({linked:?})"
+            );
+        }
+    }
 }

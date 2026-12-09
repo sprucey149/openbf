@@ -461,6 +461,9 @@ mod load_notice;
 /// The multiplayer pages and the lobby (issue #168).
 #[path = "windowed/lobby.rs"]
 mod lobby;
+/// LAN Galactic Conquest on the galaxy pages (issue #168).
+#[path = "windowed/lan_gc.rs"]
+mod lan_gc;
 #[path = "windowed/mouse.rs"]
 mod mouse;
 #[path = "windowed/spawn_feedback.rs"]
@@ -1540,7 +1543,11 @@ impl App {
 
     /// Launch the pending Galactic Conquest battle from `self.active_gc`.
     pub(super) fn start_gc_battle(&mut self) {
+        // LAN: the host launches it as a LAN round; a guest waits for it.
         if self.netplay.is_some() {
+            if self.netplay.as_ref().is_some_and(|n| n.is_host()) {
+                self.host_launch_gc_battle();
+            }
             return;
         }
         let Some((battle, splitscreen)) = self
@@ -2424,7 +2431,11 @@ impl App {
             self.profile.settings.viewpoint,
             self.split_party.as_ref(),
         );
-        if let (Some(gc_round), Some(gc_state)) = (
+        // LAN: each human's team is its seat's (`HumanSeat::team`), and the
+        // battle keeps single player's metagame rules and bonus announcements.
+        if self.netplay.is_some() {
+            self.active_gc_round = setup.gc.clone();
+        } else if let (Some(gc_round), Some(gc_state)) = (
             setup.gc.as_ref(),
             self.active_gc.as_ref().and_then(|g| g.state.as_ref()),
         ) {
@@ -2663,6 +2674,7 @@ impl App {
         &mut self,
         gc_round: game::gc_battle::GcRound,
         winning_team: Option<u8>,
+        quit_seat: Option<u8>,
     ) {
         let Some(gc) = self.active_gc.as_mut() else {
             return;
@@ -2670,8 +2682,8 @@ impl App {
         let winner_side = match winning_team {
             Some(t) => gc_round.gc_winner_for_team(t),
             None => {
-                // Early quit before round completion counts as defeat for the human side.
-                let human_side = gc.human_side_for_quit(gc_round.gc_winner_for_team(0));
+                // Early quit before round completion counts as defeat for the quitter's side.
+                let human_side = gc.human_side_for_quit(quit_seat, gc_round.gc_winner_for_team(0));
                 1 - human_side
             }
         };
@@ -2707,6 +2719,11 @@ impl App {
                 )
             })
             .unwrap_or_default();
+        // GC splitscreen: the seat that opened the Game Menu and chose Quit; a battle left early
+        // counts as lost for its side (GALACTIC_CONQUEST.md 4.9).
+        let gc_quit_seat = self
+            .pause_opened_by
+            .and_then(|(o, _)| self.split.as_ref().map(|s| s.seats.seat_number(o) as u8));
         // Issue #194: the seats as the match left them go back to the Players screen and to the
         // playlist's next round; the split state itself ends with the walk.
         if let Some(split) = self.split.take() {
@@ -2721,7 +2738,11 @@ impl App {
             }
         }
         let finished_campaign = self.active_campaign.take();
-        let finished_gc = self.active_gc_round.take();
+        // A LAN battle's outcome is the host's to apply (`lobby::net_round_finished`).
+        let finished_gc = self
+            .active_gc_round
+            .take()
+            .filter(|_| !self.active_gc.as_ref().is_some_and(|g| g.is_lan()));
         let gc_winning_team = if finished_gc.is_some() && self.round_over {
             self.walk.as_ref().and_then(|(w, _)| w.sim.outcome)
         } else {
@@ -2806,7 +2827,7 @@ impl App {
             self.finish_campaign_round(idx, won_campaign, finished_round, outro_played);
         }
         if let Some(gc_round) = finished_gc {
-            self.finish_gc_round(gc_round, gc_winning_team);
+            self.finish_gc_round(gc_round, gc_winning_team, gc_quit_seat);
         }
     }
 
@@ -2889,8 +2910,7 @@ impl App {
         if split_live && self.paused && self.gilrs.is_some() {
             self.settle_split_menu(keyboard_player, &seat_live);
         }
-        let owner_pad = self.pause_owner_pad();
-        let keyboard_drives = self.pause_keyboard_drives();
+        let (owner_pad, keyboard_drives) = (self.pause_owner_pad(), self.pause_keyboard_drives());
         // The menu's source pad changed (its owner set, passed on or cleared): this frame's
         // held buttons on the new source are not fresh presses.
         let source_changed = owner_pad != self.prev_menu_owner;

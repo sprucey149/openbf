@@ -13,8 +13,8 @@ use galactic::{
 use manifest::galactic::MapRef;
 
 fn main() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../assets_baked/galactic/galaxy.ron");
+    let path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets_baked/galactic/galaxy.ron");
     let def = load_galaxy_def(&path).unwrap_or_else(|e| {
         eprintln!("Cannot load {}: {e}", path.display());
         std::process::exit(1);

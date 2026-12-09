@@ -1,8 +1,34 @@
 # Galactic Conquest plan
 
-Status: DRAFT 2, November 29, 2026 (review findings applied; see section 12). Nothing is built.
-Awaiting the maintainer's approval of the decisions in section 11. Base revision: `1973f5055`
-(main).
+Status: BUILT, December 8, 2026. P1 landed 2026-11-29; P1b-P8 landed in one commit (5302573fe,
+2026-12-03) and were reviewed and fixed on claude/gc-fixes. Decisions in section 11 not marked
+approved were built as drafted and still await the maintainer. Known gaps, in order:
+- LAN GC (P7) is built on the single-player galaxy screens (claude/lan-gc, December 8, 2026) and
+  tested in-process (host and guest sessions over a lossy, coalescing link; `--net-soak --gc`).
+  It stays behind OPENBF_LAN_GC=1 (needed on every machine) until a two-machine playtest.
+  Not yet: a turn timer, and a guest without the opt-in plays a host's GC battles as plain
+  rounds.
+- Focus is per seat with one rule (4.9, 4.13; claude/gc-split, claude/gc-focus-menu): `gc_focus`
+  answers for single player, splitscreen, LAN host and guest. The host drives setup, each seat
+  picks its own side, the active side's commander drives the galaxy and each side's commander
+  its card, and a quit loses for the quitter's side. On a LAN machine a local commander acts;
+  while a remote one does, nobody here acts and the machine's first seat browses. Splitscreen
+  and LAN machines with several players share one per-seat press path (`step_gc_seats`); the
+  mouse acts for the keyboard's seat and drives the live screens only when that seat may. Any
+  other seat's Start (keyboard Esc) opens its own view-only GC menu: status line, the GC menu's
+  rows with only Resume (and Leave Game on a LAN guest) enabled; a turn passing to that seat
+  closes it. Still open: on a one-player LAN machine (and a multi-player one's first seat)
+  Start while watching opens the ordinary GC menu, as before.
+- Pad lane navigation (galaxy/nav.rs) is built and tested but not wired in; the overview steps
+  through bodies in list order.
+- The defense grid card is not sold (UNBUILT_BONUSES): its turrets need the posts' baked turret
+  paths (2.5/4.7). The space-battle sky (4.6) is not wired.
+- The strategic AI is hand-tuned in ai.rs, not driven by the galaxy's AiTuning (2.7/4.8).
+- Saves are zstd RON, not the D16 encoder. Advanced blasters misses saber melee, tow, tracers
+  and splash. BF1 scout, ARC and hero-named classes fall back to "soldier" in gc_battle.rs.
+- Mod frontier outer ring radius (OUTER_RING_RADIUS = 24) puts outer bodies near the centre.
+- Outside splitscreen pad Y never opens the shop (menu_edges strips North); keyboard P is
+  unmapped.
 
 Tags: [V] read in code, data or bytecode; [D] derived from what was read; [H] hypothesis, to check
 at build time. openbf's own rules are canonical; the original games are evidence. Where this plan
@@ -514,7 +540,12 @@ Rules [D]:
 - A body whose sites are all dormant (4.10) or out of play stays a transit node: fleets may move
   through it, stop there and fight space battles there; it has no landings, no fleet builds and
   no hold bonus, and does not count as a held body.
-- Building a fleet needs at least one owned site on the body and no own fleet there.
+- Building a fleet needs at least one owned site on the body and no fleet of either side
+  there, so two opposing fleets never share a body without a battle.
+- Fleet losses: a space battle destroys the loser's fleet; a landing (from a move, from
+  orbit, or after a won space battle) destroys the attacker's fleet only if the attacker
+  loses, as in BF2; a ground push destroys no fleet, and a defender's fleet in orbit is
+  never destroyed by a ground battle.
 - A captured base site becomes neutral and out of play, as in BF2; the base body's other sites
   carry on as ordinary sites.
 - Income after each planet battle: the sum of `turn` over owned in-play sites, plus each held
@@ -552,8 +583,9 @@ The state (`galactic::state::GcState`), serde, no `serde(default)` anywhere:
 - `sites`: `BTreeMap` site id -> owner (`Side(0|1) | Neutral | OutOfPlay`) and `dormant` flag.
 - `fleets`: `BTreeMap` body id -> fleets there, at most one fleet per side per body.
 - `space_recent`: the space maps last played, for the least-recently-played pool.
-- `pending`: `Option<PendingBattle { kind: Space | Ground, body, site, attacker, map key,
-  mission seed, cards: [Option<CardId>; 2], then_ground: Option<site> }>`, written before launch
+- `pending`: `Option<PendingBattle { kind: Space | Ground, body, site, attacker,
+  approach: Fleet | Push, map key, mission seed, cards: [Option<CardId>; 2],
+  then_ground: Option<site> }>`, written before launch
   so a reload relaunches the same battle (no dodging by reload, as in 2.8).
 - `log`: battles fought (for the end screen and stats).
 - `seats`: profile -> side map for local players (display only; not authority).
@@ -688,6 +720,43 @@ Save files [D, fits the v1 binary-profile plan]:
   - Optional turn timer (off by default); card picks for both sides can happen at once.
   - A leaving peer's seats fall back to the AI for the rest of the battle and the GC continues;
     the host leaving ends the session.
+  - As built (claude/lan-gc, December 8, 2026; `game/src/netplay/gc.rs`,
+    `main/windowed/lan_gc.rs`, `main/windowed/front/galactic.rs`):
+    - Screens: the host picks Galactic Conquest in the lobby (its button, or Select / Tab) and
+      uses the single-player setup screens; the sides screen lists every seat, guests' further
+      players included, and each guest moves only its own seats. Guests join the galaxy screens
+      when the sides screen opens and leave them only by leaving the game.
+    - Seam: `GcSession` has a driver (local, LAN host, LAN guest). The screens issue the same
+      `GcAction`s; the host checks the sender's machine holds the commander seat (the lowest
+      slot on the acting side, or on the card's side for a card pick) and applies them; a guest
+      queues them as `GcRequest::GcAction`. Watchers see "Waiting for <name>" with their action
+      inputs disabled; on a machine with several players only the commander's pad, keyboard
+      and mouse drive, through the same per-seat path as splitscreen, and the others open a
+      view-only GC menu (4.13). AI sides play on the host, between frames, never while it reads a battle result.
+    - Transport: every lobby state carries one envelope (`GcEnvelope`): phase, seats, a state
+      number, the mutable state with its log cut to the last 32 entries (the whole log's counts
+      beside it), the card picks, the last result (numbered) and at most one galaxy chunk.
+      Chunks are 8 KiB of the compressed galaxy, at most 256, each held 0.15 s (longer than the
+      lobby's 100 ms coalescing) and rotated over what each guest still lacks; a guest reports
+      what it holds (`GcRequest::GcGalaxy`) on change and every second while chunks still come,
+      so dropped or coalesced states and late joiners recover. Guests take chunks in any order
+      and refuse oversized or out-of-range chunks and a total over the cap before
+      decompressing (8 MiB cap). Tests keep a long campaign on the largest galaxy (stock plus
+      141 mod bodies) plus a full lobby under `MAX_LOBBY`. The wire change raised the LAN
+      protocol to 13; the round's encoding, and so the static digest, did not change.
+    - Battles: both commanders pick at once (the AI for AI sides), then the host launches an
+      ordinary `LoadRound` with `RoundSetup::gc`; teams come only from each seat's side. LAN
+      battles keep single player's metagame pause rules and bonus announcements. After the
+      stats pages and the ready check everyone returns to the galaxy on the result screen; the
+      host applied the outcome when its own end screens closed.
+    - Saves: the host autosaves a `lan_` save (sides `LanCommander`, seated names recorded) after
+      every change, listed with a [LAN] badge; loading it on a LAN host reopens the sides
+      screen with each name's side. A guest keeps one fork copy per host and campaign
+      (`lan_<host>_<campaign>`) in its own save list, its own side local and the rest AI.
+    - Leaving: a guest's seats leave the campaign and its side's command passes to the next
+      human on that side, or to the AI (in a battle, the net core's bot takes the slot). The
+      host leaving Galactic Conquest returns everyone to the lobby; the host ending the session
+      ends it for everyone, guests keeping their fork copies.
 - Autosave ownership (SPECS_AND_DEFERRED open item 8): recommended **hybrid**. The host writes
   the authoritative save. Every peer stores each snapshot as a read-only copy marked with its
   origin, which it can later continue solo as a new GC (a fork, never merged back). This matches
