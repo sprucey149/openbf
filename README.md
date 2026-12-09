@@ -32,6 +32,10 @@ On Windows it is inside `dist\openbf.exe`. On macOS it is the icon of `dist/open
 `scripts/install_linux.sh` adds the game and its icon to your applications menu. If the icon cannot be drawn,
 `pack.py` says so in one line and packs the game anyway (see [branding](docs/branding.md)).
 
+To update, run `git pull` and then `python3 scripts/pack.py` again. `dist/openbf` starts the game straight away.
+`dist/openbf-launcher`, built beside it, is where you turn on mods and OpenBF VR before pressing **Play**
+(see [Mods & OpenBF VR](#mods--openbf-vr)).
+
 ### What you need
 
 - **Both games.** You need a copy of Battlefront (BF1) and a copy of Battlefront II (BF2).
@@ -143,6 +147,8 @@ Requirements on Linux:
 
 The same command builds `dist\openbf.exe`. You need:
 - Rust (https://rustup.rs), with the Visual Studio C++ Build Tools that rustup offers to install
+- CMake (`winget install Kitware.CMake`, then open a new terminal): the bundled OpenBF VR builds its OpenXR loader
+  with it. `python scripts\pack.py --no-vr` builds without VR and needs no CMake.
 - Python 3 (https://python.org, or `winget install Python.Python.3.12`)
 - Git for Windows (https://git-scm.com): the bake runs in its bash; `pack.py` finds it by itself
 - ffmpeg on your `PATH` (`winget install Gyan.FFmpeg`, then open a new terminal)
