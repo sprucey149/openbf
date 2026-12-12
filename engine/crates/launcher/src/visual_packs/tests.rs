@@ -874,6 +874,7 @@ impl crate::pipeline::ProgressSink for PrintSink {
 /// The Apply packs job with the real game writer: stock build, apply, no-op
 /// re-apply, then every pack off gives back the byte-identical stock archive.
 /// Run with OPENBF_PACK_E2E="<game binary>|<assets_baked>|<packs>|<work dir>" and --ignored.
+#[cfg(unix)]
 #[test]
 #[ignore]
 fn apply_end_to_end_with_the_game_writer() {

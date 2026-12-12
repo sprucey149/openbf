@@ -1510,6 +1510,8 @@ mod tests {
         #[cfg(unix)]
         assert!(is_exec(&contents.join("MacOS/OpenBF")));
         assert!(find_launcher_in_version(&root).is_some());
+        // Windows looks for `openbf-engine.exe`, which a macOS bundle never has.
+        #[cfg(not(windows))]
         assert_eq!(
             mac_paths.runtime_bin_dir().as_deref(),
             Some(contents.join("Resources").join("bin").as_path())

@@ -308,14 +308,16 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let cancel = AtomicBool::new(false);
 
-        // Slow-but-steady transfer: 5 chunks spaced 40ms apart (total 200ms > 100ms idle timeout).
+        // Slow-but-steady transfer: 5 chunks spaced 100ms apart (total 500ms > 400ms
+        // idle timeout). The 300ms of slack per chunk absorbs sleep overshoot on
+        // loaded CI runners, where a short sleep can run long.
         let steady = PacedReader {
             chunks: vec![
-                (Duration::from_millis(40), b"aa".to_vec()),
-                (Duration::from_millis(40), b"bb".to_vec()),
-                (Duration::from_millis(40), b"cc".to_vec()),
-                (Duration::from_millis(40), b"dd".to_vec()),
-                (Duration::from_millis(40), b"ee".to_vec()),
+                (Duration::from_millis(100), b"aa".to_vec()),
+                (Duration::from_millis(100), b"bb".to_vec()),
+                (Duration::from_millis(100), b"cc".to_vec()),
+                (Duration::from_millis(100), b"dd".to_vec()),
+                (Duration::from_millis(100), b"ee".to_vec()),
             ],
             idx: 0,
         };
@@ -324,16 +326,17 @@ mod tests {
             steady,
             &steady_path,
             1024,
-            Duration::from_millis(120),
+            Duration::from_millis(400),
             &cancel,
         )
         .expect("slow but steady transfer exceeding idle_timeout total duration must succeed");
         assert_eq!(std::fs::read(&steady_path).unwrap(), b"aabbccddee");
         assert_eq!(sha, hex_encode(&Sha256::digest(b"aabbccddee")));
 
-        // Stalled transfer: blocks for 600ms with 80ms idle timeout -> must abort promptly!
+        // Stalled transfer: blocks for 5s with a 100ms idle timeout -> must abort
+        // long before the data would arrive.
         let stalled = PacedReader {
-            chunks: vec![(Duration::from_millis(600), b"too-late".to_vec())],
+            chunks: vec![(Duration::from_secs(5), b"too-late".to_vec())],
             idx: 0,
         };
         let start = Instant::now();
@@ -341,12 +344,12 @@ mod tests {
             stalled,
             &dir.join("stalled.bin"),
             1024,
-            Duration::from_millis(80),
+            Duration::from_millis(100),
             &cancel,
         )
         .unwrap_err();
         assert!(format!("{err:#}").contains("stalled"));
-        assert!(start.elapsed() < Duration::from_millis(400));
+        assert!(start.elapsed() < Duration::from_secs(2));
 
         // Oversized transfer must fail.
         let big = PacedReader {

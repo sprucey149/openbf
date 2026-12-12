@@ -105,6 +105,12 @@ jobs:
 
     runs-on: ${{ matrix.os }}
 
+    # bash stops at the first failing command. pwsh, the Windows default, only
+    # reports the last command of a step, which hid failed builds and tests.
+    defaults:
+      run:
+        shell: bash
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
