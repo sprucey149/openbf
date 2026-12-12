@@ -1163,10 +1163,12 @@ fn a_leg_that_is_not_finite_is_answered_by_every_barrier() {
             .filter(|br| br.blocks(SOLDIER))
             .filter_map(|br| br.entry_t(a, b))
             .fold(1.0f32, f32::min);
-        assert_eq!(
-            g.barrier_stop(a, b, SOLDIER).to_bits(),
-            every.to_bits(),
-            "{a} -> {b}"
+        // Bit-identical, except +0 and -0 count as equal: f32::min in the
+        // reference fold picks the sign of a zero differently on aarch64.
+        let stop = g.barrier_stop(a, b, SOLDIER);
+        assert!(
+            stop.to_bits() == every.to_bits() || (stop == 0.0 && every == 0.0),
+            "{a} -> {b}: {stop} vs {every}"
         );
         assert_eq!(
             corner_bits(&g.detour_culled(a, b, 0.4, SOLDIER, true)),
