@@ -165,7 +165,21 @@ fn a_take_decodes_from_the_discs_lvl() {
         eprintln!("SKIP: bf1_nab1 not baked");
         return;
     };
-    let take = sl.music("cis_nab_amb_start").unwrap().takes[0].clone();
+    let mut take = sl.music("cis_nab_amb_start").unwrap().takes[0].clone();
+    if take.is_restored() {
+        // A restoring bake indexes the lossless take; this test reads the
+        // retail ADPCM body it was made from: music_restored/<body>/x.flac
+        // beside music/<body>.bin.
+        let body = take.path.parent().unwrap();
+        let name = format!("{}.bin", body.file_name().unwrap().to_str().unwrap());
+        take.path = body
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("music")
+            .join(name);
+    }
     if !take.path.exists() {
         eprintln!("SKIP: no extracted disc at {}", take.path.display());
         return;

@@ -98,6 +98,40 @@ pub struct BindingRows {
     pub message: Option<String>,
 }
 
+/// The Graphics Quality tiers' names, lowest first (`game::graphics_tier`).
+pub const GRAPHICS_TIERS: [&str; 4] = ["Low", "Medium", "High", "Ultra"];
+
+/// The Graphics Quality row's state: the chosen tier (an index into
+/// [`GRAPHICS_TIERS`]) and whether Hard Shadows, Scene Softness or Distant
+/// Terrain differ from it (the row then reads Custom, D7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GraphicsQuality {
+    pub tier: u8,
+    pub custom: bool,
+}
+
+impl Default for GraphicsQuality {
+    /// Medium, the default tier.
+    fn default() -> Self {
+        Self {
+            tier: 1,
+            custom: false,
+        }
+    }
+}
+
+impl GraphicsQuality {
+    /// The tier `dir` steps on, wrapping.
+    pub fn cycled(self, dir: i8) -> u8 {
+        let n = GRAPHICS_TIERS.len() as i8;
+        (self.tier as i8 + dir).rem_euclid(n) as u8
+    }
+
+    fn name(self) -> &'static str {
+        GRAPHICS_TIERS[(self.tier as usize).min(GRAPHICS_TIERS.len() - 1)]
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct MenuModel {
     pub class_picker_available: bool,
@@ -138,12 +172,14 @@ pub struct MenuModel {
     pub pad_look_sensitivity: f32,
     pub rc_flight_controls: bool,
     pub invert_y: bool,
-    pub low_power_resolution: bool,
+    /// Graphics Quality (issue #198): the tier and whether its overrides
+    /// were changed ([`GraphicsQuality`]).
+    pub graphics_quality: GraphicsQuality,
     pub terrain_lod: bool,
     pub hard_shadows: bool,
     pub scene_softness: bool,
     /// Automatic quality (LAN §8b.2): the render scale follows the frame
-    /// times; Low power resolution is then locked ([`row_locked`]).
+    /// times, from the tier's world cap down.
     pub auto_quality: bool,
     /// Issue #172: the Display mode row's value, and whether this display
     /// can take Exclusive (not on Wayland; the row steps past it).
@@ -301,7 +337,8 @@ pub enum MenuAction {
     SetPadLookSensitivity(f32),
     ToggleFlightControls,
     ToggleInvertY,
-    ToggleLowPowerResolution,
+    /// Graphics Quality: choose the tier at this index of [`GRAPHICS_TIERS`].
+    SetGraphicsTier(u8),
     ToggleTerrainLod,
     ToggleHardShadows,
     ToggleSceneSoftness,
@@ -464,7 +501,6 @@ pub enum Row {
     PadLookSensitivity,
     FlightControls,
     InvertY,
-    LowPowerResolution,
     TerrainLod,
     HardShadows,
     SceneSoftness,
@@ -514,7 +550,7 @@ pub fn settings_rows() -> [Row; 14] {
         Row::FlightControls,
         Row::Rumble,
         Row::InvertY,
-        Row::LowPowerResolution,
+        Row::GraphicsQuality,
         Row::InputIcons,
         Row::Viewpoint,
         Row::CareerAwards,
@@ -664,6 +700,29 @@ pub fn row_help(m: &MenuModel, row: Row) -> Option<String> {
     })
 }
 
+/// The Graphics Quality row's help: what the tier draws, and Custom's base.
+fn graphics_quality_help(q: GraphicsQuality) -> String {
+    let what = match q.tier {
+        0 => {
+            "Low: lighter on the GPU, for shared screens and small PCs. No sun shadows, \
+             shorter draw distance, sparser foliage, a softer 3D view."
+        }
+        1 => "Medium: the standard look.",
+        _ => {
+            "High and Ultra draw as Medium for now: their modern lighting and effects are \
+             coming."
+        }
+    };
+    match q.custom {
+        true => format!(
+            "Custom: {} with your own Hard Shadows, Scene Softness or Distant Terrain. \
+             Choose a tier to reset them.\n{what}",
+            q.name()
+        ),
+        false => what.to_owned(),
+    }
+}
+
 fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
     if let Some(why) = row_locked(m, row) {
         return Some(why.to_owned());
@@ -712,6 +771,7 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
              up; it sharpens again when there is time. Menus and the HUD stay sharp."
                 .to_owned(),
         ),
+        Row::GraphicsQuality => Some(graphics_quality_help(m.graphics_quality)),
         Row::CareerAwards => Some(
             "Use earned weapons and stat bonuses. Medals and career stats still count when off."
                 .to_owned(),
@@ -802,7 +862,6 @@ pub fn row_scope(row: Row) -> Option<RowScope> {
         | Row::ResetGraphics
         | Row::FpsCounter
         | Row::NetworkMeter
-        | Row::LowPowerResolution
         | Row::TerrainLod
         | Row::HardShadows
         | Row::SceneSoftness
@@ -862,7 +921,7 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
         | MenuAction::SetReinforcements(_)
         | MenuAction::ResetGraphics
         | MenuAction::SetMusic(_)
-        | MenuAction::ToggleLowPowerResolution
+        | MenuAction::SetGraphicsTier(_)
         | MenuAction::ToggleTerrainLod
         | MenuAction::ToggleHardShadows
         | MenuAction::ToggleSceneSoftness
@@ -890,10 +949,6 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
 /// with this reason as its help, and takes no step.
 pub fn row_locked(m: &MenuModel, row: Row) -> Option<&'static str> {
     match row {
-        Row::GraphicsQuality => Some("Normal is the current graphics preset."),
-        Row::LowPowerResolution if m.auto_quality => {
-            Some("Automatic quality sets the resolution. Turn it off to choose.")
-        }
         Row::Cheats if m.cheats.is_empty() => {
             Some("Cheats are available while a battle is paused.")
         }
@@ -927,6 +982,7 @@ pub(crate) fn is_value_row(row: Row) -> bool {
             | Row::AutoQuality
             | Row::HardShadows
             | Row::WindowMode
+            | Row::GraphicsQuality
             | Row::Rumble
             | Row::MouseSensitivity
             | Row::PadLookSensitivity
@@ -1174,8 +1230,10 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
         Row::SceneSoftness if single && (input.confirm || adjust) => {
             actions.push(MenuAction::ToggleSceneSoftness)
         }
-        Row::LowPowerResolution if single && (input.confirm || adjust) => {
-            actions.push(MenuAction::ToggleLowPowerResolution)
+        // Cross steps on too, as Display mode.
+        Row::GraphicsQuality if single && (input.confirm || adjust) => {
+            let dir = if input.left { -1 } else { 1 };
+            actions.push(MenuAction::SetGraphicsTier(m.graphics_quality.cycled(dir)));
         }
         // Cross steps on too, beside the left stick and A / D: a paused D-pad's
         // Left / Right are the Morse keys (`game::pause::rows_input`).
@@ -1599,7 +1657,13 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
         ),
         Row::EffectsVolume => ("Sound Effects Volume".into(), volume(m.effects_volume)),
         Row::DialogueVolume => ("Dialogue Volume".into(), volume(m.dialogue_volume)),
-        Row::GraphicsQuality => ("Graphics Quality".into(), Some("Normal".into())),
+        Row::GraphicsQuality => (
+            "Graphics Quality".into(),
+            Some(match m.graphics_quality.custom {
+                true => "Custom".into(),
+                false => m.graphics_quality.name().into(),
+            }),
+        ),
         Row::FpsCounter => ("FPS Counter".into(), Some(m.fps_counter.label().into())),
         Row::PlayerName => ("Player Name".into(), Some(m.player_name.clone())),
         Row::AutoQuality => ("Automatic Quality".into(), on_off(m.auto_quality)),
@@ -1679,10 +1743,6 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
         Row::HardShadows => ("Hard Shadows".into(), on_off(m.hard_shadows)),
         Row::SceneSoftness => ("Scene Softness".into(), on_off(m.scene_softness)),
         Row::InvertY => ("Invert Mouse Y".into(), on_off(m.invert_y)),
-        Row::LowPowerResolution => (
-            "Low Power Resolution".into(),
-            on_off(m.low_power_resolution),
-        ),
         Row::Quit if m.page.is_some() => (m.texts.quit.clone(), None),
         Row::Quit => ("Quit to Desktop".into(), None),
         Row::SplitTwoPlayers => (
@@ -1757,6 +1817,61 @@ pub(crate) fn list_key(m: &MenuModel) -> u8 {
     }
 }
 
+/// Which list `m` shows, for [`crate::pause_draw::StackView::id`]: its
+/// page or popup, its title and the class picker's tab.
+fn stack_id(m: &MenuModel) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    list_key(m).hash(&mut h);
+    menu_title(m).hash(&mut h);
+    m.class_choices.as_ref().map(|p| p.tab).hash(&mut h);
+    h.finish()
+}
+
+/// The page as the shared value stack draws and hit-tests it: its rows'
+/// names, values, locks and help, the title, the lines over it, the class
+/// picker's tabs and the popup's question.
+pub fn stack_view(m: &MenuModel) -> crate::pause_draw::StackView {
+    use crate::pause_draw::{StackView, ViewRow};
+    let main = m.page == Some(PausePage::Main) && m.popup.is_none() && m.class_choices.is_none();
+    StackView {
+        id: stack_id(m),
+        title: menu_title(m).to_owned(),
+        over_title: [&m.paused_by, &m.outcome_line]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect(),
+        rows: rows(m)
+            .into_iter()
+            .map(|row| {
+                let (name, value) = row_text(m, row);
+                ViewRow {
+                    name,
+                    value,
+                    steps: is_value_row(row),
+                    locked: row_locked(m, row).is_some(),
+                    help: row_help(m, row),
+                }
+            })
+            .collect(),
+        cursor: m.cursor,
+        flashy: main,
+        detail_room: !main && m.popup.is_none(),
+        tabs: m
+            .class_choices
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.tabs.clone()),
+        tab: m.class_choices.as_ref().map_or(0, |p| p.tab),
+        prompt: popup_prompt(m).map(str::to_owned),
+        empty_note: m
+            .class_choices
+            .as_ref()
+            .filter(|p| p.choices.is_empty())
+            .map(|_| "No supported characters in this tab.".into()),
+    }
+}
+
 /// Draw the menu; pointer clicks produce actions too.
 pub fn draw_menu(ctx: &egui::Context, m: &MenuModel) -> Vec<MenuAction> {
     let mut actions = Vec::new();
@@ -1809,7 +1924,7 @@ pub fn draw_menu(ctx: &egui::Context, m: &MenuModel) -> Vec<MenuAction> {
                     }
                     let rows = rows(m);
                     let has_help = rows.iter().any(|r| {
-                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode)
+                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality)
                             || row_locked(m, *r).is_some()
                     });
                     let mut hovered_help = None;
@@ -1857,11 +1972,7 @@ pub fn draw_menu(ctx: &egui::Context, m: &MenuModel) -> Vec<MenuAction> {
                                         Row::TerrainLod => actions.push(MenuAction::ToggleTerrainLod),
                                         Row::SceneSoftness => actions.push(MenuAction::ToggleSceneSoftness),
                                         Row::InvertY => actions.push(MenuAction::ToggleInvertY),
-                                        Row::LowPowerResolution
-                                            if row_locked(m, *row).is_none() =>
-                                        {
-                                            actions.push(MenuAction::ToggleLowPowerResolution)
-                                        }
+                                        Row::GraphicsQuality => actions.extend(step(m, i, true)),
                                         Row::InputIcons => {
                                             actions.push(MenuAction::CycleInputIcons(1))
                                         }

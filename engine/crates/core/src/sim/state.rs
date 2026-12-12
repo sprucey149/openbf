@@ -335,6 +335,9 @@ pub struct Sim {
     pub team_bonuses: super::team_bonus::TeamBonuses,
     pub deathmatch: Option<super::deathmatch::Deathmatch>,
     pub space_assault: Option<super::space_assault::SpaceAssault>,
+    /// The linked turrets of a space round that is not a Space Assault (the
+    /// space one-flag CTF); empty otherwise. A Space Assault keeps its own.
+    pub space_links: Vec<super::space_assault::LinkedTurretSet>,
     pub ctf: Option<super::ctf::CtfState>,
     /// Per player SLOT, the class index that slot's NEXT respawn takes
     /// (`buttons::SPAWN_CLASS_NEXT`/`PREV` while dead). Parallel to
@@ -628,17 +631,30 @@ pub struct Sim {
     pub team_combatants: Option<[u32; 2]>,
     /// Volumes that kill any living unit standing in them — the mission's
     /// `AddDeathRegion` list, resolved by
-    /// `game::layout::MapLayout::apply_mission`. An INPUT like the
-    /// heightfield: set once and not part of [`Sim::hash`].
+    /// `game::layout::MapLayout::apply_mission`. Set at load and not part of
+    /// [`Sim::hash`] until a world event changes it mid-round; see
+    /// `death_regions_changed`. The static digest covers the load-time list
+    /// only (peers cache it at the load barrier).
     pub death_regions: Vec<Region>,
+    /// Death regions a script times on and off (card GCTF), switched into
+    /// `death_regions` by the tick alone through
+    /// [`Sim::switch_death_region`], so each switch sets
+    /// `death_regions_changed`. The schedule is an INPUT: set once, not hashed.
+    pub timed_death_regions: Vec<super::TimedDeathRegion>,
+    /// Set once a mission's world event or timed region adds or removes a
+    /// death region mid-round (issue #202: Tantive IV's turbine console; card
+    /// GCTF: DEA1's compactor). From then on `death_regions` is live state
+    /// and [`Sim::hash`] eats it; a round whose regions never change hashes
+    /// as before.
+    pub death_regions_changed: bool,
     /// The map's authored damage volumes; set once when the map loads, so
     /// not hashed.
     pub damage_regions: Vec<super::DamageRegion>,
     /// The soldiers' fly-height ceiling, world y (card JETP,
     /// `analysis/re-jetpack.md` §5.3): the mission's `SetMaxPlayerFlyHeight`
     /// (`game::mission::MissionDef::max_player_fly_height`), else
-    /// [`crate::soldier::DEFAULT_FLY_CEILING`]. An INPUT like
-    /// `death_regions`: set once and not hashed.
+    /// [`crate::soldier::DEFAULT_FLY_CEILING`]. An INPUT: set once at load
+    /// and not hashed.
     pub fly_ceiling: f32,
     /// The map's water level, when it has water (the manifest's `water`
     /// height). An INPUT like `omni_radius`, set by whoever builds the sim;
@@ -1300,6 +1316,7 @@ impl Sim {
             team_bonuses: super::team_bonus::TeamBonuses::default(),
             deathmatch: None,
             space_assault: None,
+            space_links: Vec::new(),
             ctf: None,
             spawn_choice: Vec::new(),
             spawn_post_choice: Vec::new(),
@@ -1392,6 +1409,8 @@ impl Sim {
             ai_alive_cap: 16,
             team_combatants: None,
             death_regions: Vec::new(),
+            timed_death_regions: Vec::new(),
+            death_regions_changed: false,
             damage_regions: Vec::new(),
             fly_ceiling: crate::soldier::DEFAULT_FLY_CEILING,
             water_level: None,

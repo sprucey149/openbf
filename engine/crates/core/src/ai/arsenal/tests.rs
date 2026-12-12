@@ -1068,6 +1068,7 @@ const TANK: VehAsk = VehAsk {
     max_health: 4000.0,
     speed: 0.0,
     kind: VehicleKind::Hover,
+    flying: false,
 };
 
 /// The PS2's "too weak" rule (22): a weapon that does not take half the
@@ -1195,12 +1196,13 @@ fn a_weapon_too_weak_for_a_vehicle_is_used_on_it_only_by_its_ordnance() {
         against_vehicle(&cand(2, &th, Some(4)), &moving(12.0), 3, false),
         None
     );
-    // The missile cares for no speed - but a flyer in the air is not
-    // attacked from the ground (16 m/s and over).
+    // The missile cares for no speed. Only a weak weapon asks a flyer's
+    // phase and speed (BF2: in the air at 16 m/s and over, refused).
     assert!(against_vehicle(&heavy(0, &l, Some(7)), &moving(40.0), 3, true).is_some());
     let flyer = |speed| VehAsk {
         speed,
         kind: VehicleKind::Flyer,
+        flying: true,
         ..TANK
     };
     assert!(against_vehicle(&heavy(0, &l, Some(7)), &flyer(15.9), 3, true).is_some());
@@ -1208,6 +1210,21 @@ fn a_weapon_too_weak_for_a_vehicle_is_used_on_it_only_by_its_ordnance() {
         against_vehicle(&heavy(0, &l, Some(7)), &flyer(16.0), 3, true),
         None
     );
+    // Landed, taking off or landing: the weak weapon is used at any speed.
+    let taking_off = VehAsk {
+        flying: false,
+        ..flyer(40.0)
+    };
+    assert!(against_vehicle(&heavy(0, &l, Some(7)), &taking_off, 3, true).is_some());
+    // A weapon that is not weak is used on a fast flyer in the air, in both
+    // games.
+    let vulnerable = VehAsk {
+        max_health: 100.0,
+        ..flyer(100.0)
+    };
+    for bf2 in [false, true] {
+        assert!(against_vehicle(&heavy(0, &l, Some(7)), &vulnerable, 3, bf2).is_some());
+    }
     // BF1's test has no flyer: a weak weapon (3 rockets: 1,500 against half
     // of 4,000) is not used on one at any speed, as it is on a hover.
     assert_eq!(

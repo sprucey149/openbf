@@ -106,6 +106,12 @@ impl StreamTake {
     pub fn secs(&self) -> f32 {
         self.frames() as f32 / self.frequency.max(1) as f32
     }
+
+    /// A locally restored lossless take (`manifest::restored_music_take`)
+    /// rather than the retail ADPCM body: same cue timing, other bytes.
+    pub fn is_restored(&self) -> bool {
+        self.path.extension().is_some_and(|ext| ext == "flac")
+    }
 }
 
 const FILTERS: [(i32, i32); 5] = [(0, 0), (60, 0), (115, -52), (98, -55), (122, -60)];
@@ -143,6 +149,17 @@ pub struct TakeReader {
 
 impl TakeReader {
     pub fn open(take: StreamTake) -> std::io::Result<TakeReader> {
+        // A restored FLAC shares the retail offsets only as a name: reading it
+        // as ADPCM decodes noise and runs past its end. Refuse it outright.
+        if take.is_restored() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "{} is a restored take; TakeReader decodes retail ADPCM only",
+                    take.path.display()
+                ),
+            ));
+        }
         let file = pak::open(&take.path)?;
         Ok(TakeReader {
             take,
@@ -335,6 +352,32 @@ fn restored_data(
     Ok(data)
 }
 
+/// Whether a restored take holds the retail cue's exact timing and any
+/// signal: the whole take decoded once (tests and checks, not playback).
+/// Always true without a backend.
+pub fn restored_has_signal(take: &StreamTake) -> anyhow::Result<bool> {
+    anyhow::ensure!(
+        take.is_restored(),
+        "{} is not a restored take",
+        take.path.display()
+    );
+    #[cfg(feature = "backend")]
+    {
+        restored_data(take)?;
+        let data = crate::decode(&take.path)?;
+        anyhow::ensure!(
+            data.frames() == take.frames() && data.sample_rate() == take.frequency,
+            "restored music {} decodes to other timing than its cue",
+            take.path.display()
+        );
+        Ok(data.has_signal())
+    }
+    #[cfg(not(feature = "backend"))]
+    {
+        Ok(true)
+    }
+}
+
 /// A playing take. Stops when dropped.
 pub struct MusicVoice {
     #[cfg(feature = "backend")]
@@ -401,7 +444,7 @@ impl crate::Audio {
         {
             use kira::sound::streaming::StreamingSoundData;
             let volume_db = crate::sane(volume_db, 1.0, 0.0).0;
-            if take.path.extension().is_some_and(|ext| ext == "flac") {
+            if take.is_restored() {
                 let mut data = restored_data(&take)?.volume(volume_db);
                 if looping {
                     data = data.loop_region(..);

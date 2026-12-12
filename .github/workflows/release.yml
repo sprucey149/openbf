@@ -1,0 +1,563 @@
+name: Release OpenBF
+
+on:
+  push:
+    tags:
+      - "v*"
+
+# Least privilege at workflow scope: only the `publish` job receives contents: write.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    # Public openbf repository only — never run on private mirrors or forks.
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository with full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Validate tag format, workspace version, main ancestry, and curated notes
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          # Strict vMAJOR.MINOR.PATCH tags only (no -rc suffix; updater uses same-bits promotion).
+          if ! printf '%s' "$RELEASE_TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::release tag '$RELEASE_TAG' must match vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+
+          # Verify tag == "v" + workspace version in engine/Cargo.toml.
+          WORKSPACE_VER="$(python3 -I -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("engine/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"])')"
+          if [ "$RELEASE_TAG" != "v${WORKSPACE_VER}" ]; then
+            echo "::error::tag '$RELEASE_TAG' does not match engine/Cargo.toml version 'v${WORKSPACE_VER}'"
+            exit 1
+          fi
+
+          # Verify tagged commit is reachable from origin/main.
+          # Tag-push checkouts only fetch the tag ref by default, so fetch main explicitly.
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::tagged commit $(git rev-parse HEAD) is not an ancestor of origin/main"
+            exit 1
+          fi
+
+          # Require curated release notes (never auto-generate notes from PR/commit titles).
+          NOTES_FILE="docs/release-notes/${RELEASE_TAG}.md"
+          if [ ! -s "$NOTES_FILE" ]; then
+            echo "::error::missing or empty curated release notes: $NOTES_FILE"
+            exit 1
+          fi
+
+          echo "Verified tag $RELEASE_TAG (workspace $WORKSPACE_VER) on main with $NOTES_FILE"
+
+      - name: Run release-script unit tests
+        run: |
+          python3 -I -m unittest discover -s scripts/tests -p 'test_release_*.py' -v
+
+      - name: Require the launcher's embedded update signing keys
+        run: |
+          # The launcher only accepts updates signed by a key it embeds. Refuse a
+          # release whose launcher embeds fewer than the release key and the spare.
+          python3 -I scripts/release_keys.py check --min 2
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cross-check workspace version via cargo metadata
+        working-directory: engine
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          META_VER="$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; pkgs = json.load(sys.stdin)["packages"]; print(next(p["version"] for p in pkgs if p["name"] == "launcher"))')"
+          if [ "$RELEASE_TAG" != "v${META_VER}" ]; then
+            echo "::error::tag '$RELEASE_TAG' does not match launcher crate version 'v${META_VER}'"
+            exit 1
+          fi
+
+      - name: Install cargo-about
+        uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2
+        with:
+          tool: cargo-about@0.9.3
+
+      - name: Generate third-party Rust crate license notice
+        run: |
+          set -euo pipefail
+          cargo about generate \
+            --locked \
+            --manifest-path engine/Cargo.toml \
+            --config engine/about.toml \
+            engine/about.hbs \
+            --fail \
+            -o THIRD_PARTY_LICENSES.txt
+          test -s THIRD_PARTY_LICENSES.txt
+          # The notice is plain text: HTML escapes mean the template escaped a value.
+          if grep -nE '&(quot|lt|gt|#x27|#39);' THIRD_PARTY_LICENSES.txt | head -5 | grep .; then
+            echo "::error::THIRD_PARTY_LICENSES.txt contains HTML escapes; use triple braces in engine/about.hbs"
+            exit 1
+          fi
+
+      - name: Upload third-party notices artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: third-party-licenses
+          path: THIRD_PARTY_LICENSES.txt
+          if-no-files-found: error
+
+  build-ffmpeg:
+    # The LGPL FFmpeg the launcher's setup bake runs (scripts/build_ffmpeg.py):
+    # built from pinned, hash-checked source; linux-x64 natively and windows-x64
+    # with mingw-w64. macOS arm64 builds its own in build-desktop.
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    needs: verify
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install FFmpeg build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates \
+            build-essential \
+            pkg-config \
+            python3 \
+            xz-utils \
+            mingw-w64
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Fetch pinned FFmpeg, libogg and libvorbis sources (sha256 checked)
+        run: python3 -I scripts/build_ffmpeg.py fetch --dest ffmpeg_src
+
+      - name: Build LGPL FFmpeg for linux-x64 and windows-x64
+        run: |
+          set -eu
+          python3 -I scripts/build_ffmpeg.py build --platform linux-x64 --sources ffmpeg_src --work "$RUNNER_TEMP/ff-linux" --out ffmpeg_out/linux-x64
+          python3 -I scripts/build_ffmpeg.py build --platform windows-x64 --sources ffmpeg_src --work "$RUNNER_TEMP/ff-windows" --out ffmpeg_out/windows-x64
+          test -s ffmpeg_out/windows-x64/ffmpeg.exe
+
+      - name: Check the linux-x64 FFmpeg (LGPL, components, encodes)
+        run: python3 -I scripts/build_ffmpeg.py check --binary ffmpeg_out/linux-x64/ffmpeg
+
+      - name: Upload linux-x64 FFmpeg
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffmpeg-linux-x64
+          path: ffmpeg_out/linux-x64/
+          if-no-files-found: error
+
+      - name: Upload windows-x64 FFmpeg
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffmpeg-windows-x64
+          path: ffmpeg_out/windows-x64/
+          if-no-files-found: error
+
+      - name: Upload FFmpeg corresponding source
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ffmpeg-source
+          path: ffmpeg_src/*.tar.xz
+          if-no-files-found: error
+
+  build-linux:
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    needs:
+      - verify
+      - build-ffmpeg
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install Linux build dependencies (glibc 2.35 floor)
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            pkg-config \
+            cmake \
+            python3 \
+            libasound2-dev \
+            libudev-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Download third-party notices
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: third-party-licenses
+          path: .
+
+      - name: Build launcher, engine, and baker
+        working-directory: engine
+        run: |
+          cargo build --profile dist --locked -p launcher --bin openbf-launcher
+          cargo build --profile dist --locked -p bake --bin bake
+          cargo build --profile dist --locked -p game --bin game
+
+      - name: Download the CI-built LGPL FFmpeg
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ffmpeg-linux-x64
+          path: ffmpeg_out
+
+      - name: Check the bundled FFmpeg before staging
+        run: |
+          chmod +x ffmpeg_out/ffmpeg
+          python3 -I scripts/build_ffmpeg.py check --binary ffmpeg_out/ffmpeg
+
+      - name: Download pinned CPython and stage Linux release archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY_URL="$(python3 -I scripts/release_stage.py python-info --platform linux-x64 --field url)"
+          curl -fsSL -o py.tar.gz "$PY_URL"
+
+          python3 -I scripts/release_stage.py stage \
+            --platform linux-x64 \
+            --launcher engine/target/dist/openbf-launcher \
+            --engine engine/target/dist/game \
+            --bake engine/target/dist/bake \
+            --python-archive py.tar.gz \
+            --ffmpeg ffmpeg_out/ffmpeg \
+            --ffmpeg-license ffmpeg_out/FFMPEG_LICENSE.LGPL \
+            --ffmpeg-notice ffmpeg_out/FFMPEG_NOTICE.txt \
+            --licenses THIRD_PARTY_LICENSES.txt \
+            --out-archive openbf-linux-x64.tar.gz \
+            --delta-dir delta_out
+
+      - name: Smoke-check Linux archive and run bundled binaries
+        shell: bash
+        run: |
+          python3 -I scripts/release_stage.py smoke-check \
+            --platform linux-x64 \
+            --archive openbf-linux-x64.tar.gz \
+            --require-ffmpeg \
+            --run-binaries
+
+      - name: Upload Linux archive and delta binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-linux-x64
+          path: |
+            openbf-linux-x64.tar.gz
+            delta_out/*
+          if-no-files-found: error
+
+  build-desktop:
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    needs:
+      - verify
+      - build-ffmpeg
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform_id: windows-x64
+            asset: openbf-windows-x64.zip
+            game_flags: ""
+            rustflags: "-C target-feature=+crt-static"
+          - os: macos-latest
+            platform_id: macos-arm64
+            asset: openbf-macos-arm64.tar.gz
+            game_flags: "--no-default-features"
+            rustflags: ""
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Download third-party notices
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: third-party-licenses
+          path: .
+
+      - name: Build launcher, engine, and baker
+        working-directory: engine
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --profile dist --locked -p launcher --bin openbf-launcher
+          cargo build --profile dist --locked -p bake --bin bake
+          cargo build --profile dist --locked -p game --bin game ${{ matrix.game_flags }}
+
+      - name: Download the CI-built LGPL FFmpeg (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ffmpeg-windows-x64
+          path: ffmpeg_out
+
+      - name: Check the bundled FFmpeg on Windows (LGPL, components, encodes)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -I scripts/build_ffmpeg.py check --binary ffmpeg_out/ffmpeg.exe
+
+      - name: Download pinned CPython and stage Windows release archive
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $pyUrl = python -I scripts/release_stage.py python-info --platform windows-x64 --field url
+          curl.exe -fsSL -o py.tar.gz $pyUrl
+
+          python -I scripts/release_stage.py stage `
+            --platform windows-x64 `
+            --launcher engine/target/dist/openbf-launcher.exe `
+            --engine engine/target/dist/game.exe `
+            --bake engine/target/dist/bake.exe `
+            --python-archive py.tar.gz `
+            --ffmpeg ffmpeg_out/ffmpeg.exe `
+            --ffmpeg-license ffmpeg_out/FFMPEG_LICENSE.LGPL `
+            --ffmpeg-notice ffmpeg_out/FFMPEG_NOTICE.txt `
+            --licenses THIRD_PARTY_LICENSES.txt `
+            --out-archive openbf-windows-x64.zip `
+            --delta-dir delta_out
+
+      - name: Smoke-check Windows archive and run bundled binaries
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          python -I scripts/release_stage.py smoke-check `
+            --platform windows-x64 `
+            --archive openbf-windows-x64.zip `
+            --require-ffmpeg `
+            --run-binaries
+
+      - name: Build and check the LGPL FFmpeg (macOS arm64)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v pkg-config >/dev/null || brew install pkgconf
+          python3 -I scripts/build_ffmpeg.py fetch --dest ffmpeg_src
+          python3 -I scripts/build_ffmpeg.py build --platform macos-arm64 --sources ffmpeg_src --work "$RUNNER_TEMP/ff-macos" --out ffmpeg_out
+          python3 -I scripts/build_ffmpeg.py check --binary ffmpeg_out/ffmpeg
+          # Only system libraries may be linked: nothing from Homebrew. The
+          # otool output is captured first so an otool failure fails the step.
+          libs="$(otool -L ffmpeg_out/ffmpeg)"
+          if printf '%s\n' "$libs" | tail -n +2 | grep -v -E '^\s*/(usr/lib|System/Library)/'; then
+            echo "::error::bundled ffmpeg links a non-system library"
+            exit 1
+          fi
+          # It must start on macOS 11, like the Rust binaries, not only on
+          # the runner's own macOS.
+          loads="$(otool -l ffmpeg_out/ffmpeg)"
+          minos="$(printf '%s\n' "$loads" | awk '$1 == "minos" { print $2; exit }')"
+          if [ "$minos" != "11.0" ]; then
+            echo "::error::bundled ffmpeg minos is '$minos', want 11.0"
+            exit 1
+          fi
+
+      - name: Download pinned CPython and stage macOS release archive
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          PY_URL="$(python3 -I scripts/release_stage.py python-info --platform macos-arm64 --field url)"
+          curl -fsSL -o py.tar.gz "$PY_URL"
+
+          python3 -I scripts/release_stage.py stage \
+            --platform macos-arm64 \
+            --launcher engine/target/dist/openbf-launcher \
+            --engine engine/target/dist/game \
+            --bake engine/target/dist/bake \
+            --python-archive py.tar.gz \
+            --ffmpeg ffmpeg_out/ffmpeg \
+            --ffmpeg-license ffmpeg_out/FFMPEG_LICENSE.LGPL \
+            --ffmpeg-notice ffmpeg_out/FFMPEG_NOTICE.txt \
+            --licenses THIRD_PARTY_LICENSES.txt \
+            --out-archive openbf-macos-arm64.tar.gz \
+            --delta-dir delta_out \
+            --ad-hoc-sign
+
+      - name: Smoke-check macOS archive and run bundled binaries
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 -I scripts/release_stage.py smoke-check \
+            --platform macos-arm64 \
+            --archive openbf-macos-arm64.tar.gz \
+            --require-ffmpeg \
+            --run-binaries
+
+      - name: Upload platform archive and delta binaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.platform_id }}
+          path: |
+            ${{ matrix.asset }}
+            delta_out/*
+          if-no-files-found: error
+
+  publish:
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    needs:
+      - verify
+      - build-linux
+      - build-desktop
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    environment: release
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Download all platform archives and delta binaries
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Download FFmpeg corresponding source (LGPL)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ffmpeg-source
+          path: ffmpeg_source
+
+      - name: Flatten delta binaries into dist/
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          if [ -d delta_out ]; then
+            mv delta_out/* .
+            rmdir delta_out
+          fi
+
+      - name: Generate release-manifest.json
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Every platform must carry bin/ffmpeg and its delta asset.
+          python3 -I scripts/release_manifest.py dist "$RELEASE_TAG" "$REPO"
+
+          # Ensure all three platform archives made it into the manifest.
+          python3 -I -c '
+          import json, pathlib, sys
+          m = json.loads(pathlib.Path("dist/release-manifest.json").read_text(encoding="utf-8"))
+          want = {"windows-x64", "linux-x64", "macos-arm64"}
+          got = set(m.get("platforms", {}))
+          if got != want:
+              sys.exit(f"manifest platforms {sorted(got)} != expected {sorted(want)}")
+          '
+
+      - name: Generate SHA256SUMS.txt
+        working-directory: dist
+        run: |
+          set -euo pipefail
+          LC_ALL=C sha256sum openbf-* release-manifest.json > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Sign SHA256SUMS.txt with minisign (fail closed)
+        working-directory: dist
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          MINISIGN_SECRET_KEY: ${{ secrets.MINISIGN_SECRET_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$MINISIGN_SECRET_KEY" ]; then
+            echo "::error::MINISIGN_SECRET_KEY is empty. It must be an environment secret of the 'release' environment (required reviewer: the maintainer; deployments limited to v* tags), not a repository secret. No unsigned releases."
+            exit 1
+          fi
+          sudo apt-get update
+          sudo apt-get install -y minisign
+          umask 077
+          KEY_PATH="$RUNNER_TEMP/minisign.key"
+          trap 'rm -f "$KEY_PATH"' EXIT
+          printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY_PATH"
+          # The key is stored without a password (minisign -G -W) as a secret of the
+          # 'release' environment, which needs the maintainer's approval and v* tags.
+          minisign -S -s "$KEY_PATH" -m SHA256SUMS.txt \
+            -t "timestamp:$(date -u +%s)	file:SHA256SUMS.txt	tag:${RELEASE_TAG}"
+          cat SHA256SUMS.txt.minisig
+
+      - name: Verify the signature with the launcher's release key (fail closed)
+        working-directory: dist
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          # The first key in EMBEDDED_SIGNING_PUBKEYS is the release key. If the
+          # secret is any other key, the launcher built here could never update.
+          RELEASE_PUBKEY="$(python3 -I ../scripts/release_keys.py key --index 0 --verify-rs ../engine/crates/launcher/src/updater/verify.rs)"
+          if ! TRUSTED="$(minisign -V -Q -P "$RELEASE_PUBKEY" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig)"; then
+            echo "::error::SHA256SUMS.txt.minisig does not verify with the launcher's release key (first EMBEDDED_SIGNING_PUBKEYS entry). MINISIGN_SECRET_KEY holds a different key."
+            exit 1
+          fi
+          case " ${TRUSTED//$'\t'/ } " in
+            *" tag:${RELEASE_TAG} "*) ;;
+            *)
+              echo "::error::signed trusted comment does not bind tag:${RELEASE_TAG}"
+              exit 1
+              ;;
+          esac
+          echo "signature verified with the release key; trusted comment: $TRUSTED"
+
+      - name: Publish draft GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: OpenBF ${{ github.ref_name }}
+          draft: true
+          generate_release_notes: false
+          body_path: docs/release-notes/${{ github.ref_name }}.md
+          files: |
+            dist/openbf-*
+            dist/release-manifest.json
+            dist/SHA256SUMS.txt
+            dist/SHA256SUMS.txt.minisig
+            ffmpeg_source/*.tar.xz

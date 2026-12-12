@@ -1,7 +1,11 @@
 # Project-owned SDL game-controller mappings for pads SDL_GameControllerDB lacks
 # (card PADM). One SDL mapping line per pad, same format as the DB. Loaded by
-# `input::open_gilrs` BEFORE gilrs's bundled DB, which wins on a shared GUID;
-# `SDL_GAMECONTROLLERCONFIG` wins over both.
+# `input::open_gilrs` over gilrs's bundled DB, so a line here replaces the DB's
+# line for the same GUID; `SDL_GAMECONTROLLERCONFIG` wins over both. A GUID
+# copied from SDL 2.26+ tools (a name CRC in its 5th-8th hex digits) matches too.
+# A line only renames controls the device has, and does not decide what the
+# device is: a node with no gamepad or joystick button (a keyboard's System
+# Control node, a remote) is not a pad whatever line it has (issue #203).
 #
 # GameSir G7 Pro (USB 3537:1022, generic HID): right stick is ABS_Z/ABS_RZ.
 # The same-layout GameSir mapping on this GUID; verified by the maintainer on the real pad

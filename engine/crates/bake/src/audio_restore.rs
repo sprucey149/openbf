@@ -100,7 +100,7 @@ impl Worker {
                     "audio restoration script must be absolute"
                 );
                 let mut cmd = Command::new(python);
-                cmd.arg("-I").arg(script).args(["--worker", config.kind]);
+                cmd.args(["-I", "-B"]).arg(script).args(["--worker", config.kind]);
                 cmd
             }
         };

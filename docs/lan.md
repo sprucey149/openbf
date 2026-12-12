@@ -1,48 +1,53 @@
 # Playing over a LAN or VPN
 
-openbf can host Instant Action for up to 16 players on one network, or over a
+OpenBF can host a battle for up to 16 players on one network, or over a
 VPN such as Tailscale, ZeroTier or WireGuard. Bots fill the remaining places.
-Every player builds their own copy from their own discs, as usual.
+Every player sets up the game from their own copy, as usual.
 
-## 1. Everyone builds the same version
+## 1. Everyone runs the same version
 
-All players, **the host included**, must build from **the same commit of the
-public openbf repository**. The game refuses to connect two different builds
-and names both. A build from any other checkout (a fork, a private copy, a
-download of the source) has a different build id, so everyone clones the
-public repository, pulls the same commit, then runs the usual build:
+All players, **the host included**, need the same OpenBF release. The game
+refuses to connect two different builds and names both.
 
-```bash
-git pull
-git rev-parse --short=12 HEAD   # everyone should see the same 12 characters
-python3 scripts/pack.py         # Windows: python scripts\pack.py
-```
+1. Update the launcher (**Options > Updates**). Everyone should see the same
+   version there.
+2. After an update, restart OpenBF and press **Play**. Play brings the built
+   game up to date by itself, unless the launcher says **Update needs a
+   rebuild**: then press **Rebuild game** first.
 
-Local changes count too: if you edited a file under `engine/crates`, your
-build id ends in `+` and a hash, and nobody else matches it. `git status`
-shows what changed, and `git stash` sets it aside. Files your
-system or editor leaves behind (`.DS_Store`, `Thumbs.db`, swap files) do not
-count, and neither do Windows line endings.
+If you build from source, everyone builds the same commit of the public
+repository with no local changes under `engine/crates`. A build with local
+changes has an id ending in `+` and a hash, and nobody else matches it.
 
-`pack.py` bakes again when the bake code changed. A copy baked by an older
-version is checked when each map loads.
-
-Any combination of PS2, PC and Xbox copies can play together. The host offers
-every map that all players have. Each map is checked when it loads. If one player's copy plays that map differently, that
-player goes back to the lobby with a message naming the map, and the other
-players continue.
+Different copies of the games can play together. The host offers every map
+that all players have. Each map is checked when it loads. If one player's
+copy plays that map differently, that player goes back to the lobby with a
+message naming the map, and the others continue.
 
 ## 2. Check the connection (optional, one minute)
 
-Before your first game, run this headless check between two machines. Start
-the host first:
+Before your first game, run this check between two machines from a terminal,
+in your OpenBF folder (on macOS, the folder that holds `OpenBF.app`). Start
+the host first.
+
+Linux and macOS:
 
 ```bash
 # on the host
-dist/openbf --net-host --seconds 30                  # Windows: dist\openbf.exe --net-host --seconds 30
+openbf_data/game/openbf --net-host --map bf2_kas2 --seconds 30
 # on the guest (the host's LAN or VPN address)
-dist/openbf --net-join 100.101.102.103 --seconds 30  # Windows: dist\openbf.exe --net-join 100.101.102.103 --seconds 30
+openbf_data/game/openbf --net-join 100.101.102.103 --seconds 30
 ```
+
+Windows (Command Prompt or PowerShell), first on the host, then on the guest:
+
+```bat
+openbf_data\game\openbf.exe --net-host --map bf2_kas2 --seconds 30
+openbf_data\game\openbf.exe --net-join 100.101.102.103 --seconds 30
+```
+
+`--map bf2_kas2` (Kashyyyk) works with any build. The host picks the map; the
+guest takes it from the host.
 
 Both sides print the ping and the hash checks while the round runs, and count
 the 30 seconds from the moment the round starts. The last line is the
@@ -68,8 +73,9 @@ verdict:
      traffic, your VPN address. The Host page may not show it: read it in the
      VPN app (`zerotier-cli listnetworks`, `wg show`, or `ip addr` /
      `ipconfig`).
-4. On Windows, when the firewall asks, allow openbf on **Private and Public**
-   networks.
+4. On Windows, the firewall asks about the game, `openbf.exe`. Allow it on
+   **Private** networks (add **Public** only if your VPN counts as a public
+   network).
 5. Build the playlist on the Instant Action screen. Guests see it update as
    you edit it. Then start.
    - Everyone goes to the loading screen together. Only the host can skip
@@ -123,7 +129,7 @@ verdict:
 
 | Problem | What to do |
 |---|---|
-| **"The host runs a different openbf build"** | Everyone, the host included, builds from the same commit of the public repository and runs `pack.py` again. A build id ending in `+` and a hash has local changes: see `git status`. |
+| **"The host runs a different openbf build"** | Everyone, the host included, updates to the same release, restarts OpenBF and starts the game with **Play** (pressing **Rebuild game** if the launcher asks). From source: the same commit, with no local changes. |
 | **No answer from the host** | Check the address and the host's firewall. Make sure the host has started hosting. |
 | **"Your copy of a map plays differently"** | That map stays playable for the others. Pick another map for mixed groups. |
-| **A desync message** | The game rejoins on its own. If the host's game was the one out of sync, it corrects itself and everyone plays on ("The host's game was corrected"); if that happens twice in one round, the round ends and everyone goes to the results. A report is saved under `openbf_data/` next to the game. Please attach it to an issue. |
+| **A desync message** | The game rejoins on its own. If the host's game was the one out of sync, it corrects itself and everyone plays on ("The host's game was corrected"); if that happens twice in one round, the round ends and everyone goes to the results. A report is saved in the game's `openbf_data/` folder (see [install.md](install.md#where-your-files-are)). Please attach it to an issue. |

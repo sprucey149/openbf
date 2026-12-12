@@ -16,6 +16,7 @@ use vehicle_start::seat_player_in_vehicle;
 
 use super::BattleSetup;
 use anyhow::Result;
+use game::ctf_setup::{ctf_space_map, ordered_ctf_flags};
 use game::viewer::{upload_scene, SceneGpu};
 use game::walk::WalkSim;
 use render::{DrawCmd, MeshHandle, Renderer};
@@ -659,6 +660,29 @@ pub(super) fn make_walk_with_counts(
             }
         }
     }
+    // Issue #202: a Conquest battle's destroyable posts (D6: Conquest only,
+    // Galactic Conquest battles included), after every capture post.
+    if b
+        .mission
+        .as_ref()
+        .is_some_and(|m| m.mode == "con" && !m.has_script())
+    {
+        let factions = [walk.teams[0].faction.clone(), walk.teams[1].faction.clone()];
+        match game::vehicle_pads::post_class_db(
+            &scene.manifest,
+            &scene.dir,
+            &b.classes_dir,
+            &factions,
+        ) {
+            Ok(db) => {
+                let n = layout.admit_destroyable_posts(&scene.manifest, &db);
+                if n > 0 {
+                    println!("destroyable posts: {n}");
+                }
+            }
+            Err(e) => eprintln!("destroyable posts unavailable ({e:#})"),
+        }
+    }
     // The mission owns the command-post roster, the posts it kills, the
     // ownership it re-authors and its death regions (game::layout).
     if let Some(m) = &b.mission {
@@ -772,6 +796,8 @@ pub(super) fn make_walk_with_counts(
             }
             Err(e) => eprintln!("vehicle pads unavailable ({e:#})"),
         }
+        // Issue #202: each destroyable post to its building's station.
+        walk.link_destroyable_posts(&layout);
         if let Some(m) = &b.mission {
             walk.particle_lod_bias = m.particle_lod_bias.unwrap_or(0.0);
             if !m.class_properties.is_empty() {
@@ -905,8 +931,10 @@ pub(super) fn make_walk_with_counts(
                     &walk.post_keys,
                     &walk.sim,
                 );
-                walk.camera_blockers.mark_moving(rt.animated_instances());
-                walk.world_events = Some(rt);
+                if rt.is_live() {
+                    walk.camera_blockers.mark_moving(rt.animated_instances());
+                    walk.world_events = Some(rt);
+                }
             }
         }
         // A LAN round's other humans are seated after this wave
@@ -945,248 +973,15 @@ pub(super) fn make_walk_with_counts(
             walk.sound_levels = m.sound_levels();
             walk.space_round = m.space_assault.as_ref().map(|d| {
                 let mut round = game::space_assault::SpaceRound::new(d);
+                round.links_only = m.space_links_only();
                 round.sheet_dir = Some(assets_dir.join(&m.map).join("textures"));
                 std::sync::Arc::new(round)
             });
             if let Some(ctf_def) = &m.ctf {
-                let score_limit = ctf_def
-                    .score_limit
-                    .unwrap_or(core::sim::DEFAULT_CTF_SCORE_LIMIT);
-                let find_region = |name: &str| -> (glam::Vec3, Option<f32>) {
-                    if let Some(r) = scene
-                        .manifest
-                        .regions
-                        .iter()
-                        .find(|r| r.name.eq_ignore_ascii_case(name))
-                    {
-                        let r_obj = core::region::Region::from_rows(
-                            &r.shape,
-                            r.rotation,
-                            r.translation,
-                            r.size,
-                        );
-                        let radius = r_obj.map(|reg| match reg.shape {
-                            core::region::Shape::Sphere => reg.w,
-                            core::region::Shape::Cylinder => reg.size.x,
-                            core::region::Shape::Box => {
-                                core::fmath::FloatExt::fmax(reg.size.x, reg.size.z)
-                            }
-                        });
-                        return (
-                            glam::Vec3::from(r.translation),
-                            radius.map(|rad| rad.clamp(2.5, 25.0)),
-                        );
-                    }
-                    let pos = scene
-                        .manifest
-                        .instances
-                        .iter()
-                        .find(|i| i.name.eq_ignore_ascii_case(name))
-                        .map(|i| glam::Vec3::from(i.translation))
-                        .unwrap_or(glam::Vec3::ZERO);
-                    (pos, None)
-                };
-                let mission_factions = [m.teams[0].faction.as_str(), m.teams[1].faction.as_str()];
-                let sim_factions = [
-                    walk.teams[0].faction.as_str(),
-                    walk.teams[1].faction.as_str(),
-                ];
-                let find_instance = |name: &str| -> Option<glam::Vec3> {
-                    (!name.is_empty())
-                        .then(|| {
-                            scene
-                                .manifest
-                                .instances
-                                .iter()
-                                .find(|i| i.name.eq_ignore_ascii_case(name))
-                                .map(|i| glam::Vec3::from(i.translation))
-                        })
-                        .flatten()
-                };
-                let swapped = mission_factions[0].eq_ignore_ascii_case(sim_factions[1])
-                    && mission_factions[1].eq_ignore_ascii_case(sim_factions[0]);
-                let is_two_flag = ctf_def.two_flag || ctf_def.flags.len() >= 2;
-                let mut ctf_state = if is_two_flag && ctf_def.flags.len() >= 2 {
-                    let (f0, f1) = if swapped {
-                        (&ctf_def.flags[1], &ctf_def.flags[0])
-                    } else {
-                        (&ctf_def.flags[0], &ctf_def.flags[1])
-                    };
-                    let home0 =
-                        find_instance(&f0.name).unwrap_or_else(|| find_region(&f0.home_region).0);
-                    let home1 =
-                        find_instance(&f1.name).unwrap_or_else(|| find_region(&f1.home_region).0);
-                    let (goal0, r0) = find_region(&f1.capture_region);
-                    let (goal1, r1) = find_region(&f0.capture_region);
-                    let goal0 = if f1.capture_region.is_empty() {
-                        home0
-                    } else {
-                        goal0
-                    };
-                    let goal1 = if f0.capture_region.is_empty() {
-                        home1
-                    } else {
-                        goal1
-                    };
-                    let mut st =
-                        core::sim::CtfState::new_two_flag(score_limit, home0, goal0, home1, goal1);
-                    if let Some(rad) = r0 {
-                        st.capture_regions[0].radius = rad;
-                    }
-                    if let Some(rad) = r1 {
-                        st.capture_regions[1].radius = rad;
-                    }
-                    st
-                } else {
-                    let (home_pos, _) = find_region(&ctf_def.home_region);
-                    let (att_pos, att_r) = find_region(&ctf_def.capture_region_att);
-                    let (def_pos, def_r) = find_region(&ctf_def.capture_region_def);
-                    let goals = ctf_capture_goals(mission_factions, sim_factions, att_pos, def_pos);
-                    let radii = if swapped {
-                        [def_r, att_r]
-                    } else {
-                        [att_r, def_r]
-                    };
-                    let space_map = m.map.contains("_spa")
-                        || scene
-                            .manifest
-                            .instances
-                            .iter()
-                            .any(|i| i.class.eq_ignore_ascii_case("com_icon_spaceflag"));
-                    let mut st = if space_map {
-                        core::sim::CtfState::new_space_one_flag(
-                            score_limit,
-                            home_pos,
-                            goals[0],
-                            goals[1],
-                        )
-                    } else {
-                        core::sim::CtfState::new_ground_one_flag(
-                            score_limit,
-                            home_pos,
-                            goals[0],
-                            goals[1],
-                        )
-                    };
-                    for (region, rad) in st.capture_regions.iter_mut().zip(radii) {
-                        if let Some(rad) = rad {
-                            region.radius = rad;
-                        }
-                    }
-                    st
-                };
-                let flag_names: Vec<&str> = if ctf_state.mode == core::sim::CtfMode::TwoFlag {
-                    let names = [
-                        ctf_def.flags[0].name.as_str(),
-                        ctf_def.flags[1].name.as_str(),
-                    ];
-                    if swapped {
-                        vec![names[1], names[0]]
-                    } else {
-                        names.to_vec()
-                    }
-                } else {
-                    vec![ctf_def.flag.as_str()]
-                };
-                // FUN_0035d2f8 (B2:343280-343287, PC 0x57e7b7) starts a homed
-                // flag's return timer at its class Lifespan.
-                let flag_classes = game::walk::hunt_post_classes(
-                    &b.classes_dir,
-                    &scene.dir,
-                    &scene.manifest.source_game,
-                )?;
-                for (flag, name) in ctf_state.flags.iter_mut().zip(flag_names) {
-                    let lifespan = scene
-                        .manifest
-                        .instances
-                        .iter()
-                        .find(|i| i.name.eq_ignore_ascii_case(name))
-                        .and_then(|i| flag_classes.prop_f32(&i.class, "Lifespan"));
-                    if let Some(lifespan) = lifespan {
-                        flag.drop_timeout = lifespan;
-                    }
-                }
-                let space_ctf = ctf_state.is_space();
-                if ctf_def.hide_cps {
-                    for cp in &mut walk.sim.cps {
-                        cp.capturable = false;
-                    }
-                }
-                if !space_ctf && walk.sim.ai_goals.idle() {
-                    if ctf_state.mode == core::sim::CtfMode::TwoFlag {
-                        let g0 = ctf_state.capture_regions[0].pos;
-                        let g1 = ctf_state.capture_regions[1].pos;
-                        walk.sim.ai_goals.add(
-                            0,
-                            core::goals::GoalKind::CtfOffense,
-                            70.0,
-                            Some(core::goals::GoalTarget::Ctf {
-                                region: g0,
-                                flag: Some(1),
-                            }),
-                        );
-                        walk.sim.ai_goals.add(
-                            0,
-                            core::goals::GoalKind::CtfDefense,
-                            30.0,
-                            Some(core::goals::GoalTarget::Flag(0)),
-                        );
-                        walk.sim.ai_goals.add(
-                            1,
-                            core::goals::GoalKind::CtfOffense,
-                            70.0,
-                            Some(core::goals::GoalTarget::Ctf {
-                                region: g1,
-                                flag: Some(0),
-                            }),
-                        );
-                        walk.sim.ai_goals.add(
-                            1,
-                            core::goals::GoalKind::CtfDefense,
-                            30.0,
-                            Some(core::goals::GoalTarget::Flag(1)),
-                        );
-                    } else {
-                        let g0 = ctf_state.capture_regions[0].pos;
-                        let g1 = ctf_state.capture_regions[1].pos;
-                        walk.sim.ai_goals.add(
-                            0,
-                            core::goals::GoalKind::CtfOffense,
-                            80.0,
-                            Some(core::goals::GoalTarget::Ctf {
-                                region: g0,
-                                flag: Some(0),
-                            }),
-                        );
-                        walk.sim.ai_goals.add(
-                            1,
-                            core::goals::GoalKind::CtfOffense,
-                            80.0,
-                            Some(core::goals::GoalTarget::Ctf {
-                                region: g1,
-                                flag: Some(0),
-                            }),
-                        );
-                    }
-                }
-                // Drop ground flags straight onto settled floors at round start.
-                if !space_ctf {
-                    for flag in &mut ctf_state.flags {
-                        if let Some((floor, _)) = walk
-                            .sim
-                            .ground_point_hit_under_n(flag.home_pos, flag.home_pos.y + 0.5)
-                        {
-                            let settled_y = floor + core::sim::ctf::GROUND_FLAG_CLEARANCE;
-                            flag.home_pos.y = settled_y;
-                            flag.current_pos.y = settled_y;
-                            flag.landed = true;
-                        }
-                    }
-                }
-                walk.sim.install_ctf(ctf_state);
-                walk.sim.flyer_bots = space_ctf;
+                game::ctf_setup::install(&mut walk, scene, m, ctf_def, &b.classes_dir)?;
             }
             walk.voice = Some(game::announce::Commander::for_battle(m, &layout, &walk));
+            walk.objectives = m.objectives.clone();
             // ...and the music is the script's too, by the reinforcements
             // the teams start with.
             let tickets = [0, 1].map(|t| walk.sim.battle.teams[t].tickets());
@@ -1268,57 +1063,27 @@ pub(super) fn load_hud_view(
     }
 }
 
-/// The capture region each sim team must carry the flag into.
-///
-/// Every retail One-Flag script names mission team 1 the attacker and team 2
-/// the defender (`teamATT = 1`, `teamDEF = 2`, or the `IMP`/`ALL`/`REP`/`CIS`
-/// globals that resolve to those numbers). `Start` activates
-/// `captureRegionATT` for the attacker and `captureRegionDEF` for the
-/// defender, and the two `OnEnterRegion` handlers accept only a carrier whose
-/// team matches (`objectiveoneflagctf.luac` proto 5's registrations, protos
-/// 14 and 15). The sim's team order can differ from the mission's when
-/// `--teams` overrides the pair, so match the mission team by faction.
-fn ctf_capture_goals(
-    mission_factions: [&str; 2],
-    sim_factions: [&str; 2],
-    att: glam::Vec3,
-    def: glam::Vec3,
-) -> [glam::Vec3; 2] {
-    let mut goals = [att, def];
-    for (slot, faction) in sim_factions.iter().enumerate() {
-        match mission_factions
-            .iter()
-            .position(|f| f.eq_ignore_ascii_case(faction))
-        {
-            Some(0) => goals[slot] = att,
-            Some(_) => goals[slot] = def,
-            None => {}
-        }
-    }
-    goals
-}
-
 /// Flag mesh specs (`(loose_geometry, carried_geometry)`) aligned to sim team slots.
 pub(super) fn ctf_flag_specs(
     mission: Option<&game::mission::MissionDef>,
     walk: &WalkSim,
+    scene: &game::assets::Scene,
 ) -> Option<Vec<(Option<String>, Option<String>)>> {
     let m = mission?;
     let ctf = m.ctf.as_ref()?;
     if ctf.flags.is_empty() {
         return None;
     }
-    let swapped = ctf.flags.len() >= 2
-        && m.teams[0]
-            .faction
-            .eq_ignore_ascii_case(&walk.teams[1].faction)
-        && m.teams[1]
-            .faction
-            .eq_ignore_ascii_case(&walk.teams[0].faction);
+    let team_flags = ordered_ctf_flags(
+        ctf,
+        &scene.manifest.instances,
+        ctf_space_map(m, &scene.manifest.instances),
+    );
+    let swapped = ctf.flags.len() >= 2 && ctf_swapped(m, walk);
     let ordered: Vec<&game::mission::CtfFlagDef> = if swapped {
-        vec![&ctf.flags[1], &ctf.flags[0]]
+        vec![team_flags[1], team_flags[0]]
     } else {
-        ctf.flags.iter().collect()
+        team_flags
     };
     Some(
         ordered
@@ -1326,6 +1091,18 @@ pub(super) fn ctf_flag_specs(
             .map(|f| (f.geometry.clone(), f.carried_geometry.clone()))
             .collect(),
     )
+}
+
+/// Sim team 0 plays mission team 2: the same faction mapping
+/// `game::ctf_setup::install` uses.
+fn ctf_swapped(m: &game::mission::MissionDef, walk: &WalkSim) -> bool {
+    game::ctf_setup::ctf_mission_slots(
+        [m.teams[0].faction.as_str(), m.teams[1].faction.as_str()],
+        [
+            walk.teams[0].faction.as_str(),
+            walk.teams[1].faction.as_str(),
+        ],
+    ) == [1, 0]
 }
 
 /// Each sim flag's placed class, in `walk.sim.ctf`'s flag order (the
@@ -1342,15 +1119,16 @@ pub(super) fn ctf_flag_classes(
     let mut names: Vec<&str> = if ctf.flags.is_empty() {
         vec![ctf.flag.as_str()]
     } else {
-        ctf.flags.iter().map(|f| f.name.as_str()).collect()
+        ordered_ctf_flags(
+            ctf,
+            &scene.manifest.instances,
+            ctf_space_map(m, &scene.manifest.instances),
+        )
+        .into_iter()
+        .map(|f| f.name.as_str())
+        .collect()
     };
-    let swapped = ctf.flags.len() >= 2
-        && m.teams[0]
-            .faction
-            .eq_ignore_ascii_case(&walk.teams[1].faction)
-        && m.teams[1]
-            .faction
-            .eq_ignore_ascii_case(&walk.teams[0].faction);
+    let swapped = ctf.flags.len() >= 2 && ctf_swapped(m, walk);
     if swapped {
         names.swap(0, 1);
     }
@@ -1537,6 +1315,7 @@ pub(super) fn hud_model_for_view(
         weapon2,
         gauge,
         leaving,
+        centre_message: feed.centre_message(walk.sim.tick).map(str::to_owned),
         spectate: spectate_label(walk, feed, KEYBOARD_SPECTATE_HINT),
         reticle,
         // The reticle's pick by name and health (card HTGT).
@@ -1565,7 +1344,7 @@ pub(super) fn hud_model_for_view(
                     walk.sim.ctf.as_ref().map(|c| {
                         (
                             [c.team_points[0] as i32, c.team_points[1] as i32],
-                            [c.score_limit; 2],
+                            c.limits(),
                         )
                     })
                 })
@@ -1671,7 +1450,8 @@ pub(super) fn hud_model_for_view(
             // The spawn map page shows the Map element's Spawn view.
             Some(ui::spawn_draw::SpawnPage::Map { .. }) => Some(m.spawn_model(walk, slot)),
             // A space map's dead player keeps no minimap.
-            _ => (walk.space_round.is_none() && (me.alive || !walk.space_battle()))
+            _ => (walk.space_round.as_ref().is_none_or(|r| r.links_only)
+                && (me.alive || !walk.space_battle()))
                 .then(|| m.model_looking(walk, stereo_view.map(|(view, _)| view.yaw))),
         }),
         squad: feed.squad(walk.sim.tick),
@@ -1748,10 +1528,10 @@ pub(super) fn spawn_screen_up(walk: &WalkSim) -> bool {
     if walk.spectating() {
         return false;
     }
-    // Ground death views wait for the native spawn map, including a dead
-    // rider's held seat camera. No legacy waiting panel covers either view.
+    // Death views wait for the native spawn map, including a dead rider's
+    // held seat camera, on the ground and in space: the original draws no
+    // waiting panel before the map opens.
     !(!me.alive
-        && !walk.space_battle()
         && walk.sim.spawn_screens
         && walk.sim.spawn_stage.get(slot) == Some(&core::sim::SpawnStage::Accepted))
 }
@@ -1881,30 +1661,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ctf_capture_regions_follow_the_mission_faction_not_the_slot() {
-        let (att, def) = (glam::Vec3::X, glam::Vec3::Z);
-        // The mission's first team is the attacker on every retail script.
-        assert_eq!(
-            ctf_capture_goals(["imp", "all"], ["imp", "all"], att, def),
-            [att, def]
-        );
-        // A `--teams` override can put the armies the other way round.
-        assert_eq!(
-            ctf_capture_goals(["imp", "all"], ["all", "imp"], att, def),
-            [def, att]
-        );
-        // Armies the mission does not name keep the mission's slot order.
-        assert_eq!(
-            ctf_capture_goals(["imp", "all"], ["rep", "cis"], att, def),
-            [att, def]
-        );
-        assert_eq!(
-            ctf_capture_goals(["rep", "cis"], ["CIS", "REP"], att, def),
-            [def, att]
-        );
-    }
-
-    #[test]
     fn a_target_behind_the_camera_keeps_its_side() {
         let view_proj = glam::Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 1000.0);
         // Right-handed: +Z is behind the camera. The marker for a target on
@@ -1979,6 +1735,14 @@ mod tests {
 
     mod space_ctf_kill_floor_tests {
         include!("battle/space_ctf_kill_floor_tests.rs");
+    }
+
+    mod mode_voice_tests {
+        include!("battle/mode_voice_tests.rs");
+    }
+
+    mod destroyable_world_tests {
+        include!("battle/destroyable_world_tests.rs");
     }
 
     /// HTGTW: use the battle's actual setup/install and feed constructors.
@@ -2321,10 +2085,10 @@ mod tests {
         assert_eq!(rules.respawn_ticks, None);
     }
 
-    /// A held seat view keeps the waiting panel in space. On ground the
-    /// native spawn map is the first menu after death.
+    /// With no death camera (a held seat view) the native spawn map is
+    /// still the first menu after death, on the ground and in space.
     #[test]
-    fn death_without_a_camera_keeps_the_waiting_panel_only_in_space() {
+    fn death_without_a_camera_shows_no_waiting_panel() {
         use core::sim::SpawnStage;
         let flat = core::heightfield::Heightfield {
             size: 2,
@@ -2348,14 +2112,12 @@ mod tests {
         walk.sim
             .landing_regions
             .push(core::region::Region::sphere(glam::Vec3::ZERO, 10.0));
-        assert!(matches!(
-            spawn_model(&walk, &feed).and_then(|m| m.screen),
-            Some(ui::spawn::SpawnScreen::Waiting)
-        ));
+        assert!(walk.space_battle());
+        assert!(spawn_model(&walk, &feed).is_none());
     }
 
     /// Playtest A7: no spawn panel over the death camera; the spawn map
-    /// comes when the timer runs out. A space map keeps its panel.
+    /// comes when the timer runs out. A space map runs the same camera.
     #[test]
     fn no_spawn_panel_while_the_death_camera_runs() {
         use core::sim::SpawnStage;
@@ -2388,13 +2150,8 @@ mod tests {
                 let model = spawn_model(&walk, &feed);
                 assert_eq!(model.is_some(), spawn_screen_up(&walk), "tick {ticks}");
                 if walk.sim.spawn_stage[0] == SpawnStage::Accepted {
-                    match space {
-                        false => assert!(model.is_none(), "tick {ticks}"),
-                        true => assert!(matches!(
-                            model.and_then(|m| m.screen),
-                            Some(ui::spawn::SpawnScreen::Waiting)
-                        )),
-                    }
+                    assert!(model.is_none(), "space {space} tick {ticks}");
+                    assert!(walk.death_cam.is_some(), "space {space} tick {ticks}");
                 }
             }
             assert!(ticks >= 4 * core::TICK_HZ as usize, "{ticks} ticks");

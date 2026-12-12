@@ -331,13 +331,21 @@ pub fn all_discarded(cull: [f32; 2], cull_near: [f32; 2], near: f32, far: f32) -
 /// takes a pipeline without the discards: the GPU can then write depth before
 /// shading, and what the draw hides is never shaded. The margin covers the
 /// shader's own rounding of a vertex's distance.
+#[cfg(test)]
 pub(crate) fn may_discard(d: &DrawCmd, near: f32, far: f32, eye: glam::Vec3) -> bool {
+    may_discard_at(d, near, far, eye, 1.0)
+}
+
+/// `may_discard` with the draw's fade at the look's draw distance `k`
+/// (`look.rs`).
+pub(crate) fn may_discard_at(d: &DrawCmd, near: f32, far: f32, eye: glam::Vec3, k: f32) -> bool {
     let margin = 0.01 + far * 1.0e-3;
     let (cull, cull_near) = instance_cull(d);
     far + margin >= cull[0].min(cull[1])
         || (cull_near[0].max(cull_near[1]) > 0.0 && near - margin <= cull_near[0].max(cull_near[1]))
         || d.fade.is_some_and(|f| {
-            f.alpha(glam::Vec2::new(d.model.w_axis.x - eye.x, d.model.w_axis.z - eye.z).length())
+            crate::look::scaled_fade(f, k)
+                .alpha(glam::Vec2::new(d.model.w_axis.x - eye.x, d.model.w_axis.z - eye.z).length())
                 < 1.0
         })
 }

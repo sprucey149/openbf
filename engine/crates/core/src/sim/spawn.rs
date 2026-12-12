@@ -231,6 +231,12 @@ impl SpawnWaves {
 /// the opening against the 10 s window.
 pub const OPENING_STAGGER_TICKS: u64 = 300;
 
+/// How far from its post's nearest spawn node an opening bot may stand and
+/// still enter there ([`Sim::stagger_opening_ai`]; m). The wave puts it ON a
+/// node, or on the nearest walkable node of that post (`settle_spawn`).
+/// OURS. measure: the largest node-to-settled distance on the 15 #171 maps.
+pub const OPENING_NODE_REACH: f32 = 8.0;
+
 /// A spawn node authored UNDER its floor is looked for from this far over the
 /// node (m). PROVISIONAL (ours).
 pub const SPAWN_LIFT: f32 = 3.0;

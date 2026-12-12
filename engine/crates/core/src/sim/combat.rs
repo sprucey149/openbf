@@ -968,6 +968,7 @@ impl Sim {
         crate::squad::on_unit_died(self, h);
         self.unseat_unit(h);
         self.units[h.index as usize].forced_by = None;
+        self.units[h.index as usize].leaving = None;
         match killer {
             Some(k) => {
                 self.credit_kill(h, k, victim_team);
@@ -1119,6 +1120,7 @@ impl Sim {
             self.retire_saber_flights(h.index as usize);
         }
         self.units[h.index as usize].forced_by = None;
+        self.units[h.index as usize].leaving = None;
         match credited {
             Some(k) => {
                 self.credit_kill(h, k, team);

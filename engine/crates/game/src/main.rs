@@ -7,6 +7,7 @@
 //!   --sim-trace <out> <ticks> [--input <log.ron>] [--seed S] [--map <baked-dir>]
 //!     [--mode <name>] [--mission <file.ron>] [--state-hashes]
 //!     --trace-full               include quantized tuples (64 MiB cap)
+//!     --transport-report <csv>   command flyers' landings, unloads and departures
 //!   --replay <log.ron>            run an input log, print final hash
 //!   --net-soak [flags]            LAN lockstep soak: several peers in one
 //!                                 process on a real map over a simulated
@@ -83,6 +84,10 @@
 //!                                 frame drawn as the split window draws it, one
 //!                                 view per cell; rows per view (GPU sections too)
 //!     --bench-scale <f>           the world's render scale for the bench
+//!     --graphics-tier <tier>      low, medium, high or ultra (any entry): draw that
+//!                                 graphics tier this run, never saved; headless
+//!                                 without it keeps its own defaults. Also
+//!                                 OPENBF_GRAPHICS_TIER (env)
 //!     --xl                        with --mission: the shell's XL population
 //!     --team-size <pct>           the shell's Team Size percentage
 //!     --bench-pipelined           with OPENBF_BENCH_DETAIL: frames as the window runs them,
@@ -190,6 +195,10 @@
 //!                                 (default on; game::render_blend)
 //!   OPENBF_MATCHLOG=0             no match log in dev mode (default on;
 //!                                 game::matchlog)
+//!   OPENBF_SESSION_STATS=0|1      0: no session stats (default on in dev
+//!                                 mode for rounds played; game::session_stats);
+//!                                 1: on, also for headless --seconds and
+//!                                 --net-host / --net-join rounds
 //!   MUSIC_LOG=<team>              headless: log the music manager's changes
 //!                                 for that team; OPENBF_SOUND_ROOT=<dir> reads
 //!                                 a scratch bake's `<map>/sounds`
@@ -236,6 +245,8 @@ mod sim_trace;
 mod static_digest;
 #[path = "main/timed_battle.rs"]
 mod timed_battle;
+#[path = "main/timed_voice.rs"]
+mod timed_voice;
 #[path = "main/windowed.rs"]
 mod windowed;
 
@@ -375,13 +386,37 @@ fn split_flags(args: Vec<String>) -> Result<Vec<String>> {
     Ok(rest)
 }
 
+/// `--graphics-tier <low|medium|high|ultra>` (issue #198): draw that tier
+/// for this run, whatever the profile says, never saved
+/// (`game::graphics_tier::force`). Taken out of the arguments wherever it
+/// stands, so every entry accepts it.
+fn graphics_tier_flag(args: Vec<String>) -> Result<Vec<String>> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut it = args.into_iter();
+    while let Some(a) = it.next() {
+        if a == "--graphics-tier" {
+            let name = it
+                .next()
+                .context("--graphics-tier <low|medium|high|ultra>")?;
+            let tier = game::graphics_tier::GraphicsTier::parse(&name)
+                .with_context(|| format!("--graphics-tier: unknown tier {name:?}"))?;
+            game::graphics_tier::force(tier);
+        } else {
+            rest.push(a);
+        }
+    }
+    Ok(rest)
+}
+
 fn main() -> Result<()> {
     // A packed build (card PACK) serves the default data directories from its
     // own file when they are not directories here; a dev checkout reads them.
     pak::mount(std::path::Path::new("assets_baked"), "assets_baked");
     pak::mount(std::path::Path::new("missions"), "missions");
-    // Dev-only (`session-stats` feature): old round files go at launch.
+    // Session stats (on with dev mode) and a packed build's match logs:
+    // files over 7 days old go at launch.
     game::session_stats::prune_at_launch();
+    game::matchlog::prune_at_launch();
     game::blackbox::warm_checkout();
     let raw_args: Vec<String> = std::env::args().skip(1).collect();
     let (args, global_overrides, vr_requested, no_mods) = extract_extension_flags(&raw_args)?;
@@ -389,6 +424,7 @@ fn main() -> Result<()> {
         bail!("--vr plays one player: it does not combine with --local-players");
     }
     let args = split_flags(args)?;
+    let args = graphics_tier_flag(args)?;
     let mut it = args.iter();
     let a = it.next().cloned().unwrap_or_else(|| "--shell".to_string());
     if vr_requested

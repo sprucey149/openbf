@@ -71,7 +71,6 @@ impl SettingsPage {
                 Fov,
                 GraphicsQuality,
                 AutoQuality,
-                LowPowerResolution,
                 TerrainLod,
                 HardShadows,
                 SceneSoftness,

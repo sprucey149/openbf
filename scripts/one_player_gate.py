@@ -17,6 +17,16 @@ cannot pass quietly.
 import argparse, json, os, pathlib, subprocess, sys, tempfile
 
 # Re-pins, newest first (what moved and why):
+# - card BNDY2 (the boundary for every unit) and issue #202 (destroyable objectives), approved by
+#   The maintainer 2026-12-10 (refresh the LAN soak digest; refresh bf1_hot1 once its cause is
+#   found). BNDY2 keeps every tactical position (ai/tactic.rs Builder::stand) inside the map's
+#   boundary: bf1_hot1 loses 20 positions and bf1_tat2 42. The table renumbers, so each bot's
+#   per-position bias (unit_unit(me, index, SALT_TPOS)) re-rolls: bf1_hot1's first Tactician
+#   grant, sim tick 855, takes (-136.49, 2.69, -14.39) instead of (-137.25, 2.57, -14.90), and
+#   the row moves from the tick-870 sample. The positions are in the digest's "nav" group, so
+#   the LAN soak digest moved 524ccf69f1e4a6ca -> ec05ab3c3b053ff9; #202 then added destroyable,
+#   station and kill_region to the post table ("props" group) -> d02f558d9373b20e. bf2_uta1,
+#   bf2_spa1, the deaths and spawns, and the soak's tick and check counts did not move.
 # - issue #193 (bots aim at the hit area): a bot's aim point and the sight ray it shares with
 #   perception moved onto the target's bolt prims (posture by the prone clip, size by the model).
 #   bf1_hot1 moves from tick 810 and bf2_uta1 from tick 780; space assault, the deaths and spawns

@@ -89,6 +89,29 @@ pub fn on() -> bool {
     )
 }
 
+/// The match logs' retention (card STAT2): at launch, the logs in the
+/// player's profile folder (`<profile>/playtest/matches/`, a packed build's)
+/// older than [`crate::dev::KEEP_SECS`] (7 days) are deleted, as the
+/// session stats are. A source checkout's `engine/artifacts/playtest/matches/`
+/// and an `OPENBF_BLACKBOX_DIR` folder keep theirs: the human proxy's
+/// calibration (`scripts/human_profile.py`) reads that history.
+pub fn prune_at_launch() {
+    if std::env::var_os("OPENBF_BLACKBOX_DIR").is_some() {
+        return;
+    }
+    let dir = crate::blackbox::default_dir().join("matches");
+    if !dir.starts_with(crate::profile::data_dir()) {
+        return;
+    }
+    let n = crate::dev::prune(&dir, "jsonl", std::time::SystemTime::now());
+    if n > 0 {
+        println!(
+            "matchlog: {n} logs over 7 days old deleted from {}",
+            dir.display()
+        );
+    }
+}
+
 /// One row (see the module header).
 #[derive(Debug, Clone, Copy)]
 enum Row {

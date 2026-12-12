@@ -222,7 +222,13 @@ pub(crate) fn hub_on_level(sim: &Sim, g: &NavGraph, hub: u16, y: f32) -> bool {
 /// on its own
 /// ([`level_hub`]).
 pub(crate) fn start_hub(sim: &Sim, g: &NavGraph, me: UnitHandle) -> Option<u16> {
-    let u = sim.unit(me)?;
+    start_hub_of(sim, g, sim.unit(me)?)
+}
+
+/// [`start_hub`] for a unit read directly, alive or not: the commander plans
+/// a bot the round-start entrance still holds from where the opening wave
+/// put it (`Sim::stagger_opening_ai`).
+pub(crate) fn start_hub_of(sim: &Sim, g: &NavGraph, u: &crate::unit::Unit) -> Option<u16> {
     let pos = u.soldier.pos;
     let h = g.unit_hub_on(pos, mover(sim, u), &|h| hub_on_level(sim, g, h, pos.y))?;
     Some(if u.mount.is_none() {

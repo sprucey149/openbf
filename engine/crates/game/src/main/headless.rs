@@ -238,7 +238,7 @@ impl ReplayFrame {
 }
 
 /// One CSV line per sim event (tick,kind,a,b,value).
-fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
+pub(super) fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
     use core::sim::Event;
     for e in events {
         let line = match e {
@@ -450,6 +450,7 @@ fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
             Event::Neutralized { cp, by } => format!("{tick},neutralized,{cp},{by},\n"),
             Event::Saved { cp, team } => format!("{tick},saved,{cp},{team},\n"),
             Event::TeamDefeated { team } => format!("{tick},defeated,{team},,\n"),
+            Event::SpaceScoreReached { team } => format!("{tick},space_score,{team},,\n"),
             Event::SpaceLinkChanged { kind, index, up } => {
                 format!("{tick},space_link,{kind},{index},{}\n", u8::from(*up))
             }
@@ -481,6 +482,7 @@ fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
                     core::sim::DeathCause::Water => "water",
                     core::sim::DeathCause::DamageRegion => "damage_region",
                     core::sim::DeathCause::Embedded => "embedded",
+                    core::sim::DeathCause::Boundary => "boundary",
                 };
                 format!("{tick},{kind},{},,{what}\n", unit.index)
             }
@@ -515,6 +517,16 @@ fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
             Event::StationDestroyed { station, class, .. } => {
                 format!("{tick},station_destroyed,{station},{class},\n")
             }
+            // Issue #202: a destroyable post's fall and rebuild.
+            Event::PostDestroyed { cp, owner, killer } => format!(
+                "{tick},post_destroyed,{cp},{},{}\n",
+                owner.map_or(String::new(), |o| o.to_string()),
+                killer.map_or(String::new(), |k| k.index.to_string())
+            ),
+            Event::PostRebuilt { cp, by } => format!(
+                "{tick},post_rebuilt,{cp},{},\n",
+                by.map_or(String::new(), |b| b.index.to_string())
+            ),
             Event::VehicleDestroyed {
                 vehicle, killer, ..
             } => format!(
@@ -593,6 +605,9 @@ fn append_events(csv: &mut String, tick: usize, events: &[core::sim::Event]) {
             Event::FlagReset { flag } => {
                 format!("{tick},flag_reset,{flag},,\n")
             }
+            Event::FlagCarryTimeout { flag } => {
+                format!("{tick},flag_carry_timeout,{flag},,\n")
+            }
             Event::FlyerImpact {
                 vehicle,
                 damage,
@@ -657,6 +672,7 @@ pub(super) fn run_bench(v: &ViewerArgs) -> Result<()> {
     let t = Instant::now();
     let mut gpu = upload_scene(&mut r, &scene)?;
     let gpu_upload = t.elapsed();
+    apply_forced_tier(&mut r, &mut gpu, None, false);
 
     let stats = game::bench::SceneStats::of(&scene, gpu.draws.len());
 
@@ -849,6 +865,30 @@ fn bench_camera(v: &ViewerArgs, scene: &game::assets::Scene, walk: &WalkSim) -> 
     }
 }
 
+/// `--graphics-tier` / `OPENBF_GRAPHICS_TIER` (issue #198): draw the forced
+/// tier's look, its particle bias on `fx` and its world cap as the render
+/// scale unless `keep_scale` (a `--bench-scale`). Without a forced tier the
+/// headless paths keep their own defaults (`OPENBF_HARD_SHADOWS` and the
+/// rest), so the goldens are unchanged.
+pub(super) fn apply_forced_tier(
+    r: &mut Renderer,
+    gpu: &mut SceneGpu,
+    fx: Option<&mut game::fx::Fx>,
+    keep_scale: bool,
+) {
+    let Some(tier) = game::graphics_tier::forced() else {
+        return;
+    };
+    let look = game::graphics_tier::table().look(tier, game::graphics_tier::Overrides::of(tier), 0);
+    gpu.apply_look(r, &look);
+    if let Some(fx) = fx {
+        fx.tier_lod_bias = look.particle_lod_bias;
+    }
+    if !keep_scale {
+        r.set_world_scale(look.world_cap);
+    }
+}
+
 pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
     let mut r = Renderer::new_headless(v.size.0, v.size.1).map_err(|e| anyhow!("renderer: {e}"))?;
     let (layers, kills) = match &v.mission {
@@ -861,6 +901,7 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
     };
     let (mut gpu, scene) =
         super::battle::load_and_upload_with_layers(&mut r, &v.map, &v.mode, &layers, &kills)?;
+    apply_forced_tier(&mut r, &mut gpu, None, false);
 
     if v.scene_report {
         return scene_report(&scene, &gpu, &v.map);
@@ -894,7 +935,9 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
         let vis = game::soldier_vis::SoldierVisuals::for_walk(&mut r, &assets_dir, &scene, &walk);
         let mut vehicle_vis =
             game::viewer::VehicleVisuals::load(&mut r, &scene, &assets_dir, &walk.vehicle_geometry);
-        if let Some(specs) = super::battle::ctf_flag_specs(replay_setup.mission.as_ref(), &walk) {
+        if let Some(specs) =
+            super::battle::ctf_flag_specs(replay_setup.mission.as_ref(), &walk, &scene)
+        {
             vehicle_vis.configure_ctf_flags(&mut r, &scene, &specs);
         }
         vehicle_vis.set_ctf_flag_classes(super::battle::ctf_flag_classes(
@@ -911,6 +954,7 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
             game::fx::Fx::for_walk(&assets_dir, &scene.dir, &scene.manifest.source_game, &walk);
         fx.set_water(&scene.manifest);
         fx.set_scene_effects(&scene);
+        apply_forced_tier(&mut r, &mut gpu, Some(&mut fx), false);
         let lit_chunks = vehicle_vis.load_chunks(&mut r, &scene, &assets_dir, &fx.chunk_models());
         fx.set_lit_chunks(lit_chunks);
         let bolts = game::bolt_vis::BoltVis::new(&assets_dir, &scene.manifest.source_game);
@@ -943,7 +987,11 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
         // (`game::event_sounds::SoundLog`).
         let sound_log_path = std::env::var_os("SOUND_LOG");
         let mut sound_log = sound_log_path.as_ref().map(|_| {
-            let mut sl = game::event_sounds::SoundLog::new(&scene.dir, &walk);
+            let mut sl = game::event_sounds::SoundLog::new_for(
+                &scene.dir,
+                &walk,
+                replay_setup.mission.as_ref(),
+            );
             let classes = BattleSetup::from_args(v, v.seed).map(|b| b.classes_dir);
             sl.ambience = game::ambience::Ambience::load(
                 &scene.manifest,
@@ -951,6 +999,31 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
                 &classes.unwrap_or_else(|_| assets_dir.join("classes")),
             );
             sl
+        });
+        // Dev referee: OPENBF_DEV_GC_BONUS=<team>:<card id>[,...] plays the
+        // round as a Galactic Conquest battle with those team bonuses, so the
+        // SOUND_LOG voice rows show the in-battle bonus lines. Changes the sim.
+        let mut gc_bonus = std::env::var("OPENBF_DEV_GC_BONUS").ok().map(|v| {
+            for item in v.split(',') {
+                let Some((team, id)) = item.split_once(':') else {
+                    continue;
+                };
+                let cfg = core::sim::TeamBonusConfig::from_id_and_params(id, &Default::default());
+                if let (Ok(team), Some(cfg)) = (team.parse::<u8>(), cfg) {
+                    walk.sim.team_bonuses.activate(team.min(1), cfg);
+                }
+            }
+            game::gc_battle::GcRound {
+                gc_side_for_team: [0, 1],
+                bonuses: [None, None],
+                allowed_units: Default::default(),
+                metagame_rules: true,
+                sky_world: None,
+                bonus_announced: false,
+                bonuses_said: Default::default(),
+                garrison_seen: [false; 2],
+                bf1_lines: scene.manifest.source_game.eq_ignore_ascii_case("bf1"),
+            }
         });
         let mut frame = ReplayFrame {
             cube,
@@ -977,6 +1050,53 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
         let fambaa_destroy_at: Option<usize> = std::env::var("OPENBF_DEV_FAMBAA_DESTROY_AT")
             .ok()
             .and_then(|v| v.parse().ok());
+        // Dev referees for the voice checks (each only when set):
+        // OPENBF_DEV_KILL_OBJECT=<name>@<tick>[,<name>@<tick>...] destroys
+        // the named object's station after that tick; OPENBF_DEV_POSTS_TO=
+        // <team>@<tick> gives every post to that 0-based team after that
+        // tick; OPENBF_DEV_SPACE_SCORE_LIMIT=<n> sets a Space Assault's
+        // score limit at the start.
+        let kills: Vec<(u16, usize)> = std::env::var("OPENBF_DEV_KILL_OBJECT")
+            .ok()
+            .into_iter()
+            .flat_map(|v| {
+                v.split(',')
+                    .filter_map(|one| {
+                        let (name, tick) = one.split_once('@')?;
+                        let tick: usize = tick.trim().parse().ok()?;
+                        let instance = scene
+                            .manifest
+                            .instances
+                            .iter()
+                            .position(|i| i.name.eq_ignore_ascii_case(name.trim()))?
+                            as u32;
+                        let station = walk
+                            .sim
+                            .stations
+                            .iter()
+                            .position(|s| s.instance == Some(instance))?;
+                        println!(
+                            "dev: kill {} (station {station}) at tick {tick}",
+                            name.trim()
+                        );
+                        Some((station as u16, tick))
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let posts_to: Option<(u8, usize)> =
+            std::env::var("OPENBF_DEV_POSTS_TO").ok().and_then(|v| {
+                let (team, tick) = v.split_once('@')?;
+                Some((team.trim().parse().ok()?, tick.trim().parse().ok()?))
+            });
+        if let Some(limit) = std::env::var("OPENBF_DEV_SPACE_SCORE_LIMIT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+        {
+            if let Some(sa) = walk.sim.space_assault.as_mut() {
+                sa.score_limit = limit;
+            }
+        }
         for (tick, pads) in log.frames().enumerate() {
             game::heroes::scores(&mut walk.sim, &frame.feed);
             let mut pads = pads.to_vec();
@@ -988,6 +1108,19 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
                     walk.sim.destroy_vehicle(h, None);
                 }
             }
+            for &(station, at) in &kills {
+                if at == tick {
+                    walk.sim.kill_station(station, None);
+                }
+            }
+            if let Some((team, at)) = posts_to.filter(|(_, at)| *at == tick) {
+                for cp in &mut walk.sim.cps {
+                    cp.owner = Some(team);
+                    cp.capture = 0.0;
+                    cp.neutral = 0.0;
+                }
+                println!("dev: every post to team {team} at tick {at}");
+            }
             if state_hashes {
                 println!("state {} {:016x}", tick + 1, walk.sim.hash());
             }
@@ -997,6 +1130,9 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
             if let Some(sl) = sound_log.as_mut() {
                 sl.tick(tick, &walk, &effect_sounds);
                 sl.voice(tick, &mut walk);
+            }
+            if let Some(round) = gc_bonus.as_mut() {
+                round.maybe_announce_bonuses(&mut walk);
             }
             frame.vis.update(&walk, core::TICK_DT);
             let mut fire_points = frame

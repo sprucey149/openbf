@@ -54,9 +54,11 @@ pub fn page(
             } else if walk.sim.is_hunt() {
                 "Defeat the opposing team to score points.".to_owned()
             } else {
-                feed.space_objective(me.team).unwrap_or_else(|| {
-                    feed.screen_text("game.modes.con", "Capture all the Command Posts")
-                })
+                feed.space_objective(me.team)
+                    .or_else(|| feed.conquest_objective(me.team))
+                    .unwrap_or_else(|| {
+                        feed.screen_text("game.modes.con", "Capture all the Command Posts")
+                    })
             },
             legend: [
                 feed.screen_text("game.spawndisplay.commandpost", "Command Post"),

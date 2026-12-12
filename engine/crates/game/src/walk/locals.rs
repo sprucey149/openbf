@@ -34,7 +34,6 @@ pub struct LocalView {
     pub(super) cam_owner: Option<CamOwner>,
     pub(super) cam_guided: Option<GuidedCam>,
     pub(super) seat_view: Option<Camera>,
-    pub(super) seat_view_timer: f32,
     pub(super) cam_pull: f32,
     pub(super) cam_pull_track: Option<(CamKind, Vec3)>,
     pub(super) backdrop: Option<crate::spawn_backdrop::Backdrop>,
@@ -82,7 +81,6 @@ impl Default for LocalView {
             cam_owner: None,
             cam_guided: None,
             seat_view: None,
-            seat_view_timer: 0.0,
             cam_pull: 1.0,
             cam_pull_track: None,
             backdrop: None,
@@ -332,7 +330,6 @@ impl WalkSim {
             w.death_seen = None;
             w.backdrop = None;
             w.seat_view = None;
-            w.seat_view_timer = 0.0;
             // A guided rocket or remote droid they flew is the old unit's: the sim lets it go on
             // the next step (its owner is gone), and their held guided view goes now, theirs
             // alone (issue #194 B21).
@@ -363,7 +360,6 @@ impl WalkSim {
             w.death_seen = None;
             w.backdrop = None;
             w.seat_view = None;
-            w.seat_view_timer = 0.0;
             w.cam_guided = None;
         });
     }
@@ -409,6 +405,23 @@ impl WalkSim {
     /// [`WalkSim::first_awake`]'s unit: the walk's own `player` with one local player.
     pub fn first_awake_unit(&self) -> Option<UnitHandle> {
         self.first_awake().map(|i| self.local_unit(i))
+    }
+
+    /// Every local player who is not away, first to last, as (slot, unit): the walk's own
+    /// player alone with one local player. Empty when every local player is away.
+    pub fn awake_local_units(&self) -> Vec<(u8, UnitHandle)> {
+        if self.locals.is_empty() {
+            return vec![(self.local_slot, self.player)];
+        }
+        (0..self.local_count())
+            .filter(|&i| !self.is_suspended(i))
+            .map(|i| (self.local_slot_of(i), self.local_unit(i)))
+            .collect()
+    }
+
+    /// Whether player slot `slot` is played on this machine.
+    pub fn is_local_slot(&self, slot: u8) -> bool {
+        (0..self.local_count()).any(|i| self.local_slot_of(i) == slot)
     }
 
     /// Local player `i`'s camera (0 is the first player).
@@ -546,7 +559,6 @@ impl WalkSim {
         swap(&mut self.cam_owner, &mut v.cam_owner);
         swap(&mut self.cam_guided, &mut v.cam_guided);
         swap(&mut self.seat_view, &mut v.seat_view);
-        swap(&mut self.seat_view_timer, &mut v.seat_view_timer);
         swap(&mut self.cam_pull, &mut v.cam_pull);
         swap(&mut self.cam_pull_track, &mut v.cam_pull_track);
         swap(&mut self.backdrop, &mut v.backdrop);

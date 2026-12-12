@@ -561,6 +561,7 @@ fn lib() -> SoundLib {
         },
         levels: Vec::new(),
         foreign: Vec::new(),
+        donor_records: Default::default(),
         core: None,
         global_dir: PathBuf::new(),
         global_files: HashMap::new(),
@@ -776,17 +777,15 @@ fn a_bf2_line_steps_past_a_locked_take() {
     assert_eq!(ask(&mut sl, true), Err(Refused::TakeLocked));
 }
 
-/// Card UTALK (re-unit-chatter.md 2.8): a living unit whose class's
-/// `LowHealthThreshold` is 1.1 asks its `LowHealthSound` at full health,
-/// never again while its own line waits or plays, and again once it has
-/// ended (its take's 1 s lock over); dead, its waiting line is dropped.
-/// A class with the default threshold (0.3) is silent above 30 % health
-/// and asks under it.
+/// Card UTALK (re-unit-chatter.md 2.8), finding 12: a living unit whose
+/// class's `LowHealthThreshold` is 1.1 asks its `LowHealthSound` on its own
+/// handle at full health, never on a voice slot; dead, it asks nothing. A
+/// class with the default threshold (0.3) is silent above 30 % health and
+/// asks under it.
 #[test]
-fn a_low_health_voice_asks_again_only_when_its_line_has_ended() {
+fn a_low_health_voice_is_the_units_own_handles_not_a_slots() {
     use crate::announce::Commander;
     use core::sim::Call;
-    let mut sl = lib();
     let mut w = crate::walk::WalkSim::new(1, Vec3::ZERO, None);
     let set = |w: &mut crate::walk::WalkSim, threshold: f32| {
         for t in &mut w.teams {
@@ -798,6 +797,11 @@ fn a_low_health_voice_asks_again_only_when_its_line_has_ended() {
     };
     set(&mut w, 1.1);
     let me = w.player.index;
+    let asked = |w: &crate::walk::WalkSim| {
+        crate::event_sounds::hero_sample_asks(w)
+            .iter()
+            .any(|(h, n, _)| h.index == me && n == "low_voice")
+    };
     let mut v = Commander::new(
         core::announcer::BattleLines::default(),
         ["rep", "cis"],
@@ -805,59 +809,228 @@ fn a_low_health_voice_asks_again_only_when_its_line_has_ended() {
         Vec::new(),
         Vec::new(),
     );
-    // One tick: the asks, the gates, the queue's frame (the line is 1 s).
-    let tick = |v: &mut Commander, sl: &mut SoundLib, w: &crate::walk::WalkSim| {
-        v.calls(&w.sim, &w.teams);
-        let queued = v
-            .gate_calls(sl, Vec3::ZERO)
-            .into_iter()
-            .filter(|(a, r)| a.unit == me && a.call == Call::LowHealth && r.is_ok())
-            .count();
-        let started = v.queue.step(1.0 / 30.0, |_| Some(1.0)).is_some();
-        sl.tick(1.0 / 30.0, Vec3::ZERO, &mut Vec::new());
-        (queued, started)
-    };
-    assert_eq!(tick(&mut v, &mut sl, &w), (1, true), "asked at full health");
-    // While it plays (1 s and the 0.45 s gap): no ask touches a gate.
-    for k in 0..40 {
-        assert_eq!(tick(&mut v, &mut sl, &w), (0, false), "tick {k}: it sounds");
-    }
-    let again = (0..10).find(|_| tick(&mut v, &mut sl, &w).0 == 1);
-    assert!(again.is_some(), "asked again once the line has ended");
-    // A waiting line of a unit that dies is dropped.
-    v.queue.playing(5.0);
-    let _ = tick(&mut v, &mut sl, &w);
-    assert!(v.queue.holds(me));
+    v.calls(&w.sim, w.rosters(), &[(w.local_slot, w.player)], &w.vehicle_sounds);
+    assert!(v.calls_asked.iter().all(|a| a.call != Call::LowHealth));
+    assert!(asked(&w), "asked at full health, on its own handle");
     w.sim.units[me as usize].alive = false;
-    let _ = tick(&mut v, &mut sl, &w);
-    assert!(!v.queue.holds(me), "dropped at its death");
-    // The default threshold: silent at full health, asked under 30 %.
-    let mut sl = lib();
+    assert!(!asked(&w), "dead: no ask, its handle is dropped");
     let mut w = crate::walk::WalkSim::new(1, Vec3::ZERO, None);
     set(&mut w, crate::walk::LOW_HEALTH_THRESHOLD);
+    assert!(!asked(&w), "full health");
+    let h = &mut w.sim.units[me as usize].health;
+    h.cur = 0.25 * h.max;
+    assert!(asked(&w), "under 30 %");
+}
+
+/// Finding 12 on the baked banks: the Ewoks' breathing (a sample, chance
+/// 0.25), the Jawas' chatter (a sample, chance 0.01) and the wampa's
+/// chatter (a line on `all_unit_vo_slow`, chance 0.001) each start on the unit's own
+/// handle, hold it while the take plays (no second start), start again once
+/// it has ended, and leave it when the unit's ask ends (its death).
+#[test]
+fn natives_low_health_voices_play_on_their_own_handle() {
+    const DT: f32 = 1.0 / 30.0;
+    let root = crate::assets::baked_root();
+    let unit = core::unit::UnitHandle { index: 3, gen: 1 };
+    for (map, name, streamed) in [
+        ("bf1_end1", "end_inf_ewok_breathing", false),
+        ("bf2_tat3", "tat_inf_jawa_chatter", false),
+        ("bf2_hot1", "wampa_chatter", true),
+    ] {
+        let dir = root.join(map);
+        if !dir.join("sounds/sounds.ron").is_file() {
+            eprintln!("SKIP: {map} sounds are not baked");
+            continue;
+        }
+        let mut lib = SoundLib::load(&dir).expect(map);
+        assert_eq!(lib.streamed(name), streamed, "{map} {name}");
+        let asks = [(unit, name.to_owned(), Vec3::new(0.0, 0.0, 5.0))];
+        // Chances 0.25, 0.01 and 0.001 a tick.
+        let mut first = None;
+        for _ in 0..30_000 {
+            let s = lib.hero_samples(&asks, Vec3::ZERO);
+            if let Some((_, s)) = s.into_iter().next() {
+                first = Some(s);
+                break;
+            }
+            lib.tick(DT, Vec3::ZERO, &mut Vec::new());
+        }
+        let s = first.unwrap_or_else(|| panic!("{map}: {name} never started"));
+        assert!(
+            s.path.is_file() && s.gain > 0.0,
+            "{map}: {}",
+            s.path.display()
+        );
+        let secs = lib.voice_secs(&s.path).unwrap() / s.pitch.fmax(0.05);
+        println!(
+            "low_health_take {}",
+            serde_json::json!({"map": map, "name": name, "path": s.path, "secs": secs})
+        );
+        let playing = ((secs / DT) as usize).saturating_sub(1);
+        for k in 0..playing {
+            lib.tick(DT, Vec3::ZERO, &mut Vec::new());
+            assert!(
+                lib.hero_samples(&asks, Vec3::ZERO).is_empty(),
+                "{map}: tick {k} of {playing}, the handle holds its take"
+            );
+        }
+        let again = (0..30_000).any(|_| {
+            lib.tick(DT, Vec3::ZERO, &mut Vec::new());
+            !lib.hero_samples(&asks, Vec3::ZERO).is_empty()
+        });
+        assert!(again, "{map}: asked again once its take ended");
+        assert!(lib.hero_samples(&[], Vec3::ZERO).is_empty());
+        assert!(
+            lib.hero_voices.is_empty(),
+            "{map}: the dead unit's handle is dropped"
+        );
+    }
+}
+
+/// Finding 13: a Wookiee's call is a sample-bank sound. Past the bank's
+/// gates it is a 3-D one-shot at the Wookiee (`Commander::shots`), never a
+/// line on the battle's voice slot.
+#[test]
+fn a_wookiees_sample_bank_call_is_a_one_shot_not_a_slot_line() {
+    use crate::announce::{CallAsk, Commander};
+    const DT: f32 = 1.0 / 30.0;
+    let dir = crate::assets::baked_root().join("bf1_kas1");
+    if !dir.join("sounds/sounds.ron").is_file() {
+        eprintln!("SKIP: bf1_kas1 sounds are not baked");
+        return;
+    }
+    let mut lib = SoundLib::load(&dir).expect("kas1 bank");
+    let name = "all_inf_com_chatter_heard_wookie";
+    assert!(lib.has(name) && !lib.streamed(name));
     let mut v = Commander::new(
         core::announcer::BattleLines::default(),
-        ["rep", "cis"],
+        ["all", "imp"],
         0,
         Vec::new(),
         Vec::new(),
     );
-    for _ in 0..60 {
-        assert_eq!(tick(&mut v, &mut sl, &w).0, 0, "full health");
-    }
-    let h = &mut w.sim.units[me as usize].health;
-    h.cur = 0.25 * h.max;
-    assert_eq!(tick(&mut v, &mut sl, &w).0, 1, "under 30 %");
-    // A sample-bank low-health sound (a saber's hum) is not the voice
-    // queue's.
-    for t in &mut w.teams {
-        for c in &mut t.classes {
-            c.cries.low_health = Some("rare".into());
+    v.use_battle_slots("bf1");
+    let at = Vec3::new(0.0, 0.0, 12.0);
+    let mut passed = false;
+    for _ in 0..3000 {
+        v.calls_asked.push(CallAsk {
+            unit: 5,
+            call: core::sim::Call::Heard,
+            name: Some(name.into()),
+            pos: at,
+            own: false,
+        });
+        if v.gate_calls(&mut lib, Vec3::ZERO)
+            .iter()
+            .any(|(_, r)| r.is_ok())
+        {
+            passed = true;
+            break;
         }
+        lib.tick(DT, Vec3::ZERO, &mut Vec::new());
     }
-    for _ in 0..60 {
-        assert_eq!(tick(&mut v, &mut sl, &w).0, 0, "not on a stream");
+    assert!(passed, "the call passed its gates");
+    assert!(
+        v.queue.pending().is_empty() && !v.voice_playing(),
+        "no slot holds it"
+    );
+    let shot = v.shots.pop().expect("a one-shot to play");
+    assert_eq!((shot.at, shot.mode_3d), (Some(at), true));
+    let take = lib
+        .prepare_take(
+            name,
+            usize::from(shot.take.unwrap()),
+            at,
+            &Listener::new(Vec3::ZERO, 0.0),
+        )
+        .expect("its take");
+    assert!(take.path.is_file() && take.gain > 0.0 && take.secs > 0.0);
+    println!(
+        "wookiee_shot {}",
+        serde_json::json!({"name": name, "path": take.path, "secs": take.secs})
+    );
+}
+
+/// Finding 21: BF1 puts the unit chatter on `soundfx`, but it is speech on
+/// `cw_vo`: the Dialogue slider sets its level, the Effects slider does
+/// not, and neither moves its queue key.
+#[test]
+fn bf1_chatter_follows_the_dialogue_slider_and_its_key_ignores_both() {
+    let dir = crate::assets::baked_root().join("bf1_nab1");
+    if !dir.join("sounds/sounds.ron").is_file() {
+        eprintln!("SKIP: bf1_nab1 sounds are not baked");
+        return;
     }
+    let name = "cis_inf_com_chatter_acquired";
+    let ear = Listener::new(Vec3::ZERO, 0.0);
+    let at = Vec3::new(0.0, 0.0, 10.0);
+    let mut keys = Vec::new();
+    let mut gains = Vec::new();
+    for (effects, dialogue) in [(1.0, 1.0), (0.0, 1.0), (1.0, 0.0)] {
+        let mut lib = SoundLib::load(&dir).expect("nab1 bank");
+        let (p, _) = lib.find_named(name).expect(name);
+        assert_eq!(p.stream, Some(fnv1a_lowercase("cw_vo")));
+        assert_eq!(p.bus, fnv1a_lowercase("soundfx"));
+        lib.set_user_volumes(effects, dialogue);
+        gains.push(lib.prepare_take(name, 0, at, &ear).expect("take 0").ears.0);
+        let line = (0..3000)
+            .find_map(|_| {
+                let r = lib.ask_line(name, at, Vec3::ZERO).ok();
+                lib.tick(1.0 / 30.0, Vec3::ZERO, &mut Vec::new());
+                r
+            })
+            .expect("the line passes its gates");
+        keys.push(line.key);
+    }
+    assert!(
+        gains[0] > 0.0 && (gains[1] - gains[0]).abs() < 1e-6,
+        "{gains:?}"
+    );
+    assert_eq!(gains[2], 0.0, "{gains:?}");
+    assert!(keys.iter().all(|k| (k - keys[0]).abs() < 1e-6), "{keys:?}");
+}
+
+/// Finding 27: `rep_inf_com_space_chatter` lists 10 takes (weight 5 each)
+/// that no PS2 stream holds. The PS2 draws the take when the line is asked
+/// (B2 `FUN_005519c8` calls `FUN_0055bf60`, then the property's interval
+/// gate) and looks the segment up only when its slot starts it (B2
+/// `FUN_00551128` searches the slot's streams for the id and returns 0 when
+/// none holds it; `FUN_00551d08` then starts nothing and drops the entry).
+/// No re-draw: such a draw is a silent line, as here - the take is drawn,
+/// the interval spent, and the slot has no take to start.
+#[test]
+fn a_drawn_take_with_no_audio_is_silent_as_on_the_ps2() {
+    let dir = crate::assets::baked_root().join("bf2_kas2");
+    if !dir.join("sounds/sounds.ron").is_file() {
+        eprintln!("SKIP: bf2_kas2 sounds are not baked");
+        return;
+    }
+    let mut lib = SoundLib::load(&dir).expect("kas2 bank");
+    let name = "rep_inf_com_space_chatter";
+    let (p, _) = lib.find_named(name).expect(name);
+    let missing: Vec<usize> = (0..p.segments.len())
+        .filter(|&i| lib.take_path(name, i).is_none())
+        .collect();
+    assert_eq!(missing.len(), 10, "{missing:?}");
+    assert!(missing.iter().all(|&i| p.segments[i].1 == 5.0));
+    // Draw until a missing take comes up: the ask passes (its interval is
+    // spent) and the line has no take to start.
+    let mut silent = None;
+    for _ in 0..400 {
+        if let Ok(line) = lib.ask_line_with(name, Vec3::ZERO, Vec3::ZERO, true) {
+            if missing.contains(&usize::from(line.take.unwrap())) {
+                silent = Some(line);
+                break;
+            }
+        }
+        lib.tick(30.0, Vec3::ZERO, &mut Vec::new());
+    }
+    let line = silent.expect("a draw of a missing take");
+    assert_eq!(
+        lib.ask_line_with(name, Vec3::ZERO, Vec3::ZERO, true),
+        Err(Refused::Interval)
+    );
+    assert_eq!(lib.line_secs(&line), None, "no take to start");
 }
 
 #[test]
@@ -1974,4 +2147,115 @@ fn a_loop_refused_by_a_full_bus_starts_when_there_is_room() {
     assert!(matches!(sl.loops.get(&source), Some(Some(_))));
     assert!(!sl.refused_loops.contains(&source));
     assert_eq!(audio.num_sounds(), 1);
+}
+
+/// Boundary packet 2: the leaving line's lock reads the bank's `PlayInterval`; a sound with
+/// none, or one the bank lacks, gives nothing (the commander keeps its 10 s).
+#[test]
+fn play_interval_reads_the_banks_interval() {
+    let sl = lib();
+    assert_eq!(sl.play_interval("call_gated"), Some(20.0));
+    assert_eq!(sl.play_interval("rare"), None);
+    assert_eq!(sl.play_interval("no_such_sound"), None);
+}
+
+/// Cross-era battles (Galactic Conquest, the era mix): every GC site in
+/// both eras resolves each army's commander bleed line and its basic
+/// acquired-target call, through the map's own era sub-level or one filled
+/// from a donor map of the same game (`era_donor`).
+#[test]
+fn every_gc_site_and_era_resolves_its_armies_voice() {
+    let engine = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let assets = engine.join("assets_baked");
+    let missions = engine.join("missions");
+    let Ok(def) = galactic::load_galaxy_def(&assets.join("galactic/galaxy.ron")) else {
+        return;
+    };
+    let mut checked = 0;
+    let mut missing = Vec::new();
+    for (era_id, era) in &def.eras {
+        let armies = [era.sides[0].as_str(), era.sides[1].as_str()];
+        for body in def.bodies.values() {
+            for (site_id, site) in &body.sites {
+                let space = site.role == manifest::galactic::SiteRole::Space;
+                let key = crate::gc_battle::catalog_key_for_map(&assets, &site.map);
+                let mode = if space { "ass" } else { "con" };
+                let Some(pick) =
+                    crate::mission::pick_for_era(&missions, &key, mode, armies, Some(era_id))
+                else {
+                    continue;
+                };
+                let dir = assets.join(&key);
+                let Some(mut lib) = SoundLib::load_with_fallback(&dir, &pick.mission.sound) else {
+                    continue;
+                };
+                lib.for_battle(&dir, armies, &pick.mission.sound_levels());
+                let bf1 = pick.mission.source_game.eq_ignore_ascii_case("bf1");
+                for s in armies {
+                    let mut names = vec![format!("{s}_off_com_report_us_overwhelmed")];
+                    if !space {
+                        names.push(if bf1 {
+                            format!("{s}_inf_com_chatter_acquired")
+                        } else {
+                            format!("{s}1_inf_chatter_AcquiredTarget")
+                        });
+                    }
+                    for name in names {
+                        if !lib.streamed(&name) {
+                            missing.push(format!("{site_id} {key} {era_id}: {name}"));
+                        }
+                    }
+                }
+                checked += 1;
+            }
+        }
+    }
+    assert!(missing.is_empty(), "{checked} battles; missing:\n{}", missing.join("\n"));
+}
+
+/// The donor fills only what the map lacks: BF1 Endor with the Clone Wars
+/// armies gets their chatter, squad talk, leaving, commander and bonus lines
+/// and (named by the classes) their cries; the map's own Endor lines and a
+/// BF1 Naboo battle, which has both eras, are untouched.
+#[test]
+fn a_missing_era_is_filled_from_a_donor_bank() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets_baked");
+    let end1 = root.join("bf1_end1");
+    let Some(mut lib) = SoundLib::load(&end1) else {
+        return;
+    };
+    let named = ["end1gcw".to_owned()];
+    let alias = lib.audio_of_name("rep_off_com_report_captured_commandpost");
+    let own = lib.audio_of_name("imp_off_com_report_captured_commandpost");
+    assert!(!lib.has("repleaving"));
+    let wanted = ["rep_inf_com_chatter_wound", "droid_death"]
+        .map(fnv1a_lowercase)
+        .into_iter()
+        .collect();
+    lib.for_battle_with(&end1, ["rep", "cis"], &named, &wanted);
+    for name in [
+        "repleaving",
+        "rep_inf_com_chatter_acquired",
+        "ai_cis_inf_com_chatter_tac_yes",
+        "rep_off_com_report_us_overwhelmed",
+        "rep_bonus_cis_hero",
+        "rep_bonus_rep_reserves",
+    ] {
+        assert!(lib.streamed(name), "{name}");
+    }
+    for cry in ["rep_inf_com_chatter_wound", "droid_death"] {
+        let (prop, core) = lib.find_named(cry).expect(cry);
+        assert!(!core && !prop.samples.is_empty(), "{cry}");
+        assert!(lib.take_path(cry, 0).is_some_and(|p| p.exists()), "{cry}");
+    }
+    // The Republic's capture line is now its own take, not the Alliance's
+    // alias in end1gcw; the Empire's own line is unchanged.
+    assert_ne!(lib.audio_of_name("rep_off_com_report_captured_commandpost"), alias);
+    assert_eq!(lib.audio_of_name("imp_off_com_report_captured_commandpost"), own);
+    // A second call adds nothing.
+    assert_eq!(lib.import_missing_eras(&end1, ["rep", "cis"], &wanted), 0);
+    let nab1 = root.join("bf1_nab1");
+    if let Some(mut lib) = SoundLib::load(&nab1) {
+        assert_eq!(lib.import_missing_eras(&nab1, ["rep", "cis"], &wanted), 0);
+    }
 }

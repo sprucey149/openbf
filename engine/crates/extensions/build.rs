@@ -24,6 +24,10 @@ const CONVERTER: &[(&str, &[&str])] = &[
 /// it). What it chooses is part of each asset step's key.
 const LOGIC: &[&str] = &[
     "bake/src/mods/convert.rs",
+    "bake/src/mods/gc_import.rs",
+    "bake/src/mods/gc_import/",
+    "bake/src/galactic.rs",
+    "bake/src/galactic/",
     "bake/src/mods/mission.rs",
     "extensions/src/mods.rs",
     "mungefs/src/addon.rs",

@@ -351,3 +351,27 @@ fn a_cloaked_soldier_is_still_hit_by_bolts() {
         assert!(after.strength < 0.1, "{after:?}");
     }
 }
+
+/// A ground flag carrier's cloak is forced off each tick (card GCTF).
+#[test]
+fn a_flag_carrier_cannot_keep_a_cloak() {
+    let (mut sim, owner) = scene();
+    activate(&mut sim, owner);
+    let far = Vec3::new(1000.0, 0.0, 0.0);
+    let mut ctf = crate::sim::CtfState::new_ground_one_flag(5, far, far, -far);
+    ctf.enable_ground_rules();
+    ctf.flags[0].status = crate::sim::FlagStatus::Carried { carrier: owner };
+    sim.install_ctf(ctf);
+    press(&mut sim, 0);
+    let u = sim.unit(owner).unwrap();
+    assert!(!u.cloak.active);
+    assert_eq!(u.cloak.strength, 0.0);
+    // A fresh press does not bring it back while he carries.
+    press(&mut sim, buttons::FIRE);
+    for _ in 0..12 {
+        press(&mut sim, 0);
+    }
+    let u = sim.unit(owner).unwrap();
+    assert!(!u.cloak.active && u.cloak.warmup.is_none());
+    assert_eq!(u.cloak.strength, 0.0);
+}

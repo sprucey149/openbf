@@ -434,7 +434,7 @@ pub fn scripts_digest(scripts: &BTreeMap<String, Vec<u8>>) -> String {
 
 // ---------------------------------------------------------------- stock layer
 
-fn env_for(scripts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<EvalEnv, String> {
+pub(crate) fn env_for(scripts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<EvalEnv, String> {
     let body = scripts
         .get(name)
         .ok_or_else(|| format!("no {name} script"))?;
@@ -445,7 +445,7 @@ fn env_for(scripts: &BTreeMap<String, Vec<u8>>, name: &str) -> Result<EvalEnv, S
 }
 
 /// The evaluator ran to the end: a run cut short by a bound leaves truncated tables.
-fn finished(env: &EvalEnv, script: &str) -> Result<(), String> {
+pub(crate) fn finished(env: &EvalEnv, script: &str) -> Result<(), String> {
     match &env.stopped {
         Some(why) => Err(format!("{script}: evaluator stopped: {why}")),
         None => Ok(()),
@@ -453,7 +453,7 @@ fn finished(env: &EvalEnv, script: &str) -> Result<(), String> {
 }
 
 /// Call global `func` with a fresh `this` (plus `extra`); returns `this`'s table id.
-fn call_with_this(
+pub(crate) fn call_with_this(
     env: &mut EvalEnv,
     script: &str,
     func: &str,
@@ -477,7 +477,7 @@ fn call_with_this(
 }
 
 /// Call `this.<field>(this)`.
-fn call_field(env: &mut EvalEnv, script: &str, this: usize, field: &str) -> Result<(), String> {
+pub(crate) fn call_field(env: &mut EvalEnv, script: &str, this: usize, field: &str) -> Result<(), String> {
     let f = table(env, &LuaVal::Table(this))
         .and_then(|t| t.get_str(field).cloned())
         .ok_or_else(|| format!("{script}: no {field} function"))?;
@@ -487,14 +487,14 @@ fn call_field(env: &mut EvalEnv, script: &str, this: usize, field: &str) -> Resu
     finished(env, script)
 }
 
-fn table<'a>(env: &'a EvalEnv, v: &LuaVal) -> Option<&'a LuaTable> {
+pub(crate) fn table<'a>(env: &'a EvalEnv, v: &LuaVal) -> Option<&'a LuaTable> {
     match v {
         LuaVal::Table(id) => env.table(*id),
         _ => None,
     }
 }
 
-fn field<'a>(
+pub(crate) fn field<'a>(
     env: &'a EvalEnv,
     this: usize,
     name: &str,
@@ -513,14 +513,14 @@ fn global_table<'a>(env: &'a EvalEnv, name: &str, script: &str) -> Result<&'a Lu
         .ok_or_else(|| format!("{script}: no {name} table"))
 }
 
-fn uint(v: &LuaVal, what: &str) -> Result<u32, String> {
+pub(crate) fn uint(v: &LuaVal, what: &str) -> Result<u32, String> {
     v.as_f64()
         .filter(|n| n.fract() == 0.0 && *n >= 0.0 && *n <= f64::from(u32::MAX))
         .map(|n| n as u32)
         .ok_or_else(|| format!("{what} is not a whole number"))
 }
 
-fn int(v: &LuaVal, what: &str) -> Result<i64, String> {
+pub(crate) fn int(v: &LuaVal, what: &str) -> Result<i64, String> {
     v.as_i64().ok_or_else(|| format!("{what} is not a number"))
 }
 
@@ -531,13 +531,13 @@ fn string(v: &LuaVal, what: &str) -> Result<String, String> {
     Ok(s)
 }
 
-fn raw_string(v: &LuaVal, what: &str) -> Result<String, String> {
+pub(crate) fn raw_string(v: &LuaVal, what: &str) -> Result<String, String> {
     v.as_str()
         .map(str::to_owned)
         .ok_or_else(|| format!("{what} is not a string"))
 }
 
-fn strings(env: &EvalEnv, v: &LuaVal, what: &str) -> Result<Vec<String>, String> {
+pub(crate) fn strings(env: &EvalEnv, v: &LuaVal, what: &str) -> Result<Vec<String>, String> {
     let t = table(env, v).ok_or_else(|| format!("{what} is not a list"))?;
     t.array_items()
         .into_iter()
@@ -546,7 +546,7 @@ fn strings(env: &EvalEnv, v: &LuaVal, what: &str) -> Result<Vec<String>, String>
 }
 
 /// A `{name = value}` table, keys as strings.
-fn by_name<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(&'a str, &'a LuaVal)>, String> {
+pub(crate) fn by_name<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(&'a str, &'a LuaVal)>, String> {
     t.entries
         .iter()
         .map(|(k, v)| match k {
@@ -557,7 +557,7 @@ fn by_name<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(&'a str, &'a LuaVal)>
 }
 
 /// A `{[team] = value}` table (team numbers), skipping the `[0]` neutral entry.
-fn by_team<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(i64, &'a LuaVal)>, String> {
+pub(crate) fn by_team<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(i64, &'a LuaVal)>, String> {
     let mut out = Vec::new();
     for (k, v) in &t.entries {
         match k {
@@ -745,7 +745,7 @@ fn read_scenario(scripts: &BTreeMap<String, Vec<u8>>, id: &str) -> Result<Scenar
     })
 }
 
-fn read_cards(scripts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<CardStock>, String> {
+pub(crate) fn read_cards(scripts: &BTreeMap<String, Vec<u8>>) -> Result<Vec<CardStock>, String> {
     let script = "ifs_freeform_purchase_tech";
     let env = env_for(scripts, script)?;
     let list = global_table(&env, "ifs_purchase_tech_table_freeform", script)?;
@@ -983,7 +983,7 @@ pub fn validate_stock(stock: &Stock) -> Result<(), String> {
 // ---------------------------------------------------------------- merge
 
 /// `<code><era letter>_con` or `<code><era letter>_ass` -> `<code>`.
-fn mission_code(mission: &str) -> Option<&str> {
+pub(crate) fn mission_code(mission: &str) -> Option<&str> {
     let stem = mission
         .strip_suffix("_con")
         .or_else(|| mission.strip_suffix("_ass"))?;
@@ -1018,7 +1018,7 @@ fn hint_tag(pattern: &str) -> Result<String, String> {
     Err(format!("card hint pattern {pattern:?} has no tag form"))
 }
 
-fn renamed<'a>(layer: &'a GalaxyLayer, id: &'a str) -> &'a str {
+pub(crate) fn renamed<'a>(layer: &'a GalaxyLayer, id: &'a str) -> &'a str {
     layer.renames.get(id).map_or(id, String::as_str)
 }
 

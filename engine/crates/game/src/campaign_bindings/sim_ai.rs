@@ -293,6 +293,22 @@ impl Ctx<'_> {
                 }
                 nothing()
             }
+            // BF2 `EnableFlyerPath` (0x00190948): acts only with exactly two
+            // arguments. The first is read as a string and hashed like a path
+            // name; the second is read as a number and truncated, so 0 or a
+            // non-number disables and any nonzero whole part enables
+            // (`FUN_002f9f18` sets every route with that name).
+            "EnableFlyerPath" => {
+                if a.len() == 2 {
+                    let path = match arg(a, 0) {
+                        v @ (Value::Str(_) | Value::Num(_)) => text(v),
+                        _ => String::new(),
+                    };
+                    let on = num(a, 1).map_or(0, |n| n as i32) != 0;
+                    sim.enable_flyer_path(fnv1a_lowercase(&path), on);
+                }
+                nothing()
+            }
 
             _ => return None,
         })

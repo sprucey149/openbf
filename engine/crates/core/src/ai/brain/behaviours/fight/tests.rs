@@ -1267,3 +1267,67 @@ fn a_pinned_bot_can_jump_a_riser_missed_by_the_stepped_probe() {
         &mut lost,
     ));
 }
+
+/// ISSUE-135 (BF1 Bespin Platforms, Normal 40 %, seeds 56 and 57 at
+/// a88b23d16): the last two units of a round stood a floor apart, one
+/// 4.6 m straight over the other and 1 m off in plan, each with the other
+/// as its seen target, and never fired: the pitch the shot needed was past
+/// the soldier's pitch limits, a stander kept its place and a circler's
+/// ring (no wider than its own 1 m) had no point, so it paused for good.
+/// The round ran to the tick cap at 1/1 tickets. Now a bot under (or over)
+/// a target it cannot pitch to takes a ring point in the weapon's band and
+/// shoots from there, whatever its style.
+#[test]
+fn a_bot_under_a_target_past_its_pitch_steps_back_and_shoots() {
+    use crate::sim::PadState;
+    for circles in [true, false] {
+        let _style = if circles {
+            crate::ai::tests::all_circle()
+        } else {
+            crate::ai::tests::all_standers()
+        };
+        let (mut sim, bots, e) = fight_scene(1, 0.0);
+        let h = bots[0];
+        let class = sim.unit(h).expect("bot").weapon_class;
+        sim.weapon_classes[class].ai_range = [0.0, 10.0, 30.0];
+        // The enemy hangs 4.6 m up, 1 m off: a floor over the bot's head.
+        let over = Vec3::new(0.0, 4.6, -1.0);
+        // (Pinned there; and topped up, so the bot's shots keep coming.)
+        let pin = |sim: &mut Sim| {
+            if let Some(u) = sim.unit_mut(e) {
+                u.soldier.pos = over;
+                u.soldier.vel = Vec3::ZERO;
+                u.health.cur = u.health.max;
+            }
+        };
+        pin(&mut sim);
+        // Seen, it is past the pitch at the start.
+        let steep_at_start = {
+            let u = sim.unit(h).expect("bot");
+            let to = sim.unit(e).expect("enemy").capsule().center() - u.ai_eye();
+            crate::fmath::asin(to.y / to.length()) > u.soldier.pitch_limits(&u.consts).1
+        };
+        assert!(steep_at_start, "the scene puts the enemy past the pitch");
+        let mut shots = 0;
+        let mut at = Vec3::ZERO;
+        for _ in 0..600 {
+            let before = sim.unit(h).expect("bot").last_shot_tick;
+            at = sim.unit(h).expect("bot").soldier.pos;
+            sim.step(&[PadState::default()]);
+            sim.unit_mut(h).expect("bot").health.cur = 300.0;
+            if sim.unit(h).expect("bot").last_shot_tick != before {
+                shots += 1;
+            }
+            // (A burst inside one tick can still kill it.)
+            if sim.unit(e).is_none() {
+                break;
+            }
+            pin(&mut sim);
+        }
+        assert!(
+            nav::xz_dist(at, over) > 3.0,
+            "circles {circles}: it stepped back from under the target: {at}"
+        );
+        assert!(shots > 0, "circles {circles}: it fired from there");
+    }
+}

@@ -74,6 +74,10 @@ pub enum FixTarget {
     Vehicle(VehicleHandle),
     /// A live portable turret, by non-reused identity (issue #91).
     Portable(u64),
+    /// Issue #202 (D7): the building of the fixer's team's destroyed
+    /// destroyable post (`Sim::stations` index): a rebuild, claimed and
+    /// worked as a broken turret is, not as aid.
+    Post(u16),
 }
 
 impl FixTarget {
@@ -89,6 +93,10 @@ impl FixTarget {
                 eat(b"P");
                 eat(&id.to_le_bytes());
             }
+            FixTarget::Post(s) => {
+                eat(b"Q");
+                eat(&s.to_le_bytes());
+            }
             FixTarget::Vehicle(v) => {
                 eat(b"V");
                 eat(&v.index.to_le_bytes());
@@ -98,7 +106,7 @@ impl FixTarget {
     }
 
     fn aid(&self) -> bool {
-        !matches!(self, FixTarget::Turret(_))
+        !matches!(self, FixTarget::Turret(_) | FixTarget::Post(_))
     }
 }
 
@@ -169,7 +177,7 @@ fn need_of(sim: &Sim, u: &Unit, class: usize, t: FixTarget) -> Option<f32> {
             (repair.health[c.health_type as usize] > 0.0 && t.health < c.body.max_health)
                 .then_some(t.health)
         }
-        FixTarget::Station(i) => {
+        FixTarget::Station(i) | FixTarget::Post(i) => {
             let s = sim.stations.get(usize::from(i))?;
             (ours(s.team)
                 && repair.health[s.repair_kind() as usize] > 0.0
@@ -193,11 +201,36 @@ fn need_of(sim: &Sim, u: &Unit, class: usize, t: FixTarget) -> Option<f32> {
     }
 }
 
+/// Whether fix target `t` stands at full health: the end of a claim on it
+/// is the original's RepairEnd (PC 0x0062f080, the aid need met), not a
+/// give-up. Read only: the unit voice asks it of a claim that just ended.
+pub fn whole(sim: &Sim, t: FixTarget) -> bool {
+    match t {
+        FixTarget::Turret(i) => sim.building_turrets.get(usize::from(i)).is_some_and(|b| {
+            b.down.is_none()
+                && sim
+                    .vehicle(b.handle)
+                    .is_some_and(|v| v.alive && v.health.cur >= v.health.max)
+        }),
+        FixTarget::Station(i) | FixTarget::Post(i) => sim
+            .stations
+            .get(usize::from(i))
+            .is_some_and(|s| !s.destroyed && s.health.cur >= s.health.max),
+        FixTarget::Vehicle(vh) => sim
+            .vehicle(vh)
+            .is_some_and(|v| v.alive && v.health.cur >= v.health.max),
+        FixTarget::Portable(id) => sim.live_turret(id).is_some_and(|t| {
+            sim.turret_class(t)
+                .is_some_and(|c| t.health >= c.body.max_health)
+        }),
+    }
+}
+
 /// The target's sphere: centre and radius.
 fn sphere_of(sim: &Sim, t: FixTarget) -> Option<(Vec3, f32)> {
     match t {
         FixTarget::Turret(i) => sim.building_turrets.get(usize::from(i)).map(|t| t.sphere()),
-        FixTarget::Station(i) => sim
+        FixTarget::Station(i) | FixTarget::Post(i) => sim
             .stations
             .get(usize::from(i))
             .map(|s| (s.sphere_centre, s.sphere_radius)),
@@ -319,6 +352,16 @@ pub(super) fn upkeep(sim: &Sim, me: UnitHandle, u: &Unit, st: &mut AiState) {
     let mut best: Best = None;
     for i in 0..sim.building_turrets.len() {
         consider(&mut best, FixTarget::Turret(i as u16), FIX_REACH);
+    }
+    // Issue #202 (D7, OURS): a destroyed destroyable post of the bot's team
+    // is rebuilt as a broken turret is fixed, from the same reach.
+    for c in &sim.cps {
+        if let Some(si) = c
+            .station
+            .filter(|_| c.destroyable && c.killed && c.owner == Some(u.team))
+        {
+            consider(&mut best, FixTarget::Post(si), FIX_REACH);
+        }
     }
     // Nearby aid only with no placed turret to fix, and idle (issues #35/#91).
     if best.is_none() && aid_ok(sim, u, st) {

@@ -805,3 +805,34 @@ fn abandoned_hover_attack_drops_to_the_deck_after_wall_contact() {
     );
     assert_eq!(u.soldier.stance, Stance::Fall);
 }
+/// Card BNDY2: a hop never lands past the map's boundary, and a hover attack
+/// never flies at a contact standing past it.
+#[test]
+fn hops_and_hover_attacks_stay_inside_the_boundary() {
+    // Inside: x <= 5 (a strip far wider than the hop's spread along z).
+    let strip = [[-500.0, -500.0], [-500.0, 500.0], [5.0, 500.0], [5.0, -500.0]];
+    for hover in [false, true] {
+        for tick in 1..40 {
+            let (mut sim, h) = sim(hover);
+            sim.boundary.add_shape(&strip);
+            assert!(!sim.boundary.outside(0.0, 0.0) && sim.boundary.outside(6.0, 0.0));
+            let mut st = AiState::default();
+            engage(&mut sim, &mut st, 10.0);
+            sim.tick = tick;
+            st.jet.next_hop = tick;
+            ask(&sim, h, &mut st, &request());
+            if let Some(f) = st.jet.flight {
+                assert!(!sim.boundary.outside(f.goal.x, f.goal.z), "{:?}", f.goal);
+            }
+        }
+    }
+    let (mut sim, h) = sim(true);
+    // Inside: z >= -15; the contact stands at z = -30.
+    sim.boundary.add_shape(&[[-500.0, -15.0], [-500.0, 500.0], [500.0, 500.0], [500.0, -15.0]]);
+    assert!(sim.boundary.outside(0.0, -30.0) && !sim.boundary.outside(0.0, 0.0));
+    let mut st = AiState::default();
+    engage(&mut sim, &mut st, 30.0);
+    st.jet.next_hop = u64::MAX;
+    ask(&sim, h, &mut st, &request());
+    assert!(st.jet.flight.is_none(), "no hover attack past the boundary");
+}

@@ -68,6 +68,22 @@ pub fn is_sniper(sim: &Sim, u: &Unit) -> bool {
             .any(|w| scoped(w.class) && !sim.weapon_locked(u, w.class))
 }
 
+/// Card GCTF: a ground CTF member out to fetch, carry, escort or chase is
+/// on the original's CTF walk (`core::goals`), not free to take a spot;
+/// guarding members may. Space and campaign rounds as before.
+fn ctf_runner(sim: &Sim, me: UnitHandle) -> bool {
+    use crate::goals::CtfStep;
+    sim.ctf
+        .as_ref()
+        .is_some_and(|c| !c.is_space() && !sim.battle.campaign_rules)
+        && sim.ai_goals.ctf_of(me).is_some_and(|m| {
+            matches!(
+                m.step,
+                CtfStep::Fetch | CtfStep::Carry | CtfStep::Escort | CtfStep::Chase
+            )
+        })
+}
+
 /// Is the sniper on its spot, `hold` (the live hold) the spot's?
 pub(super) fn holds(st: &AiState, hold: Option<HoldState>) -> bool {
     match (st.snipe.cur, hold) {
@@ -94,7 +110,8 @@ pub(super) fn upkeep(sim: &Sim, me: UnitHandle, u: &Unit, st: &mut AiState, seen
         || st.cmd.is_some()
         || u.command.is_some()
         || st.ride.is_some_and(|r| r.board.is_some())
-        || sim.battle.teams.iter().any(|t| t.tickets() <= HOLD_ENDGAME);
+        || sim.battle.teams.iter().any(|t| t.tickets() <= HOLD_ENDGAME)
+        || ctf_runner(sim, me);
     if busy {
         st.snipe.cur = None;
         return;

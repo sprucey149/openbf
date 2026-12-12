@@ -239,7 +239,7 @@ impl DeviceTracker {
         let Some(g) = gilrs else {
             return;
         };
-        self.step(active.deliberate, g.gamepads().count(), || {
+        self.step(active.deliberate, input::usable_ids(g).len(), || {
             input::active_gamepad(g, active).map(|(_, pad)| input::pad_family(&pad))
         });
     }

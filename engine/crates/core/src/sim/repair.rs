@@ -7,7 +7,7 @@ use super::{Event, Sim};
 use crate::collision::HullFilter;
 use crate::fmath::FloatExt;
 use crate::projectile::Target;
-use crate::unit::{Controller, Unit};
+use crate::unit::{Controller, Unit, UnitHandle};
 use crate::vehicle::{VehicleHandle, VehicleKind, SLICE_RESERVE};
 use crate::weapon::WeaponClass;
 use glam::Vec3;
@@ -238,7 +238,8 @@ impl Sim {
                 let kind = s.repair_kind() as usize;
                 let before = s.health.cur;
                 let pos = s.sphere_centre;
-                self.repair_station(si, repair.health[kind]);
+                let by = self.handle(i);
+                self.repair_station_by(si, repair.health[kind], Some(by));
                 (pos, self.stations[usize::from(si)].health.cur - before)
             }
             Target::Vehicle(vh) => {
@@ -363,6 +364,13 @@ impl Sim {
     }
 
     pub fn repair_station(&mut self, station: u16, amount: f32) {
+        self.repair_station_by(station, amount, None);
+    }
+
+    /// [`Sim::repair_station`] by `by` (the repairer, when known): a rebuild
+    /// to full health of a destroyable post's building revives the post
+    /// (issue #202, D2) and names him in [`Event::PostRebuilt`].
+    pub fn repair_station_by(&mut self, station: u16, amount: f32, by: Option<UnitHandle>) {
         let Some(s) = self.stations.get_mut(usize::from(station)) else {
             return;
         };
@@ -397,6 +405,7 @@ impl Sim {
                 .resize_with(self.stations.len(), Vec::new);
             self.station_bodies[usize::from(station)] = bodies;
         }
+        self.post_station_rebuilt(station, by);
     }
 }
 

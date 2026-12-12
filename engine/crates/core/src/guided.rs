@@ -42,6 +42,10 @@ pub struct GuidedClass {
     pub death_sound: Option<String>,
     pub trail: Option<String>,
     pub trail_scale: [f32; 3],
+    /// Class property 0xc6e9c80b set: while a unit steers this rocket, a BF2
+    /// boundary countdown starts at 2.17 s, not 6.5 s (`re-boundary.md` T2, T3;
+    /// BF2 `FUN_0020fd58` sets the class bit, `FUN_00350660` reads it).
+    pub short_boundary: bool,
 }
 
 fn vector(src: &dyn PropSource, hash: u32, default: Vec3) -> Vec3 {
@@ -87,6 +91,7 @@ impl GuidedClass {
                 pf_hash(src, 0xc3fd_784a).unwrap_or(1.0),
                 pf_hash(src, 0xe970_41b8).unwrap_or(0.0),
             ],
+            short_boundary: pf_hash(src, 0xc6e9_c80b).is_some_and(|v| v != 0.0),
         }
     }
 

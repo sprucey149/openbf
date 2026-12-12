@@ -1,0 +1,157 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    # Public openbf repository only — never run on private mirrors or forks.
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install Linux build dependencies (glibc 2.35 floor)
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates \
+            curl \
+            git \
+            build-essential \
+            pkg-config \
+            cmake \
+            python3 \
+            libasound2-dev \
+            libudev-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxi-dev \
+            libxrandr-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: engine -> target
+          prefix-key: ci-linux-ubuntu2204
+
+      - name: Build distribution binaries
+        working-directory: engine
+        run: |
+          cargo build --profile dist --locked -p launcher --bin openbf-launcher
+          cargo build --profile dist --locked -p bake --bin bake
+          cargo build --profile dist --locked -p game --bin game
+
+      - name: Run core determinism, launcher, and extensions tests
+        working-directory: engine
+        run: |
+          cargo test --locked -p core
+          cargo test --locked -p launcher --lib
+          cargo test --locked -p extensions --lib
+
+      - name: Run launch smoke checks
+        run: |
+          engine/target/dist/openbf-launcher --version
+          engine/target/dist/game --list-extensions
+          engine/target/dist/bake format-versions
+
+      - name: Run release-script unit tests
+        run: |
+          python3 -I -m unittest discover -s scripts/tests -p 'test_release_*.py' -v
+
+  desktop:
+    # Public openbf repository only — never run on private mirrors or forks.
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            platform_id: windows-x64
+            game_flags: ""
+            rustflags: "-C target-feature=+crt-static"
+          - os: macos-latest
+            platform_id: macos-arm64
+            game_flags: "--no-default-features"
+            rustflags: ""
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: engine -> target
+          prefix-key: ci-${{ matrix.platform_id }}
+
+      - name: Build distribution binaries
+        working-directory: engine
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --profile dist --locked -p launcher --bin openbf-launcher
+          cargo build --profile dist --locked -p bake --bin bake
+          cargo build --profile dist --locked -p game --bin game ${{ matrix.game_flags }}
+
+      - name: Run core determinism, launcher, and extensions tests
+        working-directory: engine
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo test --locked -p core
+          cargo test --locked -p launcher --lib
+          cargo test --locked -p extensions --lib
+
+      - name: Run launch smoke checks (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          .\engine\target\dist\openbf-launcher.exe --version
+          .\engine\target\dist\game.exe --list-extensions
+          .\engine\target\dist\bake.exe format-versions
+
+      - name: Run launch smoke checks (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          engine/target/dist/openbf-launcher --version
+          engine/target/dist/game --list-extensions
+          engine/target/dist/bake format-versions

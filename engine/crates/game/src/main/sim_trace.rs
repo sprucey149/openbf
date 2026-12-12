@@ -6,6 +6,8 @@
 //! complete Sim::hash after every tick. No renderer or device.
 //! InputLog frame 0 produces record tick 1. A log must have 1..=16 complete
 //! slots and at least the requested frames; additional frames are ignored.
+//! `--boundary-report` prints each death by the boundary's countdown (card BNDY2)
+//! with where the unit stood, and per team the deaths and unit-seconds outside.
 
 use super::BattleSetup;
 use anyhow::{bail, Context, Result};
@@ -147,6 +149,165 @@ impl SpaceReport {
     }
 }
 
+/// `--transport-report`: every command flyer's flight-phase changes and its
+/// AI riders (every seat but the pilot's), so a headless round shows whether transports land in a
+/// hostile hangar, unload AI riders there and leave again.
+struct TransportReport {
+    out: std::fs::File,
+    /// Per vehicle slot: generation, phase, AI riders, whether it unloaded
+    /// in a hostile region since its last takeoff.
+    last: Vec<Option<(u32, core::vehicle::flyer::FlightPhase, usize, bool)>>,
+    /// Per team: hostile touchdowns, riders deployed there, departures after a delivery.
+    totals: [[u32; 3]; 2],
+    next_sample: u64,
+}
+
+impl TransportReport {
+    fn open(path: PathBuf) -> Result<Self> {
+        use std::io::Write;
+        let mut out = std::fs::File::create(&path).with_context(|| path.display().to_string())?;
+        writeln!(
+            out,
+            "seconds,tick,event,vehicle,team,follower,phase,riders,pilot_ai,region,x,y,z,hostile_dist"
+        )?;
+        Ok(Self {
+            out,
+            last: Vec::new(),
+            totals: [[0; 3]; 2],
+            next_sample: 0,
+        })
+    }
+
+    /// "hostile", "own" or "none": the landing region holding `pos`, judged by
+    /// the owner of the post nearest that region, as the transport planner does.
+    fn region(sim: &Sim, team: u8, pos: glam::Vec3) -> (&'static str, f32) {
+        let mut kind = "none";
+        let mut hostile_dist = f32::INFINITY;
+        for region in &sim.landing_regions {
+            let owner = sim
+                .cps
+                .iter()
+                .min_by(|a, b| {
+                    a.def
+                        .pos
+                        .distance_squared(region.center)
+                        .total_cmp(&b.def.pos.distance_squared(region.center))
+                })
+                .and_then(|cp| cp.owner);
+            let hostile = owner.is_some_and(|o| sim.hostile(team, o));
+            if hostile {
+                hostile_dist = hostile_dist.min(pos.distance(region.center));
+            }
+            if region.contains(pos) {
+                kind = if hostile { "hostile" } else { "own" };
+            }
+        }
+        (kind, hostile_dist)
+    }
+
+    fn tick(&mut self, sim: &Sim) -> Result<()> {
+        use core::vehicle::{flyer::FlightPhase, SeatKind, VehicleKind};
+        use std::io::Write;
+        let sample = sim.tick >= self.next_sample;
+        if sample {
+            self.next_sample = sim.tick + 5 * u64::from(core::TICK_HZ);
+        }
+        if self.last.len() < sim.vehicles.len() {
+            self.last.resize(sim.vehicles.len(), None);
+        }
+        for (i, v) in sim.vehicles.iter().enumerate() {
+            let params = sim
+                .flyer_params
+                .get(v.class as usize)
+                .and_then(Option::as_ref);
+            if !v.alive || v.kind != VehicleKind::Flyer || !params.is_some_and(|p| p.command_flyer)
+            {
+                self.last[i] = None;
+                continue;
+            }
+            let Some(team) = v.team.or(v.home_team) else {
+                continue;
+            };
+            let follower = params.map_or(0, |p| p.follower.class_id);
+            let ai = |s: &core::vehicle::Seat| {
+                s.occupant
+                    .and_then(|h| sim.unit(h))
+                    .is_some_and(|u| u.controller == core::unit::Controller::Ai && !u.is_human())
+            };
+            let riders = v
+                .seats
+                .iter()
+                .filter(|s| s.kind != SeatKind::Pilot && ai(s))
+                .count();
+            let pilot_ai = v.seats.first().is_some_and(ai);
+            let (region, hostile_dist) = Self::region(sim, team, v.pos);
+            let phase = v.flyer.phase;
+            let prev = self.last[i].filter(|p| p.0 == v.gen);
+            let mut delivered = prev.is_some_and(|p| p.3);
+            let mut events: Vec<&str> = Vec::new();
+            match prev {
+                None => events.push("seen"),
+                Some((_, was, before, _)) => {
+                    if was != phase {
+                        events.push("phase");
+                        if phase == FlightPhase::Landed && region == "hostile" {
+                            events.push("hostile_touchdown");
+                            self.totals[usize::from(team) & 1][0] += 1;
+                        }
+                        if was == FlightPhase::Landed && phase == FlightPhase::Takeoff {
+                            if delivered {
+                                events.push("departure_after_delivery");
+                                self.totals[usize::from(team) & 1][2] += 1;
+                            }
+                            delivered = false;
+                        }
+                    }
+                    if riders < before && phase == FlightPhase::Landed && region == "hostile" {
+                        events.push("deploy");
+                        self.totals[usize::from(team) & 1][1] += (before - riders) as u32;
+                        delivered = true;
+                    } else if riders != before {
+                        events.push("riders");
+                    }
+                }
+            }
+            if events.is_empty() && sample && phase == FlightPhase::Flying {
+                events.push("sample");
+            }
+            for event in events {
+                writeln!(
+                    self.out,
+                    "{:.1},{},{},{},{},{:08x},{:?},{},{},{},{:.1},{:.1},{:.1},{:.0}",
+                    sim.tick as f32 / core::TICK_HZ as f32,
+                    sim.tick,
+                    event,
+                    i,
+                    team,
+                    follower,
+                    phase,
+                    riders,
+                    pilot_ai,
+                    region,
+                    v.pos.x,
+                    v.pos.y,
+                    v.pos.z,
+                    hostile_dist,
+                )?;
+            }
+            self.last[i] = Some((v.gen, phase, riders, delivered));
+        }
+        Ok(())
+    }
+
+    fn finish(&self) {
+        for (team, [touchdowns, deployed, departures]) in self.totals.iter().enumerate() {
+            println!(
+                "transport report: team {team} hostile touchdowns {touchdowns}, riders deployed {deployed}, departures after delivery {departures}"
+            );
+        }
+    }
+}
+
 pub(super) fn run(args: &[String]) -> Result<()> {
     let mut it = args.iter();
     let out = PathBuf::from(it.next().context("--sim-trace <out> <ticks>")?);
@@ -159,6 +320,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let (mut mode, mut mission_file) = ("con".to_owned(), None);
     let mut state_hashes = false;
     let mut space_report = None;
+    let mut transport_report = None;
     let mut no_human = false;
     let mut difficulty = core::skill::Difficulty::default();
     let mut proxy_team = None;
@@ -170,6 +332,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let mut hunt_timeline = false;
     let mut score_limit = None;
     let mut stop_at_outcome = false;
+    let mut boundary = None;
     while let Some(flag) = it.next() {
         match flag.as_str() {
             "--input" => input = Some(PathBuf::from(it.next().context("--input <inputlog.ron>")?)),
@@ -189,6 +352,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             "--state-hashes" => state_hashes = true,
             "--no-human" => no_human = true,
             "--stop-at-outcome" => stop_at_outcome = true,
+            "--boundary-report" => boundary = Some(BoundaryReport::default()),
             "--difficulty" => {
                 let name = it.next().context("--difficulty <tier>")?;
                 difficulty = core::skill::Difficulty::parse(name).context("unknown difficulty")?;
@@ -243,6 +407,11 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             "--space-report" => {
                 space_report = Some(PathBuf::from(
                     it.next().context("--space-report <file.csv>")?,
+                ));
+            }
+            "--transport-report" => {
+                transport_report = Some(PathBuf::from(
+                    it.next().context("--transport-report <file.csv>")?,
                 ));
             }
             "--trace-full" => full = true,
@@ -431,6 +600,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     let idle = [PadState::default()];
     let mut frames = log.as_ref().map(InputLog::frames);
     let mut report = space_report.map(SpaceReport::open).transpose()?;
+    let mut transports = transport_report.map(TransportReport::open).transpose()?;
     if no_human && mode == "hunt" {
         for slot in 0..sim.players.len() {
             if let Some((pos, yaw)) = sim.vacate_player_slot(slot) {
@@ -473,6 +643,24 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             [sim.hunt_skill_pct(0), sim.hunt_skill_pct(1)],
         );
     }
+    // A CTF round's flags and capture regions as the battle set them up
+    // (card GCTF): checked against the original's placed flags.
+    if let Some(c) = &sim.ctf {
+        for (i, f) in c.flags.iter().enumerate() {
+            println!(
+                "ctf flag {i}: team {} home ({:.2}, {:.2}, {:.2})",
+                f.team, f.home_pos.x, f.home_pos.y, f.home_pos.z
+            );
+        }
+        for (t, r) in c.capture_regions.iter().enumerate() {
+            println!(
+                "ctf capture {t}: ({:.2}, {:.2}, {:.2}) radius {:.2}",
+                r.pos.x, r.pos.y, r.pos.z, r.radius
+            );
+        }
+    }
+    // Flag events over the run: picked up, dropped, captured, returned, reset.
+    let mut flag_events = [0u32; 6];
     let mut step_times: Vec<u32> = Vec::new();
     let mut alive_sum = [0u64; 2];
     let mut tally = game::blackbox::session::Tally::default();
@@ -514,9 +702,28 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         if mode == "hunt" && sim.outcome.is_some() && hunt_end.is_none() {
             hunt_end = Some(sim.tick);
         }
+        for e in &sim.events {
+            use core::sim::Event;
+            let slot = match e {
+                Event::FlagPickedUp { .. } => 0,
+                Event::FlagDropped { .. } => 1,
+                Event::FlagCaptured { .. } => 2,
+                Event::FlagReturned { .. } => 3,
+                Event::FlagReset { .. } => 4,
+                Event::FlagCarryTimeout { .. } => 5,
+                _ => continue,
+            };
+            flag_events[slot] += 1;
+        }
         writer.write_tick(&sim)?;
+        if let Some(b) = &mut boundary {
+            b.tick(&sim);
+        }
         if let Some(report) = &mut report {
             report.tick(&sim)?;
+        }
+        if let Some(t) = &mut transports {
+            t.tick(&sim)?;
         }
         if state_hashes {
             println!("state {} {:016x}", sim.tick, sim.hash());
@@ -526,6 +733,9 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         }
     }
     writer.finish()?;
+    if let Some(t) = &transports {
+        t.finish();
+    }
     if let Some((points, limit)) = sim.space_team_points() {
         println!(
             "space assault: points {points:?} of {limit}, outcome {:?}, tick {}",
@@ -551,9 +761,24 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     }
     // Issue #171 parity screening: a 1-flag or Hero Assault round's result.
     if let Some(c) = &sim.ctf {
+        let [l0, l1] = c.limits();
+        let of = if l0 == l1 {
+            l0.to_string()
+        } else {
+            format!("{l0}/{l1}")
+        };
         println!(
-            "ctf: points {:?} of {}, outcome {:?}, tick {}",
-            c.team_points, c.score_limit, sim.outcome, sim.tick
+            "ctf: points {:?} of {of}, outcome {:?}, tick {}",
+            c.team_points, sim.outcome, sim.tick
+        );
+        println!(
+            "ctf events: picked up {}, dropped {}, captured {}, returned {}, reset {} (carried too long {})",
+            flag_events[0],
+            flag_events[1],
+            flag_events[2],
+            flag_events[3],
+            flag_events[4],
+            flag_events[5]
         );
     }
     if mode != "hunt" {
@@ -589,6 +814,87 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             alive_sum[1] as f64 / n as f64,
         );
     }
+    if let Some(b) = &boundary {
+        b.finish();
+    }
     println!("trace: {ticks} ticks -> {}", out.display());
     Ok(())
+}
+
+/// `--boundary-report`: deaths by the boundary's countdown and unit-ticks counting
+/// down, by sim team (natives are team 2 and up).
+#[derive(Default)]
+struct BoundaryReport {
+    deaths: std::collections::BTreeMap<u8, u32>,
+    leaving: std::collections::BTreeMap<u8, u64>,
+    /// Per unit index, whether it was seated last tick (its seat is gone at death).
+    seated: Vec<bool>,
+}
+
+impl BoundaryReport {
+    fn tick(&mut self, sim: &Sim) {
+        for ev in &sim.events {
+            let core::sim::Event::EnvDeath {
+                unit,
+                cause: core::sim::DeathCause::Boundary,
+            } = *ev
+            else {
+                continue;
+            };
+            let Some(u) = sim.units.get(unit.index as usize) else {
+                continue;
+            };
+            *self.deaths.entry(u.team).or_default() += 1;
+            let seat = self
+                .seated
+                .get(unit.index as usize)
+                .copied()
+                .unwrap_or(false);
+            println!(
+                "boundary death tick {} unit {} team {} class {} {} at ({:.1},{:.1})",
+                sim.tick,
+                unit.index,
+                u.team,
+                u.spec.class,
+                if seat { "seated" } else { "foot" },
+                u.soldier.pos.x,
+                u.soldier.pos.z
+            );
+        }
+        for (_, u) in sim.alive_units() {
+            if u.leaving.is_some() {
+                *self.leaving.entry(u.team).or_default() += 1;
+            }
+        }
+        self.seated.clear();
+        self.seated
+            .extend(sim.units.iter().map(|u| u.alive && u.mount.is_some()));
+    }
+
+    fn finish(&self) {
+        let teams: std::collections::BTreeSet<u8> = self
+            .deaths
+            .keys()
+            .chain(self.leaving.keys())
+            .copied()
+            .collect();
+        let rows: Vec<String> = teams
+            .iter()
+            .map(|t| {
+                format!(
+                    "team {t} deaths {} leaving_unit_s {:.1}",
+                    self.deaths.get(t).copied().unwrap_or(0),
+                    self.leaving.get(t).copied().unwrap_or(0) as f64 / core::TICK_HZ as f64
+                )
+            })
+            .collect();
+        println!(
+            "boundary: {}",
+            if rows.is_empty() {
+                "none".into()
+            } else {
+                rows.join(" | ")
+            }
+        );
+    }
 }

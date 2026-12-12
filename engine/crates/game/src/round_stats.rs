@@ -60,6 +60,21 @@ impl UnitRound {
         self.points - self.hero_points
     }
 
+    /// His counts for the end-of-round awards, by key, as [`screens`]
+    /// picks their winners (Bantha Fodder, the deaths, is the sim's):
+    /// read by `crate::session_stats`.
+    pub fn award_counts(&self) -> [(&'static str, u32); 7] {
+        [
+            ("tank_buster", self.vehicles),
+            ("killing_spree", self.best_spree),
+            ("camper_s", self.longest_camp / core::TICK_HZ),
+            ("survivalist", self.low_health_kills),
+            ("traitor", self.team_kills),
+            ("public_enemy", self.most_kills_in_life),
+            ("dead_eye", self.critical_hits),
+        ]
+    }
+
     fn score(&mut self, amount: i32, hero: bool) {
         self.points += amount;
         if hero {

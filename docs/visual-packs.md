@@ -1,4 +1,39 @@
-# Optional presentation packs
+# Optional visual packs
+
+Visual packs are optional texture and mesh swaps that you supply yourself.
+They are never part of the base game, and OpenBF ships none. The launcher
+calls them texture packs. Pack authors: the manifest and the file rules are
+below, from [Pack manifest v1](#pack-manifest-v1) on.
+
+## In the launcher
+
+1. Build the game once in **Setup**.
+2. Put each pack folder (the folder holding its `pack.json`) in
+   `openbf_data/visual_packs/` in your OpenBF folder, beside `mods/`. On the
+   **Textures** page, **Open folder** opens it. Grouping folders work as below.
+3. Open **Textures** in the launcher and press **Rescan** if you just added a
+   pack. It lists every pack it found, with how many files each would install
+   and how many are missing or do not match your game. Problems are shown under
+   the pack, and a pack with a problem can still be switched off.
+4. Switch packs on or off (new packs start on), then press **Apply packs**. The
+   launcher rewrites only the game archive; nothing is baked again. A setup
+   build or a rebuild after an update applies the packs that are switched on.
+
+The launcher uses the same rules as the build described below. A pack with an
+error, or two packs replacing the same file, stops Apply packs before the game
+changes; switch one off or fix it. If a pack has a problem during a setup build,
+the game is built without packs and the problem is shown.
+
+A game built with packs keeps the original of every file a pack replaced, so
+switching every pack off and applying gives back the original game exactly. A
+game built with no packs is the same as one built without this feature. The last
+match report is saved as `openbf_data/logs/visual_packs.json`.
+
+Applying unpacks the built game into `openbf_data` and writes the new archive
+beside the old one before swapping them, so it needs free space of about one and
+a half times the size of the unpacked game.
+
+## From a source checkout
 
 Unzip a prepared pack under `visual_packs/` in the repository root, then run the
 normal build:

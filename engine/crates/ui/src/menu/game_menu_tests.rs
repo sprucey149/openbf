@@ -80,7 +80,7 @@ fn the_flat_menu_remains_available() {
         Row::FlightControls,
         Row::Rumble,
         Row::InvertY,
-        Row::LowPowerResolution,
+        Row::GraphicsQuality,
         Row::InputIcons,
         Row::Viewpoint,
         Row::CareerAwards,

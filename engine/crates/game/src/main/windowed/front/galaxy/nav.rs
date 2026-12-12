@@ -1,7 +1,6 @@
 //! Stick-direction lane navigation and pad/keyboard galaxy cursor controller (§4.13).
 
 use galactic::GcState;
-use glam::Vec2;
 
 use super::{GalaxyCameraMode, ProjectedBody};
 
@@ -55,22 +54,9 @@ impl StickNav {
             return None;
         }
         self.armed = false;
-
-        let aim = Vec2::new(stick_xy[0], -stick_xy[1]) / mag;
-        let origin = Vec2::from(current_screen);
-        neighbours
-            .iter()
-            .filter_map(|&(id, pos)| {
-                let delta = Vec2::from(pos) - origin;
-                let len = delta.length();
-                if len <= 1e-4 {
-                    return None;
-                }
-                let dot = (delta / len).dot(aim);
-                (dot > 0.0).then_some((dot, id))
-            })
-            .max_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| idb.cmp(ida)))
-            .map(|(_, id)| id.to_owned())
+        // The overview's arrows and d-pad pick by the same rule.
+        ui::shell_ps2::galactic::lane_step(current_screen, stick_xy, neighbours.iter().copied())
+            .map(str::to_owned)
     }
 }
 

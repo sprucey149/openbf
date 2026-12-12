@@ -10,15 +10,23 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = { workspace = true }
+base64 = "0.22"
+ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
 egui = { workspace = true }
 egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 extensions = { path = "../extensions" }
+flate2 = { workspace = true }
 mungefs = { path = "../mungefs" }
 pak = { path = "../pak" }
 pollster = { workspace = true }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 ron = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = "0.10"
+tar = "0.4"
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 wgpu = { workspace = true }
 winit = { workspace = true }
+zip = { version = "0.6", default-features = false, features = ["deflate"] }

@@ -325,6 +325,7 @@ impl Renderer {
                 cull_near,
                 light: d.light as u32 | crate::affine::layer_bit(d.layer),
                 fade: d.fade.map_or(crate::mesh::NO_FADE, |f| {
+                    let f = crate::look::scaled_fade(f, self.look.draw_distance);
                     [f.begin, f.end, f.near, f.opacity]
                 }),
                 lights: [0; 4],

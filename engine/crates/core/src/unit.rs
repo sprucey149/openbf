@@ -16,6 +16,30 @@ mod melee;
 
 pub use body::{list_points, Posture, Prim, StanceBody, TROOPER_HEAD_Y};
 
+/// Where a bot the round-start entrance holds comes back
+/// (`Sim::stagger_opening_ai`): the node of this command post the opening
+/// wave gave it, the point of a command walker its pad was about to build,
+/// or (neither near) the very point the wave gave it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpeningEntry {
+    Post(u16),
+    Walker,
+    Here,
+}
+
+impl OpeningEntry {
+    pub fn hash_into(&self, eat: &mut impl FnMut(&[u8])) {
+        match *self {
+            OpeningEntry::Post(i) => {
+                eat(&[1]);
+                eat(&i.to_le_bytes());
+            }
+            OpeningEntry::Walker => eat(&[2]),
+            OpeningEntry::Here => eat(&[3]),
+        }
+    }
+}
+
 /// Where a bot's next life starts (card BSPN; re-command-walker-post §6
 /// [O]): one of the sim's command posts by index, or a live command walker —
 /// a post like any other to the PS2's draw.
@@ -322,6 +346,11 @@ pub struct Unit {
     /// timer runs out, kept until the spawn while the team may still spawn
     /// there (`Sim::keep_or_draw_spawn_post`). `None` alive, and for a human.
     pub spawn_post: Option<SpawnPost>,
+    /// The round-start entrance (`Sim::stagger_opening_ai`): where the
+    /// opening wave put this held bot. It enters there, as its opening
+    /// class, while its team still holds the post (or a command walker).
+    /// `None` for every other unit and once it has entered. HASHED when set.
+    pub opening_entry: Option<OpeningEntry>,
     /// How to rebuild this unit on respawn.
     pub spec: UnitSpec,
     /// Soldier-class `CapturePosts` (re-cp-capture.md): soldiers/walkerdroids
@@ -399,6 +428,11 @@ pub struct Unit {
     /// been back in control for `FORCED_GRACE` (`Sim::expire_forced_moves`).
     /// HASHED only when `Some`.
     pub forced_by: Option<crate::sim::ForcedMove>,
+    /// Seconds left of the countdown outside the map's boundary
+    /// (`Sim::tick_boundary`, `analysis/re-boundary.md` T1, T2), `None` while
+    /// he is inside. The PS2 keeps it on the unit's team member. `None` at
+    /// spawn and at death. HASHED only when `Some`.
+    pub leaving: Option<f32>,
     /// The seat this unit rides in (card VENT, `crate::vehicle`), the unit's
     /// half of the two-sided occupancy; written only by `Sim::seat_unit` /
     /// `Sim::unseat_unit`. HASHED only when `Some`, like `command`, so an
@@ -718,6 +752,11 @@ impl Unit {
         if let Some(post) = self.spawn_post {
             post.hash_into(eat);
         }
+        // Only while an opening bot waits for its entrance.
+        if let Some(entry) = self.opening_entry {
+            eat(b"OPEN");
+            entry.hash_into(eat);
+        }
         for v in [self.wall_push.x, self.wall_push.y, self.wall_push.z] {
             eat(&v.hash_bits().to_le_bytes());
         }
@@ -805,6 +844,10 @@ impl Unit {
                 eat(b"STEADY");
                 eat(&t.to_le_bytes());
             }
+        }
+        if let Some(t) = self.leaving {
+            eat(b"LEAVING");
+            eat(&t.hash_bits().to_le_bytes());
         }
         self.cloak.hash_into(eat);
         if self.buffs.active() {
@@ -1439,6 +1482,7 @@ impl UnitSpec {
             respawn_at: None,
             spawn_slot: None,
             spawn_post: None,
+            opening_entry: None,
             spec: self.clone(),
             capture_posts: self.capture_posts,
             wall_push: Vec3::ZERO,
@@ -1452,6 +1496,7 @@ impl UnitSpec {
             last_shot_tick: u64::MAX,
             last_hit: None,
             forced_by: None,
+            leaving: None,
             command: None,
             order: None,
             mount: None,

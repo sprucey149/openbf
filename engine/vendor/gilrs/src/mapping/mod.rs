@@ -131,7 +131,9 @@ impl Mapping {
             nec::BTN_SOUTH,
             nec::BTN_NORTH,
             nec::BTN_WEST,
-            nec::BTN_WEST,
+            // openbf: upstream lists BTN_WEST twice and BTN_EAST never, so
+            // East stayed mapped on a device without that button.
+            nec::BTN_EAST,
             nec::BTN_C,
             nec::BTN_Z,
             nec::BTN_LT,
@@ -487,6 +489,9 @@ impl MappingDb {
 
     pub fn insert(&mut self, s: &str) {
         for mapping in s.lines() {
+            // openbf: a line is kept and parsed trimmed, so the GUID that
+            // keys it is the one the parser reads.
+            let mapping = mapping.trim();
             let pat = "platform:";
             if let Some(offset) = mapping.find(pat).map(|o| o + pat.len()) {
                 let s = &mapping[offset..];
@@ -501,17 +506,44 @@ impl MappingDb {
                 .split(',')
                 .next()
                 .and_then(|s| Uuid::parse_str(s).ok())
+                .map(normalize_guid)
                 .and_then(|uuid| self.mappings.insert(uuid, mapping.to_owned()));
         }
     }
 
+    /// openbf: the bundled DB under the caller's mappings. Upstream inserted
+    /// it after `GilrsBuilder::add_mappings`, so the DB replaced a caller's
+    /// line for any GUID it also lists.
+    pub fn add_included_mappings_under(&mut self) {
+        let mut db = MappingDb::new();
+        db.add_included_mappings();
+        for (uuid, line) in db.mappings {
+            self.mappings.entry(uuid).or_insert(line);
+        }
+    }
+
     pub fn get(&self, uuid: Uuid) -> Option<&str> {
-        self.mappings.get(&uuid).map(String::as_ref)
+        self.mappings
+            .get(&normalize_guid(uuid))
+            .map(String::as_ref)
     }
 
     pub fn len(&self) -> usize {
         self.mappings.len()
     }
+}
+
+/// openbf: SDL 2.26 and later write a CRC of the device name into bytes 2-3
+/// of a vendor/product GUID (bytes 6-7 and 10-11 zero). gilrs builds a
+/// device's GUID with zeros there, so a line copied from newer SDL tools
+/// never matched; SDL itself also matches such a line without its CRC.
+pub(crate) fn normalize_guid(uuid: Uuid) -> Uuid {
+    let mut b = *uuid.as_bytes();
+    if b[6..8] == [0, 0] && b[10..12] == [0, 0] && b[2..4] != [0, 0] {
+        b[2] = 0;
+        b[3] = 0;
+    }
+    Uuid::from_bytes(b)
 }
 
 /// Stores data used to map gamepad buttons and axes.
@@ -660,6 +692,19 @@ mod tests {
         nec::AXIS_RT2,
         nec::AXIS_LT2,
     ];
+
+    /// openbf: a line is keyed by the GUID the parser reads. Leading space
+    /// is trimmed; a space inside the GUID field drops the line, so it never
+    /// displaces another line for that GUID.
+    #[test]
+    fn inserted_lines_are_trimmed_and_keyed_as_parsed() {
+        let guid = Uuid::parse_str("03000000260900008888000000010001").unwrap();
+        let mut db = MappingDb::new();
+        db.insert(&format!("   {TEST_STR}"));
+        assert_eq!(db.get(guid), Some(TEST_STR));
+        db.insert("03000000260900008888000000010001 ,other,a:b0,");
+        assert_eq!(db.get(guid), Some(TEST_STR));
+    }
 
     #[test]
     fn mapping() {

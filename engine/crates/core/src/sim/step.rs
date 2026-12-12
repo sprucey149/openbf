@@ -649,6 +649,11 @@ impl Sim {
                 }
                 continue;
             }
+            // An opening bot enters where the opening wave put it
+            // (`Sim::stagger_opening_ai`).
+            if self.units[i].opening_entry.is_some() && self.enter_at_opening_post(i) {
+                continue;
+            }
             // A bot asks for its post when the timer runs out and keeps the
             // answer through the waits below (card BSPN).
             self.keep_or_draw_spawn_post(i);
@@ -658,17 +663,9 @@ impl Sim {
                     continue;
                 }
             }
-            {
-                let team = u.team;
-                let alive_ai = self
-                    .units
-                    .iter()
-                    .filter(|o| o.alive && !o.is_player && o.team == team)
-                    .count() as u32;
-                if alive_ai >= self.ai_limit(team) {
-                    self.units[i].respawn_at = Some(self.tick + 5 * u64::from(TICK_HZ));
-                    continue;
-                }
+            if self.ai_at_cap(u.team) {
+                self.units[i].respawn_at = Some(self.tick + 5 * u64::from(TICK_HZ));
+                continue;
             }
             self.respawn_slot(i);
         }
@@ -1311,6 +1308,7 @@ impl Sim {
                         ceiling: self.fly_ceiling,
                         human: self.units[i].is_player,
                         bot_jet: self.units[i].ai.jet.command(),
+                        no_jet: self.carries_flag(self.handle(i)),
                     };
                     self.saber_gravity(i);
                     let before = self.units[i].soldier.stance_snap();
@@ -1528,6 +1526,7 @@ impl Sim {
                 self.destroy_vehicle(h, None);
             }
         }
+        self.tick_timed_death_regions();
         if !self.death_regions.is_empty() {
             for i in 0..self.units.len() {
                 if !self.units[i].alive {
@@ -1540,6 +1539,10 @@ impl Sim {
                 }
             }
         }
+
+        // 3c'. The map's edge (card BNDY, `sim/boundary.rs`): every alive
+        // unit's countdown outside the boundary, on foot or seated.
+        self.tick_boundary(dt);
 
         // Issue #182 B4: a unit inside a solid or under the ground goes
         // back to his last clear spot, or dies (`sim/rescue.rs`).
@@ -1801,6 +1804,7 @@ impl Sim {
 
         // 6. Command posts → bleed → domination → outcome.
         self.tick_space_assault(dt);
+        self.tick_space_links();
         self.tick_space_balance();
         self.tick_ctf(dt);
         self.tick_target_hints();

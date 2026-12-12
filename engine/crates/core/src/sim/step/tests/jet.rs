@@ -161,3 +161,22 @@ fn the_sims_ceiling_holds_a_climbing_hover_down() {
     assert!(capped > 6.0 && capped < 12.0, "capped top {capped}");
     assert!(free > 40.0, "free top {free}");
 }
+
+/// A ground flag carrier starts no jet: the second tap leaves him in the
+/// jump (card GCTF).
+#[test]
+fn a_flag_carrier_cannot_jet() {
+    let (mut s, h) = jet_sim(None);
+    let far = Vec3::new(1000.0, 0.0, 0.0);
+    let mut ctf = crate::sim::CtfState::new_ground_one_flag(5, far, far, -far);
+    ctf.enable_ground_rules();
+    ctf.flags[0].status = crate::sim::FlagStatus::Carried { carrier: h };
+    s.install_ctf(ctf);
+    let fuel = s.unit(h).unwrap().soldier.fuel;
+    for p in pads(3, 0) {
+        s.step(&[p]);
+    }
+    let u = s.unit(h).unwrap();
+    assert_ne!(u.soldier.stance, Stance::Hover);
+    assert!(u.soldier.fuel >= fuel, "no jet start paid");
+}

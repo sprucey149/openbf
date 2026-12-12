@@ -13,6 +13,8 @@ impl Sim {
         held: bool,
         blocked: bool,
     ) -> bool {
+        // A flag carrier starts no cloak (card GCTF).
+        let blocked = blocked || self.carries_flag(self.handle(i));
         let u = &mut self.units[i];
         let class = slot.map_or(u.weapon_class, |k| u.held[k].class);
         let Some(c) = self.weapon_classes[class].cloak.as_ref() else {
@@ -42,8 +44,10 @@ impl Sim {
                 continue;
             };
             let stamina_cheat = self.unit_cheats(i).infinite_stamina;
+            // A flag carrier's cloak is forced off each tick (card GCTF).
+            let carrier = self.carries_flag(unit);
             let u = &mut self.units[i];
-            if !u.alive || u.mount.is_some() {
+            if !u.alive || u.mount.is_some() || carrier {
                 u.cloak = CloakState::default();
                 continue;
             }

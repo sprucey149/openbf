@@ -202,7 +202,7 @@ fn a_blocked_sky_escapes_forward_until_it_clears() {
         index: 0,
         gen: s.units[0].gen,
     };
-    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     // Nothing overhead: straight to the travel state, over a post.
     assert_eq!(ai.agent, FlyAgent::Travel);
     assert_eq!(ai.goal.unwrap().y, POST_CLEARANCE);
@@ -229,17 +229,17 @@ fn a_wedged_craft_keeps_its_way_out_under_an_open_sky() {
         anchor: v.pos,
         ..FlyerAi::default()
     };
-    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     assert_eq!(ai.agent, FlyAgent::Escape);
     let out = ai.goal.expect("a way out");
     // Nothing is overhead, and the next tick must not drop it for that.
     s.tick += 1;
-    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     assert_eq!((ai.agent, ai.goal), (FlyAgent::Escape, Some(out)));
     // The hold ends and the upward probe has its say again.
     s.tick = ai.wedged_until;
     ai.anchor_at = s.tick;
-    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let _ = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     assert_eq!(ai.agent, FlyAgent::Travel);
 }
 
@@ -284,7 +284,7 @@ fn a_bot_pitches_on_its_aim_not_on_the_tilted_nose() {
         anchor_at: s.tick,
         ..FlyerAi::default()
     };
-    let [_, _, _, pitch] = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let [_, _, _, pitch] = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     assert!(pitch.abs() < 0.05, "pitch {pitch}");
 }
 
@@ -820,10 +820,10 @@ fn a_bot_pilots_pitch_stick_slews() {
         ..FlyerAi::default()
     };
     let step = PITCH_SLEW * crate::TICK_DT;
-    let [.., first] = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let [.., first] = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     assert!((first - step).abs() < 1e-5, "{first}");
     v.input.pitch = -1.0;
-    let [.., second] = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None);
+    let [.., second] = bf1_sticks(&s, me, &v, handle, &p, &mut ai, None, None);
     assert!((second - (step - 1.0)).abs() < 1e-5, "{second}");
 }
 
@@ -1534,6 +1534,40 @@ fn transport_cargo_waits_in_friendly_hangars_and_with_a_human_pilot() {
 #[test]
 fn a_space_transport_lands_while_following_a_curve_and_unloads_only_ai_cargo() {
     let (mut s, pilot, cargo, human, v) = transport_world();
+    fly_until_unloaded(&mut s, pilot, cargo, human, v);
+}
+
+/// Space Mygeeto's Republic gunship: a command flyer whose follower class
+/// names the Republic fighter routes, on a world with no `transport` route.
+#[test]
+fn a_command_flyer_on_its_fighter_routes_delivers_its_cargo() {
+    let (mut s, pilot, cargo, human, v) = transport_world();
+    let rep = 0x2cf4_6160;
+    s.flyer_paths[0].classes = vec![(rep, 1)];
+    s.flyer_params[0].as_mut().unwrap().follower.class_id = rep;
+    assert!(!has_transport_paths(&s));
+    assert!(
+        !uses_authored_transport(&s, s.vehicle(v).unwrap()),
+        "a fighter on the same routes is no transport"
+    );
+    s.flyer_params[0].as_mut().unwrap().command_flyer = true;
+    assert!(uses_authored_transport(&s, s.vehicle(v).unwrap()));
+    s.flyer_paths[0].classes = vec![(TRANSPORT_CLASS ^ rep, 1)];
+    assert!(
+        !uses_authored_transport(&s, s.vehicle(v).unwrap()),
+        "no route names its class"
+    );
+    s.flyer_paths[0].classes = vec![(rep, 1)];
+    fly_until_unloaded(&mut s, pilot, cargo, human, v);
+}
+
+fn fly_until_unloaded(
+    s: &mut Sim,
+    pilot: UnitHandle,
+    cargo: UnitHandle,
+    human: UnitHandle,
+    v: VehicleHandle,
+) {
     let mut landing = false;
     let mut unloaded = false;
     for _ in 0..20 * crate::TICK_HZ {
@@ -1624,4 +1658,240 @@ fn connection_tries_a_clear_endpoint_after_the_primary_choices_hit_cover() {
         Layers::FLYER,
     ));
     assert_eq!(planned(&sim, craft).cursor.unwrap().path, 4);
+}
+
+/// The flyer endgame scene (`bf1_bes1` seed 81's shape): tickets 2/1, all
+/// three survivors bots in BF1 craft in the air. `endgame` holds for both
+/// teams; the pilots land near a post and get out, none boards again, and a
+/// kill ends the round in bounded time. (Main: no pilot ever lands.)
+fn last_three_in_the_air() -> (Sim, [UnitHandle; 3], [VehicleHandle; 3]) {
+    let (mut s, b, v) = world(false, true);
+    s.cps.clear();
+    post(&mut s, "west", Vec3::new(-150.0, 0.0, 0.0), Some(0));
+    post(&mut s, "east", Vec3::new(150.0, 0.0, 0.0), Some(1));
+    let mut bots = [b; 3];
+    let mut craft = [v; 3];
+    for (k, (team, at)) in [
+        (0u8, Vec3::new(-40.0, 60.0, 0.0)),
+        (0, Vec3::new(0.0, 150.0, 40.0)),
+        (1, Vec3::new(40.0, 60.0, 0.0)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let h = if k == 0 {
+            b
+        } else {
+            s.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(team, at)
+            })
+            .unwrap()
+        };
+        let c = if k == 0 {
+            v
+        } else {
+            s.spawn_vehicle(&VehicleSpec {
+                kind: VehicleKind::Flyer,
+                class: 0,
+                home_team: None,
+                neutral_when_empty: true,
+                spawn_pad: None,
+                pos: at,
+                yaw: 0.0,
+                max_health: 1000.0,
+                health_type: HealthType::Vehicle,
+                seats: vec![SeatKind::Pilot],
+            })
+        };
+        assert!(s.seat_unit(h, c, 0));
+        let cv = s.vehicle_mut(c).unwrap();
+        cv.pos = at;
+        cv.flyer.phase = FlightPhase::Flying;
+        cv.flyer.lift = 1.0;
+        cv.flyer.initialized = true;
+        bots[k] = h;
+        craft[k] = c;
+    }
+    s.battle.teams[0].reinforcements = 2.0;
+    s.battle.teams[1].reinforcements = 1.0;
+    (s, bots, craft)
+}
+
+#[test]
+fn the_last_pilots_land_get_out_and_the_round_ends() {
+    let (s, bots, craft) = last_three_in_the_air();
+    all_come_down(s, bots, craft);
+}
+
+/// A stand-in for a human flies a bot's seat (`ai::proxy`): it lands too, so
+/// a stand-in sim's sky-only endgame still ends.
+#[test]
+fn a_stand_in_pilot_lands_too() {
+    let (mut s, bots, craft) = last_three_in_the_air();
+    s.units[bots[2].index as usize].proxy_human =
+        Some(crate::ai::proxy::Strength::Good.profile());
+    assert!(s.unit(bots[2]).unwrap().is_human());
+    all_come_down(s, bots, craft);
+}
+
+/// The scene's run: every pilot comes down on foot or dies, none boards
+/// again, the craft stay low and a kill ends the round in bounded time.
+fn all_come_down(mut s: Sim, bots: [UnitHandle; 3], craft: [VehicleHandle; 3]) {
+    assert!(endgame(&s));
+    let limit = 240 * crate::TICK_HZ as u64;
+    let mut out_at = [None; 3];
+    let mut top = 0.0f32;
+    while s.outcome.is_none() && s.tick < limit {
+        s.step(&[]);
+        for k in 0..3 {
+            // A pilot killed in the air counts as down too: the round moved on.
+            let Some(u) = s.unit(bots[k]).filter(|u| u.alive) else {
+                out_at[k].get_or_insert((s.tick, false));
+                continue;
+            };
+            if out_at[k].is_none() && u.mount.is_none() {
+                out_at[k] = Some((s.tick, true));
+            }
+            // Once out, never back up in a craft.
+            if out_at[k].is_some() {
+                assert!(u.mount.is_none(), "bot {k} boarded again at {}", s.tick);
+            }
+            if let Some(c) = s.vehicle(craft[k]) {
+                top = top.max(c.pos.y);
+            }
+        }
+    }
+    eprintln!("out (tick, on foot): {out_at:?}, end {}, top {top}", s.tick);
+    // Every pilot came down on foot or died: none is left circling.
+    assert!(out_at.iter().all(Option::is_some), "{out_at:?}");
+    assert!(out_at.iter().flatten().any(|o| o.1), "{out_at:?}");
+    assert!(top < 160.0, "the craft climbed to {top}");
+    assert!(
+        s.outcome.is_some(),
+        "no outcome by {} (out at {out_at:?}, tickets {}/{})",
+        s.tick,
+        s.battle.teams[0].tickets(),
+        s.battle.teams[1].tickets()
+    );
+}
+
+/// With anyone on the ground the fight is not all in the air: no endgame.
+/// Nor with tickets to spare on either side.
+#[test]
+fn one_on_foot_or_a_spare_ticket_is_no_flyer_endgame() {
+    let (mut s, bots, _) = last_three_in_the_air();
+    s.battle.teams[1].reinforcements = 2.0;
+    assert!(!endgame(&s));
+    s.battle.teams[1].reinforcements = 1.0;
+    assert!(endgame(&s));
+    s.exit_vehicle(bots[1]);
+    assert!(!endgame(&s));
+}
+
+/// Outside the endgame (tickets to spare) the same pilots stay up.
+#[test]
+fn pilots_with_tickets_to_spare_stay_in_the_air() {
+    let (mut s, bots, _) = last_three_in_the_air();
+    s.battle.teams[0].reinforcements = 50.0;
+    s.battle.teams[1].reinforcements = 50.0;
+    assert!(!endgame(&s));
+    for _ in 0..(30 * crate::TICK_HZ) {
+        s.step(&[]);
+    }
+    for b in bots {
+        assert!(s.unit(b).unwrap().mount.is_some());
+    }
+}
+
+/// A craft that comes to rest while landing but over its landed height (on
+/// a slope, say) lets its pilot out once it has not moved for the wedge time,
+/// and not before.
+#[test]
+fn a_craft_resting_high_while_landing_lets_its_pilot_out() {
+    let (mut s, bots, craft) = last_three_in_the_air();
+    let at = Vec3::new(-40.0, 4.0, 0.0);
+    let c = s.vehicle_mut(craft[0]).unwrap();
+    c.flyer.phase = FlightPhase::Landing;
+    c.pos = at;
+    let mut out = None;
+    for _ in 0..(10 * crate::TICK_HZ) {
+        let c = s.vehicle_mut(craft[0]).unwrap();
+        c.pos = at;
+        c.vel = Vec3::ZERO;
+        s.step(&[]);
+        assert_eq!(s.vehicle(craft[0]).unwrap().flyer.phase, FlightPhase::Landing);
+        if s.unit(bots[0]).unwrap().mount.is_none() {
+            out = Some(s.tick);
+            break;
+        }
+    }
+    let out = out.expect("the pilot stayed in a craft at rest");
+    assert!(out >= WEDGED_TICKS, "out at {out}, before the wedge time");
+    let ride = s.unit(bots[0]).unwrap().ai.ride.unwrap();
+    assert_eq!(ride.block_until, crate::ai::BOARD_NEVER);
+}
+
+/// A bot gunner left in a craft whose pilot the endgame put down gets out
+/// and stays out, so the rule still holds for his side.
+#[test]
+fn a_gunner_left_aboard_is_put_down_too() {
+    let (mut s, bots, craft) = last_three_in_the_air();
+    s.seat_setup[0].as_mut().unwrap().boardable = vec![true, true];
+    s.vehicle_mut(craft[0]).unwrap().seats.push(crate::vehicle::Seat {
+        kind: SeatKind::Gunner(0),
+        occupant: None,
+    });
+    // The scene's second team-0 bot moves to the gun.
+    let g = bots[1];
+    s.exit_vehicle(g);
+    assert!(s.seat_unit(g, craft[0], 1));
+    assert!(endgame(&s));
+    // The pilot is put down (as `land_out` leaves him).
+    s.exit_vehicle(bots[0]);
+    let mut ride = s.unit(bots[0]).unwrap().ai.ride.unwrap_or_default();
+    ride.block_until = crate::ai::BOARD_NEVER;
+    s.units[bots[0].index as usize].ai.ride = Some(ride);
+    assert!(endgame(&s));
+    for _ in 0..crate::TICK_HZ {
+        s.step(&[]);
+    }
+    let u = s.unit(g).unwrap();
+    if u.alive {
+        assert!(u.mount.is_none());
+        assert_eq!(u.ai.ride.unwrap().block_until, crate::ai::BOARD_NEVER);
+    }
+}
+
+/// A human's craft is never landed for him.
+#[test]
+fn a_human_pilot_is_never_landed() {
+    let (mut s, _, _) = last_three_in_the_air();
+    let (h, hv) = human_in_flyer(&mut s, Vec3::new(0.0, 80.0, -60.0), 1);
+    for _ in 0..(30 * crate::TICK_HZ) {
+        s.step(&[]);
+    }
+    assert_eq!(s.unit(h).unwrap().mount.map(|m| m.vehicle), Some(hv));
+}
+
+/// Two craft chasing each other's aim point no longer climb past the AI's
+/// ceiling: an attack run's goal is held under it.
+#[test]
+fn an_attack_run_stays_under_the_ai_ceiling() {
+    let (mut s, b, v) = world(false, true);
+    s.flight_limits.ai = [0.0, 90.0];
+    assert!(s.seat_unit(b, v, 0));
+    let c = s.vehicle_mut(v).unwrap();
+    c.pos = Vec3::new(0.0, 85.0, 0.0);
+    c.flyer.phase = FlightPhase::Flying;
+    let c = s.vehicle(v).unwrap().clone();
+    let mut ai = FlyerAi::default();
+    let goal = attack_goal(&s, &c, &mut ai, Some(Vec3::new(0.0, 400.0, 300.0))).unwrap();
+    assert!(goal.y <= 90.0, "{goal:?}");
+    // ...and a craft already over it is asked down, at the run's slope.
+    let mut high = c.clone();
+    high.pos.y = 300.0;
+    let mut ai = FlyerAi::default();
+    let goal = attack_goal(&s, &high, &mut ai, Some(Vec3::new(0.0, 400.0, 300.0))).unwrap();
+    assert!(goal.y < 300.0, "{goal:?}");
 }

@@ -234,6 +234,14 @@ impl SoundLib {
         Some(take.secs)
     }
 
+    /// A 2-D line as [`SoundLib::play_voice`] would play it, for a player that keeps a handle
+    /// to stop it (the GC advisor): its take, its level (gain x bus x the user's slider) and
+    /// its length in seconds. The take is drawn by this library's own picker.
+    pub fn voice_line(&mut self, name: &str) -> Option<(PathBuf, f32, f32)> {
+        let t = self.prepare_voice(name)?;
+        Some((t.path, t.ears.0, t.secs))
+    }
+
     // Resolve once, draw once, and decode without requiring an output device.
     pub(super) fn prepare_voice(&mut self, name: &str) -> Option<Handed> {
         let (p, core) = self.find_named(name)?;
@@ -264,9 +272,28 @@ impl SoundLib {
         pos: Vec3,
         listener: &Listener,
     ) -> Option<f32> {
+        let nth = self.line_take(line_hash(name), nth);
         let take = self.prepare_take(name, nth, pos, listener)?;
         self.play_prepared(audio, &take);
         Some(take.secs)
+    }
+
+    /// A squad answer's drawn take `nth` ([`crate::announce::ANSWER_TAKES`]
+    /// of them) on a line that has fewer: the draw wraps round its list
+    /// (the single-take Wookiee answer plays its one take).
+    pub fn line_take(&self, hash: u32, nth: usize) -> usize {
+        let n = self.find(hash).map_or(0, |(p, _)| {
+            if p.samples.is_empty() {
+                p.segments.len()
+            } else {
+                p.samples.len()
+            }
+        });
+        if n == 0 {
+            nth
+        } else {
+            nth % n
+        }
     }
 
     pub(super) fn prepare_take(
@@ -394,11 +421,10 @@ impl SoundLib {
         }
         Ok(Line {
             name: name.to_owned(),
-            key: (level * self.bus_of(&p)).fmin(CHATTER_KEY_MAX),
+            key: (level * self.authored_bus(&p)).fmin(CHATTER_KEY_MAX),
             mode_3d: true,
             take: u8::try_from(take).ok(),
             at: Some(pos),
-            speaker: None,
         })
     }
 
@@ -411,7 +437,7 @@ impl SoundLib {
         };
         let hash = line_hash(&line.name);
         let pitch = self.find(hash)?.0.pitch.fmax(0.05);
-        let path = self.take_path_by_hash(hash, usize::from(nth))?;
+        let path = self.take_path_by_hash(hash, self.line_take(hash, usize::from(nth)))?;
         Some(self.voice_secs(&path)? / pitch)
     }
 

@@ -6,12 +6,15 @@
 //! The same camera in both games: BF2 set-up `FUN_001bc5f8` (B2:65317),
 //! update `FUN_001bc188` (B2:65050); BF1 set-up `FUN_001aaed8` (B1:52711),
 //! update `FUN_001aaa68` (B1:52444). Presentation only: the sim never reads it.
-//! Ground maps only; a space map keeps the chase camera.
+//! Space maps run it too: the soldier update that starts it (B2:159446-159463)
+//! has no map test, so a soldier killed on foot in a hangar gets it. A pilot
+//! lost with his ship keeps the held seat view instead ([`WalkSim::held_seat_view`]).
 
 use super::*;
 use core::fmath;
 use core::fmath::FloatExt;
 use core::sim::{Event, SpawnStage};
+use core::vehicle::Vehicle;
 
 /// Phase 1's ease-in: the weight is the timer over this (BF2 0x5fc51c, BF1 0x517484).
 pub const EASE_IN: f32 = 1.0;
@@ -33,9 +36,6 @@ const CAST_SPLIT: f32 = 0.75;
 /// A killer on foot is looked at this far above his feet (live, BF2
 /// Kamino, within 0.06 m; `re-spawn-flow.md` §6.5).
 const KILLER_HEAD: f32 = 1.70;
-/// PROVISIONAL: a mounted killer is looked at on his vehicle's origin.
-/// trace: the vehicle point the PS2 reads (BF2 vehicle +0xd0, BF1 +0x100).
-const KILLER_VEHICLE_UP: f32 = 0.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DeathCam {
@@ -134,10 +134,7 @@ impl WalkSim {
         }
         self.death_seen = Some(h);
         // A pilot or rider lost inside the hull keeps his seat's view.
-        if self.space_battle()
-            || self.sim.outcome.is_some()
-            || self.backdrop.is_some()
-            || self.held_seat_view().is_some()
+        if self.sim.outcome.is_some() || self.backdrop.is_some() || self.held_seat_view().is_some()
         {
             return;
         }
@@ -218,14 +215,39 @@ impl WalkSim {
         self.death_cam = Some(d);
     }
 
-    /// Where the view looks at a living killer: his vehicle when he rides,
-    /// else his head. The teammate view (issue #182) follows the same point.
+    /// Where the view looks at a living killer: the eye point of what he
+    /// controls. Both games read the killer's seat (his vehicle or turret)
+    /// before his soldier, and look at its eye point (BF2 `+0xd0`, BF1
+    /// `+0x100` of the controllable: the hover's eye E+0x340 with its
+    /// controllable at E+0x270, a soldier's 1.70 m). The teammate view
+    /// (issue #182) follows the same point.
     pub(super) fn killer_point(&self, k: UnitHandle) -> Option<Vec3> {
         let u = self.sim.unit(k)?;
-        if let Some(v) = u.mount.and_then(|m| self.sim.vehicle(m.vehicle)) {
-            return Some(v.pos + Vec3::Y * KILLER_VEHICLE_UP);
+        if let Some(m) = u.mount {
+            if let Some(v) = self.sim.vehicle(m.vehicle) {
+                return Some(self.seat_eye_point(k, v, m.seat));
+            }
         }
         Some(u.soldier.pos + Vec3::Y * KILLER_HEAD)
+    }
+
+    /// The eye point of `rider`'s seat `seat` on `v`, world. A turret seat's
+    /// eye is its `EyePointOffset` on the aim frame from the turret's pivot
+    /// (`analysis/re-turret-draw.md` 2.2, [`core::vehicle::gun::GunSetup::scope_eye`]).
+    /// A pilot's is the body section's `EyePointOffset` on the vehicle's
+    /// matrix (`re-hover-camera.md`: B2:132251). A seat with no gun uses
+    /// its own offset on the vehicle's matrix.
+    fn seat_eye_point(&self, rider: UnitHandle, v: &Vehicle, seat: u8) -> Vec3 {
+        if let Some(l) = self.sim.seat_look(rider).filter(|l| !l.gun.pilot) {
+            return l.scope_eye;
+        }
+        let offset = self
+            .vehicle_seats
+            .get(v.class as usize)
+            .and_then(|s| s.get(usize::from(seat)))
+            .and_then(|s| s.eye_point_offset)
+            .map_or(Vec3::ZERO, Vec3::from);
+        v.pos + v.rot * offset
     }
 
     /// The clear fraction of a [`CAST`] m cast from `origin` along `dir`
@@ -412,11 +434,17 @@ mod tests {
             ))
             .unwrap();
         w.death_cam.as_mut().unwrap().killer = Some(enemy);
-        ticks(&mut w, 20);
-        // Put the killer well below the body: the casts go up, clear.
-        w.sim.units[enemy.index as usize].soldier.pos.y = feet.y - 30.0;
-        ticks(&mut w, 100);
+        // Past phase 2's ease (1.5 s + 2 s), so one update reaches the goal.
+        ticks(&mut w, 119);
+        // Put the body well above the killer: the casts go up, clear. Level
+        // with the killer the lower cast, 0.05 m over the ground, meets it;
+        // a killer moved under the open terrain is lifted back onto it on
+        // his next update (issue #182 B3), so the body is raised instead,
+        // for the last update only.
+        w.sim.units[w.player.index as usize].soldier.pos.y = feet.y + 30.0;
+        ticks(&mut w, 1);
         let d = w.death_cam.unwrap();
+        assert!(d.timer > KILLER_AFTER + 1.0 / KILLER_EASE_RATE);
         let gap = (d.eye - d.look).length();
         assert!((gap - 5.0).abs() < 0.01, "eye {gap} m from the body point");
     }
@@ -458,6 +486,158 @@ mod tests {
             let want = (!hero).then_some(enemy);
             assert_eq!(w.death_cam.unwrap().killer, want, "hero {hero}");
         }
+    }
+
+    /// A hover with a pilot seat and one gunner seat, its gunner's gun
+    /// pivoting at `PIVOT` with `EYE` from it, and the pilot section's
+    /// `EyePointOffset` at `BODY_EYE`.
+    const PIVOT: Vec3 = Vec3::new(0.0, 3.0, 1.0);
+    const EYE: Vec3 = Vec3::new(0.0, 1.0, -2.0);
+    const BODY_EYE: [f32; 3] = [0.0, 2.5, 0.5];
+
+    fn hover_with_gunner(w: &mut WalkSim, pos: Vec3, yaw: f32) -> core::vehicle::VehicleHandle {
+        use core::vehicle::gun::{Aimer, GunSetup};
+        use core::vehicle::{SeatKind, SeatSetup, VehicleKind, VehicleSpec};
+        w.sim.seat_setup = vec![Some(SeatSetup {
+            radius: 5.0,
+            body_active: vec![],
+            boardable: vec![true, true],
+            exit_drop: 0.0,
+            ai_size: 1,
+            guns: vec![
+                None,
+                Some(GunSetup {
+                    weapons: vec![],
+                    fire_point: PIVOT,
+                    pivot: PIVOT,
+                    eye: EYE,
+                    aimer: Aimer {
+                        pitch: [-1.0, 1.0],
+                        ..Aimer::default()
+                    },
+                    pilot: false,
+                    turn: None,
+                    framed: false,
+                    aimer_bind: Quat::IDENTITY,
+                    weapon_aimer: None,
+                    follows_owner: false,
+                    gunner: None,
+                }),
+            ],
+        })];
+        let mut pilot = crate::vehicle_class::SeatSpec::new(SeatKind::Pilot);
+        pilot.eye_point_offset = Some(BODY_EYE);
+        let gunner = crate::vehicle_class::SeatSpec::new(SeatKind::Gunner(0));
+        w.vehicle_seats = vec![vec![pilot, gunner]];
+        w.sim.spawn_vehicle(&VehicleSpec {
+            kind: VehicleKind::Hover,
+            class: 0,
+            home_team: None,
+            neutral_when_empty: false,
+            spawn_pad: None,
+            pos,
+            yaw,
+            max_health: 1000.0,
+            health_type: core::weapon::HealthType::Vehicle,
+            seats: vec![SeatKind::Pilot, SeatKind::Gunner(0)],
+        })
+    }
+
+    /// Issue #128: a killer in a seat is looked at on that seat's eye
+    /// point, not the vehicle's origin: a driver on the body's
+    /// `EyePointOffset` on the vehicle's matrix, a gunner on his gun's
+    /// `EyePointOffset` on the aim frame from the pivot. Off the seat he is
+    /// looked at on his head again.
+    #[test]
+    fn a_mounted_killer_is_looked_at_on_his_seats_eye_point() {
+        let mut w = WalkSim::new(1, Vec3::ZERO, Some(flat()));
+        let at = Vec3::new(4.0, 1.0, -20.0);
+        let yaw = 0.6;
+        let h = hover_with_gunner(&mut w, at, yaw);
+        let spawn = |w: &mut WalkSim| {
+            w.sim
+                .spawn(&core::unit::UnitSpec::trooper(1, at + Vec3::X * 3.0))
+                .unwrap()
+        };
+        let (driver, gunner) = (spawn(&mut w), spawn(&mut w));
+        assert!(w.sim.seat_unit(driver, h, 0));
+        assert!(w.sim.seat_unit(gunner, h, 1));
+        w.sim.arm(h.index as usize);
+        // The gunner looks somewhere off the hull's axis.
+        let look = (0.5, -0.2);
+        w.sim.vehicle_mut(h).unwrap().guns[1].as_mut().unwrap().look = look;
+        let v = w.sim.vehicle(h).unwrap();
+        let (pos, rot) = (v.pos, v.rot);
+        let want = pos + rot * Vec3::from(BODY_EYE);
+        let got = w.killer_point(driver).unwrap();
+        assert!((got - want).length() < 1e-4, "driver {got} vs {want}");
+        let [x, y, z] = core::vehicle::gun::frame(look);
+        let want = pos + rot * (PIVOT + x * EYE.x + y * EYE.y + z * EYE.z);
+        let got = w.killer_point(gunner).unwrap();
+        assert!((got - want).length() < 1e-4, "gunner {got} vs {want}");
+        // Not the origin, and not the look's yaw alone.
+        assert!((got - pos).length() > 1.0);
+        let flat_eye =
+            pos + rot * (PIVOT + core::vehicle::gun::turned(EYE, Vec3::ZERO, look.0, 0.0));
+        assert!((got - flat_eye).length() > 0.1, "the look's pitch counts");
+        // Out of the seat: his head.
+        w.sim.unseat_unit(driver);
+        let u = w.sim.unit(driver).unwrap();
+        let head = u.soldier.pos + Vec3::Y * KILLER_HEAD;
+        assert_eq!(w.killer_point(driver), Some(head));
+    }
+
+    /// The death camera's phase 2 settles on a mounted killer's seat eye.
+    #[test]
+    fn phase_two_turns_to_a_mounted_killers_eye_point() {
+        let (mut w, feet) = dead_walk(0.0);
+        let h = hover_with_gunner(&mut w, feet + Vec3::new(5.0, 0.0, -25.0), 1.2);
+        let driver = w
+            .sim
+            .spawn(&core::unit::UnitSpec::trooper(
+                1,
+                feet + Vec3::new(8.0, 0.0, -25.0),
+            ))
+            .unwrap();
+        assert!(w.sim.seat_unit(driver, h, 0));
+        w.death_cam.as_mut().unwrap().killer = Some(driver);
+        ticks(&mut w, 75);
+        let d = w.death_cam.unwrap();
+        let eye = w.killer_point(driver).unwrap();
+        let origin = w.sim.vehicle(h).unwrap().pos;
+        let to = |p: Vec3| {
+            forward(&w)
+                .dot((p - d.eye).normalize())
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees()
+        };
+        assert!(to(eye) < 2.0, "view {} deg off the seat's eye", to(eye));
+        assert!(
+            to(origin) > 2.0,
+            "not the hull's origin ({} deg)",
+            to(origin)
+        );
+    }
+
+    /// A soldier killed on foot in a space round gets the death camera: the
+    /// soldier update that starts it has no map test (B2:159446-159463).
+    #[test]
+    fn a_space_round_foot_death_runs_the_death_camera() {
+        let mut w = WalkSim::new(1, Vec3::ZERO, Some(flat()));
+        w.sim
+            .landing_regions
+            .push(core::region::Region::sphere(Vec3::ZERO, 10.0));
+        assert!(w.space_battle());
+        ticks(&mut w, 10);
+        w.sim
+            .kill_environment(w.player, core::sim::DeathCause::Suicide);
+        ticks(&mut w, 1);
+        let start = w.death_cam.expect("the death camera starts in space");
+        ticks(&mut w, 40);
+        let d = w.death_cam.unwrap();
+        assert!((d.eye - start.eye).length() > 1.0, "it pulls back");
+        assert_eq!(w.camera().position, d.camera(w.fov_y()).position);
     }
 
     #[test]

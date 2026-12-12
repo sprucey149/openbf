@@ -340,6 +340,14 @@ fn free_bot(sim: &Sim, i: usize, team: u8, vh: VehicleHandle) -> bool {
         && o.droideka.is_none()
         && o.command.is_none()
         && o.ai.lost.is_none()
+        // Card GCTF: a ground CTF runner (a fetcher on offense, the carrier,
+        // an escort) is on his CTF walk, not free for a turret: tat2 team 0
+        // fetchers sat in a turret behind their own base, and carriers
+        // manned turrets with the flag. PROVISIONAL: the original's CTF
+        // agent walks these states itself (`FUN_002c5a88` states 2-4).
+        // trace: whether the original's turret offer can take a CTF agent
+        // in states 2-4.
+        && !crate::goals::ctf_keeps_walking(sim, sim.handle(i))
         && o.ai.ride.is_none_or(|r| {
             r.board.is_none()
                 && sim.tick >= r.own_search_until

@@ -87,8 +87,12 @@ impl SoundLib {
             self.play(audio, &name, pos, listener);
         }
     }
-    /// The soldier asks again once its own handle ends. Streamed speech stays
-    /// with Commander; a sample never occupies the commander's voice queue.
+    /// The units' own-handle one-shots (`event_sounds::hero_sample_asks`):
+    /// each starts when its handle is idle, at the unit, gated as any start
+    /// (its interval and chance); the unit asks again once it ends. A stream
+    /// line (the wampa's low-health chatter) plays its take here too: a
+    /// unit's own handle is never one of the voice slots. An ask that ends
+    /// (the unit died) drops its handle, and with it the sound.
     pub fn hero_samples(
         &mut self,
         asks: &[(UnitHandle, String, Vec3)],
@@ -101,8 +105,7 @@ impl SoundLib {
         let mut out = Vec::new();
         for (unit, name, pos) in asks {
             let key = (*unit, crate::classdb::fnv1a_lowercase(name));
-            if self.streamed(name)
-                || self.find_named(name).is_some_and(|(p, _)| p.looping)
+            if self.find_named(name).is_some_and(|(p, _)| p.looping)
                 || self
                     .hero_voices
                     .get(&key)

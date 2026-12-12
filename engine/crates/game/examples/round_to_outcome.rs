@@ -400,6 +400,13 @@
 //! line per change to stderr (card AMBM; `game::music::HeadlessLog`). It
 //! only reads the sim.
 //!
+//! ## The voice — `VOICE_LOG`
+//! `VOICE_LOG=<dir>` writes the battle's voice as the sound log hears it
+//! (`game::event_sounds::SoundLog::voice`: every call with its gate outcome,
+//! every line any voice slot starts, the sample-bank one-shots) to
+//! `<dir>/<map>_<seed>.csv`. The commander and the bank are presentation
+//! only: they read the sim and draw nothing from it.
+//!
 //! ## A black box snapshot — `BLACKBOX_AT`, `BLACKBOX_ON`
 //! The playtest black box (`game::blackbox`, card BLKB) on a headless round:
 //! `BLACKBOX_AT=<tick>` writes the last 60 s at that tick,
@@ -616,6 +623,13 @@ struct Cfg {
     more_proxies: Vec<(u8, core::ai::proxy::Profile)>,
     /// `BOT_CENSUS=1` (module header): the bot census lines.
     bot_census: bool,
+    /// `SWEEP_MODE=ctf|1flag` (card GCTF): play the map's ground CTF
+    /// mission (`<key>_ctf.ron` / `<key>_1flag.ron`, the `_cw` one under
+    /// `SWEEP_ERA=cw`) instead of its Conquest. Unset or `con`: Conquest.
+    ctf_mode: Option<&'static str>,
+    /// `SWEEP_CTF_SIDES=a:b` (card GCTF): per-side capture targets at the
+    /// default limit, mission team 1 first, over the mission's own.
+    ctf_sides: Option<(u32, u32)>,
 }
 
 impl Cfg {
@@ -680,6 +694,19 @@ impl Cfg {
                         .collect()
                 })
                 .unwrap_or_default(),
+            ctf_mode: match var("SWEEP_MODE").as_deref() {
+                None | Some("con") => None,
+                Some("ctf") => Some("ctf"),
+                Some("1flag") => Some("1flag"),
+                Some(m) => panic!("SWEEP_MODE={m}: con, ctf or 1flag"),
+            },
+            ctf_sides: var("SWEEP_CTF_SIDES").map(|v| {
+                let (a, b) = v.split_once(':').expect("SWEEP_CTF_SIDES requires a:b");
+                (
+                    a.parse().expect("SWEEP_CTF_SIDES a"),
+                    b.parse().expect("SWEEP_CTF_SIDES b"),
+                )
+            }),
             bot_census: var("BOT_CENSUS").is_some_and(|v| v != "0"),
         }
     }
@@ -751,6 +778,10 @@ fn cfg() -> Cfg {
 /// faction orders).
 const CHECK_MAPS: [&str; 3] = ["bf1_yav2", "tat1", "bf1_nab2"];
 
+/// Card GCTF: bots a side in a CTF round, the shell's CTF default
+/// (`ui::shell::options`, `ctf_numbots`).
+const CTF_BOTS: u32 = 16;
+
 /// The mission the sweep plays on `key`: `missions/<key>_con.ron` (or the
 /// `_con_cw` one under `SWEEP_ERA=cw`), from `SWEEP_MISSION_DIR` when set.
 fn mission_path(key: &str) -> std::path::PathBuf {
@@ -758,6 +789,15 @@ fn mission_path(key: &str) -> std::path::PathBuf {
     let dir = c.mission_dir.unwrap_or_else(|| {
         std::path::PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"))
     });
+    // `SWEEP_MODE=ctf|1flag`: the map's CTF mission.
+    if let Some(mode) = c.ctf_mode {
+        let cw = dir.join(format!("{key}_{mode}_cw.ron"));
+        return if c.era_cw && cw.exists() {
+            cw
+        } else {
+            dir.join(format!("{key}_{mode}.ron"))
+        };
+    }
     let cw = dir.join(format!("{key}_con_cw.ron"));
     let con = dir.join(format!("{key}_con.ron"));
     if c.era_cw && cw.exists() {
@@ -772,6 +812,9 @@ fn mission_path(key: &str) -> std::path::PathBuf {
 
 /// The mode of [`mission_path`]'s file, by its name.
 fn mission_mode(key: &str) -> &'static str {
+    if let Some(mode) = cfg().ctf_mode {
+        return mode;
+    }
     let path = mission_path(key);
     if path.to_string_lossy().ends_with("_ass.ron") {
         "ass"
@@ -1299,6 +1342,41 @@ fn sweep_parity() -> Vec<(String, bool, game::layout::ParityFix)> {
                 _ => panic!("SWEEP_PARITY row {r:?}: kind neutral|start|spawnw|goals|allydrop"),
             };
             (f[0].to_owned(), cw, fix)
+        })
+        .collect()
+}
+
+/// `SWEEP_CTF_FIX` (env, card GCTF): `map:mode:gcw|cw:post:kind[:value]`
+/// rows separated by `;`, kind `neutral`, `team:N`, `spawnw:W` or
+/// `dropnodes:i,j,..` (spawn-path node indexes).
+fn sweep_ctf_fix() -> Vec<(String, String, bool, String, game::layout::CtfFix)> {
+    use game::layout::CtfFix;
+    let Ok(v) = std::env::var("SWEEP_CTF_FIX") else {
+        return Vec::new();
+    };
+    v.split(';')
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| {
+            let f: Vec<&str> = r.trim().split(':').collect();
+            let val = f.get(5).copied().unwrap_or("");
+            let fix = match f.get(4) {
+                Some(&"neutral") => CtfFix::Neutral,
+                Some(&"team") => CtfFix::Team(val.parse().expect("team")),
+                Some(&"spawnw") => CtfFix::SpawnWeight(val.parse().expect("spawnw")),
+                Some(&"dropnodes") => CtfFix::DropSpawnNodes(
+                    val.split(',')
+                        .map(|x| x.parse::<u32>().expect("node"))
+                        .fold(0, |m, i| m | (1 << i)),
+                ),
+                _ => panic!("SWEEP_CTF_FIX row {r:?}"),
+            };
+            (
+                f[0].to_owned(),
+                f[1].to_owned(),
+                f[2] == "cw",
+                f[3].to_owned(),
+                fix,
+            )
         })
         .collect()
 }
@@ -2670,6 +2748,226 @@ impl NativeCensus {
     }
 }
 
+/// `MELEE_CENSUS=1` (card GCTF, melee natives): the melee-only units
+/// (`core::ai::brawler::melee_only`: tat3's Gamorreans and the like) against
+/// the two armies, STDERR only. Kills by them and of them with the range,
+/// carriers they killed (flag rounds), and twice a second every army foot
+/// bot within 20 m of a hostile one: in which band, whether it targets one,
+/// whether it is walking toward it, and its behaviour.
+///
+/// ```text
+/// melee <key>: units U | kills K (army deaths A, share S %) range p50/p90 | died D range p50/p90 |
+///   carriers C of CD | near <3 n0 3-8 n1 8-20 n2 | 3-20 targeting T % closing C % | beh ...
+/// ```
+#[derive(Default)]
+struct MeleeCensus {
+    units: std::collections::BTreeSet<u32>,
+    kill_range: Vec<f32>,
+    died_range: Vec<f32>,
+    army_deaths: u32,
+    carrier_kills: u32,
+    carrier_deaths: u32,
+    near: [u32; 3],
+    targeting: u32,
+    closing: u32,
+    beh: std::collections::BTreeMap<String, u32>,
+    victim: std::collections::BTreeMap<String, u32>,
+    /// Sums and counts: speed of army bots stepping away (XZ m/s, inside
+    /// 8 m), and of the melee units closing on someone inside 20 m.
+    speeds: [f32; 4],
+    /// Damage the armies' hits did to melee units, and blocked shots
+    /// (deflects by a melee unit's weapon class).
+    dealt: f64,
+    deflects: u32,
+}
+
+impl MeleeCensus {
+    fn observe(&mut self, sim: &core::sim::Sim, t: u64) {
+        use core::sim::Event;
+        let melee = |h: &core::unit::UnitHandle| {
+            sim.units
+                .get(h.index as usize)
+                .is_some_and(|u| core::ai::brawler::melee_only(sim, u))
+        };
+        let army = |h: &core::unit::UnitHandle| {
+            sim.units.get(h.index as usize).is_some_and(|u| u.team < 2)
+        };
+        let dist = |a: &core::unit::UnitHandle, b: &core::unit::UnitHandle| {
+            let (p, q) = (
+                sim.units[a.index as usize].soldier.pos,
+                sim.units[b.index as usize].soldier.pos,
+            );
+            glam::Vec2::new(p.x - q.x, p.z - q.z).length()
+        };
+        let mut melee_victims = Vec::new();
+        for ev in &sim.events {
+            if let Event::Kill { shooter, victim } = ev {
+                if army(victim) {
+                    self.army_deaths += 1;
+                }
+                if melee(shooter) && army(victim) {
+                    self.kill_range.push(dist(shooter, victim));
+                    melee_victims.push(victim.index);
+                    let v = &sim.units[victim.index as usize];
+                    let c = core::perception::contact_of(&v.ai, *shooter);
+                    let k = match c {
+                        None => "unknown",
+                        Some(c) if c.seen_now => "seen",
+                        Some(c) if c.heard => "heard",
+                        Some(_) => "remembered",
+                    };
+                    *self
+                        .victim
+                        .entry(format!("{k}/{:?}", v.ai.step))
+                        .or_default() += 1;
+                }
+                if melee(victim) && army(shooter) {
+                    self.died_range.push(dist(shooter, victim));
+                }
+            }
+        }
+        for ev in &sim.events {
+            match ev {
+                Event::Hit {
+                    shooter,
+                    victim,
+                    damage,
+                    ..
+                } if melee(victim) && army(shooter) => {
+                    self.dealt += f64::from(*damage);
+                }
+                Event::SaberContact {
+                    weapon_class,
+                    deflect: true,
+                    ..
+                } if sim.alive_units().any(|(_, o)| {
+                    o.weapon_class as u32 == *weapon_class && core::ai::brawler::melee_only(sim, o)
+                }) =>
+                {
+                    self.deflects += 1;
+                }
+                _ => {}
+            }
+        }
+        for ev in &sim.events {
+            if let Event::FlagDropped { unit, .. } = ev {
+                if !sim.units.get(unit.index as usize).is_some_and(|u| u.alive) {
+                    self.carrier_deaths += 1;
+                    if melee_victims.contains(&unit.index) {
+                        self.carrier_kills += 1;
+                    }
+                }
+            }
+        }
+        if t % 15 != 0 {
+            return;
+        }
+        let brawlers: Vec<_> = sim
+            .alive_units()
+            .filter(|(_, u)| core::ai::brawler::melee_only(sim, u))
+            .map(|(h, u)| (h, u.team, u.soldier.pos))
+            .collect();
+        for (h, _, _) in &brawlers {
+            self.units.insert(h.index);
+            let m = &sim.units[h.index as usize];
+            let v = glam::Vec2::new(m.soldier.vel.x, m.soldier.vel.z);
+            if v.length() > 1.0 {
+                self.speeds[2] += v.length();
+                self.speeds[3] += 1.0;
+            }
+        }
+        if brawlers.is_empty() {
+            return;
+        }
+        for (_, u) in sim.alive_units() {
+            if u.team >= 2 || u.mount.is_some() || u.controller != core::unit::Controller::Ai {
+                continue;
+            }
+            let p = u.soldier.pos;
+            let Some((d, to)) = brawlers
+                .iter()
+                .filter(|(_, team, _)| sim.hostile(u.team, *team))
+                .map(|(_, _, q)| {
+                    let to = glam::Vec2::new(q.x - p.x, q.z - p.z);
+                    (to.length(), to)
+                })
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+            else {
+                continue;
+            };
+            if d >= 20.0 {
+                continue;
+            }
+            let band = if d < 3.0 {
+                0
+            } else if d < 8.0 {
+                1
+            } else {
+                2
+            };
+            self.near[band] += 1;
+            if band == 0 {
+                continue;
+            }
+            let targets =
+                u.ai.target
+                    .and_then(|f| f.unit())
+                    .and_then(|h| sim.unit(h))
+                    .is_some_and(|o| core::ai::brawler::melee_only(sim, o));
+            self.targeting += u32::from(targets);
+            let v = glam::Vec2::new(u.soldier.vel.x, u.soldier.vel.z);
+            self.closing += u32::from(v.dot(to / d.max(0.01)) > 0.5);
+            if band == 1 && v.dot(to / d.max(0.01)) < -0.5 {
+                self.speeds[0] += v.length();
+                self.speeds[1] += 1.0;
+            }
+            *self.beh.entry(format!("{:?}", u.ai.behaviour)).or_default() += 1;
+        }
+    }
+
+    fn line(&mut self, key: &str) -> String {
+        let q = |v: &mut Vec<f32>, f: f32| {
+            if v.is_empty() {
+                return f32::NAN;
+            }
+            v.sort_by(f32::total_cmp);
+            v[((v.len() - 1) as f32 * f) as usize]
+        };
+        let kills = self.kill_range.len();
+        let mid = (self.near[1] + self.near[2]).max(1) as f32;
+        let beh: Vec<String> = self.beh.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        let victim: Vec<String> = self
+            .victim
+            .iter()
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect();
+        format!(
+            "melee {key}: units {} | kills {kills} (army deaths {}, share {:.1} %) range {:.1}/{:.1} | died {} range {:.1}/{:.1} | carriers {} of {} | near <3 {} 3-8 {} 8-20 {} | 3-20 targeting {:.0} % closing {:.0} % | beh {} | victims {} | away-speed {:.1} melee-speed {:.1} | dealt {:.0} deflects {}\n",
+            self.units.len(),
+            self.army_deaths,
+            100.0 * kills as f32 / self.army_deaths.max(1) as f32,
+            q(&mut self.kill_range, 0.5),
+            q(&mut self.kill_range, 0.9),
+            self.died_range.len(),
+            q(&mut self.died_range, 0.5),
+            q(&mut self.died_range, 0.9),
+            self.carrier_kills,
+            self.carrier_deaths,
+            self.near[0],
+            self.near[1],
+            self.near[2],
+            100.0 * self.targeting as f32 / mid,
+            100.0 * self.closing as f32 / mid,
+            beh.join(" "),
+            victim.join(" "),
+            self.speeds[0] / self.speeds[1].max(1.0),
+            self.speeds[2] / self.speeds[3].max(1.0),
+            self.dealt,
+            self.deflects,
+        )
+    }
+}
+
 fn deaths_on() -> bool {
     std::env::var_os("SWEEP_DEATHS").is_some()
 }
@@ -2677,9 +2975,11 @@ fn deaths_on() -> bool {
 /// Deaths per team (the victim's; a team above 1 counts as 1) by cause:
 /// kill, death region, fall, destroyed vehicle, attackerless blast, the kill
 /// floor, a landing under the map, a lost bot's recycle (card KFLR), a
-/// stalled bot's (card RCYC), confirmed Respawn, hero time exhaustion.
+/// stalled bot's (card RCYC), confirmed Respawn, hero time exhaustion, the
+/// boundary's countdown (card BNDY; its own `boundary` line, so the `deaths`
+/// line keeps its shape).
 #[derive(Default)]
-struct Deaths([[u32; 11]; 2], Option<Clamp>, Vec<bool>);
+struct Deaths([[u32; 12]; 2], Option<Clamp>, Vec<bool>);
 
 /// Card FLNK: the hubs' visit test runs every this many ticks (4 Hz at
 /// 30 ticks a second, about the PS2 samples' rate).
@@ -2756,6 +3056,7 @@ impl Deaths {
                         DeathCause::UnderMap | DeathCause::Embedded => 6,
                         DeathCause::Lost => 7,
                         DeathCause::Stalled => 8,
+                        DeathCause::Boundary => 11,
                     },
                 ),
                 _ => continue,
@@ -2791,7 +3092,7 @@ impl Deaths {
     }
 
     fn line(&self, key: &str, sim: &core::sim::Sim) -> String {
-        let t = |d: &[u32; 11]| {
+        let t = |d: &[u32; 12]| {
             format!(
                 "kill {} region {} fall {} vehicle {} blast {} floor {} under {} lost {} stalled {} suicide {} hero_exhausted {}",
                 d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7], d[8], d[9], d[10]
@@ -2801,6 +3102,11 @@ impl Deaths {
             "deaths {key}: team0 {} | team1 {}\n",
             t(&self.0[0]),
             t(&self.0[1])
+        );
+        let _ = writeln!(
+            text,
+            "boundary {key}: team0 {} | team1 {}",
+            self.0[0][11], self.0[1][11]
         );
         // Card FFLN: who the fire landed on (the sim's own counters).
         let n = &sim.nav_stats;
@@ -5678,13 +5984,22 @@ struct FlyerCensus {
     kills: u32,
 }
 
+/// Is one of `v`'s crew counting down outside the boundary (card BNDY: the
+/// countdown is each unit's own)?
+fn crew_leaving(sim: &core::sim::Sim, v: &core::vehicle::Vehicle) -> bool {
+    v.seats
+        .iter()
+        .filter_map(|s| s.occupant)
+        .any(|o| sim.unit(o).is_some_and(|u| u.leaving.is_some()))
+}
+
 impl FlyerCensus {
     fn observe(&mut self, sim: &core::sim::Sim) {
         self.observe_flights(sim);
         // After the events: read for the next tick's deaths.
         self.was_leaving.clear();
         self.was_leaving
-            .extend(sim.vehicles.iter().map(|v| v.flyer.leaving.is_some()));
+            .extend(sim.vehicles.iter().map(|v| crew_leaving(sim, v)));
     }
 
     fn observe_flights(&mut self, sim: &core::sim::Sim) {
@@ -5740,7 +6055,7 @@ impl FlyerCensus {
                 }
                 self.climb_sum += f64::from(v.vel.y.abs());
                 self.slow += u64::from(v.vel.length() < 2.0);
-                self.leaving += u64::from(v.flyer.leaving.is_some());
+                self.leaving += u64::from(crew_leaving(sim, v));
             }
             if v.alive && v.flyer.phase == FlightPhase::Flying {
                 self.air_ticks += 1;
@@ -5819,6 +6134,85 @@ impl FlyerCensus {
 
 /// Play one map's round and BUILD its output instead of printing it, so the
 /// maps can run on worker threads and still print in discovery order.
+/// Card BNDY, `SWEEP_BOUNDARY=1`: each death outside the map's boundary, with
+/// where and how the unit stood the tick before (its seat is gone by the death
+/// event), and the count per team.
+#[derive(Default)]
+struct EdgeDeaths {
+    /// Per unit index: the kind, class name and pad of the vehicle it rode last
+    /// tick, `None` on foot.
+    seat: Vec<Option<(core::vehicle::VehicleKind, String, Option<u32>)>>,
+    count: [u32; 2],
+    /// Unit-ticks counting down outside: 0 means nobody ever left, so the
+    /// round's hashes are the ones it had before the countdown existed.
+    leaving_ticks: u64,
+    lines: String,
+}
+
+impl EdgeDeaths {
+    fn observe(
+        &mut self,
+        key: &str,
+        sim: &core::sim::Sim,
+        class_names: &[Vec<String>; 2],
+        vehicle_classes: &[String],
+    ) {
+        for ev in &sim.events {
+            let core::sim::Event::EnvDeath {
+                unit,
+                cause: core::sim::DeathCause::Boundary,
+            } = *ev
+            else {
+                continue;
+            };
+            let Some(u) = sim.units.get(unit.index as usize) else {
+                continue;
+            };
+            let team = usize::from(u.team.min(1));
+            self.count[team] += 1;
+            let class = class_names[team]
+                .get(usize::from(u.spec.class))
+                .map_or("?", |n| n.as_str());
+            let seat = self.seat.get(unit.index as usize).cloned().flatten();
+            let seat = seat.map_or("foot".to_string(), |(k, name, pad)| {
+                format!("{k:?} {name} pad {pad:?}")
+            });
+            let _ = writeln!(
+                self.lines,
+                "  boundary death {key} tick {} unit {} team {} class {class} {seat} at ({:.1},{:.1})",
+                sim.tick, unit.index, u.team, u.soldier.pos.x, u.soldier.pos.z
+            );
+        }
+        self.leaving_ticks += sim
+            .units
+            .iter()
+            .filter(|u| u.alive && u.leaving.is_some())
+            .count() as u64;
+        self.seat.clear();
+        self.seat.extend(sim.units.iter().map(|u| {
+            u.mount
+                .filter(|_| u.alive)
+                .and_then(|m| sim.vehicle(m.vehicle))
+                .map(|v| {
+                    let name = vehicle_classes
+                        .get(v.class as usize)
+                        .map_or("?", String::as_str);
+                    (v.kind, name.to_string(), v.spawn_pad)
+                })
+        }));
+    }
+
+    fn line(&self, key: &str) -> String {
+        format!(
+            "{}boundary_deaths {key}: team0 {} team1 {} leaving_unit_s {:.1}\n",
+            self.lines,
+            self.count[0],
+            self.count[1],
+            self.leaving_ticks as f32 / core::TICK_HZ as f32
+        )
+    }
+}
+
 fn run_map(
     key: &str,
     path: &Path,
@@ -5842,7 +6236,23 @@ fn run_map(
     };
     // BF2 maps keep their command posts in a mode sublevel; without this
     // every BF2 map reports zero posts and stalls for the wrong reason.
-    scene.apply_mode_layer(mission_mode(key));
+    // A CTF mission names its own world sublevels, as the game's battle
+    // loader takes them (`assets::load_battle_scene_with_layers`).
+    let ctf_mission = cfg()
+        .ctf_mode
+        .and_then(|_| mission_for(key, &mut String::new()));
+    let ctf_layers = ctf_mission
+        .as_ref()
+        .map(|m| m.layers.clone())
+        .unwrap_or_default();
+    if ctf_layers.is_empty() || scene.apply_mission_layers(&ctf_layers).is_empty() {
+        scene.apply_mode_layer(mission_mode(key));
+    }
+    // A CTF mission's start KillObjects leave the scene, as the game's
+    // loader removes them (`mission::scene_kills`).
+    if let Some(m) = &ctf_mission {
+        scene.kill_objects(m.scene_kills());
+    }
     // Shared props (command-post models, crates, turrets) carry their own
     // collision; without them the sweep runs a world the game never has.
     let common_dir = path
@@ -5863,7 +6273,49 @@ fn run_map(
     }
 
     let mission = mission_for(key, &mut out);
-    let mut layout = game::layout::MapLayout::from_manifest(&scene.manifest);
+    let ctf_def = cfg()
+        .ctf_mode
+        .and(mission.as_ref())
+        .and_then(|m| m.ctf.clone());
+    if cfg().ctf_mode.is_some() && ctf_def.is_none() {
+        outln!(
+            out,
+            "{key:10} no CTF mission at {}",
+            mission_path(key).display()
+        );
+        return MapReport {
+            text: out,
+            census: String::new(),
+            stats: None,
+            round: None,
+        };
+    }
+    // A CTF round keeps its spawn-only posts as the game's battle does.
+    let mut layout = if ctf_def.is_some() {
+        game::layout::MapLayout::from_mission_manifest_mode(
+            &scene.manifest,
+            false,
+            mission.as_ref().is_some_and(|m| m.has_script()),
+            true,
+        )
+    } else {
+        game::layout::MapLayout::from_manifest(&scene.manifest)
+    };
+    // Issue #202: a Conquest round's destroyable posts, as the game adds them.
+    if let Some(m) = mission
+        .as_ref()
+        .filter(|m| m.mode == "con" && !m.has_script())
+    {
+        let classes_dir = path
+            .parent()
+            .map(|p| p.join("classes"))
+            .unwrap_or_else(|| std::path::PathBuf::from("classes"));
+        if let Ok(db) =
+            game::vehicle_pads::post_class_db(&scene.manifest, path, &classes_dir, &m.factions())
+        {
+            layout.admit_destroyable_posts(&scene.manifest, &db);
+        }
+    }
     let parity = sweep_parity();
     let parity: Vec<(&str, bool, game::layout::ParityFix)> = parity
         .iter()
@@ -5872,6 +6324,22 @@ fn run_map(
     let applied = mission
         .as_ref()
         .map(|m| layout.apply_mission_with(m, &parity));
+    // Card GCTF (`SWEEP_CTF_FIX`): ground CTF map-fix trial rows by post
+    // name, after the mission's own and `layout::CTF_PARITY`'s.
+    if let Some(m) = mission.as_ref() {
+        let rows = sweep_ctf_fix();
+        let rows: Vec<(&str, &str, bool, &str, game::layout::CtfFix)> = rows
+            .iter()
+            .map(|(a, b, c, d, f)| (a.as_str(), b.as_str(), *c, d.as_str(), *f))
+            .collect();
+        layout.apply_ctf_parity(m, &rows);
+        // `SWEEP_CTF_TRACE=1`: each post's name by the census's index.
+        if std::env::var("SWEEP_CTF_TRACE").as_deref() == Ok("1") {
+            for (i, c) in layout.cps.iter().enumerate() {
+                eprintln!("ctftrace {} post cp{i} {} team {} at {:.0},{:.0},{:.0} w {} path {:?}", m.map, c.name, c.team, c.pos.x, c.pos.y, c.pos.z, c.ai_spawn_weight, c.spawn_path.as_ref().and_then(|n| layout.paths.iter().find(|p| p.name.eq_ignore_ascii_case(n))).map(|p| p.nodes.iter().map(|q| (q.pos.x as i32, q.pos.z as i32)).collect::<Vec<_>>()));
+            }
+        }
+    }
 
     // The mission's ticket pools have to be in place before the sim
     // spawns anyone, so the battle census starts consistent.
@@ -5899,6 +6367,13 @@ fn run_map(
     let counts = cfg()
         .combatants
         .map_or(defaults.scaled(cfg().team_pct, 100).combatants, |n| [n; 2]);
+    // A CTF round fields the shell's CTF bot count a side (its default),
+    // unless `SWEEP_COMBATANTS` says otherwise.
+    let counts = if ctf_def.is_some() && cfg().combatants.is_none() {
+        [CTF_BOTS; 2]
+    } else {
+        counts
+    };
     // Issue #171: `SWEEP_TEAM_COMBATANTS=a:b`, a per-team pair for a
     // bot-count ladder arm (overrides the line above).
     let counts = std::env::var("SWEEP_TEAM_COMBATANTS")
@@ -6109,6 +6584,7 @@ fn run_map(
             Vec::new()
         }
     };
+    w.link_destroyable_posts(&layout);
     // The proxy counts as a human for difficulty from the opening wave,
     // just as it does after set_proxy. Slot 0 is vacated before this census.
     if slot0_is_bot() {
@@ -6172,6 +6648,71 @@ fn run_map(
                 if w.name.eq_ignore_ascii_case(game::jawa::ARC_CASTER) {
                     game::jawa::scale_arc_caster(w, share / game::jawa::NATIVE_ARC_CASTER_SCALE);
                 }
+            }
+        }
+    }
+    // Issue #202: the mission's world events (Kashyyyk's gate and walls,
+    // Death Star's bridges, Mustafar's bridge, Tantive IV's turbine), as the
+    // game's battle setup installs them for a mission with no script.
+    if let Some(m) = mission
+        .as_ref()
+        .filter(|m| !m.has_script() && !m.world_events.is_empty())
+    {
+        let rt = game::campaign_runtime::WorldEventRuntime::new(
+            m.world_events.clone(),
+            &scene,
+            &layout,
+            &w.post_keys,
+            &w.sim,
+        );
+        if rt.is_live() {
+            w.world_events = Some(rt);
+        }
+    }
+    // Card GCTF: the CTF round, built by the battle's own setup.
+    if let (Some(m), Some(def)) = (mission.as_ref(), ctf_def.as_ref()) {
+        let mut def = def.clone();
+        if let Some(sides) = cfg().ctf_sides {
+            def.score_limit_sides = Some(sides);
+        }
+        if let Err(e) = game::ctf_setup::install(&mut w, &scene, m, &def, &classes_dir) {
+            outln!(out, "{key:10} CTF setup failed: {e:#}");
+            return MapReport {
+                text: out,
+                census: String::new(),
+                stats: None,
+                round: None,
+            };
+        }
+        let c = w.sim.ctf.as_ref().expect("installed");
+        outln!(
+            out,
+            "    ctf {key} setup {:?} limits {}/{} flags {}",
+            c.mode,
+            c.limit(0),
+            c.limit(1),
+            c.flags.len()
+        );
+        // `SWEEP_CTF_TRACE=1`: the flags' homes, the capture regions and
+        // each CTFOffense goal's walk end (read-only).
+        if std::env::var("SWEEP_CTF_TRACE").as_deref() == Ok("1") {
+            for (i, f) in c.flags.iter().enumerate() {
+                eprintln!(
+                    "ctftrace {key} setup flag {i} team {:?} home {:.1?}",
+                    f.team, f.home_pos
+                );
+            }
+            for (i, r) in c.capture_regions.iter().enumerate() {
+                eprintln!(
+                    "ctftrace {key} setup region {i} at {:.1?} radius {:.1}",
+                    r.pos, r.radius
+                );
+            }
+            for g in w.sim.ai_goals.slots.iter().flatten() {
+                eprintln!(
+                    "ctftrace {key} setup goal team {} {:?} {:?}",
+                    g.team, g.kind, g.target
+                );
             }
         }
     }
@@ -6294,6 +6835,9 @@ fn run_map(
     let mut longest = LongestRun::default();
     let mut noprog = NoProgress::default();
     let mut deaths = deaths_on().then(Deaths::default);
+    let mut edge_deaths = std::env::var("SWEEP_BOUNDARY")
+        .is_ok_and(|v| v == "1")
+        .then(EdgeDeaths::default);
     let mut natives = std::env::var_os("NATIVE_CENSUS").map(|_| NativeCensus::default());
     let mut embed = embed_on().then(Embed::default);
     let mut shots = std::env::var_os("SWEEP_SHOTS").map(|_| Shots::default());
@@ -6312,6 +6856,7 @@ fn run_map(
         let hands = Hands::new(&w.teams);
         (vis, game::animator::census::Census::default(), hands)
     });
+    let mut melee_census = std::env::var_os("MELEE_CENSUS").map(|_| MeleeCensus::default());
     let mut recycles = (census.is_some() || deaths.is_some()).then(Recycles::default);
     let mut shares = census.is_some().then(Shares::default);
     let mut spawns = std::env::var_os("SPAWN_CENSUS").map(|_| Spawns::default());
@@ -6398,6 +6943,18 @@ fn run_map(
     // AMBM), a line per change to stderr.
     let tickets = [0, 1].map(|i| w.sim.battle.teams[i].tickets());
     let mut music = game::music::HeadlessLog::from_env(path, mission.as_ref(), tickets);
+    // `VOICE_LOG=<dir>`: the battle's voice (calls, every slot's starts).
+    let mut voice_log = std::env::var_os("VOICE_LOG").and_then(|dir| {
+        let m = mission.as_ref()?;
+        // The log never feeds a campaign's `AudioStreamComplete`
+        // (`walk::campaign` reads `voice_playing`): rounds here run no
+        // campaign runtime, and one that did would get no log commander.
+        if w.voice.is_none() && w.campaign.is_none() {
+            w.voice = Some(game::announce::Commander::for_battle(m, &layout, &w));
+        }
+        let log = game::event_sounds::SoundLog::new_for(path, &w, Some(m));
+        Some((std::path::PathBuf::from(dir), log))
+    });
     let mut turret_census = TurretCensus::default();
     let has_turrets = w
         .sim
@@ -6424,10 +6981,225 @@ fn run_map(
     let mut tick_us = Vec::new();
     let mut flyer_census = FlyerCensus::default();
     let mut sides = SidesCensus::start(&w.sim);
+    // Issue #202 (`OBJ_CENSUS=1`, stderr): the destroyable posts' census.
+    let mut objectives = std::env::var_os("OBJ_CENSUS")
+        .map(|_| game::objective_census::ObjectiveCensus::start(&w.sim))
+        .filter(|c| !c.is_empty());
     let opening_census = std::env::var_os("OPENING_CENSUS").is_some();
+    // Card GCTF: flag pickups, drops and resets per team.
+    let mut flag_counts = [[0u32; 2]; 3];
+    // Card GCTF: stuck carriers. Every 10 s each carried flag's carrier is
+    // compared (by the flag he holds) with where he stood 10 s before; a carrier
+    // that moved under `CARRIER_STALL_M` in XZ counts one stalled window
+    // for his team (read-only).
+    const CARRIER_STALL_M: f32 = 3.0;
+    let mut carrier_seen: Vec<Option<(core::unit::UnitHandle, glam::Vec3)>> = Vec::new();
+    let mut stalls = [0u32; 2];
+    let ctf_trace = std::env::var("SWEEP_CTF_TRACE").as_deref() == Ok("1");
+    // Issue #202 packet 3 (`WORLD_CENSUS=1`, stderr): each object a world
+    // event watches: its falls (second, killer's team or -), its rebuilds,
+    // and the soldier-seconds spent within 10 m of it while it is down
+    // (the traffic through an opened wall, gate or bridge).
+    let mut world_census: Option<Vec<(u16, String, bool, Vec<String>, u32, u64)>> =
+        std::env::var_os("WORLD_CENSUS").and_then(|_| {
+            let rt = w.world_events.as_ref()?;
+            Some(
+                rt.watched_stations()
+                    .map(|(si, name)| {
+                        let down = w.sim.stations[usize::from(si)].destroyed;
+                        (si, name.to_owned(), down, Vec::new(), 0, 0)
+                    })
+                    .collect(),
+            )
+        });
     while t < max_ticks && w.sim.outcome.is_none() {
         let started = timing.then(std::time::Instant::now);
         w.step_tick(&idle);
+        if w.sim.ctf.is_some() {
+            for e in &w.sim.events {
+                let (k, team) = match e {
+                    core::sim::Event::FlagPickedUp { team, .. } => (0, *team),
+                    core::sim::Event::FlagDropped { team, .. } => (1, *team),
+                    core::sim::Event::FlagCarryTimeout { .. } => (2, 0),
+                    _ => continue,
+                };
+                if let Some(n) = flag_counts[k].get_mut(usize::from(team)) {
+                    *n += 1;
+                }
+            }
+            if t % 300 == 0 {
+                let c = w.sim.ctf.as_ref().expect("ctf");
+                carrier_seen.resize(c.flags.len(), None);
+                for (i, f) in c.flags.iter().enumerate() {
+                    let now = f.carrier().and_then(|h| {
+                        let u = w.sim.unit(h).filter(|u| u.alive)?;
+                        Some((h, f.current_pos, u.team))
+                    });
+                    if let (Some((h, pos, team)), Some((h0, p0))) = (now, carrier_seen[i]) {
+                        if h == h0
+                            && glam::Vec2::new(pos.x - p0.x, pos.z - p0.z).length()
+                                < CARRIER_STALL_M
+                        {
+                            if let Some(n) = stalls.get_mut(usize::from(team)) {
+                                *n += 1;
+                            }
+                        }
+                    }
+                    carrier_seen[i] = now.map(|(h, p, _)| (h, p));
+                }
+            }
+            // `SWEEP_CTF_TRACE=1`: each carry's end and, every 10 s, where
+            // each carrier is against his capture region (read-only).
+            if ctf_trace {
+                let c = w.sim.ctf.as_ref().expect("ctf");
+                for e in &w.sim.events {
+                    match e {
+                        core::sim::Event::FlagPickedUp { unit, team, .. } => {
+                            eprintln!(
+                                "ctftrace {key} t {t} pickup unit {} team {team}",
+                                unit.index
+                            )
+                        }
+                        core::sim::Event::FlagDropped {
+                            unit, team, pos, ..
+                        } => {
+                            let alive = w.sim.unit(*unit).is_some_and(|u| u.alive);
+                            // Who killed the carrier: his team, CTF step and range.
+                            for k in &w.sim.events {
+                                if let core::sim::Event::Kill { shooter, victim } = k {
+                                    if victim.index == unit.index {
+                                        if let Some(s) = w.sim.unit(*shooter) {
+                                            eprintln!(
+                                                "ctftrace {key} t {t} carrierkill by team {} {:?} at {:.0} m",
+                                                s.team,
+                                                w.sim.ai_goals.ctf_of(*shooter).map(|m| m.step),
+                                                s.soldier.pos.distance(*pos)
+                                            );
+                                        }
+                                        // Who stood within 40 m: friends and
+                                        // enemies of the carrier by CTF step.
+                                        let mut near: std::collections::BTreeMap<String, u32> =
+                                            Default::default();
+                                        for (j, o) in w.sim.units.iter().enumerate() {
+                                            if !o.alive
+                                                || j == unit.index as usize
+                                                || o.soldier.pos.distance(*pos) > 40.0
+                                            {
+                                                continue;
+                                            }
+                                            let side = if o.team == *team { "f" } else { "e" };
+                                            let st = w
+                                                .sim
+                                                .ai_goals
+                                                .ctf_of(w.sim.handle(j))
+                                                .map(|m| format!("{:?}", m.step))
+                                                .unwrap_or_else(|| "-".into());
+                                            *near.entry(format!("{side}{st}")).or_default() += 1;
+                                        }
+                                        eprintln!("ctftrace {key} t {t} carriernear {near:?}");
+                                    }
+                                }
+                            }
+                            let goal = c.capture_regions[usize::from(*team).min(1)].pos;
+                            eprintln!(
+                                "ctftrace {key} t {t} drop unit {} team {team} alive {alive} at {:.0},{:.0},{:.0} goal_xz {:.0}m dy {:.1}",
+                                unit.index,
+                                pos.x,
+                                pos.y,
+                                pos.z,
+                                glam::Vec2::new(pos.x - goal.x, pos.z - goal.z).length(),
+                                pos.y - goal.y
+                            );
+                        }
+                        core::sim::Event::FlagCaptured { team, .. } => {
+                            eprintln!("ctftrace {key} t {t} capture team {team}")
+                        }
+                        _ => {}
+                    }
+                }
+                if t % 1800 == 0 {
+                    // Per team: each CTF step's members, their behaviours,
+                    // and the Fetch members' mean distance to their flag.
+                    for team in 0..2u8 {
+                        let mut steps: std::collections::BTreeMap<String, u32> = Default::default();
+                        let mut fetch_d = (0.0f32, 0u32);
+                        for (i, u) in w.sim.units.iter().enumerate() {
+                            if !u.alive || u.team != team {
+                                continue;
+                            }
+                            let h = w.sim.handle(i);
+                            let step = w.sim.ai_goals.ctf_of(h);
+                            let key = format!("{:?}/{:?}", step.map(|m| m.step), u.ai.behaviour);
+                            *steps.entry(key).or_default() += 1;
+                            if let (Some(m), Some(g)) = (step, w.sim.ai_goals.of(i, u.gen)) {
+                                if m.step == core::goals::CtfStep::Fetch {
+                                    if let Some(core::goals::GoalTarget::Ctf {
+                                        flag: Some(f),
+                                        ..
+                                    }) = g.target
+                                    {
+                                        if let Some(fl) = c.flags.get(usize::from(f)) {
+                                            fetch_d.0 += fl.current_pos.distance(u.soldier.pos);
+                                            fetch_d.1 += 1;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        eprintln!(
+                            "ctftrace {key} t {t} census team {team} fetch_mean {:.0}m {:?}",
+                            fetch_d.0 / fetch_d.1.max(1) as f32,
+                            steps
+                        );
+                    }
+                }
+                if t % 150 == 0 && std::env::var("SWEEP_CTF_UNITS").is_ok() {
+                    for (i, u) in w.sim.units.iter().enumerate() {
+                        if !u.alive {
+                            continue;
+                        }
+                        if u.team > 1 {
+                            let p = u.soldier.pos;
+                            eprintln!("ctfnative {key} t {t} unit {i} team {} at {:.0},{:.0},{:.0} {:?}", u.team, p.x, p.y, p.z, u.ai.behaviour);
+                            continue;
+                        }
+                        let h = w.sim.handle(i);
+                        if let Some(m) = w.sim.ai_goals.ctf_of(h) {
+                            let p = u.soldier.pos;
+                            eprintln!(
+                                "ctfunit {key} t {t} unit {i} team {} {:?} at {:.0},{:.0},{:.0} route {} {:?} dest {:.0},{:.0},{:.0} arrived {}",
+                                u.team, m.step, p.x, p.y, p.z, u.ai.has_route(), u.ai.behaviour,
+                                u.ai.mv.dest.x, u.ai.mv.dest.y, u.ai.mv.dest.z, u.ai.mv.arrived
+                            );
+                        }
+                    }
+                }
+                if t % 300 == 0 {
+                    for f in &c.flags {
+                        if let core::sim::ctf::FlagStatus::Carried { carrier } = f.status {
+                            if let Some(u) = w.sim.unit(carrier) {
+                                let goal = c.capture_regions[usize::from(u.team).min(1)].pos;
+                                let p = u.soldier.pos;
+                                eprintln!(
+                                    "ctftrace {key} t {t} carrier unit {} team {} at {:.0},{:.0},{:.0} goal_xz {:.0}m dy {:.1} mounted {} inside {} route {} behaviour {:?}",
+                                    carrier.index,
+                                    u.team,
+                                    p.x,
+                                    p.y,
+                                    p.z,
+                                    glam::Vec2::new(p.x - goal.x, p.z - goal.z).length(),
+                                    p.y - goal.y,
+                                    u.mount.is_some(),
+                                    c.capture_regions[usize::from(u.team).min(1)].contains(f.current_pos),
+                                    u.ai.has_route(),
+                                    u.ai.behaviour
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if w.sim.flyer_bots {
             flyer_census.observe(&w.sim);
         }
@@ -6436,6 +7208,40 @@ fn run_map(
         }
         t += 1;
         sides.observe(&w.sim);
+        if let Some(o) = objectives.as_mut() {
+            o.observe(&w.sim);
+        }
+        if let Some(wc) = world_census.as_mut() {
+            for (si, _, down, falls, rebuilds, near) in wc.iter_mut() {
+                let st = &w.sim.stations[usize::from(*si)];
+                if st.destroyed != *down {
+                    *down = st.destroyed;
+                    if st.destroyed {
+                        let by = w.sim.events.iter().find_map(|e| match e {
+                            core::sim::Event::StationDestroyed {
+                                station, killer, ..
+                            } if station == si => Some(*killer),
+                            _ => None,
+                        });
+                        let team = by
+                            .flatten()
+                            .and_then(|h| w.sim.unit(h))
+                            .map_or("-".to_owned(), |u| u.team.to_string());
+                        falls.push(format!("{}:{team}", t / u64::from(core::TICK_HZ)));
+                    } else {
+                        *rebuilds += 1;
+                    }
+                }
+                if st.destroyed && t.is_multiple_of(u64::from(core::TICK_HZ)) {
+                    let at = st.sphere_centre;
+                    *near += w
+                        .sim
+                        .alive_units()
+                        .filter(|(_, u)| u.mount.is_none() && u.soldier.pos.distance(at) < 10.0)
+                        .count() as u64;
+                }
+            }
+        }
         if opening_census && OPENING_CENSUS_AT.contains(&t) {
             eprintln!("{}", opening_line(key, seed, t, &w.sim));
         }
@@ -6460,6 +7266,9 @@ fn run_map(
                     w.sim.battle.teams[1].tickets(),
                 );
             }
+        }
+        if let Some(m) = melee_census.as_mut() {
+            m.observe(&w.sim, t);
         }
         if let Some((i, tally)) = proxy.as_mut() {
             tally.tick(&w.sim, Some((*i, "proxy")));
@@ -6596,6 +7405,9 @@ fn run_map(
             if w.sim.outcome.is_some() {
                 m.finish(&w.sim);
             }
+        }
+        if let Some((_, log)) = voice_log.as_mut() {
+            log.voice(t as usize, &mut w);
         }
         if verbose || hover_loss_log {
             for ev in &w.sim.events {
@@ -6741,6 +7553,9 @@ fn run_map(
         if let Some(d) = deaths.as_mut() {
             d.observe(&w.sim);
         }
+        if let Some(d) = edge_deaths.as_mut() {
+            d.observe(key, &w.sim, &class_names, &vehicle_classes);
+        }
         if let Some(e) = embed.as_mut() {
             e.observe(key, &w.sim);
         }
@@ -6831,6 +7646,35 @@ fn run_map(
             t as f32 / 30.0
         ),
         None => outln!(out, "{key:10} NO OUTCOME in {t} ticks  {tail}"),
+    }
+    // Card GCTF: a CTF round's points, each side's target, and the result:
+    // the outcome, or at the tick cap the round judged on points as the
+    // time limit judges it (`CtfState::points_leader`; level = draw).
+    if let Some(c) = &w.sim.ctf {
+        let judged = match w.sim.outcome {
+            Some(core::sim::OUTCOME_DRAW) => "draw".to_owned(),
+            Some(win) => format!("team {win}"),
+            None => match c.points_leader() {
+                std::cmp::Ordering::Greater => "team 0 by points".to_owned(),
+                std::cmp::Ordering::Less => "team 1 by points".to_owned(),
+                std::cmp::Ordering::Equal => "draw by points".to_owned(),
+            },
+        };
+        outln!(
+            out,
+            "    ctf {key}: points {}/{} limits {}/{} result {judged} at tick {t} pickups {}/{} drops {}/{} timeouts {} stalls {}/{}",
+            c.team_points[0],
+            c.team_points[1],
+            c.limit(0),
+            c.limit(1),
+            flag_counts[0][0],
+            flag_counts[0][1],
+            flag_counts[1][0],
+            flag_counts[1][1],
+            flag_counts[2][0],
+            stalls[0],
+            stalls[1],
+        );
     }
     if !w.native_teams.is_empty() {
         outln!(out, "    nativeteams {key} end {}", native_alive(&w));
@@ -7398,6 +8242,20 @@ fn run_map(
         census.push_str(&bot_census_lines(key, &w.sim));
         census.push_str(&sides.line(key, t));
     }
+    if let Some(o) = &objectives {
+        for line in o.report(&w.sim, &format!("{key} s{seed}")) {
+            census.push_str(&line);
+            census.push('\n');
+        }
+    }
+    if let Some(wc) = &world_census {
+        for (_, name, _, falls, rebuilds, near) in wc {
+            census.push_str(&format!(
+                "world_object {key} s{seed} {name} falls [{}] rebuilds {rebuilds} near_down {near}\n",
+                falls.join(", ")
+            ));
+        }
+    }
     if let Some(h) = &hfire {
         census.push_str(&h.lines(key));
     }
@@ -7406,6 +8264,9 @@ fn run_map(
     }
     if let Some(d) = &deaths {
         census.push_str(&d.line(key, &w.sim));
+    }
+    if let Some(d) = &edge_deaths {
+        census.push_str(&d.line(key));
     }
     if let Some(n) = &natives {
         census.push_str(&n.line(key));
@@ -7430,6 +8291,9 @@ fn run_map(
     }
     if let Some(j) = &jet_census {
         census.push_str(&j.line(key));
+    }
+    if let Some(m) = melee_census.as_mut() {
+        census.push_str(&m.line(key));
     }
     if let Some((_, c, h)) = &anim {
         census.push_str(&c.report(key));
@@ -7473,6 +8337,12 @@ fn run_map(
         ),
         proxy_cfg.as_ref().map_or("", |p| p.2.as_str()),
     ));
+    if let Some((dir, log)) = voice_log {
+        let file = dir.join(format!("{key}_{seed}.csv"));
+        if let Err(e) = std::fs::write(&file, log.csv()) {
+            outln!(out, "{key:10} VOICE_LOG {}: {e}", file.display());
+        }
+    }
     MapReport {
         text: out,
         census,
@@ -8260,13 +9130,14 @@ mod diagnostic_tests {
                 DeathCause::Stalled,
                 DeathCause::Suicide,
                 DeathCause::HeroExhausted,
+                DeathCause::Boundary,
             ] {
                 sim.events.push(Event::EnvDeath { unit, cause });
             }
         }
         let mut counts = Deaths::default();
         counts.observe(&sim);
-        assert_eq!(counts.0, [[1; 11]; 2]);
+        assert_eq!(counts.0, [[1; 12]; 2]);
         let line = counts.line("fixture", &sim);
         assert_eq!(line.matches("suicide 1 hero_exhausted 1").count(), 2);
         // Deep water wears a droideka down: it counts with the death regions.

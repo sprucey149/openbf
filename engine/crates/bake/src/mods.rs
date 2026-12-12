@@ -4,6 +4,7 @@
 mod addon_sides;
 mod assets;
 pub mod convert;
+pub mod gc_import;
 pub mod mission;
 pub mod replace;
 mod world;

@@ -452,10 +452,12 @@ fn conquest_parity_rows() {
 
     // The table's rows: a map fixed in both eras has the same rows in each
     // (Rhen Var Harbor's CW spawn weight is milder; BF2 Kamino's are GCW
-    // only: its CW entry measured even without them),
+    // only: its CW entry measured even without them; BF1 Bespin Platforms
+    // differs by era, issue #135: GCW keeps a centre-neutral start and a
+    // mild idx 1 weight, CW starts team 0 on the centre with a heavier one),
     // and every row's post index is inside its map's roster when the bake
     // is here to say so.
-    for map in ["bf2_dea1", "bf1_kas2", "bf1_bes1", "bf2_myg1", "bf2_uta1"] {
+    for map in ["bf2_dea1", "bf1_kas2", "bf2_myg1", "bf2_uta1"] {
         let rows = |cw: bool| {
             CONQUEST_PARITY
                 .iter()
@@ -476,6 +478,18 @@ fn conquest_parity_rows() {
             .count()
     };
     assert_eq!((rhn1(false), rhn1(true)), (2, 2));
+    let bes1 = |cw: bool| {
+        CONQUEST_PARITY
+            .iter()
+            .filter(|(map, e, _)| *map == "bf1_bes1" && *e == cw)
+            .map(|(_, _, f)| format!("{f:?}"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(bes1(false).len(), 2);
+    assert_eq!(bes1(true).len(), 3);
+    let start = format!("{:?}", ParityFix::StartTeam { post: 6, team: 1 });
+    assert!(!bes1(false).contains(&start));
+    assert!(bes1(true).contains(&start));
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut checked = 0;
     for (map, cw, fix) in CONQUEST_PARITY {
@@ -589,4 +603,184 @@ fn an_ally_nodes_row_drops_only_its_posts_ally_path_nodes() {
         &[("t", true, ParityFix::AllyNodes { post: 1, drop: 1 })],
     );
     assert_eq!(xs(&other).len(), 5);
+}
+
+/// Card GCTF: a CTF map-fix row applies by post name in its own map, mode
+/// and era only.
+#[test]
+fn ctf_map_fix_rows_apply_by_post_name_mode_and_era() {
+    let ctf = |mode: &str, era: &str| {
+        mission(&format!(
+            r#"(
+                map: "t", mode: "{mode}", source_game: "bf2",
+                teams: [(faction: "rep", units: 16, tickets: 150),
+                        (faction: "cis", units: 16, tickets: 150)],
+                ai_alive_cap: 16, spawn_delay: 10.0, spawn_interval: 0.25,
+                era: Some("{era}"),
+            )"#
+        ))
+    };
+    let layout = || {
+        let mut l = MapLayout::from_manifest(&manifest());
+        l.cps[1].spawn_path = Some("cp2spawn".into());
+        l.paths.push(SpawnPath {
+            name: "cp2spawn".into(),
+            nodes: (0..4)
+                .map(|i| SpawnNode {
+                    pos: Vec3::new(i as f32, 0.0, 0.0),
+                    yaw: 0.0,
+                })
+                .collect(),
+        });
+        l
+    };
+    let table = [
+        ("t", "1flag", true, "CP1", CtfFix::Neutral),
+        ("t", "1flag", true, "cp2", CtfFix::DropSpawnNodes(0b0101)),
+        ("t", "1flag", true, "cp3", CtfFix::SpawnWeight(25.0)),
+        ("t", "ctf", true, "cp4", CtfFix::Team(2)),
+    ];
+    let mut l = layout();
+    l.apply_ctf_parity(&ctf("1flag", "cw"), &table);
+    assert_eq!(l.cps[0].team, 0);
+    let xs: Vec<f32> = l.path("cp2spawn").unwrap().nodes.iter().map(|n| n.pos.x).collect();
+    assert_eq!(xs, [1.0, 3.0]);
+    assert_eq!(l.cps[2].ai_spawn_weight, 25.0);
+    assert_eq!(l.cps[3].team, 1);
+    // Another era or mode leaves the layout as it was.
+    let mut gcw = layout();
+    gcw.apply_ctf_parity(&ctf("1flag", "gcw"), &table);
+    assert_eq!(gcw.cps[0].team, 1);
+    assert_eq!(gcw.path("cp2spawn").unwrap().nodes.len(), 4);
+}
+
+/// Issue #202: every baked Conquest mission's destroyable posts, read by the
+/// rule (base `commandpost`, finite positive MaxHealth, no CaptureRegion)
+/// over the mode-merged world and the battle's class table. The admitted set
+/// is the plan's table; the posts come after every capture post, so every
+/// `CONQUEST_PARITY` row names the same post as without them; and the BF2
+/// Hoth roster keeps `shield`. Skipped (with a note) when the bake is absent.
+#[test]
+fn destroyable_posts_match_the_table_and_follow_the_capture_posts() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let baked = root.join("assets_baked");
+    if !baked.join("bf1_hot1/manifest.ron").exists() {
+        eprintln!("no bake: skipped");
+        return;
+    }
+    let expected: &[(&str, &[&str])] = &[
+        ("bf1_hot1", &["shield"]),
+        ("bf2_hot1", &["shield"]),
+        ("bf1_end1", &["cp1"]),
+        ("bf1_geo1", &["cp2", "cp3", "cp5", "cp7"]),
+    ];
+    let mut missions: Vec<_> = std::fs::read_dir(root.join("missions"))
+        .expect("missions")
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with("_con.ron") || n.ends_with("_con_cw.ron"))
+        .collect();
+    missions.sort();
+    let mut found: Vec<(String, Vec<String>)> = Vec::new();
+    for file in &missions {
+        let mission: MissionDef =
+            ron::from_str(&std::fs::read_to_string(root.join("missions").join(file)).unwrap())
+                .expect("mission parses");
+        let map_dir = baked.join(&mission.map);
+        let Ok(src) = pak::read_to_string(map_dir.join("manifest.ron")) else {
+            continue;
+        };
+        let mut manifest: Manifest = ron::from_str(&src).expect("manifest parses");
+        if let Some(i) = crate::assets::mode_layer_index(&manifest, "con") {
+            let layer = manifest.layers.remove(i);
+            manifest.regions.extend(layer.regions);
+            manifest.instances.extend(layer.instances);
+        }
+        let db = crate::vehicle_pads::post_class_db(
+            &manifest,
+            &map_dir,
+            &baked.join("classes"),
+            &mission.factions(),
+        )
+        .expect("class db");
+        let mut plain = MapLayout::from_manifest(&manifest);
+        plain.apply_mission(&mission);
+        let mut l = MapLayout::from_manifest(&manifest);
+        let n = l.admit_destroyable_posts(&manifest, &db);
+        l.apply_mission(&mission);
+        let names: Vec<String> = l
+            .cps
+            .iter()
+            .filter(|c| c.destroyable)
+            .map(|c| c.name.to_ascii_lowercase())
+            .collect();
+        assert_eq!(
+            names.len(),
+            n,
+            "{file}: the roster kept every destroyable post"
+        );
+        // Appended: the capture posts come first, in the same order.
+        let first = l
+            .cps
+            .iter()
+            .position(|c| c.destroyable)
+            .unwrap_or(l.cps.len());
+        assert!(l.cps[first..].iter().all(|c| c.destroyable), "{file}");
+        let before: Vec<&str> = plain.cps.iter().map(|c| c.name.as_str()).collect();
+        let after: Vec<&str> = l.cps[..first].iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(
+            before, after,
+            "{file}: the capture posts keep their indices"
+        );
+        for c in l.cps.iter().filter(|c| c.destroyable) {
+            assert!(
+                !c.capturable && c.visible && c.instance.is_some(),
+                "{file} {}",
+                c.name
+            );
+            assert!(c.spawn_path.is_some(), "{file} {} spawns", c.name);
+        }
+        if !names.is_empty() {
+            let mut sorted = names.clone();
+            sorted.sort();
+            found.push((mission.map.clone(), sorted));
+        }
+    }
+    found.dedup();
+    let want: Vec<(String, Vec<String>)> = expected
+        .iter()
+        .map(|(m, n)| (m.to_string(), n.iter().map(|s| s.to_string()).collect()))
+        .collect();
+    let mut found_sorted = found.clone();
+    found_sorted.sort();
+    let mut want_sorted = want;
+    want_sorted.sort();
+    assert_eq!(found_sorted, want_sorted);
+}
+
+/// Hoth's generator authors its kill region; the BF1 Endor panel's
+/// `cp1_kill` is not linked to it and stays unlinked.
+#[test]
+fn destroyable_posts_read_their_kill_region() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let baked = root.join("assets_baked");
+    for (map, post, kill) in [("bf1_hot1", "shield", true), ("bf1_end1", "cp1", false)] {
+        let dir = baked.join(map);
+        let Ok(src) = pak::read_to_string(dir.join("manifest.ron")) else {
+            eprintln!("no bake: skipped");
+            return;
+        };
+        let m: Manifest = ron::from_str(&src).unwrap();
+        let factions = crate::roster::default_factions("bf1").map(str::to_owned);
+        let db = crate::vehicle_pads::post_class_db(&m, &dir, &baked.join("classes"), &factions)
+            .unwrap();
+        let mut l = MapLayout::from_manifest(&m);
+        l.admit_destroyable_posts(&m, &db);
+        let c = l
+            .cps
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case(post))
+            .unwrap();
+        assert_eq!(c.kill_region.is_some(), kill, "{map} {post}");
+    }
 }

@@ -164,6 +164,9 @@ impl App {
             .get_or_insert_with(|| FrontShell::new(&self.assets_dir));
         front.mp = None;
         front.text_focus = false;
+        // Options left open over the galaxy when a battle launched under them
+        // closes: the galaxy comes back on its own pages.
+        front.settings = None;
         if front.menus.page != ui::shell_ps2::Page::GalacticConquest {
             front.menus.open_page(ui::shell_ps2::Page::GalacticConquest);
         }

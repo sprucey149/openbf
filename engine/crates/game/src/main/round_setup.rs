@@ -427,6 +427,37 @@ pub(super) fn mission_layers_for(
         .unwrap_or_default()
 }
 
+/// A round's map scene as the game loads it: the mission's world layers
+/// (a ground CTF mission's flags and bases live in them) and its start
+/// kills. The dev runners (`--net-soak`, `--net-host`, `--static-digest`)
+/// load through here so they play the world the game and the LAN host's
+/// self-check play.
+pub(super) fn load_round_scene(
+    assets: &Path,
+    missions: &Path,
+    map: &str,
+    mode: &str,
+    armies: Option<&[String; 2]>,
+    era: Option<&str>,
+) -> anyhow::Result<game::assets::Scene> {
+    use anyhow::Context;
+    let dir = assets.join(map);
+    let layers = mission_layers_for(missions, map, mode, armies, era, None);
+    let (mut scene, load) = game::assets::load_battle_scene_with_layers(&dir, mode, &layers)
+        .with_context(|| format!("load {}", dir.display()))?;
+    scene.kill_objects(&game::mission::scene_kills(
+        missions,
+        map,
+        mode,
+        armies.map(|a| [a[0].as_str(), a[1].as_str()]),
+        era,
+    ));
+    if let Some((path, Err(error))) = load.common {
+        anyhow::bail!("common assets at {} unreadable: {error:#}", path.display());
+    }
+    Ok(scene)
+}
+
 /// A LAN host's self-check build (`game::netplay::selfcheck`), on a worker
 /// thread: the round's map loaded from `assets_dir` again (the window's own
 /// copy stays where it is), [`build_round`], and the event feed the window
@@ -454,6 +485,7 @@ pub(super) fn rebuilder(
                 &missions_dir,
                 &round.map,
                 &round.mode,
+                Some([round.armies[0].as_str(), round.armies[1].as_str()]),
                 round.era.as_deref(),
             ));
             if let Some((path, Err(error))) = load.common {

@@ -170,11 +170,7 @@ fn muzzle(v: &Vehicle, g: &GunSetup) -> Vec3 {
 /// The hostile vehicle `o` rides, as the choice asks it.
 fn ridden<'a>(sim: &'a Sim, o: &Unit) -> Option<(&'a Vehicle, VehAsk, u32)> {
     let v = o.mount.and_then(|m| sim.vehicle(m.vehicle))?;
-    let ask = VehAsk {
-        max_health: v.health.max,
-        speed: v.vel.length(),
-        kind: v.kind,
-    };
+    let ask = VehAsk::from(v);
     Some((v, ask, v.health.health_type as u32))
 }
 

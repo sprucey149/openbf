@@ -1760,3 +1760,115 @@ fn a_fambaa_kill_is_a_feed_line_and_no_point() {
     );
     assert_eq!(s.feed.stats(&s.sim, me), before, "no point");
 }
+
+/// A ground flag's reset and carry limit put up the centre message; a
+/// space flag's reset does not (card GCTF).
+#[test]
+fn ground_flag_resets_show_a_centre_message() {
+    use core::sim::ctf::CtfState;
+    let mut s = scene();
+    let mut ctf = CtfState::new_ground_one_flag(5, Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+    ctf.enable_ground_rules();
+    s.sim.ctf = Some(ctf);
+    happen(
+        &mut s,
+        &[
+            Event::FlagCarryTimeout { flag: 0 },
+            Event::FlagReset { flag: 0 },
+        ],
+    );
+    let tick = s.sim.tick;
+    let carried = s.feed.centre_message(tick).map(str::to_owned);
+    assert!(carried.is_some());
+    happen(&mut s, &[Event::FlagReset { flag: 0 }]);
+    let reset = s.feed.centre_message(s.sim.tick).map(str::to_owned);
+    assert!(reset.is_some() && reset != carried, "{reset:?} {carried:?}");
+    assert!(s
+        .feed
+        .centre_message(s.sim.tick + 5 * core::TICK_HZ as u64)
+        .is_none());
+
+    let mut s = scene();
+    s.sim.ctf = Some(CtfState::new_space_one_flag(
+        5,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        Vec3::ZERO,
+    ));
+    happen(&mut s, &[Event::FlagReset { flag: 0 }]);
+    assert!(s.feed.centre_message(s.sim.tick).is_none());
+}
+
+/// Issue #202: a destroyable post's fall reads as the original's event 5, "%s lost
+/// the %s" with its owner's team, coloured by that team; the enemy who brought it down
+/// gets the post award, a nobody's fall (a script, the world) none.
+#[test]
+fn a_destroyed_post_reads_as_lost_by_its_owner_and_pays_the_enemy_killer() {
+    let mut s = scene();
+    let me = s.me;
+    let rebel = s.rebels[0];
+    // The Empire's (the viewer's team) post falls to a Rebel.
+    assert_eq!(
+        happen(
+            &mut s,
+            &[Event::PostDestroyed {
+                cp: 0,
+                owner: Some(1),
+                killer: Some(rebel),
+            }]
+        ),
+        [line("Empire lost the Echo Base", [1, 86, 213])]
+    );
+    assert_eq!(s.feed.stats(&s.sim, rebel).points, points::POST_DESTROYED);
+    // An Empire post felled by the Empire's own player pays nothing.
+    s.sim.tick += 200;
+    happen(
+        &mut s,
+        &[Event::PostDestroyed {
+            cp: 0,
+            owner: Some(1),
+            killer: Some(me),
+        }],
+    );
+    assert_eq!(s.feed.stats(&s.sim, me).points, 0);
+    // No owner: no line.
+    s.sim.tick += 200;
+    assert!(happen(
+        &mut s,
+        &[Event::PostDestroyed {
+            cp: 0,
+            owner: None,
+            killer: None,
+        }]
+    )
+    .is_empty());
+}
+
+/// Card GCTF: the objective text keys, as the original's `FlagMessage`
+/// picks them: 2-flag "friend" is the flag's own team, 1-flag the team that
+/// took, dropped or captured it.
+#[test]
+fn flag_message_keys_follow_the_objective_scripts() {
+    use crate::event_feed::flag_message_key as key;
+    assert_eq!(key(true, 0, 1, 0, "taken"), "game.flag.friend.taken");
+    assert_eq!(key(true, 0, 1, 1, "taken"), "game.flag.enemy.taken");
+    assert_eq!(key(false, 0, 1, 1, "captured"), "game.oneflag.friend.captured");
+    assert_eq!(key(false, 0, 1, 0, "dropped"), "game.oneflag.enemy.dropped");
+}
+
+/// Card GCTF: a flag pickup earns its carrier the original's event 0x1a, +1
+/// personal point (not a team point).
+#[test]
+fn a_flag_pickup_earns_the_carrier_a_point() {
+    let mut s = scene();
+    let rebel = s.rebels[0];
+    happen(
+        &mut s,
+        &[Event::FlagPickedUp {
+            flag: 0,
+            unit: rebel,
+            team: 0,
+        }],
+    );
+    assert_eq!(s.feed.stats(&s.sim, rebel).points, points::FLAG_PICKUP);
+}

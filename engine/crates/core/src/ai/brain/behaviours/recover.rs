@@ -753,3 +753,48 @@ mod tests {
         );
     }
 }
+
+/// Card BNDY2 (OURS): where a bot on foot counting down outside the map's
+/// boundary walks back to: the nearest hub centre inside it (in index order on
+/// a tie), on its storey when one is (within [`BOUNDARY_STOREY`]). The PS2's
+/// foot AI never reads the boundary (`re-boundary.md` A2), but the port's nav
+/// and fighting places are its own, and bots held fights just outside
+/// bf2_fel1's Warning4 / Warning2 corner until the countdown killed them.
+/// measure: how often the PS2's bots die of the boundary in a bots-only round.
+pub(in crate::ai) fn inside_again(sim: &Sim, u: &Unit, pos: Vec3) -> Option<Vec3> {
+    if u.leaving.is_none() || u.mount.is_some() {
+        return None;
+    }
+    let g = sim.nav.as_ref()?;
+    let mut best: Option<(bool, f32, Vec3)> = None;
+    for h in &g.hubs {
+        if sim.boundary.outside(h.pos.x, h.pos.z) {
+            continue;
+        }
+        let storey = (h.pos.y - pos.y).abs() <= BOUNDARY_STOREY;
+        let d = nav::xz_dist(pos, h.pos);
+        let better = match best {
+            None => true,
+            Some((s, bd, _)) => (storey && !s) || (storey == s && d < bd),
+        };
+        if better {
+            best = Some((storey, d, h.pos));
+        }
+    }
+    best.map(|(_, _, p)| p)
+}
+
+/// A hub this far above or below a bot outside the boundary is on another storey (m).
+const BOUNDARY_STOREY: f32 = 4.0;
+
+/// Walk at `back` instead of the tick's request (no destination, no stand).
+pub(in crate::ai) fn steer_inside(mv: &mut crate::ai::mover::MoveRequest<'_>, back: Option<Vec3>) {
+    if let Some(goal) = back {
+        mv.goal = Some(goal);
+        mv.arrive = None;
+        mv.post = None;
+        mv.in_range = false;
+        mv.hold = None;
+        mv.acts.throw_stand = false;
+    }
+}

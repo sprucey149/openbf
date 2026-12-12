@@ -1014,91 +1014,97 @@ fn bake_classes(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     Ok(())
 }
 
-fn bake_map_sound(
-    ctx: &ExecCtx,
+fn map_sound_job(
     sound_root: &Path,
     out_dir: &Path,
     dir_name: &str,
     short: &str,
     core: &Path,
     donor_bnk: Option<&Path>,
-) -> Result<()> {
+) -> Option<Vec<Vec<String>>> {
     let planet = short[..3.min(short.len())].to_ascii_uppercase();
     let sf = ci_path(sound_root, &format!("SOUND/{planet}.LVL"));
-    if sf.is_file() {
-        let mut args = vec!["sounds".into(), s(&sf), s(&out_dir.join(dir_name)), s(core)];
-        if let Some(bnk) = donor_bnk {
-            args.extend(["--donor-bnk".to_owned(), s(bnk)]);
-        }
-        ctx.run_bake(&args, &[])?;
+    if !sf.is_file() {
+        return None;
     }
-    Ok(())
+    let mut args = vec!["sounds".into(), s(&sf), s(&out_dir.join(dir_name)), s(core)];
+    if let Some(bnk) = donor_bnk {
+        args.extend(["--donor-bnk".to_owned(), s(bnk)]);
+    }
+    Some(vec![args])
 }
 
 fn bake_sounds(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
-    ctx.log("== map sound banks ==");
+    ctx.log("== map & resident sound banks (parallel) ==");
     let d1 = trees.donors.sound_bank(GameId::Bf1);
     let d2 = trees.donors.sound_bank(GameId::Bf2);
+    let mut sound_jobs: Vec<Vec<Vec<String>>> = Vec::new();
     if let Some(b1) = &trees.bf1 {
         let c1 = ci_path(b1, "CORE.LVL");
-        bake_map_sound(ctx, b1, &trees.out_dir, "tat1", "tat1", &c1, d1.as_deref())?;
+        sound_jobs.extend(map_sound_job(
+            b1,
+            &trees.out_dir,
+            "tat1",
+            "tat1",
+            &c1,
+            d1.as_deref(),
+        ));
         for map in BF1_MAPS {
             let short = map.rsplit('/').next().unwrap().to_ascii_lowercase();
-            bake_map_sound(
-                ctx,
+            sound_jobs.extend(map_sound_job(
                 b1,
                 &trees.out_dir,
                 &format!("bf1_{short}"),
                 &short,
                 &c1,
                 d1.as_deref(),
-            )?;
+            ));
         }
+        sound_jobs.push(vec![vec![
+            "sounds".into(),
+            s(&c1),
+            s(&trees.out_dir.join("core_bf1")),
+        ]]);
     }
     let c2 = ci_path(&trees.bf2, "CORE.LVL");
-    bake_map_sound(ctx, &trees.bf2, &trees.out_dir, "tat2", "tat2", &c2, d2.as_deref())?;
+    sound_jobs.extend(map_sound_job(
+        &trees.bf2,
+        &trees.out_dir,
+        "tat2",
+        "tat2",
+        &c2,
+        d2.as_deref(),
+    ));
     for map in BF2_MAPS {
         let short = map.rsplit('/').next().unwrap().to_ascii_lowercase();
-        bake_map_sound(
-            ctx,
+        sound_jobs.extend(map_sound_job(
             &trees.bf2,
             &trees.out_dir,
             &format!("bf2_{short}"),
             &short,
             &c2,
             d2.as_deref(),
-        )?;
+        ));
     }
     for (spa, _) in BF2_SPACE_MAPS {
         if ci_path(&trees.bf2, &format!("SPA/{spa}.LVL")).is_file() {
             let short = spa.to_ascii_lowercase();
-            bake_map_sound(
-                ctx,
+            sound_jobs.extend(map_sound_job(
                 &trees.bf2,
                 &trees.out_dir,
                 &format!("bf2_{short}"),
                 &short,
                 &c2,
                 None,
-            )?;
+            ));
         }
     }
-
-    ctx.log("== resident global banks (CORE.LVL) ==");
-    if let Some(b1) = &trees.bf1 {
-        ctx.run_bake(
-            &[
-                "sounds".into(),
-                s(&ci_path(b1, "CORE.LVL")),
-                s(&trees.out_dir.join("core_bf1")),
-            ],
-            &[],
-        )?;
-    }
-    ctx.run_bake(
-        &["sounds".into(), s(&c2), s(&trees.out_dir.join("core_bf2"))],
-        &[],
-    )?;
+    sound_jobs.push(vec![vec![
+        "sounds".into(),
+        s(&c2),
+        s(&trees.out_dir.join("core_bf2")),
+    ]]);
+    ctx.run_parallel_bakes(&sound_jobs)?;
 
     ctx.log("== sound names ==");
     let lua_paths = if trees.bf1.is_some() {
@@ -1203,28 +1209,27 @@ fn bake_load_screens(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
 }
 
 fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
-    ctx.log("== other ground maps ==");
+    ctx.log("== other ground maps (parallel) ==");
+    let mut ground_jobs: Vec<Vec<Vec<String>>> = Vec::new();
     if let Some(b1) = &trees.bf1 {
         for map in BF1_MAPS {
             let short = map.rsplit('/').next().unwrap();
             let dir = trees
                 .out_dir
                 .join(format!("bf1_{}", short.to_ascii_lowercase()));
-            ctx.run_bake(
-                &with_donor(
-                    vec![
-                        "map".into(),
-                        s(&ci_path(b1, &format!("{map}.LVL"))),
-                        s(&dir),
-                    ],
-                    trees.donors.lvl(GameId::Bf1, &format!("{map}.LVL")),
-                ),
-                &[],
-            )?;
+            let mut steps = vec![with_donor(
+                vec![
+                    "map".into(),
+                    s(&ci_path(b1, &format!("{map}.LVL"))),
+                    s(&dir),
+                ],
+                trees.donors.lvl(GameId::Bf1, &format!("{map}.LVL")),
+            )];
             let lf = ci_path(b1, &format!("LOAD/{short}.LVL"));
             if lf.is_file() {
-                ctx.run_bake(&["loadscreen".into(), s(&lf), s(&dir)], &[])?;
+                steps.push(vec!["loadscreen".into(), s(&lf), s(&dir)]);
             }
+            ground_jobs.push(steps);
         }
     }
     for map in BF2_MAPS {
@@ -1232,22 +1237,22 @@ fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
         let dir = trees
             .out_dir
             .join(format!("bf2_{}", short.to_ascii_lowercase()));
-        ctx.run_bake(
-            &with_donor(
-                vec![
-                    "map".into(),
-                    s(&ci_path(&trees.bf2, &format!("{map}.LVL"))),
-                    s(&dir),
-                ],
-                trees.donors.lvl(GameId::Bf2, &format!("{map}.LVL")),
-            ),
-            &[],
-        )?;
+        let mut steps = vec![with_donor(
+            vec![
+                "map".into(),
+                s(&ci_path(&trees.bf2, &format!("{map}.LVL"))),
+                s(&dir),
+            ],
+            trees.donors.lvl(GameId::Bf2, &format!("{map}.LVL")),
+        )];
         let lf = ci_path(&trees.bf2, &format!("LOAD/{short}.LVL"));
         if lf.is_file() {
-            ctx.run_bake(&["loadscreen".into(), s(&lf), s(&dir)], &[])?;
+            steps.push(vec!["loadscreen".into(), s(&lf), s(&dir)]);
         }
+        ground_jobs.push(steps);
     }
+    ctx.run_parallel_bakes(&ground_jobs)?;
+
     if trees.bf1.is_some()
         && trees
             .out_dir
@@ -1263,9 +1268,10 @@ fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
         ctx.run_bake(&["donor-hints".into(), s(&trees.out_dir)], &[])?;
     }
 
-    ctx.log("== space maps ==");
+    ctx.log("== space maps (parallel) ==");
     let sky_lvl = ci_path(&trees.bf2, "SPA/SPA_SKY.LVL");
     let spa_load = ci_path(&trees.bf2, "LOAD/SPA.LVL");
+    let mut space_jobs: Vec<Vec<Vec<String>>> = Vec::new();
     for (spa, sky) in BF2_SPACE_MAPS {
         let lvl = ci_path(&trees.bf2, &format!("SPA/{spa}.LVL"));
         if !lvl.is_file() {
@@ -1279,11 +1285,13 @@ fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
             trees.donors.lvl(GameId::Bf2, &format!("SPA/{spa}.LVL")),
         );
         args.extend(["--sky-sublevel".into(), s(&sky_lvl), (*sky).into()]);
-        ctx.run_bake(&args, &[])?;
+        let mut steps = vec![args];
         if spa_load.is_file() {
-            ctx.run_bake(&["loadscreen".into(), s(&spa_load), s(&dir)], &[])?;
+            steps.push(vec!["loadscreen".into(), s(&spa_load), s(&dir)]);
         }
+        space_jobs.push(steps);
     }
+    ctx.run_parallel_bakes(&space_jobs)?;
     Ok(())
 }
 

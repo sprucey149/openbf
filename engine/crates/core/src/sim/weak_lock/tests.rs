@@ -813,3 +813,41 @@ fn a_plain_lock_hashes_as_before() {
     // The tag and the body's index.
     assert_eq!(with.len(), without.len() + 7 + 2);
 }
+
+/// Finding 14 (NotShootingCriticalHit, PC 0x0061bd00): aimed at the hull
+/// beside its weak spot within 50 m the shooter misses it; aimed at the
+/// spot, with the spot over 50 m away or on a hull with no weak part, he
+/// does not.
+#[test]
+fn a_shooter_misses_the_weak_spot_only_aimed_off_it_within_50_m() {
+    let (mut s, me, v) = scene(GroundRules::Bf2, 0.0, &[spot(1.5, 4.0)]);
+    steps(&mut s, 2, 0);
+    let i = me.index as usize;
+    let ray = |s: &Sim| s.units[i].aim_ray(s.ground_rules, s.views());
+    // 3 m beside the spot at 40 m is inside the 8 degree cone: still on it.
+    let p = at(&s, v, Vec3::new(-1.5, 1.0, 3.0));
+    aim_at(&mut s, me, p);
+    let (eye, dir) = ray(&s);
+    assert!(!s.misses_weak_spots(v, eye, dir));
+    // 7.5 m beside it, past the cone: off it.
+    let p = at(&s, v, Vec3::new(-6.0, 1.0, 3.0));
+    aim_at(&mut s, me, p);
+    let (eye, dir) = ray(&s);
+    assert!(s.misses_weak_spots(v, eye, dir));
+    // On the spot: no hint.
+    let p = at(&s, v, SPOT + Vec3::X * 1.5);
+    aim_at(&mut s, me, p);
+    let (eye, dir) = ray(&s);
+    assert!(!s.misses_weak_spots(v, eye, dir));
+    // A weak part past 50 m: no hint at all.
+    let (eye, dir) = ray(&s);
+    let back = eye - dir * 20.0;
+    assert!(!s.misses_weak_spots(v, back, dir));
+    // A hull with no weak part has nothing to miss.
+    let (mut s, me, v) = scene(GroundRules::Bf2, 0.0, &[]);
+    steps(&mut s, 2, 0);
+    let p = at(&s, v, Vec3::Y);
+    aim_at(&mut s, me, p);
+    let (eye, dir) = s.units[me.index as usize].aim_ray(s.ground_rules, s.views());
+    assert!(!s.misses_weak_spots(v, eye, dir));
+}

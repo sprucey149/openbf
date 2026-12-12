@@ -79,8 +79,12 @@ fn fps_counter_draws_on_one_line() {
     }));
 }
 
+/// Issue #198: Graphics Quality cycles Low / Medium / High / Ultra in the
+/// shell and the pause menu, by step, confirm and both directions; it reads
+/// Custom when an override differs, and High and Ultra say they draw as
+/// Medium for now.
 #[test]
-fn graphics_quality_is_fixed_at_normal_in_shell_and_pause() {
+fn graphics_quality_cycles_the_tiers_in_shell_and_pause() {
     for in_shell in [None, Some(String::new())] {
         let mut menu = MenuModel {
             page: Some(PausePage::Settings(SettingsPage::Graphics)),
@@ -93,21 +97,64 @@ fn graphics_quality_is_fixed_at_normal_in_shell_and_pause() {
             .unwrap();
         assert_eq!(
             row_text(&menu, Row::GraphicsQuality).1.as_deref(),
-            Some("Normal")
+            Some("Medium")
         );
-        assert!(row_locked(&menu, Row::GraphicsQuality).is_some());
-        assert!(step(&menu, menu.cursor, false).is_empty());
-        assert!(step(&menu, menu.cursor, true).is_empty());
-        assert_eq!(press(&menu, Row::GraphicsQuality), None);
+        assert!(row_locked(&menu, Row::GraphicsQuality).is_none());
+        assert_eq!(
+            step(&menu, menu.cursor, true),
+            vec![MenuAction::SetGraphicsTier(2)]
+        );
+        assert_eq!(
+            step(&menu, menu.cursor, false),
+            vec![MenuAction::SetGraphicsTier(0)]
+        );
+        let confirm = MenuInput {
+            confirm: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            navigate(&menu, confirm).1,
+            vec![MenuAction::SetGraphicsTier(2)]
+        );
+        for (tier, name) in GRAPHICS_TIERS.iter().enumerate() {
+            menu.graphics_quality.tier = tier as u8;
+            assert_eq!(
+                row_text(&menu, Row::GraphicsQuality).1.as_deref(),
+                Some(*name)
+            );
+            let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+            assert_eq!(help.contains("draw as Medium for now"), tier >= 2, "{help}");
+        }
+        // Wraps both ways.
+        assert_eq!(
+            step(&menu, menu.cursor, true),
+            vec![MenuAction::SetGraphicsTier(0)]
+        );
+        menu.graphics_quality = GraphicsQuality {
+            tier: 0,
+            custom: true,
+        };
+        assert_eq!(
+            step(&menu, menu.cursor, false),
+            vec![MenuAction::SetGraphicsTier(3)]
+        );
+        assert_eq!(
+            row_text(&menu, Row::GraphicsQuality).1.as_deref(),
+            Some("Custom")
+        );
+        assert!(row_help(&menu, Row::GraphicsQuality)
+            .unwrap()
+            .starts_with("Custom: Low"));
+        assert_eq!(row_scope(Row::GraphicsQuality), Some(RowScope::Host));
     }
 }
 
-/// Automatic quality (LAN §8b.2) is a Graphics row that toggles; while it
-/// is on, Low power resolution is greyed with the reason and takes no step.
+/// Automatic quality (LAN §8b.2) is a Graphics row that toggles. Low Power
+/// Resolution folded into the tiers (D5): no row of its own.
 #[test]
-fn automatic_quality_toggles_and_locks_low_power_resolution() {
+fn automatic_quality_toggles_and_low_power_resolution_is_gone() {
     for in_shell in [None, Some(String::new())] {
-        let mut menu = MenuModel {
+        let menu = MenuModel {
             page: Some(PausePage::Settings(SettingsPage::Graphics)),
             in_shell,
             auto_quality: true,
@@ -115,8 +162,8 @@ fn automatic_quality_toggles_and_locks_low_power_resolution() {
         };
         let at = |m: &MenuModel, r: Row| rows(m).iter().position(|x| *x == r).unwrap();
         assert_eq!(
-            at(&menu, Row::AutoQuality) + 1,
-            at(&menu, Row::LowPowerResolution)
+            at(&menu, Row::GraphicsQuality) + 1,
+            at(&menu, Row::AutoQuality)
         );
         assert_eq!(
             row_text(&menu, Row::AutoQuality),
@@ -131,25 +178,7 @@ fn automatic_quality_toggles_and_locks_low_power_resolution() {
             vec![MenuAction::SetAutoQuality(false)]
         );
         assert!(row_help(&menu, Row::AutoQuality).is_some());
-        let low = at(&menu, Row::LowPowerResolution);
-        assert!(row_locked(&menu, Row::LowPowerResolution).is_some());
-        assert!(step(&menu, low, true).is_empty());
-        menu.cursor = low;
-        let confirm = MenuInput {
-            confirm: true,
-            ..Default::default()
-        };
-        assert_eq!(navigate(&menu, confirm).1, vec![MenuAction::Denied]);
-        menu.auto_quality = false;
-        assert_eq!(row_locked(&menu, Row::LowPowerResolution), None);
-        assert_eq!(
-            navigate(&menu, confirm).1,
-            vec![MenuAction::ToggleLowPowerResolution]
-        );
-        assert_eq!(
-            press(&menu, Row::AutoQuality),
-            Some(MenuAction::SetAutoQuality(true))
-        );
+        assert!(row_locked(&menu, Row::AutoQuality).is_none());
     }
 }
 
@@ -214,7 +243,7 @@ fn model() -> MenuModel {
         rumble_strength: 1.0,
         career_awards_disabled: false,
         invert_y: false,
-        low_power_resolution: false,
+        graphics_quality: Default::default(),
         terrain_lod: false,
         hard_shadows: true,
         scene_softness: false,
@@ -570,8 +599,8 @@ fn the_mouse_rows_step_the_sensitivity_and_toggle_invert() {
         ..Default::default()
     };
     assert_eq!(go(&m, confirm), vec![MenuAction::ToggleInvertY]);
-    m.cursor = at(&m, Row::LowPowerResolution);
-    assert_eq!(go(&m, confirm), vec![MenuAction::ToggleLowPowerResolution]);
+    m.cursor = at(&m, Row::GraphicsQuality);
+    assert_eq!(go(&m, confirm), vec![MenuAction::SetGraphicsTier(2)]);
     assert_eq!(rows(&m).last(), Some(&Row::Quit));
 }
 

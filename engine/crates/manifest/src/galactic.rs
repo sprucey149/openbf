@@ -303,6 +303,29 @@ pub struct GalaxyLayer {
     /// naming the copy. Another digest only warns.
     #[serde(default)]
     pub known_sources: BTreeMap<String, String>,
+    /// Eras a mod's overlay adds (its custom era's two sides), by era id. Only a mod overlay
+    /// sets these; the runtime merge (`galactic::mods`) builds each one with the custom-era
+    /// fallbacks of plan 4.10. An era id that already exists is left alone.
+    #[serde(default)]
+    pub eras: BTreeMap<String, LayerEra>,
+    /// Fixed starts a mod's overlay adds (an imported PC mod GC), by scenario id
+    /// (`mod.<mod id>.<name>`). One registry: an id that already exists is left out.
+    #[serde(default)]
+    pub scenarios: BTreeMap<String, Scenario>,
+}
+
+/// A custom era a mod overlay declares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayerEra {
+    /// Side codes, GC side 1 then side 2.
+    pub sides: [String; 2],
+    /// Display names or text keys of the two sides; empty falls back to the side code.
+    #[serde(default)]
+    pub side_names: [String; 2],
+    /// The bodies each side's fleets start from, by side code; empty uses the custom
+    /// setup's random layout.
+    #[serde(default)]
+    pub starts: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

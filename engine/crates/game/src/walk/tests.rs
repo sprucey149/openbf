@@ -615,6 +615,9 @@ fn post(name: &str, team: u8, pos: Vec3, spawn_path: Option<&str>) -> CommandPos
         capturable: true,
         visible: true,
         vo: Default::default(),
+        destroyable: false,
+        instance: None,
+        kill_region: None,
     }
 }
 
@@ -1156,10 +1159,10 @@ fn a_rider_lost_with_the_hull_holds_the_seat_view() {
     assert!(w.seat_view.is_none());
 }
 
-/// A ground rider lost with his hull keeps the seat view until he respawns;
-/// a space round lets it go after `DEATH_VIEW_HOLD`.
+/// A rider lost with his hull keeps the seat view until he respawns, on the
+/// ground and in a space round alike (`re-vehicle-death.md` §11).
 #[test]
-fn a_ground_rider_lost_with_the_hull_holds_the_seat_view_past_four_seconds() {
+fn a_rider_lost_with_the_hull_holds_the_seat_view_past_four_seconds() {
     use core::vehicle::{SeatKind, VehicleKind, VehicleSpec};
     for space in [false, true] {
         let mut w = WalkSim::new(1, Vec3::ZERO, Some(flat_ground()));
@@ -1189,24 +1192,21 @@ fn a_ground_rider_lost_with_the_hull_holds_the_seat_view_past_four_seconds() {
         run_ticks(&mut w, PadState::default(), 1);
         let view = w.camera().position;
         w.sim.destroy_vehicle(h, None);
-        let ticks = ((DEATH_VIEW_HOLD + 1.0) / core::TICK_DT) as usize;
+        let ticks = (5.0 / core::TICK_DT) as usize;
         run_ticks(&mut w, PadState::default(), ticks);
         assert!(!w.sim.units[player.index as usize].alive);
-        assert_eq!(w.holds_seat_view(), !space, "space {space}");
-        if space {
-            assert_ne!(w.camera().position, view);
-        } else {
-            assert_eq!(w.camera().position, view);
-            // The ears sit 2 m behind the held view along its back axis
-            // (`event_sounds::listener`), as for any camera: they stay with it.
-            let ears = crate::event_sounds::listener(&w);
-            let behind = view - w.camera().forward() * 2.0;
-            assert!(
-                (ears.pos - behind).length() < 1e-4,
-                "the ears stay with the held view: {:?} vs {behind:?}",
-                ears.pos
-            );
-        }
+        assert!(w.holds_seat_view(), "space {space}");
+        assert!(w.death_cam.is_none(), "space {space}: no death camera");
+        assert_eq!(w.camera().position, view, "space {space}");
+        // The ears sit 2 m behind the held view along its back axis
+        // (`event_sounds::listener`), as for any camera: they stay with it.
+        let ears = crate::event_sounds::listener(&w);
+        let behind = view - w.camera().forward() * 2.0;
+        assert!(
+            (ears.pos - behind).length() < 1e-4,
+            "the ears stay with the held view: {:?} vs {behind:?}",
+            ears.pos
+        );
     }
 }
 

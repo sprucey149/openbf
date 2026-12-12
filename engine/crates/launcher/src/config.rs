@@ -9,13 +9,11 @@
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Which edition of a game the user is supplying.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
-)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Platform {
     #[default]
     Pc,
@@ -203,18 +201,42 @@ pub struct LauncherConfig {
     pub graphics_api: GraphicsApi,
     #[serde(default)]
     pub group_maps_by_source: bool,
+    /// Last launcher version the user acknowledged in the "What's New" banner.
+    #[serde(default)]
+    pub last_seen_version: Option<String>,
+    /// True once first-run auto-detection has completed, so cleared sources are
+    /// not refilled on subsequent launches.
+    #[serde(default)]
+    pub auto_detect_done: bool,
+    /// Texture packs in `openbf_data/visual_packs/` the player switched off
+    /// (pack names as the launcher lists them). Packs are on by default.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_visual_packs: BTreeSet<String>,
 }
 
 impl LauncherConfig {
     /// Load config from `path`, returning defaults when missing or unreadable.
+    /// If `path` exists but fails to decode (invalid UTF-8 or RON), back it up
+    /// to `launcher.ron.bak` before falling back to defaults.
     pub fn load(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else {
+        let Ok(bytes) = std::fs::read(path) else {
             return Self::default();
         };
-        let mut config: Self = ron::from_str(&text).unwrap_or_default();
-        config.bf1.migrate_legacy();
-        config.bf2.migrate_legacy();
-        config
+        let parsed = std::str::from_utf8(&bytes)
+            .ok()
+            .and_then(|text| ron::from_str::<Self>(text).ok());
+        match parsed {
+            Some(mut config) => {
+                config.bf1.migrate_legacy();
+                config.bf2.migrate_legacy();
+                config
+            }
+            None => {
+                let backup = path.with_extension("ron.bak");
+                let _ = std::fs::copy(path, &backup);
+                Self::default()
+            }
+        }
     }
 
     /// Save config atomically to `path`.
@@ -283,6 +305,9 @@ mod tests {
             dlc_dir: Some(PathBuf::from("/games/DLC_XBOX")),
             graphics_api: GraphicsApi::Vulkan,
             group_maps_by_source: true,
+            last_seen_version: Some("0.2.0".to_owned()),
+            auto_detect_done: true,
+            disabled_visual_packs: BTreeSet::from(["upscaled/endor".to_owned()]),
         };
         cfg.save(&path).expect("save config");
         let loaded = LauncherConfig::load(&path);
@@ -304,8 +329,14 @@ mod tests {
         )
         .unwrap();
         let loaded = LauncherConfig::load(&path);
-        assert_eq!(loaded.bf1, SourceConfig::single(Platform::Ps2, "/games/bf1.iso"));
-        assert_eq!(loaded.bf2, SourceConfig::single(Platform::Pc, "/games/SWBF2"));
+        assert_eq!(
+            loaded.bf1,
+            SourceConfig::single(Platform::Ps2, "/games/bf1.iso")
+        );
+        assert_eq!(
+            loaded.bf2,
+            SourceConfig::single(Platform::Pc, "/games/SWBF2")
+        );
         loaded.save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("path:"));
 
@@ -332,7 +363,11 @@ mod tests {
         );
         assert_eq!(
             source.title_parts(),
-            [(Platform::Pc, false), (Platform::Ps2, true), (Platform::Xbox, false)]
+            [
+                (Platform::Pc, false),
+                (Platform::Ps2, true),
+                (Platform::Xbox, false)
+            ]
         );
     }
 
@@ -347,6 +382,17 @@ mod tests {
 
         std::fs::write(&path, "not valid ron {{{").unwrap();
         assert_eq!(LauncherConfig::load(&path), LauncherConfig::default());
+        let backup = path.with_extension("ron.bak");
+        assert_eq!(
+            std::fs::read_to_string(&backup).unwrap(),
+            "not valid ron {{{"
+        );
+
+        // Non-UTF-8 bytes must also be backed up to `launcher.ron.bak`.
+        let _ = std::fs::remove_file(&backup);
+        std::fs::write(&path, [0xffu8, 0xfe, 0xfd]).unwrap();
+        assert_eq!(LauncherConfig::load(&path), LauncherConfig::default());
+        assert_eq!(std::fs::read(&backup).unwrap(), [0xffu8, 0xfe, 0xfd]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

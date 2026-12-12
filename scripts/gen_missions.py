@@ -7,7 +7,7 @@ string in the corresponding PC mod-tools text for BF1 tat1r and bes1a.
 Comparing the two still exposes platform-specific gameplay values.
 
 Inputs
-  PC   community_mods/gametoast_lua/doc/StarWarsBattlefront{,II}/SourceCode/
+  PC   community_mods/<pack>/doc/StarWarsBattlefront{,II}/SourceCode/
        Common/{Scripts,scripts}/<PLANET>/<script>.lua        (gitignored)
   PS2  extracted/{bf1,bf2}/lua/mission/<script>.luac         (gitignored)
 
@@ -38,19 +38,25 @@ Usage
 """
 
 import argparse
+import glob
 import os
 import re
 import struct
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PC_BF1 = os.path.join(
-    ROOT, "community_mods/gametoast_lua/doc/StarWarsBattlefront/SourceCode/Common/Scripts"
-)
-PC_BF2 = os.path.join(
-    ROOT,
-    "community_mods/gametoast_lua/doc/StarWarsBattlefrontII/SourceCode/Common/scripts",
-)
+
+
+def _pc_scripts(game, scripts):
+    """The PC mod-tools mission script folder, from whichever pack under
+    community_mods/ holds it (the first by name)."""
+    tail = os.path.join("doc", game, "SourceCode", "Common", scripts)
+    found = sorted(glob.glob(os.path.join(ROOT, "community_mods", "*", tail)))
+    return found[0] if found else os.path.join(ROOT, "community_mods", "pc_lua", tail)
+
+
+PC_BF1 = _pc_scripts("StarWarsBattlefront", "Scripts")
+PC_BF2 = _pc_scripts("StarWarsBattlefrontII", "scripts")
 PS2_BF1 = os.path.join(ROOT, "extracted/bf1/lua/mission")
 PS2_BF2 = os.path.join(ROOT, "extracted/bf2/lua/mission")
 OUT_DIR = os.path.join(ROOT, "engine/missions")
@@ -1004,6 +1010,43 @@ MAPS = [
     ("bf2_spa9", "bf2", "SPA", {"gcw": ("spa9g_1flag", "spa9g_1flag")}),
     ("tat2",     "bf2", "tat", {"gcw": ("tat2g_eli", "tat2g_eli")}),
     ("bf2_cor1", "bf2", "COR", {"gcw": ("cor1g_eli", "cor1g_eli")}),
+    # Ground two-flag CTF. `<key>_ctf.ron`: ObjectiveCTF with one flag per
+    # team (the maintainer 2026-12-09: build ground CTF; card GCTF).
+    ("tat2",     "bf2", "tat", {"gcw": ("tat2g_ctf", "tat2g_ctf"),
+                                "cw": ("tat2c_ctf", "tat2c_ctf")}),
+    ("bf2_cor1", "bf2", "COR", {"gcw": ("cor1g_ctf", "cor1g_ctf"),
+                                "cw": ("cor1c_ctf", "cor1c_ctf")}),
+    ("bf2_dag1", "bf2", "DAG", {"gcw": ("dag1g_ctf", "dag1g_ctf"),
+                                "cw": ("dag1c_ctf", "dag1c_ctf")}),
+    ("bf2_geo1", "bf2", "geo", {"cw": ("geo1c_ctf", "geo1c_ctf")}),
+    ("bf2_kas2", "bf2", "KAS", {"gcw": ("kas2g_ctf", "kas2g_ctf"),
+                                "cw": ("kas2c_ctf", "kas2c_ctf")}),
+    ("bf2_mus1", "bf2", "MUS", {"gcw": ("mus1g_ctf", "mus1g_ctf"),
+                                "cw": ("mus1c_ctf", "mus1c_ctf")}),
+    ("bf2_myg1", "bf2", "MYG", {"gcw": ("myg1g_ctf", "myg1g_ctf"),
+                                "cw": ("myg1c_ctf", "myg1c_ctf")}),
+    ("bf2_nab2", "bf2", "NAB", {"gcw": ("nab2g_ctf", "nab2g_ctf"),
+                                "cw": ("nab2c_ctf", "nab2c_ctf")}),
+    ("bf2_pol1", "bf2", "POL", {"gcw": ("pol1g_ctf", "pol1g_ctf"),
+                                "cw": ("pol1c_ctf", "pol1c_ctf")}),
+    # Ground One-Flag CTF. `<key>_1flag.ron`: ObjectiveOneFlagCTF, one
+    # neutral flag.
+    ("bf2_dea1", "bf2", "DEA", {"gcw": ("dea1g_1flag", "dea1g_1flag"),
+                                "cw": ("dea1c_1flag", "dea1c_1flag")}),
+    ("bf2_end1", "bf2", "end", {"gcw": ("end1g_1flag", "end1g_1flag")}),
+    ("bf2_fel1", "bf2", "FEL", {"gcw": ("fel1g_1flag", "fel1g_1flag"),
+                                "cw": ("fel1c_1flag", "fel1c_1flag")}),
+    ("bf2_hot1", "bf2", "hot", {"gcw": ("hot1g_1flag", "hot1g_1flag")}),
+    ("bf2_kam1", "bf2", "kam", {"gcw": ("kam1g_1flag", "kam1g_1flag"),
+                                "cw": ("kam1c_1flag", "kam1c_1flag")}),
+    ("bf2_tan1", "bf2", "TAN", {"gcw": ("tan1g_1flag", "tan1g_1flag"),
+                                "cw": ("tan1c_1flag", "tan1c_1flag")}),
+    ("bf2_tat3", "bf2", "tat", {"gcw": ("tat3g_1flag", "tat3g_1flag"),
+                                "cw": ("tat3c_1flag", "tat3c_1flag")}),
+    ("bf2_uta1", "bf2", "UTA", {"gcw": ("uta1g_1flag", "uta1g_1flag"),
+                                "cw": ("uta1c_1flag", "uta1c_1flag")}),
+    ("bf2_yav1", "bf2", "YAV", {"gcw": ("yav1g_1flag", "yav1g_1flag"),
+                                "cw": ("yav1c_1flag", "yav1c_1flag")}),
 ]
 
 HUNT_MAPS = [
@@ -1266,6 +1309,7 @@ MODE_NAME = {
     "ass": "Space Assault",
     "eli": "Hero Assault",
     "1flag": "1-Flag CTF",
+    "ctf": "CTF",
     "hunt": "Hunt",
     "campaign": "Campaign",
 }
@@ -1296,6 +1340,46 @@ CAMPAIGN_MISSIONS = [
 
 # ===========================================================  build + emit
 
+# Issue #202: the Conquest maps whose objective lines the spawn screen shows,
+# the maps with a destroyable objective (the shield generator, the shield
+# bunker, the techno unions). A map whose own script names none borrows a
+# BF1 script's lines (BF2 Hoth: BF1 Hoth's, the same objective). OURS, kept
+# to these maps. replace: every script's lines once the maintainer agrees to
+# show them on every map.
+DESTROYABLE_OBJECTIVE_MAPS = {
+    "bf1_hot1": None,
+    "bf1_end1": None,
+    "bf1_geo1": None,
+    "bf2_hot1": ("bf1", "hot1i"),
+}
+
+
+def conquest_objectives(key, mode, facts, m):
+    """The spawn screen's objective lines for a Conquest mission of
+    DESTROYABLE_OBJECTIVE_MAPS: [(faction, BF1 table key)] in the script's
+    call order, its teams named by faction so a borrowed script's lines
+    follow their army."""
+    if mode != "con" or key not in DESTROYABLE_OBJECTIVE_MAPS:
+        return []
+    borrow = DESTROYABLE_OBJECTIVE_MAPS[key]
+    if borrow is None:
+        rows, names = facts.get("objectives", []), {
+            t: m.teams[t - 1][0] for t in (1, 2)}
+    else:
+        f = load_ps2(*borrow)
+        if f is None:
+            m.prov.append("objective lines: no PS2 script %s.luac to borrow"
+                          % borrow[1])
+            return []
+        lent = facts_from_calls(calls40(f) if borrow[0] == "bf1" else calls50(f))
+        rows, names = lent["objectives"], lent["names"]
+    out = []
+    for t, k in rows:
+        fac = names.get(t)
+        if fac in ("all", "imp", "rep", "cis"):
+            out.append((fac, k))
+    return out
+
 def facts_from_calls(seq):
     """Fold a reconstructed PS2 call sequence into mission facts.
 
@@ -1314,7 +1398,7 @@ def facts_from_calls(seq):
          "fly_ai_max": None, "fly_ai_min": None, "fly_min": None,
          "ground_flyer_map": False, "particle_lod_bias": None,
          "bird_count": 0, "bird_types": {}, "heroes": {}, "class_load_order": [],
-         "local_team_relations": []}
+         "local_team_relations": [], "objectives": []}
 
     def ti(v):
         return int(v) if isinstance(v, float) and v == int(v) else None
@@ -1457,6 +1541,13 @@ def facts_from_calls(seq):
             t = ti(a[0])
             if t:
                 d["vo_oob"].append((t, a[1]))
+        # BF1's objective lines (issue #202): AddMissionObjective(team, colour,
+        # key), the script's team and the BF1 table's key, in call order.
+        elif c.name == "AddMissionObjective" and len(a) >= 3 and \
+                isinstance(a[2], str):
+            t = ti(a[0])
+            if t:
+                d["objectives"].append((t, a[2]))
         # The music (card AMBM, analysis/re-ambience-music.md 3.1): the
         # script's own team numbers and names, in call order.
         elif c.name == "SetAmbientMusic" and len(a) >= 4 and \
@@ -1543,9 +1634,15 @@ def mission_heroes(game, mode, facts):
         raise ValueError(f"unmapped BF1 hero class: {exc.args[0]}") from exc
 
 
+def space_script(script):
+    """A Space Assault or space One-Flag script (`spa<n>?_ass` / `_1flag`):
+    the space setup path. Ground CTF scripts take the Conquest path."""
+    return script.lower().startswith("spa") and mission_mode(script) in ("ass", "1flag")
+
+
 def mission_mode(script):
     """The mode a mission script runs, defaulting to Conquest."""
-    for mode in ("ass", "eli", "1flag", "hunt"):
+    for mode in ("ass", "eli", "1flag", "ctf", "hunt"):
         if script.endswith("_" + mode):
             return mode
     if script.endswith("_c"):
@@ -1610,17 +1707,18 @@ def _looped_names50(p):
     return names
 
 
-def _kill_callbacks50(f):
-    """(object, callback proto) of every OnObjectKillName in a chunk: its
-    callback a closure or a function the chunk registers as a global, its
-    object named or, in a loop over a literal list, every string of that list."""
+def _kill_callbacks50(f, verb="OnObjectKillName"):
+    """(object, callback proto) of every OnObjectKillName (or `verb`) in a
+    chunk: its callback a closure or a function the chunk registers as a
+    global, its object named or, in a loop over a literal list, every string
+    of that list."""
     top = global_functions50(f)
     out, stack = [], [f]
     while stack:
         p = stack.pop()
         stack.extend(p.protos)
         for c in calls50(p, recurse=False):
-            if c.name != "OnObjectKillName" or len(c.args) < 2:
+            if c.name != verb or len(c.args) < 2:
                 continue
             cb = c.args[0]
             if isinstance(cb, Closure):
@@ -1738,8 +1836,275 @@ def space_facts50(calls, chunks):
     return out
 
 
-def ctf_facts50(f):
-    """Extract ObjectiveOneFlagCTF parameters from mission bytecode."""
+# Card GCTF: openbf per-side capture targets, by PS2 script name: (mission team 1, mission team 2) at the
+# default limit of 5, each side's share within 40..60 %. The round scales the pair to the session's capture limit
+# (`core::sim::ctf::scaled_side_limits`). OURS: set where the parity sweep on its tuning seeds showed a target
+# evening the mission; tuned to the measured share, not to a traced cause (card GCTF "Review round 4").
+# measure: each row's 32-seed share on held-out seeds after any sim, AI or map change (rounds of 20 min judge
+# the cap on each side's share of its own target; card GCTF records the raw-points share beside it);
+# replace: a route, spawn or region fix measured to even the map on its own, or drop the row.
+# Each row with its goal weights and map fixes (`layout::CTF_PARITY`) from the parity ladders (bots only,
+# Normal, 32 seeds 1-8 and 42-65, 20 min rounds; card GCTF "Build round 1", "Build round 2" and "Build round 3";
+# the 1-flag rows were re-tuned in round 2 after the fetch and chase slots, and the rows the staggered opening
+# moved were re-tuned in round 3).
+CTF_SIDE_TARGETS = {
+    "cor1g_ctf": (6, 4),
+    "dag1g_ctf": (5, 7),
+    "kas2g_ctf": (6, 4),
+    "kas2c_ctf": (6, 4),
+    "mus1g_ctf": (5, 6),
+    "myg1g_ctf": (4, 6),
+    "nab2g_ctf": (4, 5),
+    "nab2c_ctf": (4, 6),
+    "pol1g_ctf": (6, 5),
+    "pol1c_ctf": (6, 5),
+    "tat2g_ctf": (4, 6),
+    "tat2c_ctf": (4, 6),
+    "geo1c_ctf": (7, 6),
+    "fel1g_1flag": (6, 5),
+    "end1g_1flag": (5, 4),
+    "kam1g_1flag": (4, 5),
+    "uta1c_1flag": (4, 5),
+    "tan1g_1flag": (4, 5),
+    "tan1c_1flag": (4, 5),
+    "dea1g_1flag": (6, 4),
+    "dea1c_1flag": (6, 4),
+    "mus1c_ctf": (7, 8),
+    "yav1c_1flag": (5, 4),
+    "yav1g_1flag": (4, 6),
+}
+
+# Card GCTF: openbf per-team CTF AI goal weights, by PS2 script name: the CTFOffense weight of (mission team 1,
+# mission team 2). In 2-flag each team's CTFDefense takes the rest of 100 (the original's 70/30 where a script is
+# not listed); in 1-flag the rest defends the capture region the other side carries to (the original's 100
+# offense where not listed). OURS: AI goal data, a map fix within the parity rules. dea1 has a traced cause (its
+# route, `CTF_ARC_FIXES`); every other row was tuned to the measured share, not to a traced cause (card GCTF
+# "Sweep round 4"). measure: each row's 32-seed share on held-out seeds after any sim, AI or map change;
+# replace: a route, spawn or region fix measured to even the map on its own, or drop the row.
+CTF_GOAL_WEIGHTS = {
+    "cor1g_ctf": (100, 100),
+    "cor1c_ctf": (100, 65),
+    "kas2g_ctf": (100, 80),
+    "kas2c_ctf": (100, 100),
+    "mus1g_ctf": (100, 100),
+    "mus1c_ctf": (100, 60),
+    "myg1g_ctf": (80, 100),
+    "myg1c_ctf": (85, 100),
+    "nab2g_ctf": (100, 80),
+    "nab2c_ctf": (100, 100),
+    "pol1g_ctf": (100, 85),
+    "pol1c_ctf": (100, 88),
+    "tat2g_ctf": (60, 100),
+    "tat2c_ctf": (60, 100),
+    "geo1c_ctf": (100, 100),
+    "end1g_1flag": (100, 55),
+    "fel1g_1flag": (100, 64),
+    "tan1g_1flag": (100, 95),
+    "yav1c_1flag": (70, 100),
+    "dea1g_1flag": (60, 100),
+    "dea1c_1flag": (70, 100),
+}
+
+# Card GCTF: openbf planning-graph route fixes for ground CTF, by PS2 script name: (arc group, blocked) rows
+# replayed after the script's own startup calls. Route data, a map fix within the parity rules. DEA1 1-flag:
+# both capture regions sit at the north end and the flag 220 m south; the script starts the trash compactor's
+# `compactor` group blocked and opens it only from an object-kill callback no bot triggers, which left team 1
+# (mission numbering) one corridor north, past the other side's forward spawn, and no capture in any round
+# (build rounds 1-2). With the compactor route open (both eras) and, in CW, the `Connection41` group too, both
+# sides carry the flag home (card GCTF "Build round 3"). OURS: the original opens the compactor only on that
+# callback. trace: an original dea1 1-flag round with bots only, whether its AI ever reaches the north regions
+# without the callback; measure: dea1's 32-seed share and captures a round after any sim, AI or map change;
+# replace: the original's own opening if the trace finds one, or drop the row.
+CTF_ARC_FIXES = {
+    "dea1g_1flag": [("compactor", False)],
+    "dea1c_1flag": [("compactor", False), ("Connection41", False)],
+}
+
+# Card GCTF: the PS2 script's startup IsLocked writes, by PS2 script name, for a copy whose own script differs. The
+# PC kam1 1-flag scripts leave out the PS2's FDL-2 lock and both PC and Xbox its first Kam_Bldg_Podroom_Door32 write,
+# so a PC or Xbox copy takes these rows in place of its own. Read from the PS2 kam1g_1flag / kam1c_1flag bytecode
+# (door_locks50); the CW script writes Door32 once more at the end. A PS2 copy keeps reading its own script.
+_KAM1_PODROOM_LOCKS = [
+    ("Kam_Bldg_Podroom_Door32", True), ("Kam_Bldg_Podroom_Door33", True), ("Kam_Bldg_Podroom_Door32", True),
+    ("Kam_Bldg_Podroom_Door34", True), ("Kam_Bldg_Podroom_Door35", True), ("Kam_Bldg_Podroom_Door27", False),
+    ("Kam_Bldg_Podroom_Door28", True), ("Kam_Bldg_Podroom_Door36", True), ("Kam_Bldg_Podroom_Door20", False),
+]
+PS2_DOOR_LOCKS = {
+    "kam1g_1flag": [("FDL-2", True)] + _KAM1_PODROOM_LOCKS,
+    "kam1c_1flag": [("FDL-2", True)] + _KAM1_PODROOM_LOCKS + [("Kam_Bldg_Podroom_Door32", True)],
+}
+
+
+def timed_death_regions50(calls, mission):
+    """(region, first on after s, on for s, off for s) of every death region a
+    script switches on and off from one timer's elapse callback: the startup
+    `SetTimerValue` gives the first wait, the callback's `AddDeathRegion` /
+    `RemoveRegion` branches the next waits (BF2 DEA1's 1-flag
+    `trash_timer`: `deathregion` on at 7 s, for 5 s, off for 15 s)."""
+    callbacks = callback_protos50(mission)
+    out = []
+    first = None
+    in_cb = [c for c in calls if c.prototype in callbacks]
+    for c in calls:
+        if c.prototype not in callbacks and c.name == "SetTimerValue" and len(c.args) > 1 \
+                and isinstance(c.args[1], (int, float)):
+            first = c.args[1]
+    for i, c in enumerate(in_cb):
+        if c.name != "AddDeathRegion" or not c.args or not isinstance(c.args[0], str):
+            continue
+        name = c.args[0]
+        on = next((d.args[1] for d in in_cb[i + 1:] if d.name == "SetTimerValue" and len(d.args) > 1), None)
+        rm = next((j for j in range(i + 1, len(in_cb)) if in_cb[j].name == "RemoveRegion"
+                   and in_cb[j].args and in_cb[j].args[0] == name), None)
+        off = None if rm is None else next(
+            (d.args[1] for d in in_cb[rm + 1:] if d.name == "SetTimerValue" and len(d.args) > 1), None)
+        if None not in (first, on, off) and all(isinstance(v, (int, float)) for v in (first, on, off)):
+            out.append((name, int(first), int(on), int(off)))
+    return out
+
+
+def _world_action50(c):
+    """One callback call as a world-event action (RON text), or None when the
+    runtime does not model it."""
+    a = c.args
+    name = a[0] if a and isinstance(a[0], str) else None
+    if name is None:
+        return None
+    if c.name in ("PlayAnimation", "PauseAnimation", "RewindAnimation"):
+        return '%s("%s")' % (c.name, name)
+    if c.name in ARC_VERBS:
+        return 'Arc("%s", %s)' % (name, "true" if c.name == ARC_VERBS[0] else "false")
+    if c.name in BARRIER_VERBS:
+        return 'Barrier("%s", %s)' % (name, "true" if c.name == BARRIER_VERBS[0] else "false")
+    if c.name == "ScriptCB_SndPlaySound":
+        return 'Sound("%s")' % name
+    # AddDeathRegion / RemoveRegion of a named region (Tantive IV's turbine
+    # console: its kill removes `turbinedeath`, its rebuild adds it back).
+    if c.name in DEATH_REGION_VERBS:
+        return 'DeathRegion("%s", %s)' % (name, "true" if c.name == DEATH_REGION_VERBS[0] else "false")
+    if c.name == "ShowMessageText":
+        team = int(a[1]) if len(a) > 1 and isinstance(a[1], (int, float)) else 0
+        return 'Message("%s", %d)' % (name, team)
+    if c.name == "SetProperty" and len(a) == 3 and isinstance(a[1], str) \
+            and isinstance(a[2], (int, float)):
+        return 'SetProperty("%s", "%s", "%s")' % (name, a[1], fmtf(a[2]))
+    return None
+
+
+DEATH_REGION_VERBS = ("AddDeathRegion", "RemoveRegion")
+ANIMATION_VERBS = ("PlayAnimation", "PauseAnimation", "RewindAnimation")
+
+
+def world_events50(f, mode="con"):
+    """The object callbacks of a BF2 ground mission (issue #202).
+
+    Every `OnObjectKillName` handler whose calls the runtime models, with the
+    same object's `OnObjectRespawnName` handler (an engineer rebuilt it) and
+    its `ScriptPostLoad` health writes: Kashyyyk Docks' gate panel (the gate
+    opens, KAS_obj_13 plays to everyone) and wooden walls, Death Star's
+    bridge panels and compactor grate, Mustafar's bridge console, Tantive
+    IV's turbine console. A handler with a call the runtime does not model is
+    left out whole. (Mygeeto CTF's shield generator handlers are left out
+    too, and nothing is lost: its CTF sub-level holds no generator objects,
+    so in CTF only the script's DisableBarriers calls apply.) The start list also replays `ScriptPostLoad`'s animation calls on
+    the animations the handlers drive (the Death Star bridges start
+    extended), and, when the script gives its bots Destroy or Defend goals,
+    every `AddAIGoal` it makes with the Conquest goal `ObjectiveConquest`
+    adds per side (`analysis/re-conquest-goal.md` 1: 100 x AIGoalWeight 1.0).
+    Returns (start, destroyed, respawned) lists of (object, [action]) or None.
+    """
+    def translate(cb):
+        actions = [_world_action50(c) for c in calls50(cb, recurse=False)]
+        return None if any(x is None for x in actions) else actions
+
+    destroyed, objects = [], []
+    for name, cb in _kill_callbacks50(f):
+        actions = translate(cb)
+        if actions is None:
+            print("  world events: %s kill handler not modelled, left out" % name, file=sys.stderr)
+            continue
+        if not actions:
+            continue
+        destroyed.append((name, actions))
+        objects.append(name.lower())
+    if not destroyed:
+        return None
+    respawned = []
+    for name, cb in _kill_callbacks50(f, "OnObjectRespawnName"):
+        if name.lower() in objects:
+            actions = translate(cb)
+            if actions is not None:
+                respawned.append((name, actions))
+    anims = {c.args[0].lower() for c in calls50_protos(cb for _, cb in _kill_callbacks50(f))
+             if c.name in ANIMATION_VERBS and c.args and isinstance(c.args[0], str)}
+    anims |= {c.args[0].lower() for c in calls50_protos(cb for _, cb in _kill_callbacks50(f, "OnObjectRespawnName"))
+              if c.name in ANIMATION_VERBS and c.args and isinstance(c.args[0], str)}
+    start = []
+    for c in startup_trace50(f):
+        if not c.args or not isinstance(c.args[0], str):
+            continue
+        if c.name == "SetProperty" and len(c.args) == 3 and c.args[0].lower() in objects \
+                and isinstance(c.args[1], str) and c.args[1].lower() in ("maxhealth", "curhealth"):
+            start.append(_world_action50(c))
+        elif c.name in ANIMATION_VERBS and c.args[0].lower() in anims:
+            start.append(_world_action50(c))
+    start.extend(ai_goals50(f, mode))
+    return [x for x in start if x is not None], destroyed, respawned
+
+
+def calls50_protos(protos):
+    """The calls of each proto, not recursing into its closures."""
+    for p in protos:
+        yield from calls50(p, recurse=False)
+
+
+def ai_goals50(f, mode):
+    """`AddAIGoal(team, kind, weight[, object])` calls of a script whose bots
+    have Destroy or Defend goals (Kashyyyk Docks Clone Wars: the gate panel
+    and the three wooden walls), as `AiGoal` start actions in call order,
+    after `ObjectiveConquest.Start`'s Conquest goal for each side in a
+    Conquest mission (`analysis/re-conquest-goal.md` 1). A script without
+    such goals gives none: its bots stay with the commander."""
+    goals = []
+    for c in calls50(f, globs={}):
+        if c.name != "AddAIGoal" or len(c.args) < 3:
+            continue
+        team, kind, weight = c.args[:3]
+        target = c.args[3] if len(c.args) > 3 else ""
+        if not isinstance(team, float) or not isinstance(kind, str) \
+                or not isinstance(weight, float) or not isinstance(target, str):
+            continue
+        goals.append((int(team), kind, weight, target))
+    if not any(k.lower() in ("destroy", "defend") for _, k, _, _ in goals):
+        return []
+    lead = [(t, "Conquest", 100.0, "") for t in (1, 2)] if mode == "con" else []
+    return ['AiGoal(%d, "%s", %s, "%s")' % (t, k, fmtf(w), o) for t, k, w, o in lead + goals]
+
+
+def space_links50(calls, chunks):
+    """A space one-flag script's LinkedTurrets and their mainframe callbacks.
+
+    Every space 1-flag script links each side's turrets to its mainframe, as
+    Space Assault does, and its OnDisable/OnEnable callbacks show the
+    hangar text and broadcast the xOSMP_obj_20-23 lines. It has no critical
+    systems, shields or win/lose lines, so only the links and the mainframe
+    callbacks are kept (the frigates' death callbacks are not carried)."""
+    facts = space_facts50(calls, chunks)
+    if facts is None or not facts["turrets"]:
+        return None
+    empty = {k: [] for k in facts}
+    empty["turrets"] = facts["turrets"]
+    empty["scripted"] = [e for e in facts["scripted"] if e["kind"] == 1]
+    empty["links_only"] = True
+    return empty
+
+
+def ctf_facts50(f, hide_default=True):
+    """Extract ObjectiveOneFlagCTF parameters from mission bytecode.
+
+    `hide_default` is hideCPs when the script leaves it out. The original
+    hides posts only when the script sets it, so ground CTF passes False;
+    space keeps its long-standing True so its missions do not move."""
     calls = startup_trace50(f)
     for c in calls:
         if c.name.startswith("ObjectiveOneFlagCTF:New") and len(c.args) > 1 and isinstance(c.args[1], Table):
@@ -1751,10 +2116,95 @@ def ctf_facts50(f):
                 "capture_region_def": str(t.get("captureRegionDEF", "Team2capture")),
                 "cap_region_dummy_att": str(t["capRegionDummyObjectATT"]) if "capRegionDummyObjectATT" in t else None,
                 "cap_region_dummy_def": str(t["capRegionDummyObjectDEF"]) if "capRegionDummyObjectDEF" in t else None,
-                "hide_cps": bool(t.get("hideCPs", True)),
+                "hide_cps": bool(t.get("hideCPs", hide_default)),
                 "score_limit": 5,
             }
     return None
+
+
+def ctf2_facts50(calls):
+    """Extract ObjectiveCTF (two-flag) parameters from a reconstructed call list.
+
+    `ObjectiveCTF:New{hideCPs, captureLimit, ...}` then one `:AddFlag{name,
+    homeRegion, captureRegion, ...}` per flag, in script order, with each
+    flag's `SetProperty(name, "GeometryName" | "CarriedGeometryName", ...)`.
+    Script order is not team order: the game orders the flags by the placed
+    instance's Team property (kas2 and mus1 list team 2's flag first). The
+    script's captureLimit is not carried: the session's option sets it.
+    A script that leaves hideCPs out keeps its posts, as the original does.
+    """
+    new = next((c for c in calls if c.name == "ObjectiveCTF:New"
+                and len(c.args) > 1 and isinstance(c.args[1], Table)), None)
+    if new is None:
+        return None
+    geometry = {}
+    for c in calls:
+        if c.name == "SetProperty" and len(c.args) >= 3 and isinstance(c.args[0], str) \
+                and isinstance(c.args[1], str) and isinstance(c.args[2], str) \
+                and c.args[1].lower() in ("geometryname", "carriedgeometryname"):
+            geometry[(c.args[0].lower(), c.args[1].lower())] = c.args[2]
+    flags = []
+    for c in calls:
+        if c.name.endswith(":AddFlag") and len(c.args) > 1 and isinstance(c.args[1], Table):
+            t = c.args[1]
+            name = str(t.get("name", ""))
+            if not name:
+                continue
+            flags.append({
+                "name": name,
+                "home_region": str(t.get("homeRegion", "")),
+                "capture_region": str(t.get("captureRegion", "")),
+                "geometry": geometry.get((name.lower(), "geometryname")),
+                "carried_geometry": geometry.get((name.lower(), "carriedgeometryname")),
+            })
+    if len(flags) < 2:
+        return None
+    t = new.args[1]
+    return {
+        "two_flag": True,
+        "flag": flags[0]["name"],
+        "home_region": flags[0]["home_region"],
+        # The legacy single-flag fields, filled as mod two-flag missions fill
+        # them; the game reads `flags`.
+        "capture_region_att": flags[1]["capture_region"] or flags[0]["home_region"],
+        "capture_region_def": flags[0]["capture_region"] or flags[1]["home_region"],
+        "cap_region_dummy_att": None,
+        "cap_region_dummy_def": None,
+        "hide_cps": bool(t.get("hideCPs", False)),
+        "score_limit": 5,
+        "flags": flags,
+    }
+
+
+def ground_ctf_facts50(calls, mission):
+    """The Conquest fold for a ground CTF script, less what its callbacks
+    change later. Over the 33 scripts the callbacks hold only later changes:
+    kas2's gate and wood kill handlers (SetProperty MaxHealth), tan1's
+    turbine console timer and kill handler (SetProperty CurHealth,
+    RemoveRegion turbinedeath) and dea1's trash compactor timer
+    (AddDeathRegion / RemoveRegion deathregion); none runs at the start.
+
+    dea1's compactor `deathregion`, which the original switches on and off
+    on a timer, is not a start death region: `timed_death_regions50` emits
+    its timer, and the round switches it (card GCTF)."""
+    callbacks = callback_protos50(mission)
+    return facts_from_calls(c for c in calls if c.prototype not in callbacks
+                            or c.name not in ("KillObject", "SetProperty", "SetObjectTeam",
+                                              "AddDeathRegion", "RemoveRegion"))
+
+
+def map_sublevels50(calls):
+    """Every world sublevel a ground mission script loads, in order:
+    `ReadDataFile("<map>.lvl", "<sublevel>", ...)`, each named sublevel (the
+    Conquest fold keeps only the first)."""
+    out = []
+    for c in calls:
+        a = c.args
+        if c.name == "ReadDataFile" and len(a) >= 2 and isinstance(a[0], str) \
+                and a[0].lower().endswith(".lvl") and "\\" in a[0] \
+                and "side" not in a[0].lower() and "sound" not in a[0].lower():
+            out.extend(v for v in a[1:] if isinstance(v, str) and v not in out)
+    return out
 
 
 def hunt_facts(calls):
@@ -1796,6 +2246,7 @@ def bf1_hunt(key, planet, era):
     m.cap = max(m.teams[0][1], m.teams[1][1])
     m.hunt = True
     m.posts, m.cps, m.killed = [], [], []
+    m.objectives = []
     m.ai_no_capture = []
     m.ai_aggr = [(target, d["ai_aggr"][team])
                  for target, team in enumerate((army, native), 1) if team in d["ai_aggr"]]
@@ -2347,6 +2798,7 @@ def build_campaign(key, game, planet, era, ps2_name):
     m.checked = True
     m.prov, m.dis, m.missing = [], [], []
     m.space = None
+    m.world_events = None
     m.ctf = None
     m.hunt = None
     m.layers = list(ps2["layers"])
@@ -2452,6 +2904,7 @@ def build(key, game, planet, era, pc_stem, ps2_name, *, native_encounter=False):
     m.key, m.game, m.era, m.ps2 = key, game, era, ps2_name
     m.prov, m.dis = [], []
     m.space = None
+    m.world_events = None
     m.ctf = None
     m.hunt = None
     m.layers = []
@@ -2478,7 +2931,7 @@ def build(key, game, planet, era, pc_stem, ps2_name, *, native_encounter=False):
         d = pc
     else:
         mode = mission_mode(ps2_name)
-        if mode in ("ass", "1flag"):
+        if space_script(ps2_name):
             # spa6..spa9 share their setup through ScriptCB_DoFile.
             shared_name = ps2_name.rsplit("_", 1)[0] + "_cmn"
             common = load_ps2(game, shared_name) if ps2_name.startswith(("spa6", "spa7", "spa8", "spa9")) else None
@@ -2492,13 +2945,44 @@ def build(key, game, planet, era, pc_stem, ps2_name, *, native_encounter=False):
                 m.ctf = ctf_facts50(f)
                 if m.ctf is None:
                     raise ValueError(f"{game}/{ps2_name}: missing One-Flag CTF objective")
+                m.space = space_links50(calls, [p for p in (common, f) if p is not None])
             ps2 = startup_mission_facts50(calls, f, common)
         else:
             calls = calls40(f) if game == "bf1" else calls50(f)
-            ps2 = facts_from_calls(calls)
+            if mode in ("1flag", "ctf"):
+                ps2 = ground_ctf_facts50(calls, f)
+            else:
+                ps2 = facts_from_calls(calls)
+            # Ground CTF: the Conquest facts (teams, units, heroes, locals,
+            # sound), then the flag objective and every world sublevel the
+            # script loads on top (card GCTF).
+            if mode == "1flag":
+                m.ctf = ctf_facts50(f, hide_default=False)
+                if m.ctf is None:
+                    raise ValueError(f"{game}/{ps2_name}: missing One-Flag CTF objective")
+            elif mode == "ctf":
+                m.ctf = ctf2_facts50(calls)
+                if m.ctf is None:
+                    raise ValueError(f"{game}/{ps2_name}: missing two-flag CTF objective")
+            if mode in ("1flag", "ctf"):
+                m.layers = map_sublevels50(calls)
+                sides = CTF_SIDE_TARGETS.get(ps2_name.lower())
+                if sides is not None:
+                    a, b = sides
+                    if not (2 * max(a, b) <= 3 * min(a, b) and min(a, b) >= 1):
+                        raise ValueError(f"{game}/{ps2_name}: per-side targets {sides} pass 60/40")
+                    m.ctf["score_limit_sides"] = (a, b)
+                weights = CTF_GOAL_WEIGHTS.get(ps2_name.lower())
+                if weights is not None:
+                    m.ctf["goal_weights"] = weights
+                timed = timed_death_regions50(calls, f)
+                if timed:
+                    m.ctf["timed_death_regions"] = timed
         if mission_mode(ps2_name) == "hunt":
             m.hunt = hunt_facts(calls)
         d = ps2
+    if mission_mode(ps2_name) in ("ctf", "1flag") and not space_script(ps2_name) and m.ctf is None:
+        raise ValueError(f"{game}/{ps2_name}: no script to read the flag objective from")
     canonical = GAMEPLAY_REFERENCES.get(game, {}).get(ps2_name.lower())
     is_hunt = mission_mode(ps2_name) == "hunt"
     if canonical is not None:
@@ -2554,7 +3038,11 @@ def build(key, game, planet, era, pc_stem, ps2_name, *, native_encounter=False):
     m.door_locks = door_locks50(f) if f is not None and game == "bf2" else []
     m.arc_blocks = arc_calls50(f) if f is not None and game == "bf2" else []
     m.barriers = barrier_calls50(f) if f is not None and game == "bf2" else []
-    if f is not None and game == "bf2" and mission_mode(ps2_name) in ("ass", "1flag"):
+    # Every BF2 ground mission (Conquest, CTF, 1-flag, Hunt...) carries its
+    # world events; only the space scripts take the space path below.
+    if f is not None and game == "bf2" and not space_script(ps2_name):
+        m.world_events = world_events50(f, mission_mode(ps2_name))
+    if f is not None and game == "bf2" and space_script(ps2_name):
         for verb, args in hangar_war_calls50(f, common):
             if verb in BARRIER_VERBS:
                 m.barriers.append((args[0], verb == BARRIER_VERBS[0]))
@@ -2562,6 +3050,11 @@ def build(key, game, planet, era, pc_stem, ps2_name, *, native_encounter=False):
                 m.arc_blocks.append((args[0], verb == ARC_VERBS[0]))
             elif verb == "SetProperty" and args[1].lower() == "islocked":
                 m.door_locks.append((args[0], args[2] in (1.0, "1")))
+    # Card GCTF: a PC or Xbox copy takes the PS2 door locks where its script differs.
+    if f is not None and not has_ps2_source and ps2_name.lower() in PS2_DOOR_LOCKS:
+        m.door_locks = list(PS2_DOOR_LOCKS[ps2_name.lower()])
+    # Card GCTF: openbf route fixes replay after the script's own calls.
+    m.arc_blocks += CTF_ARC_FIXES.get(ps2_name.lower(), [])
     # BF2 Death Star's ScriptPostLoad also charges Lua team 1 a second ticket
     # per death (OnCharacterDeathTeam -> AddReinforcements(1, -1)). openbf
     # drops it on purpose: every death costs exactly one ticket
@@ -2598,6 +3091,7 @@ def build(key, game, planet, era, pc_stem, ps2_name, *, native_encounter=False):
                         pick("tickets", t, "tickets", 150 if game == "bf2" else 200)))
 
     mode = mission_mode(ps2_name)
+    m.objectives = conquest_objectives(key, mode, ps2 or {}, m)
     m.heroes = mission_heroes(game, mode, ps2 or {})
     if game == "bf1" and mode == "con":
         overrides = BF1_CONQUEST_HERO_OVERRIDES.get((key, era), {})
@@ -2878,9 +3372,13 @@ def ron(m):
     if m.space:
         q = lambda names: ", ".join('"%s"' % n for n in names)
         sp = m.space
-        L.append("    // ObjectiveSpaceAssault's critical systems (name, kind, points),")
-        L.append("    // LinkedShields, LinkedDestroyables, LinkedTurrets and the frigates'")
-        L.append("    // death callbacks, as the script declares them.")
+        if sp.get("links_only"):
+            L.append("    // The one-flag script's LinkedTurrets and its mainframe callbacks")
+            L.append("    // (text and voice): links only, no Space Assault objective.")
+        else:
+            L.append("    // ObjectiveSpaceAssault's critical systems (name, kind, points),")
+            L.append("    // LinkedShields, LinkedDestroyables, LinkedTurrets and the frigates'")
+            L.append("    // death callbacks, as the script declares them.")
         L.append("    space_assault: Some((")
         L.append("        critical: [")
         for name, kind, pts in sp["critical"]:
@@ -2923,7 +3421,8 @@ def ron(m):
         L.append("    )),")
     if m.ctf:
         ct = m.ctf
-        L.append("    // ObjectiveOneFlagCTF parameters, as the script declares them.")
+        L.append("    // %s parameters, as the script declares them."
+                 % ("ObjectiveCTF" if ct.get("two_flag") else "ObjectiveOneFlagCTF"))
         L.append("    ctf: Some((")
         L.append('        flag: "%s",' % ct["flag"])
         L.append('        home_region: "%s",' % ct["home_region"])
@@ -2939,6 +3438,25 @@ def ron(m):
             L.append('        cap_region_dummy_def: None,')
         L.append('        hide_cps: %s,' % ("true" if ct["hide_cps"] else "false"))
         L.append('        score_limit: Some(%d),' % ct["score_limit"])
+        if ct.get("score_limit_sides"):
+            L.append('        score_limit_sides: Some((%d, %d)),' % tuple(ct["score_limit_sides"]))
+        if ct.get("goal_weights"):
+            L.append('        // openbf per-team CTFOffense weights (card GCTF); defense takes the rest.')
+            L.append('        goal_weights: Some((%d, %d)),' % tuple(ct["goal_weights"]))
+        if ct.get("timed_death_regions"):
+            L.append('        // Death regions the script times on and off: (region, first on s, on s, off s).')
+            L.append('        timed_death_regions: [%s],' % ", ".join(
+                '(%s, %d, %d, %d)' % (_ron_str(n), a, b, c) for n, a, b, c in ct["timed_death_regions"]))
+        if ct.get("two_flag"):
+            L.append("        two_flag: true,")
+            L.append("        flags: [")
+            for fl in ct["flags"]:
+                L.append('            (name: %s, home_region: %s, capture_region: %s, '
+                         'geometry: %s, carried_geometry: %s),'
+                         % (_ron_str(fl["name"]), _ron_str(fl["home_region"]),
+                            _ron_str(fl["capture_region"]), _ron_opt_str(fl["geometry"]),
+                            _ron_opt_str(fl["carried_geometry"])))
+            L.append("        ],")
         L.append("    )),")
     if m.birds:
         L.append("    birds: [%s]," % ", ".join('(%s, "%s")' % (fmtf(size), name) for size, name in m.birds))
@@ -2966,6 +3484,18 @@ def ron(m):
         L.append("    barriers: [%s],"
                  % ", ".join('("%s", %s)' % (n, "true" if b else "false")
                              for n, b in m.barriers))
+    if m.world_events:
+        start, destroyed, respawned = m.world_events
+        handlers = lambda rows: ", ".join('("%s", [%s])' % (n, ", ".join(a)) for n, a in rows)
+        L.append("    // The object callbacks (OnObjectKillName), the same objects'")
+        L.append("    // OnObjectRespawnName and their ScriptPostLoad health and animations,")
+        L.append("    // in script order, and the bots' AddAIGoal goals when the script")
+        L.append("    // gives them Destroy or Defend goals.")
+        L.append("    world_events: (")
+        L.append("        start: [%s]," % ", ".join(start))
+        L.append("        object_destroyed: [%s]," % handlers(destroyed))
+        L.append("        object_respawned: [%s]," % handlers(respawned))
+        L.append("    ),")
     if m.vo_bleed or m.vo_low or m.vo_oob:
         L.append("    // The commander's lines, as the script sets them (Lua "
                  "team numbers, call")
@@ -2988,6 +3518,12 @@ def ron(m):
         L.append("        out_of_bounds: [%s],"
                  % ", ".join('(%d, "%s")' % (t, n) for t, n in m.vo_oob))
         L.append("    ),")
+    if getattr(m, "objectives", None):
+        L.append("    // The objective lines the spawn screen shows: (faction, key "
+                 "in the BF1 table),")
+        L.append("    // in the script's AddMissionObjective order.")
+        L.append("    objectives: [%s],"
+                 % ", ".join('("%s", "%s")' % (f, k) for f, k in m.objectives))
     if m.mus_amb or m.mus_vic or m.mus_def:
         L.append("    // The music, as the script sets it (Lua team numbers, "
                  "call order):")
@@ -3146,12 +3682,12 @@ def main():
             if era not in eras:
                 continue
             stem, ps2 = eras[era]
-            if mission_mode(stem) in ("ass", "1flag") and not args.space:
+            if space_script(stem) and not args.space:
                 continue
             if optional_script(game, ps2):
                 continue
             references = GAMEPLAY_REFERENCES.get(game)
-            if mission_mode(stem) in ("ass", "1flag") and references is not None and ps2.lower() not in references:
+            if mission_mode(stem) in ("ass", "1flag", "ctf") and references is not None and ps2.lower() not in references:
                 print("%s: no correction record for the source, no %s mission" % (key, MODE_NAME.get(mission_mode(stem), "space")))
                 continue
             m = build(key, game, planet, era, stem, ps2)

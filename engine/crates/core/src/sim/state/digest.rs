@@ -23,10 +23,11 @@
 //! copies must agree when they simulate alike): the class tables are fed
 //! without their sound, effect and texture names
 //! ([`crate::digest::PRESENTATION_FIELDS`]); `vehicle_damage_effects` (drawn
-//! only) is left out. The terrain is digested whole: nothing in the sim keeps
-//! a soldier or ground vehicle inside the boundary (it bounds only flyers and
-//! remote droids), and a query off the grid clamps onto its edge, so every
-//! cell can be read; the bake corrects PC and Xbox copies over the whole grid.
+//! only) is left out. The terrain is digested whole: the boundary kills a unit
+//! outside only after a countdown (`Sim::tick_boundary`), so a soldier or a
+//! vehicle can stand off it for seconds, and a query off the grid clamps onto
+//! its edge, so every cell can be read; the bake corrects PC and Xbox copies
+//! over the whole grid.
 
 use super::*;
 use crate::digest::Fnv64;
@@ -189,6 +190,7 @@ impl Sim {
             seated_bodies,
             deathmatch,
             space_assault,
+            space_links,
             ctf,
             // vehicles
             hover_params,
@@ -230,6 +232,11 @@ impl Sim {
             water_oscillates,
             boundary,
             death_regions,
+            // The schedule is an input; its switches land in `death_regions`
+            // and set `death_regions_changed`, hashed by `Sim::hash`.
+            timed_death_regions: _,
+            // Live state once set, hashed with the regions by `Sim::hash`.
+            death_regions_changed: _,
             damage_regions,
             fly_ceiling,
             // nav
@@ -292,6 +299,10 @@ impl Sim {
         });
         group("modes", &mut |f| {
             f.debug_sim(&(test_rosters, heroes, deathmatch, space_assault, ctf));
+            // Only in a space one-flag round, so every other round keeps its digest.
+            if !space_links.is_empty() {
+                f.debug_sim(space_links);
+            }
         });
         group("vehicles", &mut |f| {
             f.debug_sim(&(hover_params, walker_params, flyer_params, flight_limits));

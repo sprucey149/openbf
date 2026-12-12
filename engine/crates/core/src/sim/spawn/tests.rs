@@ -1335,9 +1335,203 @@ fn the_opening_bots_enter_over_ten_seconds() {
             "bot {i} at {at}, due {}",
             delays[i - 1]
         );
-        assert_ne!(s.units[i].gen, gens[i - 1], "a new life");
+        // Not a new life: the commander planned it from the first tick.
+        assert_eq!(s.units[i].gen, gens[i - 1], "the same life");
     }
     // (Team 1 holds no post here and bleeds; the bots are all team 0's.)
     assert_eq!(s.battle.teams[0].tickets(), tickets[0], "no ticket spent");
     assert_eq!(s.battle.teams[0].alive_ai + s.battle.teams[1].alive_ai, 12);
+}
+
+/// ISSUE-171: the entrance changes when the opening bots arrive, not where.
+/// Each comes back at the node the opening wave gave it (not a fresh post
+/// draw, which would put a third of them on each post), and both teams
+/// enter on the same schedule.
+#[test]
+fn the_opening_bots_enter_where_the_wave_put_them_on_one_schedule() {
+    let mut s = three_post_sim();
+    s.lcg = crate::lcg::GameLcg::new(11);
+    // Team 0's seven bots stand on cp2's six nodes and cp0's one, as a wave
+    // filling nodes in order would put them; team 1's seven anywhere.
+    let mut nodes: Vec<Vec3> = s.cps[2].def.spawn_nodes.iter().map(|n| n.0).collect();
+    nodes.push(s.cps[0].def.spawn_nodes[0].0);
+    for (t, at) in [
+        (0u8, &nodes[..]),
+        (1, &[Vec3::new(500.0, 0.0, 500.0); 7][..]),
+    ] {
+        for &pos in at {
+            s.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(t, pos)
+            })
+            .unwrap();
+        }
+    }
+    assert_eq!(s.stagger_opening_ai(), 14);
+    let due = |t: u8| {
+        let mut d: Vec<u64> = s
+            .units
+            .iter()
+            .filter(|u| u.team == t)
+            .map(|u| u.respawn_at.unwrap())
+            .collect();
+        d.sort_unstable();
+        d
+    };
+    assert_eq!(due(0), due(1), "one schedule for both teams");
+    assert_eq!(due(0).first(), Some(&0));
+    assert_eq!(due(0).last(), Some(&OPENING_STAGGER_TICKS));
+    let mut entered = [None; 7];
+    for _ in 0..=OPENING_STAGGER_TICKS + 1 {
+        s.step(&[PadState::default()]);
+        for (k, u) in s.units[..7].iter().enumerate() {
+            if u.alive && entered[k].is_none() {
+                entered[k] = Some(u.soldier.pos);
+            }
+        }
+    }
+    for (k, u) in s.units[..7].iter().enumerate() {
+        let at = entered[k].expect("every bot entered");
+        assert_eq!(u.opening_entry, None);
+        assert_eq!(u.spec.pos, nodes[k], "bot {k} spawned at its own node");
+        let off = (at - nodes[k]).with_y(0.0).length();
+        assert!(off < 1.5, "bot {k} entered {off} m from its node");
+    }
+}
+
+/// An opening bot the wave put on a command walker's point (read off the
+/// pad before the walker is built) enters at that walker's point once the
+/// pad has built it, not through a post draw.
+#[test]
+fn an_opening_bot_on_a_walker_point_enters_at_the_walker() {
+    let pad = Vec3::new(40.0, 0.0, -10.0);
+    let mut s = command_walker_sim(pad, 0.7);
+    let opening = s.pad_walker_spawn_points(0);
+    let mut held = Vec::new();
+    for &(pos, yaw) in &opening[..3] {
+        let mut ai = UnitSpec::trooper(0, pos);
+        ai.yaw = yaw;
+        ai.controller = Controller::Ai;
+        held.push(s.spawn(&ai).unwrap().index as usize);
+    }
+    assert_eq!(s.stagger_opening_ai(), 3);
+    for &i in &held {
+        assert_eq!(
+            s.units[i].opening_entry,
+            Some(crate::unit::OpeningEntry::Walker)
+        );
+    }
+    let mut entered = vec![None; held.len()];
+    for _ in 0..=OPENING_STAGGER_TICKS + 1 {
+        s.step(&[PadState::default()]);
+        for (k, &i) in held.iter().enumerate() {
+            if s.units[i].alive && entered[k].is_none() {
+                entered[k] = Some(s.units[i].soldier.pos);
+            }
+        }
+    }
+    let live = s.spawn_points(0);
+    for (k, at) in entered.iter().enumerate() {
+        let at = at.expect("entered");
+        let d = (at - live[k].0).with_y(0.0).length();
+        assert!(d < 1.5, "bot {k} {d} m from its walker point");
+    }
+}
+
+/// ISSUE-171: the commander plans the bots the entrance holds from the
+/// first tick, and each enters as the same life with that objective, so
+/// the opening army's split over the posts does not depend on when each
+/// bot comes in.
+#[test]
+fn the_commander_plans_the_held_opening_bots_from_the_first_tick() {
+    let mut s = three_post_sim();
+    s.cps[2].owner = Some(1);
+    let node = s.cps[0].def.spawn_nodes[0].0;
+    let bots: Vec<usize> = (0..4)
+        .map(|_| {
+            s.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(0, node)
+            })
+            .unwrap()
+            .index as usize
+        })
+        .collect();
+    assert_eq!(s.stagger_opening_ai(), 4);
+    let gens: Vec<u32> = bots.iter().map(|&i| s.units[i].gen).collect();
+    s.step(&[PadState::default()]);
+    let first: Vec<_> = bots.iter().map(|&i| s.commander[0].of(i as u32)).collect();
+    assert!(
+        first.iter().all(Option::is_some),
+        "planned while held: {first:?}"
+    );
+    for _ in 0..=OPENING_STAGGER_TICKS + 1 {
+        s.step(&[PadState::default()]);
+    }
+    for (k, &i) in bots.iter().enumerate() {
+        assert!(s.units[i].alive);
+        assert_eq!(s.units[i].gen, gens[k], "the same life");
+        assert_eq!(
+            s.commander[0].of(i as u32),
+            first[k],
+            "bot {k} kept its draw"
+        );
+    }
+}
+
+/// The round-start entrance keeps the alive-AI cap: a team whose cap drops
+/// while its bots wait (a human joins it on the spawn screen) brings in only
+/// as many as the cap allows. The held bots are not live, so
+/// `set_combatants` sheds none of them.
+#[test]
+fn the_opening_entrance_keeps_the_alive_ai_cap() {
+    let mut s = three_post_sim();
+    let node = s.cps[0].def.spawn_nodes[0].0;
+    let bots: Vec<usize> = (0..4)
+        .map(|_| {
+            s.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(0, node)
+            })
+            .unwrap()
+            .index as usize
+        })
+        .collect();
+    assert_eq!(s.stagger_opening_ai(), 4);
+    s.set_combatants([2, 4]);
+    assert_eq!(s.ai_limit(0), 2);
+    for _ in 0..=OPENING_STAGGER_TICKS + 1 {
+        s.step(&[PadState::default()]);
+        let live = bots.iter().filter(|&&i| s.units[i].alive).count();
+        assert!(live <= 2, "{live} bots live against a cap of 2");
+    }
+    let live = bots.iter().filter(|&&i| s.units[i].alive).count();
+    assert_eq!(live, 2, "the cap's worth came in");
+}
+
+/// In Hunt the commander gives the held opening bots their order from the
+/// first tick too.
+#[test]
+fn hunt_orders_the_held_opening_bots_from_the_first_tick() {
+    let mut s = three_post_sim();
+    s.deathmatch = Some(crate::sim::deathmatch::Deathmatch::hunt(1000, [4, 4]));
+    let node = s.cps[0].def.spawn_nodes[0].0;
+    let bots: Vec<usize> = (0..4)
+        .map(|_| {
+            s.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(0, node)
+            })
+            .unwrap()
+            .index as usize
+        })
+        .collect();
+    assert_eq!(s.stagger_opening_ai(), 4);
+    crate::commander::plan(&mut s, 0);
+    for &i in &bots {
+        assert!(
+            s.commander[0].of(i as u32).is_some(),
+            "held bot {i} has no order"
+        );
+    }
 }

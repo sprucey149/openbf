@@ -278,9 +278,13 @@ impl Sim {
         for k in 0..count {
             let mut r = self.guided[k].clone();
             let c = self.guided_class(&r).unwrap();
-            if !self.guided_owner_placed(&r) {
+            // A rocket killed this update (its owner's boundary countdown,
+            // `sim/boundary.rs`) stays destroyed when the owner died with it.
+            let killed = r.pending_end == Some(GuidedEnd::Destroyed);
+            if !killed && !self.guided_owner_placed(&r) {
                 r.pending_end = Some(GuidedEnd::OwnerGone);
-            } else if r.seat.is_none()
+            } else if !killed
+                && r.seat.is_none()
                 && self
                     .unit(r.owner)
                     .is_some_and(|u| u.weapon_class != r.weapon_class)

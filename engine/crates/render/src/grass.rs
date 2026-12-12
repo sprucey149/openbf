@@ -246,16 +246,40 @@ pub(crate) struct FoliageView<'a> {
     /// only depth along the look axis, so without this a patch at the eye's side
     /// still builds and draws.
     pub frustum: Option<&'a crate::frustum::Frustum>,
+    /// The look's foliage density: the share of patches kept
+    /// (`look::foliage_kept`). 1 keeps all.
+    pub density: f32,
+    /// The look's draw distance: each patch's fade distance scaled. 1 = as
+    /// authored.
+    pub distance: f32,
 }
 
 impl FoliageView<'_> {
     /// No filter: everything the depth test keeps, at its own distance.
     #[cfg(test)]
-    pub(crate) const ALL: FoliageView<'static> = FoliageView { frustum: None };
+    pub(crate) const ALL: FoliageView<'static> = FoliageView {
+        frustum: None,
+        density: 1.0,
+        distance: 1.0,
+    };
 
     /// Whether a patch at `at`, reaching `bound` from its origin, can show. The
     /// margin is the template's: `bound` is measured from its box's centre, and
     /// the origin may be off that by as much again.
+    /// Whether patch `index` stays at this view's density.
+    pub(crate) fn kept(&self, index: usize) -> bool {
+        crate::look::foliage_kept(index, self.density)
+    }
+
+    /// A patch's fade distance at this view's draw distance; exact at 1.
+    pub(crate) fn reach(&self, distance: f32) -> f32 {
+        if self.distance == 1.0 {
+            distance
+        } else {
+            distance * self.distance
+        }
+    }
+
     pub(crate) fn may_show(&self, at: Vec3, bound: f32) -> bool {
         self.frustum.is_none_or(|f| {
             let r = Vec3::splat(bound * 2.0);
@@ -278,10 +302,13 @@ pub(crate) fn build(
         .iter()
         .enumerate()
         .filter_map(|(i, p)| {
+            if !view.kept(i) {
+                return None;
+            }
             let class = classes.get(p.class as usize)?;
             let at = p.matrix.w_axis.truncate();
             let depth = (at - camera.position).dot(v.look);
-            let alpha = patch_alpha(depth, p.distance, class.bound)?;
+            let alpha = patch_alpha(depth, view.reach(p.distance), class.bound)?;
             view.may_show(at, class.bound).then_some((depth, i, alpha))
         })
         .collect();
@@ -506,6 +533,7 @@ mod tests {
         let frustum = crate::frustum::Frustum::from_view_proj(&vp);
         let view = FoliageView {
             frustum: Some(&frustum),
+            ..FoliageView::ALL
         };
         assert_eq!(drawn(view), 1, "the one out at the side is gone");
     }

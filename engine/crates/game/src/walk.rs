@@ -58,7 +58,7 @@ pub(crate) use test_support::turret_test_walk;
 #[cfg(test)]
 pub(crate) use test_support::{posts_walk, spawn_locals, two_locals_walk};
 pub use visual::{
-    faction_row, ClassVisual, Cries, DroidHud, TargetDraw, TeamTemplate, WeaponHud,
+    faction_row, ClassVisual, Cries, DroidHud, SquadLines, TargetDraw, TeamTemplate, WeaponHud,
     LOW_HEALTH_THRESHOLD,
 };
 
@@ -218,7 +218,6 @@ pub struct WalkSim {
     pub cam_owner: Option<CamOwner>,
     pub cam_guided: Option<GuidedCam>,
     seat_view: Option<Camera>,
-    pub seat_view_timer: f32,
     /// The camera collision's stored track fraction (B1 `FUN_0019fd70`,
     /// [`crate::camera_collide::ease_pull`]): stepped each tick, it lets a
     /// pulled-in camera return slowly. Visual only.
@@ -242,6 +241,10 @@ pub struct WalkSim {
     /// (`crate::foley::battle_levels`). Empty without a mission.
     pub sound_levels: Vec<String>,
     pub space_round: Option<std::sync::Arc<crate::space_assault::SpaceRound>>,
+    /// Issue #202: the mission's objective lines, `(faction, key in BF1's table)`
+    /// ([`crate::mission::MissionDef::objectives`]; presentation only): the spawn screen
+    /// shows the player's army's.
+    pub objectives: Vec<(String, String)>,
     /// Each command post's name key, `level.<map>.<label>`, by `Sim::cps`
     /// index (card EVMSG; presentation only): what the post is called in the
     /// disc's text table (`crate::event_feed`).
@@ -249,6 +252,10 @@ pub struct WalkSim {
     /// The minimap's fixed part (card BMAP; presentation only): the map
     /// square, the image and the classes' icons. `None` draws no minimap.
     pub minimap: Option<crate::minimap::MapStatic>,
+    /// The mission hides its command posts from the map (a CTF script's
+    /// hideCPs; presentation only, the posts stay live). The spawn map still
+    /// shows them. See [`crate::minimap::posts_hidden`].
+    pub posts_hidden: bool,
     /// The spawn screens' level-start view (card SSELB; presentation only):
     /// the mission's camera shots, cut on each screen change, until the
     /// player's first spawn. `None` = the battle's own view.
@@ -321,13 +328,48 @@ pub fn hunt_post_classes(
 /// they take BF2's `com_bldg_controlzone` value.
 pub const HUNT_SWITCH_CLASS_RADIUS: f32 = 5.0;
 
+/// The class templates of every team, the natives' included: a unit's own
+/// class by its team ([`Rosters::of`]), for code that holds the templates
+/// but not the walk (the commander's voice, `announce::Commander::calls`).
+#[derive(Debug, Clone, Copy)]
+pub struct Rosters<'a> {
+    pub teams: &'a [TeamTemplate; 2],
+    pub natives: &'a std::collections::BTreeMap<u8, TeamTemplate>,
+}
+
+impl<'a> Rosters<'a> {
+    /// The template of `team`: an army's, a native team's, team 1's for a
+    /// team that has neither.
+    pub fn of(self, team: u8) -> &'a TeamTemplate {
+        self.teams
+            .get(usize::from(team))
+            .or_else(|| self.natives.get(&team))
+            .unwrap_or(&self.teams[1])
+    }
+}
+
+/// [`WalkSim::team_template`] over its two fields, for a caller that holds
+/// another of the walk's fields mutably.
+pub fn team_template_in<'a>(
+    teams: &'a [TeamTemplate; 2],
+    natives: &'a std::collections::BTreeMap<u8, TeamTemplate>,
+    team: u8,
+) -> &'a TeamTemplate {
+    Rosters { teams, natives }.of(team)
+}
+
 impl WalkSim {
     /// Class presentation of a main or native unit.
     pub fn team_template(&self, team: u8) -> &TeamTemplate {
-        self.teams
-            .get(usize::from(team))
-            .or_else(|| self.native_teams.get(&team))
-            .unwrap_or(&self.teams[1])
+        self.rosters().of(team)
+    }
+
+    /// Every team's templates, the natives' included.
+    pub fn rosters(&self) -> Rosters<'_> {
+        Rosters {
+            teams: &self.teams,
+            natives: &self.native_teams,
+        }
     }
 
     /// `seed` feeds both sim RNGs (spread); replays carry it in the log.
@@ -435,7 +477,6 @@ impl WalkSim {
             cam_owner: None,
             cam_guided: None,
             seat_view: None,
-            seat_view_timer: 0.0,
             cam_pull: 1.0,
             cam_pull_track: None,
             fov_scale: 1.0,
@@ -443,8 +484,10 @@ impl WalkSim {
             music: None,
             sound_levels: Vec::new(),
             space_round: None,
+            objectives: Vec::new(),
             post_keys: Vec::new(),
             minimap: None,
+            posts_hidden: false,
             backdrop: None,
             end_shots: Vec::new(),
             round_end: None,
@@ -511,8 +554,15 @@ impl WalkSim {
             } else {
                 CpDef::class_times(cp.major)
             };
+            // A destroyable post (issue #202) stands at its building: an 8 m
+            // sphere at the instance, so routing, the commander's draw and the
+            // defenders go to the building. Not its control region: BF1 Endor's
+            // bunker panel and Geonosis' techno unions name one 80-370 m away
+            // (the three unions share one), where attackers gathered and never
+            // saw the building. It is never captured (`CommandPost::update`
+            // skips it).
             let capture = cp.capture.unwrap_or_else(|| {
-                if cp.capturable {
+                if cp.destroyable || cp.capturable {
                     Region::sphere(cp.pos, 8.0)
                 } else {
                     Region::sphere(Vec3::new(0.0, -10000.0, 0.0), 0.0)
@@ -545,6 +595,8 @@ impl WalkSim {
                 post.capturable = cp.capturable;
                 post.visible = cp.visible;
                 post.capture_authored = cp.capture.is_some();
+                post.destroyable = cp.destroyable;
+                post.kill_region = cp.kill_region;
             }
             self.post_keys
                 .push(format!("level.{}.{}", layout.map, cp.label));
@@ -555,6 +607,73 @@ impl WalkSim {
         // Card TPOS: the position table stands on the floors walked from
         // the posts just added.
         self.sim.build_positions();
+    }
+
+    /// Issue #202: link each destroyable post of `layout` (added by
+    /// [`Self::add_posts`], same order) to the station that is its
+    /// building, by manifest instance. Call after the stations are installed.
+    /// A post whose building cannot be fought over is retired instead
+    /// ([`Self::retire_post`]). Returns how many were linked.
+    pub fn link_destroyable_posts(&mut self, layout: &MapLayout) -> usize {
+        let mut linked = 0;
+        for (ci, cp) in layout.cps.iter().enumerate() {
+            let Some(instance) = cp.instance.filter(|_| cp.destroyable) else {
+                continue;
+            };
+            let station = self
+                .sim
+                .stations
+                .iter()
+                .position(|s| s.instance == Some(instance as u32));
+            match station {
+                // OURS (#202): a building with no collision model in the bake can be
+                // neither seen nor shot, so as a post it would be a spawn no one can
+                // take or destroy (10 of 32 bot rounds stalled). The bake now pulls
+                // BF1 Geonosis' forward centre from SIDE/REP.LVL, so this is only the
+                // fallback for a bake made without it. replace: drop this arm once
+                // every bake in use carries the side pull (bake group maps >= 10).
+                Some(si)
+                    if self
+                        .sim
+                        .stations
+                        .get(si)
+                        .is_some_and(|s| s.sphere_radius <= 0.0) =>
+                {
+                    eprintln!(
+                        "destroyable post {} (instance {instance}) has no building model: retired",
+                        cp.name
+                    );
+                    self.retire_post(ci, Some(si as u16));
+                }
+                Some(si) if self.sim.link_destroyable_post(ci, si as u16) => linked += 1,
+                // No station (the pads' install failed): a held post nobody can
+                // take or destroy would block domination and hold every attacker
+                // drawn to it, so it is retired too.
+                _ => {
+                    eprintln!(
+                        "destroyable post {} (instance {instance}) has no station: retired",
+                        cp.name
+                    );
+                    self.retire_post(ci, None);
+                }
+            }
+        }
+        linked
+    }
+
+    /// A destroyable post whose building cannot be fought over: killed and
+    /// hidden for the round, as before posts were admitted (no spawn, bleed,
+    /// domination, draw, hologram or icon). It stays destroyable, so every
+    /// filter treats it as a fallen post, but its building never falls, so no
+    /// rebuild revives it and no engineer is sent to one. `station` is its
+    /// building's, if any: linked so the minimap's station pass draws no icon
+    /// for it either.
+    fn retire_post(&mut self, ci: usize, station: Option<u16>) {
+        if let Some(post) = self.sim.cps.get_mut(ci) {
+            post.killed = true;
+            post.visible = false;
+            post.station = station;
+        }
     }
 
     /// Hunt (issue #161): each post's reach for a class change, after
@@ -923,7 +1042,6 @@ impl WalkSim {
             cam_owner: self.cam_owner,
             cam_guided: self.cam_guided,
             seat_view: self.seat_view,
-            seat_view_timer: self.seat_view_timer,
             cam_pull: self.cam_pull,
             cam_pull_track: self.cam_pull_track,
             fov_scale: self.fov_scale,
@@ -931,8 +1049,10 @@ impl WalkSim {
             music: None,
             sound_levels: Vec::new(),
             space_round: self.space_round.clone(),
+            objectives: self.objectives.clone(),
             post_keys: self.post_keys.clone(),
             minimap: None,
+            posts_hidden: self.posts_hidden,
             backdrop: self.backdrop.clone(),
             end_shots: self.end_shots.clone(),
             round_end: self.round_end.clone(),
@@ -1014,7 +1134,6 @@ impl WalkSim {
             cam_owner: _,
             cam_guided: _,
             seat_view: _,
-            seat_view_timer: _,
             cam_pull: _,
             cam_pull_track: _,
             fov_scale: _,
@@ -1022,8 +1141,10 @@ impl WalkSim {
             music: _,
             sound_levels: _,
             space_round: _,
+            objectives: _,
             post_keys: _,
             minimap: _,
+            posts_hidden: _,
             backdrop: _,
             end_shots: _,
             round_end: _,
@@ -1204,6 +1325,7 @@ impl WalkSim {
         } else {
             self.sim.step(pads);
         }
+        self.dev_post_ops();
         // A respawn gives the player's slot a new generation
         // (`Sim::respawn_slot`): follow it, or every `sim.unit(self.player)`
         // reads None from the first death on (zoom, sprint latch, scope body,
@@ -1216,6 +1338,12 @@ impl WalkSim {
             campaign::step(self);
             if let Some(events) = &mut self.world_events {
                 events.step(&mut self.sim);
+                // A killed object's `ScriptCB_SndPlaySound` (Kashyyyk's gate
+                // panel, KAS_obj_13): 2-D, every player hears it.
+                let sounds = events.take_sounds();
+                if let Some(v) = self.voice.as_mut().filter(|_| !sounds.is_empty()) {
+                    v.ask_script_sounds(sounds);
+                }
             }
         }
         self.track_class_kills(kills_before);
@@ -1251,17 +1379,26 @@ impl WalkSim {
         // Split: the voice follows the first local player who is not away (issue #194 B12);
         // the walk's own player with one local player. Its per-player lines (orders, leaving,
         // cockpit, loudspeakers) are that player's alone, and nobody's while everyone is away.
+        // Unit voice, cockpit chatter and loudspeakers are each awake local player's (finding
+        // 10 of the 2026-12-09 voice audit): the original asks them per local controller.
         let heard = self.first_awake_unit();
+        let awake = self.awake_local_units();
+        let rosters = Rosters {
+            teams: &self.teams,
+            natives: &self.native_teams,
+        };
         if let Some(v) = self.voice.as_mut() {
             if let Some(heard) = heard {
-                v.orders(&self.sim, heard);
+                v.orders(&self.sim, heard, |u| {
+                    rosters.of(u.team).class(u.spec.class).cries.yes.clone()
+                });
                 v.leaving(&self.sim, heard);
             }
-            v.calls(&self.sim, &self.teams);
-            if let Some(heard) = heard {
-                v.cockpit(&self.sim, heard, &self.vehicle_sounds);
-                v.loudspeakers(&self.sim, heard, &self.sound_triggers, &self.teams);
+            v.calls(&self.sim, rosters, &awake, &self.vehicle_sounds);
+            for &(_, unit) in &awake {
+                v.cockpit(&self.sim, unit, &self.vehicle_sounds);
             }
+            v.loudspeakers(&self.sim, &awake, &self.sound_triggers, rosters);
         }
     }
 
@@ -1313,12 +1450,6 @@ impl WalkSim {
         self.cam_handover = self.next_cam_handover(handed, old_camera);
         self.cam_owner = owner;
         self.feed_handover();
-        let me = self.sim.units.get(self.player.index as usize);
-        if me.is_some_and(|u| u.alive && u.mount.is_some()) {
-            self.seat_view_timer = camera::DEATH_VIEW_HOLD;
-        } else if self.seat_view_timer > 0.0 {
-            self.seat_view_timer = (self.seat_view_timer - core::TICK_DT).fmax(0.0);
-        }
         self.seat_view = self.next_seat_view();
     }
 
@@ -1475,10 +1606,11 @@ impl WalkSim {
 
 mod camera;
 mod death_camera;
+mod dev_posts;
 mod flyer_camera;
 mod locals;
 mod spectate;
-pub use camera::{CamOwner, Handover, DEATH_VIEW_HOLD};
+pub use camera::{CamOwner, Handover};
 pub use death_camera::DeathCam;
 pub use flyer_camera::{
     guided_section, FlyerCam, FlyerSection, GuidedCam, GunnerCam, FLYER_CRASH_DETACH_RATE,

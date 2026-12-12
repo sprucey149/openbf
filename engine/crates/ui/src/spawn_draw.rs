@@ -298,10 +298,25 @@ impl Ctx<'_> {
         text: &str,
         bottom: f32,
     ) {
+        self.help_bottom_at([0.0, 0.0], size, right, prompt, text, bottom);
+    }
+
+    /// [`Self::help_bottom`] for a window part whose corner is at `at` (a
+    /// splitscreen player's quarter).
+    pub(crate) fn help_bottom_at(
+        &mut self,
+        at: [f32; 2],
+        size: [f32; 2],
+        right: bool,
+        prompt: Prompt,
+        text: &str,
+        bottom: f32,
+    ) {
         let icon = self.art.icons.sheet(prompt);
         let a = if right { Anchor::Right } else { Anchor::Left };
         let mut s = screen_at(size, a);
-        s.origin[1] += bottom - size[1];
+        s.origin[0] += at[0];
+        s.origin[1] += at[1] + bottom - size[1];
         self.help_icon_on(&s, right, icon, text);
     }
 
@@ -334,6 +349,11 @@ impl Ctx<'_> {
     /// The veil that leaves [`crate::spawn::BACKDROP_DIM`] of the
     /// backdrop's displayed brightness, over the whole window.
     pub(crate) fn spawn_veil(&mut self, size: [f32; 2]) {
+        self.spawn_veil_in([0.0, 0.0, size[0], size[1]]);
+    }
+
+    /// The same veil over the window part `rect` only.
+    pub(crate) fn spawn_veil_in(&mut self, rect: [f32; 4]) {
         let s = Screen {
             origin: [0.0, 0.0],
             scale: [1.0, 1.0],
@@ -341,7 +361,7 @@ impl Ctx<'_> {
         self.fill(
             NONE,
             &s,
-            [0.0, 0.0, size[0], size[1]],
+            rect,
             [0.0, 0.0, 0.0, 1.0 - crate::spawn::BACKDROP_DIM],
         );
     }

@@ -309,9 +309,6 @@ pub struct FlyerState {
     /// Defer authored energy initialization until the first takeoff, so
     /// an untouched parked flyer keeps its historical hash stream.
     pub initialized: bool,
-    /// Seconds left of the countdown outside the map's boundary (`Sim::tick_flyers`,
-    /// `re-boundary.md`), `None` inside. The PS2 keeps it on the crew's team member.
-    pub leaving: Option<f32>,
     pub crash_timer: f32,
     pub crash_roll: f32,
     pub crash_roll_target: f32,
@@ -572,7 +569,6 @@ impl Default for FlyerState {
             jump_was_down: false,
             level_time: 0.0,
             initialized: false,
-            leaving: None,
             crash_timer: 0.0,
             crash_roll: 0.0,
             crash_roll_target: 0.0,
@@ -628,9 +624,6 @@ impl FlyerState {
             self.level_time,
         ] {
             eat(&value.hash_bits().to_le_bytes());
-        }
-        if let Some(t) = self.leaving {
-            eat(&t.hash_bits().to_le_bytes());
         }
         if self.phase == FlightPhase::Falling || self.phase == FlightPhase::Crashed {
             for value in [self.crash_timer, self.crash_roll, self.crash_roll_target] {

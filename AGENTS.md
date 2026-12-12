@@ -4,19 +4,18 @@ openbf is a Rust port of Star Wars Battlefront (2004) and Battlefront II (2005).
 openbf has one gameplay rulebook that every build follows. The original games are the
 evidence, and deliberate differences are named. Players build it from their own copies.
 
-Read `PLAN.md` for scope and decisions, `engine/CRATES.md` for the module map,
-`analysis/INDEX.md` before reverse engineering, `analysis/dev-tools.md` for the
-black box and profiling, `docs/modding-architecture.md` and `docs/extensions.md`
+Read `PLAN.md` for scope and decisions, `docs/agents/navigation.md` for where
+each subsystem lives, `docs/modding-architecture.md` and `docs/extensions.md`
 for the modding and extension systems, and `scripts/README.md` for tools.
 
 ## Working rules
 
-- Follow the [project scope](PLAN.md) and [gameplay decisions](analysis/plan/FEATURE_SET.md).
+- Follow the [project scope and gameplay decisions](PLAN.md).
   Instant Action includes flying vehicles, space battles and space maps.
-- Keep game data out of Git and PRs, including meshes, art, audio, disc images,
+- Keep game data out of Git and PRs, including meshes, art, audio, the game files,
   extracted scripts, baked assets, packed builds and localized text.
 - Explain reverse-engineered behavior in your own words, citing function and line.
-  Keep decompiler text out of code, comments and documentation.
+  Keep tool listings of the original code out of code, comments and documentation.
 - Keep `core` deterministic. Use `core::fmath`, seeded simulation randomness and
   fixed ticks. Every new PROVISIONAL, OURS or INTERIM value names its replacement
   measurement with `replace:`, `measure:` or `trace:`.
@@ -35,13 +34,12 @@ list and ownership. Describe player-visible scope and completion evidence in eac
 issue. Reserve work before starting, update on landing and close when its own scope
 is finished. Preserve contributor history during integration.
 
-See `docs/agents/brief.md` for build, review and land briefs. Historical evidence
-remains in `docs/loop/cards/` in the public repository.
+See `docs/agents/brief.md` for build, review and land briefs.
 
 ## Black box and performance
 
 When the maintainer reports something seen in play, read the F9 black box snapshot
-first. `analysis/dev-tools.md` explains its bots, sound and damage records.
+first. `cargo run --release -p game --example blackbox_read -- <snapshot>` prints it.
 
 When reporting overnight work, use the Git log and current status, and include the
 latest performance measurement with its date. State when the per-map 60 fps bot

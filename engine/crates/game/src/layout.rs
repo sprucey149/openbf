@@ -33,6 +33,9 @@ pub const PROP_ALLY_COUNT: u32 = 0x7136_FD3E;
 pub const PROP_VALUE_BLEED: u32 = 0x4EBF_97DA;
 /// `AISpawnWeight` (BF2; re-command-walker-post §6 [O]).
 pub const PROP_AI_SPAWN_WEIGHT: u32 = 0xE072_82C2;
+/// `KillRegion` (issue #202): the region a destroyable post's building
+/// clears when it falls (BF1/BF2 Hoth's `CP2_Death`).
+pub const PROP_KILL_REGION: u32 = 0x76ED_2F81;
 
 /// Per-faction attack / defend post values, in FACTION ORDER `[Alliance,
 /// Empire, Republic, CIS, Locals]`. These ten are RAW PROP HASHES read off the
@@ -112,6 +115,14 @@ pub struct CommandPostDef {
     /// The post's `VO_<Listener>_<Subject><Event>` lines (card ANNC,
     /// analysis/re-announcer.md §2.1); empty on a post that authors none.
     pub vo: PostLines,
+    /// A destroyable post (issue #202, [`MapLayout::admit_destroyable_posts`]):
+    /// its building is the post, and the post dies with it.
+    pub destroyable: bool,
+    /// The manifest instance index of a destroyable post, by which the sim
+    /// links it to its building's station.
+    pub instance: Option<usize>,
+    /// A destroyable post's `KillRegion`, resolved.
+    pub kill_region: Option<Region>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -243,11 +254,41 @@ pub const CONQUEST_PARITY: &[(&str, bool, ParityFix)] = &[
     // Bot-only Hard at the authored 107/107 and 95/95, seeds 1-32: team 0
     // 27/32 -> 19/32 (GCW), 31/32 -> 22/32 (CW). measure: the sides census;
     // replace: drop when a ticket pair alone evens it.
-    ("bf1_bes1", false, ParityFix::StartTeam { post: 6, team: 2 }),
-    ("bf1_bes1", false, spawn_weight(1, 300.0)),
+    // OURS #135 (2026-12-09): since the staggered opening (2026-11-22) the
+    // opening bots enter through the ordinary respawn, so team 1 also
+    // spawned on the centre it started on and bled team 0 from the first
+    // second: team 0 won 1/24 (GCW) and 0/24 (CW) at Normal 40 %, and 2/8
+    // and 0/8 at Hard 100 % (seeds 42-49). The centre now starts neutral
+    // again; GCW keeps a milder idx 1 weight, CW none. Seeds 42-57, bots
+    // only, Normal 40 % / Hard 100 %: team 0 7/15 and 9/16 (GCW), 7/16
+    // and 9/16 (CW). measure: the sides census at Normal 40 % and Hard
+    // 100 %; replace: drop when a ticket pair alone evens it.
+    // OURS #135 (2026-12-09, CW): since ground weapons engage flyers in
+    // flight (31c5101fc), the CIS's droidekas, assault droids and mortars
+    // fire on the Republic's cloud cars, and CW at Normal 40 % fell from
+    // team 0 11/24 to 6/24 (seeds 42-65) while Hard 100 % stayed near even.
+    // A ticket pair alone moves Normal far more than Hard, so the Republic
+    // starts on the centre (lifts the short Normal round more than the long
+    // Hard one) and the CIS respawns five times as often at idx 1, its post
+    // nearest the centre (pulls Hard back more than Normal). Bots only,
+    // seeds 42-65, 1001-1064, 2001-2064, 3001-3064 pooled, pair [80, 110]:
+    // team 0 104/214 at Normal 40 %, 107/215 at Hard 100 %. measure: the
+    // sides census at Normal 40 % and Hard 100 %; replace: drop when a
+    // ticket pair alone evens it.
+    // OURS #171 (2026-12-10): the opening bots enter where the opening wave
+    // put them again (ISSUE-171), and GCW went back to team 0 (42/47 Hard,
+    // 23/24 Normal 40 %). With the tickets at the 60 % cap (86/128) the
+    // idx 1 weight is 800: team 0 42/96 Hard 100 %, 41/95 Normal 40 %
+    // (seeds 42-137; 200 gave 38/48 and 14/23 at seeds 42-89 / 42-65, 500
+    // gave 46/96 and 35/93).
+    // CW keeps the #135 rows below, fitted under the old opening. With
+    // this opening and both eras' rows, seeds 42-89, bots only: team 0
+    // 22/48 GCW and 27/47 CW at Hard 100 %, 24/47 GCW and 26/48 CW at
+    // Normal 40 % (2026-12-10).
+    ("bf1_bes1", false, spawn_weight(1, 800.0)),
     ("bf1_bes1", false, goals(6, 1, 10, 30)),
-    ("bf1_bes1", true, ParityFix::StartTeam { post: 6, team: 2 }),
-    ("bf1_bes1", true, spawn_weight(1, 300.0)),
+    ("bf1_bes1", true, ParityFix::StartTeam { post: 6, team: 1 }),
+    ("bf1_bes1", true, spawn_weight(1, 500.0)),
     ("bf1_bes1", true, goals(6, 1, 10, 30)),
     // OURS #171 (p3): Mygeeto. Team 1 took the neutral centre idx 0 at
     // 25-45 s in every round; team 0's far post idx 2 (293 m from the
@@ -381,6 +422,96 @@ const fn spawn_weight(post: usize, weight: f32) -> ParityFix {
     ParityFix::SpawnWeight { post, weight }
 }
 
+/// One ground CTF map fix (card GCTF), by post name, applied over the
+/// mission's own post data by [`MapLayout::apply_mission`] in a `ctf` or
+/// `1flag` round.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum CtfFix {
+    /// The post starts neutral (frozen there when the mission hides posts).
+    Neutral,
+    /// The post starts owned by `team` (1-based, 0 neutral).
+    Team(u8),
+    /// The post's `AISpawnWeight`.
+    SpawnWeight(f32),
+    /// Drop these nodes (bit `i` = node `i`, authored order) from the
+    /// post's spawn path.
+    DropSpawnNodes(u32),
+}
+
+/// Card GCTF ground CTF map fixes: (map, mode, clone-wars era, post, fix).
+/// OURS, each from the bots-only Normal CTF parity sweep (card GCTF):
+/// measure: the mission's 32-seed share after any sim, AI or map change;
+/// replace: a fix measured to even the map on its own, or drop the row.
+///
+/// Build round 1 (bots only, Normal, 32 seeds 1-8 and 42-65): each row
+/// with the mission's goal weights and per-side targets in
+/// `scripts/gen_missions.py` (`CTF_GOAL_WEIGHTS`, `CTF_SIDE_TARGETS`).
+/// - cor1: drop `cp4ctf`'s two balcony spawn nodes (5 and 6).
+/// - mus1, dag1 CW, tat2: a post the script gives a side starts neutral
+///   (frozen there where the script hides posts), so nobody spawns there.
+/// - myg1: team 1's spawns shift from `cp1_ctf` to `cp2_ctf`.
+/// - tan1: `1flag_cp1` node 0 is under the map; GCW `1flag_cp2` nodes 0,
+///   3 and 7 are the team 2 nodes nearest the region team 1 carries to.
+/// - 1-flag spawn weights: a side's post next to the capture region the
+///   other side carries to stops spawning (or spawns less), so carriers
+///   do not walk into its respawns.
+///
+/// Build round 2 (the same method, after the ground 1-flag fetch and chase
+/// slots in `core::goals`):
+/// - cor1 GCW: team 1's home post `cp1ctf` spawns at half weight.
+/// - geo1 CW: `ctf_cp2` (team 1's forward post, near team 1's flag) starts
+///   team 2's: neutral still left team 1 at 72 %.
+/// - kas2 CW: `cp3tdm` (team 2's home post) starts neutral.
+/// - nab2 CW: `team2off` (team 2's forward post) spawns at a quarter.
+/// - tat2: `ctf_cp3` (neutral in the script) starts team 1's, at weight 10
+///   (GCW) and 30 (CW): team 1's runs were the longer.
+/// - kam1 GCW and yav1 GCW drop their round-1 rows; uta1's `1flg_cp2`
+///   spawns at 12 (GCW) and 10 (CW).
+///
+/// Build round 3 (with `CTF_ARC_FIXES` in `scripts/gen_missions.py`, which
+/// opens dea1's compactor route):
+/// - dea1 1-flag: both home posts (`ctfcp1`, `ctfcp2`, beside the capture
+///   regions) stop spawning, or nearly: each side respawns at its forward
+///   post, on its own carry route, instead of inside the region the other
+///   side carries to. `ctfcp2` keeps weight 2 (GCW) and 5 (CW).
+pub const CTF_PARITY: &[(&str, &str, bool, &str, CtfFix)] = &[
+    ("bf2_cor1", "ctf", false, "cp4ctf", CtfFix::DropSpawnNodes(0b110_0000)),
+    ("bf2_cor1", "ctf", true, "cp4ctf", CtfFix::DropSpawnNodes(0b110_0000)),
+    ("bf2_cor1", "ctf", false, "cp1ctf", CtfFix::SpawnWeight(50.0)),
+    ("bf2_dag1", "ctf", true, "ctf_cp4", CtfFix::Neutral),
+    ("bf2_geo1", "ctf", true, "ctf_cp2", CtfFix::Team(2)),
+    ("bf2_kas2", "ctf", true, "cp3tdm", CtfFix::Neutral),
+    ("bf2_mus1", "ctf", false, "cp2_ctf", CtfFix::Neutral),
+    ("bf2_mus1", "ctf", true, "cp2_ctf", CtfFix::Neutral),
+    ("bf2_myg1", "ctf", false, "cp2_ctf", CtfFix::SpawnWeight(400.0)),
+    ("bf2_myg1", "ctf", false, "cp1_ctf", CtfFix::SpawnWeight(25.0)),
+    ("bf2_myg1", "ctf", true, "cp2_ctf", CtfFix::SpawnWeight(400.0)),
+    ("bf2_myg1", "ctf", true, "cp1_ctf", CtfFix::SpawnWeight(25.0)),
+    ("bf2_nab2", "ctf", true, "team2off", CtfFix::SpawnWeight(25.0)),
+    ("tat2", "ctf", false, "ctf_cp3", CtfFix::Team(1)),
+    ("tat2", "ctf", false, "ctf_cp3", CtfFix::SpawnWeight(10.0)),
+    ("tat2", "ctf", true, "ctf_cp3", CtfFix::Team(1)),
+    ("tat2", "ctf", true, "ctf_cp3", CtfFix::SpawnWeight(30.0)),
+    ("bf2_tan1", "1flag", false, "1flag_cp1", CtfFix::DropSpawnNodes(0b1)),
+    ("bf2_tan1", "1flag", true, "1flag_cp1", CtfFix::DropSpawnNodes(0b1)),
+    ("bf2_tan1", "1flag", false, "1flag_cp2", CtfFix::DropSpawnNodes(0b1000_1001)),
+    ("bf2_end1", "1flag", false, "team2_1flag_spawn1", CtfFix::SpawnWeight(0.0)),
+    ("bf2_end1", "1flag", false, "team1_1flag_spawn1", CtfFix::SpawnWeight(0.0)),
+    ("bf2_fel1", "1flag", true, "cp_ctf_1", CtfFix::SpawnWeight(0.0)),
+    ("bf2_fel1", "1flag", true, "cp_ctf_4", CtfFix::SpawnWeight(50.0)),
+    ("bf2_kam1", "1flag", true, "cp22", CtfFix::SpawnWeight(0.0)),
+    ("bf2_kam1", "1flag", true, "cp11", CtfFix::SpawnWeight(30.0)),
+    ("bf2_uta1", "1flag", false, "1flg_cp2", CtfFix::SpawnWeight(12.0)),
+    ("bf2_uta1", "1flag", false, "1flg_cp2a", CtfFix::SpawnWeight(50.0)),
+    ("bf2_uta1", "1flag", true, "1flg_cp2", CtfFix::SpawnWeight(10.0)),
+    ("bf2_uta1", "1flag", true, "1flg_cp1a", CtfFix::SpawnWeight(400.0)),
+    ("bf2_yav1", "1flag", true, "team1right", CtfFix::SpawnWeight(30.0)),
+    ("bf2_dea1", "1flag", false, "ctfcp1", CtfFix::SpawnWeight(0.0)),
+    ("bf2_dea1", "1flag", false, "ctfcp2", CtfFix::SpawnWeight(2.0)),
+    ("bf2_dea1", "1flag", true, "ctfcp1", CtfFix::SpawnWeight(0.0)),
+    ("bf2_dea1", "1flag", true, "ctfcp2", CtfFix::SpawnWeight(5.0)),
+];
+
 /// What [`MapLayout::apply_mission`] did, for the caller's log.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct MissionApplied {
@@ -420,6 +551,25 @@ fn faction_values(props: &[(u32, String)], keys: &[u32; 5]) -> [i32; 5] {
         }
     }
     out
+}
+
+/// BF1: scalar ValueBleed (class default 100). BF2: per-faction
+/// ValueBleed_<faction> (identical across main factions in retail; class
+/// default 10) — first present wins.
+fn post_value_bleed(props: &[(u32, String)]) -> i32 {
+    prop(props, PROP_VALUE_BLEED)
+        .or_else(|| {
+            ["Alliance", "Empire", "Republic", "CIS"]
+                .iter()
+                .find_map(|f| {
+                    prop(
+                        props,
+                        crate::classdb::fnv1a_lowercase(&format!("ValueBleed_{f}")),
+                    )
+                })
+        })
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(100)
 }
 
 /// A post's VO table out of its instance props: every
@@ -529,22 +679,7 @@ impl MapLayout {
                 spawn_path: prop(&inst.props, PROP_SPAWN_PATH).map(str::to_owned),
                 ally_path: prop(&inst.props, PROP_ALLY_PATH).map(str::to_owned),
                 ally_count: prop(&inst.props, PROP_ALLY_COUNT).and_then(|s| s.trim().parse().ok()),
-                // BF1: scalar ValueBleed (class default 100). BF2: per-faction
-                // ValueBleed_<faction> (identical across main factions in
-                // retail; class default 10) — first present wins.
-                value_bleed: prop(&inst.props, PROP_VALUE_BLEED)
-                    .or_else(|| {
-                        ["Alliance", "Empire", "Republic", "CIS"]
-                            .iter()
-                            .find_map(|f| {
-                                prop(
-                                    &inst.props,
-                                    crate::classdb::fnv1a_lowercase(&format!("ValueBleed_{f}")),
-                                )
-                            })
-                    })
-                    .and_then(|s| s.trim().parse().ok())
-                    .unwrap_or(100),
+                value_bleed: post_value_bleed(&inst.props),
                 ai_spawn_weight: prop(&inst.props, PROP_AI_SPAWN_WEIGHT)
                     .and_then(|s| s.trim().parse::<f32>().ok())
                     .map_or(core::cp::AI_SPAWN_WEIGHT_DEFAULT, |w| w.fmax(0.0)),
@@ -555,6 +690,9 @@ impl MapLayout {
                 capturable,
                 visible,
                 vo: post_lines(&inst.props),
+                destroyable: false,
+                instance: None,
+                kill_region: None,
             });
         }
         let regions = m
@@ -590,6 +728,82 @@ impl MapLayout {
         }
     }
 
+    /// Issue #202: append the map's destroyable posts after every capture
+    /// post, so the capture posts keep their indices (`CONQUEST_PARITY`
+    /// rows, the sweep's `sidespost` census). A destroyable post is an
+    /// instance whose class base is `commandpost`, whose MaxHealth is finite
+    /// and positive, and which authors no `CaptureRegion` (BF1/BF2 Hoth's
+    /// shield generator, BF1 Endor's bunker panel, BF1 Geonosis' techno
+    /// unions and forward centre). It cannot be captured, it is drawn on the
+    /// maps, and it is the owner's while its building stands. `db` must hold
+    /// the map's own classes and its sides' (`vehicle_pads::post_class_db`).
+    /// Conquest only (D6): the caller does not call this for other modes.
+    /// Returns how many were added.
+    pub fn admit_destroyable_posts(&mut self, m: &Manifest, db: &crate::classdb::ClassDb) -> usize {
+        let region = |name: &str| -> Option<Region> {
+            let r = m
+                .regions
+                .iter()
+                .find(|r| r.name.eq_ignore_ascii_case(name))?;
+            Region::from_rows(&r.shape, r.rotation, r.translation, r.size)
+        };
+        let mut added = 0;
+        for (instance, inst) in m.instances.iter().enumerate() {
+            if prop(&inst.props, PROP_CAPTURE_REGION).is_some()
+                || self
+                    .cps
+                    .iter()
+                    .any(|c| c.name.eq_ignore_ascii_case(&inst.name))
+            {
+                continue;
+            }
+            let Some(class) = db.resolve(&inst.class) else {
+                continue;
+            };
+            if !db
+                .engine_base(class)
+                .is_some_and(|b| b.eq_ignore_ascii_case("commandpost"))
+            {
+                continue;
+            }
+            let max_health = db.prop_f32(class, "MaxHealth").unwrap_or(0.0);
+            if !(max_health.is_finite() && max_health > 0.0) {
+                continue;
+            }
+            let pos = Vec3::from(inst.translation);
+            self.cps.push(CommandPostDef {
+                name: inst.name.clone(),
+                label: prop(&inst.props, PROP_LABEL).unwrap_or("").to_owned(),
+                class: inst.class.clone(),
+                team: prop(&inst.props, PROP_TEAM)
+                    .and_then(|s| s.trim().parse().ok())
+                    .unwrap_or(0),
+                pos,
+                capture: None,
+                control: prop(&inst.props, PROP_CONTROL_REGION).and_then(region),
+                spawn_path: prop(&inst.props, PROP_SPAWN_PATH).map(str::to_owned),
+                ally_path: prop(&inst.props, PROP_ALLY_PATH).map(str::to_owned),
+                ally_count: prop(&inst.props, PROP_ALLY_COUNT).and_then(|s| s.trim().parse().ok()),
+                value_bleed: post_value_bleed(&inst.props),
+                ai_spawn_weight: prop(&inst.props, PROP_AI_SPAWN_WEIGHT)
+                    .and_then(|s| s.trim().parse::<f32>().ok())
+                    .map_or(core::cp::AI_SPAWN_WEIGHT_DEFAULT, |w| w.fmax(0.0)),
+                value_atk: faction_values(&inst.props, &PROP_VALUE_ATK),
+                value_def: faction_values(&inst.props, &PROP_VALUE_DEF),
+                major: false,
+                space: false,
+                capturable: false,
+                visible: true,
+                vo: post_lines(&inst.props),
+                destroyable: true,
+                instance: Some(instance),
+                kill_region: prop(&inst.props, PROP_KILL_REGION).and_then(region),
+            });
+            added += 1;
+        }
+        added
+    }
+
     pub fn path(&self, name: &str) -> Option<&SpawnPath> {
         self.paths
             .iter()
@@ -610,9 +824,54 @@ impl MapLayout {
     /// sim and the sweep's `sidespost` census number them.
     /// `extra` rows (the sweep's `SWEEP_PARITY`) apply after the table's.
     fn apply_conquest_parity(&mut self, m: &MissionDef, extra: &[(&str, bool, ParityFix)]) {
+        self.apply_conquest_parity_rows(m, CONQUEST_PARITY);
+        self.apply_conquest_parity_rows(m, extra);
+    }
+
+    /// Card GCTF ground CTF map fixes ([`CTF_PARITY`]) for one mission.
+    pub fn apply_ctf_parity(&mut self, m: &MissionDef, table: &[(&str, &str, bool, &str, CtfFix)]) {
+        let cw = m.era.as_deref() == Some("cw");
+        for (map, mode, era_cw, post, fix) in table {
+            if *map != m.map || *mode != m.mode || *era_cw != cw {
+                continue;
+            }
+            let Some(c) = self
+                .cps
+                .iter_mut()
+                .find(|c| c.name.eq_ignore_ascii_case(post))
+            else {
+                eprintln!("mission {}/{}: CTF map fix names {post:?}, not in the layout", m.map, m.mode);
+                continue;
+            };
+            match *fix {
+                CtfFix::Neutral => c.team = 0,
+                CtfFix::Team(t) => c.team = t,
+                CtfFix::SpawnWeight(w) => c.ai_spawn_weight = w,
+                CtfFix::DropSpawnNodes(drop) => {
+                    let Some(name) = c.spawn_path.clone() else {
+                        continue;
+                    };
+                    if let Some(path) = self
+                        .paths
+                        .iter_mut()
+                        .find(|p| p.name.eq_ignore_ascii_case(&name))
+                    {
+                        let mut i = 0;
+                        path.nodes.retain(|_| {
+                            let keep = i >= 32 || drop & (1 << i) == 0;
+                            i += 1;
+                            keep
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_conquest_parity_rows(&mut self, m: &MissionDef, table: &[(&str, bool, ParityFix)]) {
         let cw = m.era.as_deref() == Some("cw");
         let rows = m.factions().map(|f| crate::walk::faction_row(&f));
-        for (map, era_cw, fix) in CONQUEST_PARITY.iter().chain(extra) {
+        for (map, era_cw, fix) in table {
             if *map != m.map || *era_cw != cw {
                 continue;
             }
@@ -703,7 +962,10 @@ impl MapLayout {
             self.cps.retain(|c| !named(&m.cp_blacklist, &c.name));
         }
         if !m.has_script() && !m.posts.is_empty() {
-            self.cps.retain(|c| named(&m.posts, &c.name));
+            // A destroyable post stays though the BF2 roster does not name
+            // it (issue #202, D4: BF2 Hoth's `shield`).
+            self.cps
+                .retain(|c| c.destroyable || named(&m.posts, &c.name));
             for want in &m.posts {
                 if !self.cps.iter().any(|c| c.name.eq_ignore_ascii_case(want)) {
                     eprintln!(
@@ -748,6 +1010,11 @@ impl MapLayout {
 
         if m.mode == "con" {
             self.apply_conquest_parity(m, extra);
+        } else if matches!(m.mode.as_str(), "ctf" | "1flag") {
+            self.apply_ctf_parity(m, CTF_PARITY);
+            // The sweep's `SWEEP_PARITY` rows apply in a CTF round too (by
+            // post index, as the `sidespost` census numbers them).
+            self.apply_conquest_parity_rows(m, extra);
         }
 
         let mut death_regions = Vec::new();

@@ -17,7 +17,7 @@
 //! perspective camera sits 6.8 mesh units away).
 
 use crate::hud_tree::{trs, Elem, HAlign, Hud, Kind, VAlign, FRAME_H, FRAME_W, SHADOW_SPACING};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 use manifest::hud::{HudFont, HudGlyph};
 use std::collections::HashMap;
 
@@ -587,6 +587,15 @@ pub const NAME_TAG_MIN_PX: f32 = 11.0;
 /// draws them; issue #194 B22).
 pub const NAME_TAG_BOX: usize = usize::MAX - 1;
 
+/// The sides of a drawn circle ([`Ctx::ring`], [`Ctx::dot`]).
+const CIRCLE_SIDES: u32 = 32;
+
+/// The unit circle's point `k` of [`CIRCLE_SIDES`].
+fn circle_point(k: u32) -> Vec2 {
+    let a = std::f32::consts::TAU * k as f32 / CIRCLE_SIDES as f32;
+    Vec2::new(a.cos(), a.sin())
+}
+
 pub(crate) fn color(rgb: [f32; 3], alpha: f32) -> [f32; 4] {
     [
         (rgb[0] / 255.0).clamp(0.0, 1.0),
@@ -752,6 +761,82 @@ impl<'a> Ctx<'a> {
                 self.out.boxes.push((elem, b));
             }
         }
+    }
+
+    /// A flat `rgba` shape: window-pixel `points` joined by the triangles
+    /// `tris` (indices into `points`), on the white texture with no clip,
+    /// shadow or hit box. The one path of the drawn primitives below and the
+    /// menus' scroll arrows.
+    pub(crate) fn flat_shape(
+        &mut self,
+        points: impl IntoIterator<Item = [f32; 2]>,
+        tris: impl IntoIterator<Item = u32>,
+        rgba: [f32; 4],
+    ) {
+        let base = self.out.verts.len() as u32;
+        self.out
+            .verts
+            .extend(points.into_iter().map(|[x, y]| HudVertex {
+                pos: [x, y, 0.0],
+                uv: [0.5, 0.5],
+                color: rgba,
+            }));
+        let first = self.out.indices.len() as u32;
+        self.out.indices.extend(tris.into_iter().map(|i| base + i));
+        self.out.batch("white", false, false, first);
+    }
+
+    /// A straight line from `a` to `b` in the screen `s`, `width` units
+    /// across (a lane on a map).
+    pub(crate) fn segment(
+        &mut self,
+        s: &Screen,
+        a: [f32; 2],
+        b: [f32; 2],
+        width: f32,
+        rgba: [f32; 4],
+    ) {
+        let (a, b) = (Vec2::from(a), Vec2::from(b));
+        let along = (b - a).normalize_or_zero();
+        if along == Vec2::ZERO {
+            return;
+        }
+        let side = along.perp() * (width * 0.5);
+        let corners = [a + side, b + side, b - side, a - side];
+        let points = corners.map(|p| s.map(p.extend(0.0)));
+        self.flat_shape(points, [0, 1, 2, 0, 2, 3], rgba);
+    }
+
+    /// A circle's outline about `centre` in the screen `s`, `radius` to the
+    /// line's middle and `width` across (a selection or marker ring).
+    pub(crate) fn ring(
+        &mut self,
+        s: &Screen,
+        centre: [f32; 2],
+        radius: f32,
+        width: f32,
+        rgba: [f32; 4],
+    ) {
+        let c = Vec2::from(centre);
+        let (inner, outer) = ((radius - width * 0.5).max(0.0), radius + width * 0.5);
+        let points = (0..CIRCLE_SIDES).flat_map(|k| {
+            let d = circle_point(k);
+            [c + d * inner, c + d * outer].map(|p| s.map(p.extend(0.0)))
+        });
+        let tris = (0..CIRCLE_SIDES).flat_map(|k| {
+            let (i, j) = (2 * k, 2 * ((k + 1) % CIRCLE_SIDES));
+            [i, i + 1, j + 1, i, j + 1, j]
+        });
+        self.flat_shape(points, tris, rgba);
+    }
+
+    /// A filled disc about `centre` in the screen `s` (a marker's pip).
+    pub(crate) fn dot(&mut self, s: &Screen, centre: [f32; 2], radius: f32, rgba: [f32; 4]) {
+        let c = Vec2::from(centre);
+        let rim = (0..CIRCLE_SIDES).map(|k| s.map((c + circle_point(k) * radius).extend(0.0)));
+        let points = std::iter::once(s.map(c.extend(0.0))).chain(rim);
+        let tris = (0..CIRCLE_SIDES).flat_map(|k| [0, 1 + k, 1 + (k + 1) % CIRCLE_SIDES]);
+        self.flat_shape(points, tris, rgba);
     }
 
     /// A flat `rgba` fill of `rect` in the screen `s`: the white texture, no transform,
@@ -1610,6 +1695,30 @@ pub fn draw_shell_options(
     ctx.out
 }
 
+/// The shell background and the Galactic Conquest screen showing now
+/// (`crate::shell_ps2::galactic`), every part drawn by the shell's shared
+/// components with `anims` (the value stacks' entrance, pulse and view).
+pub fn draw_shell_galactic(
+    hud: &Hud,
+    art: &HudArt,
+    menus: &crate::shell_ps2::ShellMenus,
+    movie: bool,
+    anims: &crate::shell_ps2::galactic::GcAnimations,
+    size: [f32; 2],
+) -> HudFrame {
+    let mut ctx = Ctx {
+        hud,
+        art,
+        out: HudFrame::default(),
+        clip: None,
+    };
+    ctx.shell_page(menus, movie, size);
+    if !menus.covered && menus.page == crate::shell_ps2::Page::GalacticConquest {
+        ctx.galactic_page(menus, anims, size);
+    }
+    ctx.out
+}
+
 /// A split battle cell's lost-controller notice over the whole cell (`size`, its pixels), in
 /// the menu face with its button glyph (`crate::shell_ps2::players::LostCell`).
 pub fn draw_lost_cell(
@@ -2396,5 +2505,99 @@ mod name_tag_tests {
         hud.scope = Some(crate::hud_scope::ScopeView);
         let out = draw_in(&hud, &art, &Frame::window([640.0, 360.0]));
         assert!(tag_boxes(&out).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod primitive_tests {
+    use super::*;
+    use manifest::hud::HudLayout;
+
+    fn draw(f: impl FnOnce(&mut Ctx<'_>, &Screen)) -> HudFrame {
+        let empty = HudLayout {
+            name: "t".into(),
+            nodes: Vec::new(),
+        };
+        let (hud, art) = (Hud::new(&empty, &empty), HudArt::default());
+        let mut ctx = Ctx {
+            hud: &hud,
+            art: &art,
+            out: HudFrame::default(),
+            clip: None,
+        };
+        let s = Screen {
+            origin: [100.0, 50.0],
+            scale: [2.0, 2.0],
+        };
+        f(&mut ctx, &s);
+        ctx.out
+    }
+
+    fn white(f: &HudFrame, verts: usize, tris: usize, rgba: [f32; 4]) {
+        assert_eq!(f.verts.len(), verts);
+        assert_eq!(f.indices.len(), 3 * tris);
+        assert!(f.indices.iter().all(|&i| (i as usize) < verts));
+        assert_eq!(f.batches.len(), 1);
+        assert_eq!(f.batches[0].texture, "white");
+        assert!(f
+            .verts
+            .iter()
+            .all(|v| v.color == rgba && v.uv == [0.5, 0.5]));
+    }
+
+    /// A segment is a quad `width` across about its line, in the screen's
+    /// units; a zero-length one draws nothing.
+    #[test]
+    fn a_segment_is_a_quad_about_its_line() {
+        let rgba = [0.1, 0.2, 0.3, 0.4];
+        let f = draw(|c, s| c.segment(s, [0.0, 0.0], [10.0, 0.0], 4.0, rgba));
+        white(&f, 4, 2, rgba);
+        let ys: Vec<f32> = f.verts.iter().map(|v| v.pos[1]).collect();
+        let xs: Vec<f32> = f.verts.iter().map(|v| v.pos[0]).collect();
+        assert_eq!(ys.iter().cloned().fold(f32::MIN, f32::max), 54.0);
+        assert_eq!(ys.iter().cloned().fold(f32::MAX, f32::min), 46.0);
+        assert_eq!(xs.iter().cloned().fold(f32::MAX, f32::min), 100.0);
+        assert_eq!(xs.iter().cloned().fold(f32::MIN, f32::max), 120.0);
+        let none = draw(|c, s| c.segment(s, [3.0, 3.0], [3.0, 3.0], 4.0, rgba));
+        assert!(none.verts.is_empty() && none.batches.is_empty());
+    }
+
+    /// A ring's vertices lie on its inner and outer circles; a dot's on its
+    /// rim about its centre.
+    #[test]
+    fn rings_and_dots_lie_on_their_circles() {
+        let rgba = [1.0; 4];
+        let f = draw(|c, s| c.ring(s, [10.0, 10.0], 5.0, 2.0, rgba));
+        white(
+            &f,
+            2 * CIRCLE_SIDES as usize,
+            2 * CIRCLE_SIDES as usize,
+            rgba,
+        );
+        for (k, v) in f.verts.iter().enumerate() {
+            let r = Vec2::new(v.pos[0] - 120.0, v.pos[1] - 70.0).length() / 2.0;
+            let want = if k % 2 == 0 { 4.0 } else { 6.0 };
+            assert!((r - want).abs() < 1e-3, "{k} {r}");
+        }
+        let f = draw(|c, s| c.dot(s, [10.0, 10.0], 3.0, rgba));
+        white(&f, 1 + CIRCLE_SIDES as usize, CIRCLE_SIDES as usize, rgba);
+        assert_eq!(f.verts[0].pos, [120.0, 70.0, 0.0]);
+        for v in &f.verts[1..] {
+            let r = Vec2::new(v.pos[0] - 120.0, v.pos[1] - 70.0).length() / 2.0;
+            assert!((r - 3.0).abs() < 1e-3);
+        }
+    }
+
+    /// Shapes drawn one after another share one white batch.
+    #[test]
+    fn shapes_share_the_white_batch() {
+        let rgba = [1.0; 4];
+        let f = draw(|c, s| {
+            c.segment(s, [0.0, 0.0], [1.0, 1.0], 1.0, rgba);
+            c.ring(s, [0.0, 0.0], 2.0, 1.0, rgba);
+            c.dot(s, [0.0, 0.0], 1.0, rgba);
+        });
+        assert_eq!(f.batches.len(), 1);
+        assert_eq!(f.batches[0].count as usize, f.indices.len());
     }
 }

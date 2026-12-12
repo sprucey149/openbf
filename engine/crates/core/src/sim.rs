@@ -43,6 +43,7 @@ mod awards;
 mod axis_clamp;
 mod beam;
 mod blast;
+mod boundary;
 mod bounds;
 mod buffs;
 mod building_turrets;
@@ -53,6 +54,7 @@ pub mod ctf;
 mod damage_regions;
 pub mod deathmatch;
 mod deck;
+mod destroyable_posts;
 mod doors;
 mod droid_death;
 mod droidekas;
@@ -126,12 +128,12 @@ pub use bounds::{
 pub use buffs::{Buffs, GUARDIAN, GUARDIAN_MEDAL, WAR_HERO, WAR_HERO_MEDAL};
 pub use building_turrets::{BuildingTurret, PosedBody, PosedParts, TurretFall};
 pub use ctf::{
-    CaptureRegion, CtfMode, CtfState, Flag, FlagStatus, DEFAULT_CAPTURE_REGION_RADIUS,
+    CaptureRegion, CtfMode, CtfState, Flag, FlagStatus, GroundFlag, DEFAULT_CAPTURE_REGION_RADIUS,
     DEFAULT_CTF_SCORE_LIMIT, FLAG_REPICKUP_DELAY, FLYER_PICKUP_RADIUS, GROUND_CARRIED_OFFSET,
     GROUND_FLAG_RETURN_TIMEOUT, SOLDIER_PICKUP_RADIUS, SPACE_CARRIED_OFFSET,
     SPACE_FLAG_RETURN_TIMEOUT,
 };
-pub use damage_regions::DamageRegion;
+pub use damage_regions::{DamageRegion, TimedDeathRegion};
 pub use droid_death::PUSHED_DEAD_HEALTH;
 pub use droidekas::{capsule_of as droideka_capsule, FLOOR_SNAP as DROIDEKA_FLOOR_SNAP};
 pub use embed::{Embed, EMBED_NAMES, EMBED_OVERLAP, EMBED_UNDER};
@@ -160,8 +162,8 @@ pub(crate) use round_rules::RoundRules;
 pub use seats::{ENTER_REACH, EXIT_RING};
 pub use space_assault::{
     CapitalMeter, CriticalSystem, FrigateTurrets, LinkedTurretSet, ShieldGroup, SpaceAssault,
-    DEFAULT_SCORE_LIMIT, FIGHTER_KILL_POINTS, POST_KILL_RANGE_SQ, SPENT_MAX_HEALTH,
-    UNMANNED_FLYER_POINTS,
+    DEFAULT_SCORE_LIMIT, FIGHTER_KILL_POINTS, POST_KILL_RANGE_SQ, SPACE_END_TICKS,
+    SPENT_MAX_HEALTH, UNMANNED_FLYER_POINTS,
 };
 pub use space_balance::SpaceBalance;
 pub use spawn::{

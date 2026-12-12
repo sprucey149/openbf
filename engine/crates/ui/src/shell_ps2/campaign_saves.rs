@@ -358,12 +358,7 @@ impl CampaignSaves {
                 } else {
                     self.selected = self.selected.min(count - 1);
                     let win = count.min(LIST_SHOWN);
-                    if self.selected < self.first {
-                        self.first = self.selected;
-                    } else if self.selected >= self.first + win {
-                        self.first = self.selected + 1 - win;
-                    }
-                    self.first = self.first.min(count - win);
+                    self.first = list_first(self.selected, self.first, count);
                     let start = self.first;
                     for i in start..start + win {
                         let label = if i < self.first_save_row() {
@@ -397,6 +392,39 @@ impl CampaignSaves {
                     note: self.message.clone(),
                 };
             }
+        }
+    }
+
+    /// The screen as the shared list window draws and hit-tests it, with
+    /// `back` as its Back help.
+    pub(crate) fn list_view(&self, back: &str) -> ListView {
+        ListView {
+            title: self.title().to_owned(),
+            rows: (0..self.row_count())
+                .filter_map(|i| self.row(i))
+                .map(|(name, detail, icon)| ListRow {
+                    name: name.to_owned(),
+                    detail: detail.to_owned(),
+                    icon,
+                })
+                .collect(),
+            selected: self.selected,
+            first: self.first,
+            empty: self.no_games().map(str::to_owned),
+            shown: self.list_shown(),
+            popup: self
+                .popup_spec()
+                .zip(self.prompt())
+                .map(|(spec, text)| ListPopup {
+                    text: text.to_owned(),
+                    buttons: self.stack.clone(),
+                    spec,
+                }),
+            message: self.message.clone(),
+            back: (self.step != SaveStep::Overwrite).then(|| back.to_owned()),
+            accept: self.accept_help().to_owned(),
+            delete: self.delete_help().map(str::to_owned),
+            window: None,
         }
     }
 
@@ -667,6 +695,12 @@ const ICON: [f32; 2] = [10.0, 1.5 * SMALL_H];
 /// - 2 above the row's middle, the date's at it (main.f0 pc 30-71).
 const TEXT_X: f32 = ICON[0] + ICON[1] + 10.0;
 const NAME_Y: f32 = -SMALL_H + 2.0;
+/// A row's lines sit this far apart (the name's above the date's).
+const LINE_PITCH: f32 = -NAME_Y;
+/// `[ours]` A placed window's (a list beside a scene, [`ListView::window`])
+/// rows: inset the border's width a side, its text 10 in (no save icon
+/// column). measure: the GC body view's longest stock site name in full.
+const PLACED_INSET: f32 = 16.0;
 /// The type icon of a Rise of the Empire save (main.f1 pc 22-33).
 pub const ROTE_ICON: &str = "rote_icon";
 /// The `listbox_cursor` line around the focused row: the sheet's line sits 3
@@ -688,8 +722,29 @@ const POPUP_PAD: f32 = 32.0;
 const POPUP_ROW: f32 = SMALL_H + 6.0;
 const POPUP_PITCH: f32 = POPUP_ROW + 4.0;
 
+/// The first row a list window of [`LIST_SHOWN`] rows shows, from its last
+/// `first`, so the `selected` of `count` rows stays in it and the window
+/// stays full: a move past an edge scrolls one row.
+pub(crate) fn list_first(selected: usize, first: usize, count: usize) -> usize {
+    list_first_in(selected, first, count, LIST_SHOWN)
+}
+
+/// [`list_first`] for a window of `shown` rows.
+pub(crate) fn list_first_in(selected: usize, first: usize, count: usize, shown: usize) -> usize {
+    let win = count.min(shown.max(1));
+    let first = if selected < first {
+        selected
+    } else if selected >= first + win {
+        selected + 1 - win
+    } else {
+        first
+    };
+    first.min(count - win)
+}
+
 /// A popup as `NewPopup` builds it.
-struct PopupSpec {
+#[derive(Debug, PartialEq)]
+pub(crate) struct PopupSpec {
     width: f32,
     height: f32,
     /// `ButtonHeightHint` (50 when unset, `popups_common` main.f0 pc 106-109).
@@ -705,7 +760,7 @@ struct PopupSpec {
 }
 
 /// `Popup_LoadSave2` (`popup_loadsave2` main pc 0-18, 35-68).
-const LOADSAVE2: PopupSpec = PopupSpec {
+pub(crate) const LOADSAVE2: PopupSpec = PopupSpec {
     width: 460.0,
     height: 280.0,
     hint: 95.0,
@@ -716,7 +771,7 @@ const LOADSAVE2: PopupSpec = PopupSpec {
 };
 /// `Popup_YesNo` (`popup_yesno` main pc 8-30; `Vertical_YesNoButtons_layout`
 /// `popups_common` main pc 24-39).
-const YESNO: PopupSpec = PopupSpec {
+pub(crate) const YESNO: PopupSpec = PopupSpec {
     width: 300.0,
     height: 180.0,
     hint: 75.0,
@@ -729,7 +784,7 @@ const YESNO: PopupSpec = PopupSpec {
 /// `popups_common` main pc 0-11). OURS: its `gamefont_medium` text drawn in
 /// `gamefont_small` (the menu face has no medium set). trace: the medium
 /// set's metrics in the menu face.
-const OK_LARGE: PopupSpec = PopupSpec {
+pub(crate) const OK_LARGE: PopupSpec = PopupSpec {
     width: 400.0,
     height: 240.0,
     hint: 50.0,
@@ -738,6 +793,161 @@ const OK_LARGE: PopupSpec = PopupSpec {
     y_top: 0.0,
     fit_buttons: false,
 };
+
+/// A list row of `lines` lines: the save list's two are [`LIST_ROW`], each
+/// more adds a [`LINE_PITCH`].
+pub(crate) fn list_row_h(lines: usize) -> f32 {
+    LIST_ROW + LINE_PITCH * lines.saturating_sub(2) as f32
+}
+
+/// A list window's height for `shown` rows of `lines` lines (the rows + 30,
+/// main.f36 pc 0-42).
+pub(crate) fn list_window_h(shown: usize, lines: usize) -> f32 {
+    shown as f32 * list_row_h(lines) + 30.0
+}
+
+/// One row of a list window: its name and its detail (a save's date; each
+/// further `\n` line of it is one more line in every row), and whether the
+/// save icon shows.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListRow {
+    pub(crate) name: String,
+    pub(crate) detail: String,
+    pub(crate) icon: bool,
+}
+
+/// A popup over a list window: its text, its buttons as a [`Stack`] (their
+/// labels, enabled state and focus) and how `NewPopup` sizes it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListPopup {
+    pub(crate) text: String,
+    pub(crate) buttons: Stack,
+    pub(crate) spec: &'static PopupSpec,
+}
+
+/// A list window (the save screen, any list drawn like it) as plain data:
+/// one drawing ([`Ctx::list_page`]) and one hit test ([`list_target_at`])
+/// serve every caller.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ListView {
+    pub(crate) title: String,
+    /// Every row; the window shows [`ListView::shown_rows`] of them from
+    /// `first`.
+    pub(crate) rows: Vec<ListRow>,
+    pub(crate) selected: usize,
+    pub(crate) first: usize,
+    /// The line shown when there are no rows.
+    pub(crate) empty: Option<String>,
+    /// The window is drawn (a popup may hide it); its help lines with it.
+    pub(crate) shown: bool,
+    pub(crate) popup: Option<ListPopup>,
+    /// `[ours]` a note under the window.
+    pub(crate) message: Option<String>,
+    /// The help lines: Back (none: not shown), Accept, and the Delete line.
+    pub(crate) back: Option<String>,
+    pub(crate) accept: String,
+    pub(crate) delete: Option<String>,
+    /// The window's box in shell units; `None`: the save screen's own
+    /// ([`LIST_WINDOW`]), centred.
+    pub(crate) window: Option<[f32; 4]>,
+}
+
+impl ListView {
+    /// The lines every row has: the name and the detail's lines, at least
+    /// the save list's two.
+    pub(crate) fn row_lines(&self) -> usize {
+        let detail = |r: &ListRow| r.detail.split('\n').count();
+        (1 + self.rows.iter().map(detail).max().unwrap_or(1)).max(2)
+    }
+
+    /// The room a row's line has across before it ends in an ellipsis.
+    #[cfg(test)]
+    pub(crate) fn text_room(&self) -> f32 {
+        ListGeometry::of(self).text_room()
+    }
+
+    /// How many rows the window shows at most: [`LIST_SHOWN`], or as many
+    /// of [`ListView::row_lines`] as a placed window's rows + 30 hold.
+    pub(crate) fn shown_rows(&self) -> usize {
+        match self.window {
+            None => LIST_SHOWN,
+            Some(w) => {
+                let room = w[3] - w[1] - 30.0 + 0.01;
+                ((room / list_row_h(self.row_lines())).floor() as usize).max(1)
+            }
+        }
+    }
+}
+
+/// Where a list window sits: its box, its rows' span across and height, the
+/// first row's top, its text's x in a row, how many rows it shows and the
+/// middle its arrows and empty line use, in shell units.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct ListGeometry {
+    window: [f32; 4],
+    xs: [f32; 2],
+    top: f32,
+    row_h: f32,
+    text_x: f32,
+    lines: usize,
+    shown: usize,
+    mid: [f32; 2],
+}
+
+impl ListGeometry {
+    /// The save screen's window ([`LIST_WINDOW`]), or `v`'s placed box (a
+    /// list beside a planet) with [`PLACED_INSET`] rows and no icon column.
+    fn of(v: &ListView) -> Self {
+        let lines = v.row_lines();
+        let shown = v.rows.len().min(v.shown_rows());
+        match v.window {
+            None => Self {
+                window: LIST_WINDOW,
+                xs: LIST_X,
+                top: LIST_TOP,
+                row_h: list_row_h(lines),
+                text_x: TEXT_X,
+                lines,
+                shown,
+                mid: MID,
+            },
+            Some(w) => Self {
+                window: w,
+                xs: [w[0] + PLACED_INSET, w[2] - PLACED_INSET],
+                top: w[1] + 15.0,
+                row_h: list_row_h(lines),
+                text_x: ICON[0],
+                lines,
+                shown,
+                mid: [(w[0] + w[2]) * 0.5, (w[1] + w[3]) * 0.5],
+            },
+        }
+    }
+
+    /// The `k`-th visible row's box.
+    fn row(&self, k: usize) -> [f32; 4] {
+        let y = self.top + self.row_h * k as f32;
+        [self.xs[0], y, self.xs[1], y + self.row_h]
+    }
+
+    /// The room a row's text has across (ended in an ellipsis past it).
+    fn text_room(&self) -> f32 {
+        self.xs[1] - self.xs[0] - 20.0 - self.text_x
+    }
+}
+
+/// What a pointer is over on a list window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ListTarget {
+    /// The row of that index in [`ListView::rows`].
+    Row(usize),
+    /// The popup's button of that index.
+    Popup(usize),
+    /// A scroll arrow while it is drawn: the one under the rows (`down`) or
+    /// the one over them. A click steps the selection that way, as the pad
+    /// does, so the window follows it.
+    More { down: bool },
+}
 
 /// A popup laid out: its frame, its text's lines from `text_top`, centred,
 /// and its buttons' bars, in shell units.
@@ -759,83 +969,101 @@ impl CampaignSaves {
         })
     }
 
-    /// The step's popup as `gPopup_fnSetTitle_Internal` sizes it
-    /// (`popups_common` main.f0): the text box 0.75 x the width - 32, the
-    /// width - 32 when the popup is never thin, the text is taller than 0.45 x
-    /// the height or the box is under 1.5 x `gButtonWidthPad` (pc 0-94); at
-    /// least `fMinWidth`; the frame the text + 32 across and the text + 32 +
-    /// `ButtonHeightHint` down, its middle the text's top + half its height -
-    /// 16; the buttons from the text's bottom + 14 (pc 95-135). Buttons are
-    /// as wide as the widest label + the pad (`ShowHideVerticalButtons`
-    /// f7 pc 36-64); button k sits at `yTop` + (k + 1) x height + k x gutter
-    /// (f7 pc 240-265), the bar centred there ([M] the main menu's rows: row 0
-    /// at the script's 237.8, its bar 224.3..252.3).
-    /// OURS: the pad is the stacks' measured [`BAR_PAD`] (the popup's
-    /// `HardWidthMax` from an earlier showing is not applied). measure: a PS2
-    /// frame of the save prompt.
+    /// The step's popup laid out ([`popup_layout`]).
     pub fn popup_layout(&self, font: &HudFont) -> Option<PopupLayout> {
         let spec = self.popup_spec()?;
         let text = self.prompt()?;
-        let style = &BODY;
-        let label = self
-            .stack
-            .rows
-            .iter()
-            .map(|r| crate::typography::width(font, style, &r.label))
-            .fold(0.0, f32::max);
-        let button_w = label + BAR_PAD;
-        let min_w = if spec.fit_buttons {
-            button_w + 20.0
-        } else {
-            0.0
-        };
-        let measure = |room: f32| {
-            let lines = crate::typography::wrap(font, style, text, room);
-            let w = lines
-                .iter()
-                .map(|l| crate::typography::width(font, style, l))
-                .fold(0.0, f32::max);
-            let h = lines.len() as f32 * style.line;
-            (lines, w, h)
-        };
-        let thin = (spec.width * 0.75 - POPUP_PAD).max(min_w);
-        let (mut lines, mut text_w, mut text_h) = measure(thin);
-        if spec.no_thin || text_h > 0.45 * spec.height || thin < 1.5 * BUTTON_PAD {
-            (lines, text_w, text_h) = measure((spec.width - POPUP_PAD).max(min_w));
-        }
-        let w = text_w.max(min_w) + POPUP_PAD;
-        let h = text_h + POPUP_PAD + spec.hint;
-        let text_top = MID[1] + spec.y2;
-        let mid = text_top + h * 0.5 - 16.0;
-        let first = text_top + text_h + 14.0 + spec.y_top + POPUP_ROW * 0.5;
-        let buttons = (0..self.stack.rows.len())
-            .map(|k| {
-                let y = first + POPUP_PITCH * k as f32;
-                [
-                    MID[0] - button_w * 0.5,
-                    y,
-                    MID[0] + button_w * 0.5,
-                    y + POPUP_ROW,
-                ]
-            })
-            .collect();
-        Some(PopupLayout {
-            frame: [
-                MID[0] - w * 0.5,
-                mid - h * 0.5,
-                MID[0] + w * 0.5,
-                mid + h * 0.5,
-            ],
-            lines,
-            text_top,
-            buttons,
-        })
+        Some(popup_layout(font, spec, text, &self.stack.rows))
     }
 
     /// The list's `k`-th visible row's box.
+    #[cfg(test)]
     fn list_row(k: usize) -> [f32; 4] {
-        let y = LIST_TOP + LIST_ROW * k as f32;
-        [LIST_X[0], y, LIST_X[1], y + LIST_ROW]
+        let geometry = ListGeometry {
+            window: LIST_WINDOW,
+            xs: LIST_X,
+            top: LIST_TOP,
+            row_h: LIST_ROW,
+            text_x: TEXT_X,
+            lines: 2,
+            shown: LIST_SHOWN,
+            mid: MID,
+        };
+        geometry.row(k)
+    }
+}
+
+/// A `spec` popup with `text` over the `buttons` as
+/// `gPopup_fnSetTitle_Internal` sizes it (`popups_common` main.f0): the text box 0.75 x the width - 32, the
+/// width - 32 when the popup is never thin, the text is taller than 0.45 x
+/// the height or the box is under 1.5 x `gButtonWidthPad` (pc 0-94); at
+/// least `fMinWidth`; the frame the text + 32 across and the text + 32 +
+/// `ButtonHeightHint` down, its middle the text's top + half its height -
+/// 16; the buttons from the text's bottom + 14 (pc 95-135). Buttons are
+/// as wide as the widest label + the pad (`ShowHideVerticalButtons`
+/// f7 pc 36-64); button k sits at `yTop` + (k + 1) x height + k x gutter
+/// (f7 pc 240-265), the bar centred there ([M] the main menu's rows: row 0
+/// at the script's 237.8, its bar 224.3..252.3).
+/// OURS: the pad is the stacks' measured [`BAR_PAD`] (the popup's
+/// `HardWidthMax` from an earlier showing is not applied). measure: a PS2
+/// frame of the save prompt.
+pub(crate) fn popup_layout(
+    font: &HudFont,
+    spec: &PopupSpec,
+    text: &str,
+    buttons: &[StackRow],
+) -> PopupLayout {
+    let style = &BODY;
+    let label = buttons
+        .iter()
+        .map(|r| crate::typography::width(font, style, &r.label))
+        .fold(0.0, f32::max);
+    let button_w = label + BAR_PAD;
+    let min_w = if spec.fit_buttons {
+        button_w + 20.0
+    } else {
+        0.0
+    };
+    let measure = |room: f32| {
+        let lines = crate::typography::wrap(font, style, text, room);
+        let w = lines
+            .iter()
+            .map(|l| crate::typography::width(font, style, l))
+            .fold(0.0, f32::max);
+        let h = lines.len() as f32 * style.line;
+        (lines, w, h)
+    };
+    let thin = (spec.width * 0.75 - POPUP_PAD).max(min_w);
+    let (mut lines, mut text_w, mut text_h) = measure(thin);
+    if spec.no_thin || text_h > 0.45 * spec.height || thin < 1.5 * BUTTON_PAD {
+        (lines, text_w, text_h) = measure((spec.width - POPUP_PAD).max(min_w));
+    }
+    let w = text_w.max(min_w) + POPUP_PAD;
+    let h = text_h + POPUP_PAD + spec.hint;
+    let text_top = MID[1] + spec.y2;
+    let mid = text_top + h * 0.5 - 16.0;
+    let first = text_top + text_h + 14.0 + spec.y_top + POPUP_ROW * 0.5;
+    let buttons = (0..buttons.len())
+        .map(|k| {
+            let y = first + POPUP_PITCH * k as f32;
+            [
+                MID[0] - button_w * 0.5,
+                y,
+                MID[0] + button_w * 0.5,
+                y + POPUP_ROW,
+            ]
+        })
+        .collect();
+    PopupLayout {
+        frame: [
+            MID[0] - w * 0.5,
+            mid - h * 0.5,
+            MID[0] + w * 0.5,
+            mid + h * 0.5,
+        ],
+        lines,
+        text_top,
+        buttons,
     }
 }
 
@@ -847,37 +1075,87 @@ pub fn row_at(
     point: [f32; 2],
     size: [f32; 2],
 ) -> Option<usize> {
-    if size[0] <= 0.0 || size[1] <= 0.0 || menus.page != Page::CampaignSaves {
+    if menus.page != Page::CampaignSaves {
         return None;
     }
     let s = &menus.campaign_saves;
+    match list_target_at(font, &s.list_view(&menus.back), point, size)? {
+        ListTarget::Popup(k) => Some(k),
+        ListTarget::Row(i) => Some(i - s.first),
+        ListTarget::More { .. } => None,
+    }
+}
+
+/// The popup button or the visible list row of `v` under a window-space
+/// pointer. `font` is `gamefont_small`'s.
+pub(crate) fn list_target_at(
+    font: &HudFont,
+    v: &ListView,
+    point: [f32; 2],
+    size: [f32; 2],
+) -> Option<ListTarget> {
+    if size[0] <= 0.0 || size[1] <= 0.0 {
+        return None;
+    }
     let box_w = 4.0 / 3.0 * size[1];
     let x = (point[0] - (size[0] - box_w) * 0.5) / (box_w / 512.0);
     let y = point[1] / (size[1] / 448.0);
     let inside = |[x0, y0, x1, y1]: [f32; 4]| x >= x0 && x <= x1 && y >= y0 && y <= y1;
-    let rects: Vec<[f32; 4]> = match s.popup_layout(font) {
-        Some(p) => p.buttons,
-        None => (0..s.stack.rows.len())
-            .map(CampaignSaves::list_row)
-            .collect(),
-    };
-    rects
-        .into_iter()
-        .zip(&s.stack.rows)
-        .position(|(r, row)| row.enabled && inside(r))
+    if let Some(p) = &v.popup {
+        let rows = &p.buttons.rows;
+        return popup_layout(font, p.spec, &p.text, rows)
+            .buttons
+            .into_iter()
+            .zip(rows)
+            .position(|(r, row)| row.enabled && inside(r))
+            .map(ListTarget::Popup);
+    }
+    if !v.shown {
+        return None;
+    }
+    let g = ListGeometry::of(v);
+    let count = v.rows.len();
+    let shown = g.shown;
+    if let Some(k) = (0..shown).find(|&k| inside(g.row(k))) {
+        return Some(ListTarget::Row(v.first + k));
+    }
+    // The arrows off the rows (the lower one overlaps the last row, which
+    // keeps its hits), padded as a help line is across.
+    let [a0, _, ah] = crate::shell_ia::ARROW;
+    let pad = crate::spawn_draw::HELP_PAD[0];
+    let cx = g.mid[0];
+    let bottom = g.top + g.row_h * shown as f32 - ARROW_LIFT;
+    let up = [cx + a0 - pad, g.top - ah - pad, cx - a0 + pad, g.top];
+    let down = [cx + a0 - pad, bottom, cx - a0 + pad, bottom + ah + pad];
+    if v.first > 0 && inside(up) {
+        Some(ListTarget::More { down: false })
+    } else if v.first + shown < count && inside(down) {
+        Some(ListTarget::More { down: true })
+    } else {
+        None
+    }
 }
 
 impl Ctx<'_> {
-    /// The save screen: the list window (unless the step's popup hides it),
-    /// the popup, and the help lines the list shows.
+    /// The save screen through the shared list window.
     pub(crate) fn campaign_saves_page(&mut self, m: &ShellMenus, size: [f32; 2]) {
-        let s = &m.campaign_saves;
+        let v = m.campaign_saves.list_view(&m.back);
+        self.list_page(&v, m.on_page, m.pulse.alpha(), size);
+    }
+
+    /// A list window page: the window (unless its popup hides it), the
+    /// popup `on_page` seconds into its buttons' entrance with the focused
+    /// one pulsing at `pulse`, and the help lines the window shows.
+    pub(crate) fn list_page(&mut self, v: &ListView, on_page: f32, pulse: f32, size: [f32; 2]) {
         let centre = screen_at(size, Anchor::Centre);
-        if s.list_shown() {
-            self.save_list(&centre, m);
+        if v.shown {
+            self.list_window(&centre, v);
         }
-        let popup = self.face(BODY.face).and_then(|f| s.popup_layout(f));
-        if let Some(p) = popup {
+        let popup = v.popup.as_ref().and_then(|p| {
+            let f = self.face(BODY.face)?;
+            Some((p, popup_layout(f, p.spec, &p.text, &p.buttons.rows)))
+        });
+        if let Some((popup, p)) = popup {
             self.bordered(&centre, p.frame);
             for (i, line) in p.lines.iter().enumerate() {
                 self.text(
@@ -889,21 +1167,21 @@ impl Ctx<'_> {
                     tint::BODY,
                 );
             }
-            let pulse = m.pulse.alpha();
-            let n = s.stack.rows.len();
-            for (k, (row, r)) in s.stack.rows.iter().zip(&p.buttons).enumerate() {
-                let row = Ctx::flashy_row_from_stack(row, *r, k, n, s.stack.focus, pulse, &BODY);
-                self.flashy_row(&centre, &row, m.on_page - ROW_REVEAL * (k + 1) as f32);
+            let stack = &popup.buttons;
+            let n = stack.rows.len();
+            for (k, (row, r)) in stack.rows.iter().zip(&p.buttons).enumerate() {
+                let row = Ctx::flashy_row_from_stack(row, *r, k, n, stack.focus, pulse, &BODY);
+                self.flashy_row(&centre, &row, on_page - ROW_REVEAL * (k + 1) as f32);
             }
         }
-        if !s.list_shown() {
+        if !v.shown {
             return;
         }
-        if s.step != SaveStep::Overwrite {
-            self.help(size, false, Prompt::Back, &m.back);
+        if let Some(back) = &v.back {
+            self.help(size, false, Prompt::Back, back);
         }
-        self.help(size, true, Prompt::Accept, s.accept_help());
-        if let Some(delete) = s.delete_help() {
+        self.help(size, true, Prompt::Accept, &v.accept);
+        if let Some(delete) = &v.delete {
             self.help_bottom(
                 size,
                 true,
@@ -914,38 +1192,43 @@ impl Ctx<'_> {
         }
     }
 
-    /// The list window: its title bar, a row per visible save, the cursor
-    /// on the focused one, the scroll arrows, "No Saved Games Available"
-    /// when empty, the port's error note under it.
-    fn save_list(&mut self, c: &Screen, m: &ShellMenus) {
-        let s = &m.campaign_saves;
-        self.window_box(c, LIST_WINDOW, Some(s.title()));
-        if let Some(none) = s.no_games() {
+    /// The list window: its title bar, a row per visible row, the cursor
+    /// on the selected one, the scroll arrows, the empty line when there
+    /// are no rows, the note under it.
+    fn list_window(&mut self, c: &Screen, v: &ListView) {
+        let g = ListGeometry::of(v);
+        self.window_box(c, g.window, Some(&v.title));
+        if let Some(none) = &v.empty {
             self.text(
                 c,
                 &BODY,
                 none,
-                (MID[0], MID[1]),
+                (g.mid[0], g.mid[1]),
                 HAlign::Center,
                 tint::UNSELECTED,
             );
         }
-        let count = s.row_count();
-        let shown = count.min(LIST_SHOWN);
-        let room = LIST_X[1] - LIST_X[0] - 20.0 - TEXT_X;
+        let count = v.rows.len();
+        let shown = g.shown;
+        let room = g.text_room();
+        // The lines centred on the row as the save list's two are: the
+        // name's one font height - 2 above the middle, each next one
+        // LINE_PITCH under it.
+        let first_y = NAME_Y - LINE_PITCH * (g.lines - 2) as f32 * 0.5;
         for k in 0..shown {
-            let i = s.first + k;
-            let Some((name, date, icon)) = s.row(i) else {
+            let i = v.first + k;
+            let Some(row) = v.rows.get(i) else {
                 continue;
             };
-            let [x0, y0, x1, y1] = CampaignSaves::list_row(k);
+            let [x0, y0, x1, y1] = g.row(k);
             let mid = (y0 + y1) * 0.5;
-            let focused = i == s.selected;
+            let focused = i == v.selected;
             if focused {
-                let [inset, h] = CURSOR;
+                let inset = CURSOR[0];
+                let h = CURSOR[1] + g.row_h - LIST_ROW;
                 self.cursor_box(c, [x0 + inset, mid - h * 0.5, x1 - inset, mid + h * 0.5]);
             }
-            if icon {
+            if row.icon {
                 let [ix, side] = ICON;
                 self.sheet(
                     c,
@@ -960,21 +1243,23 @@ impl Ctx<'_> {
             } else {
                 tint::UNSELECTED
             };
-            for (line, y) in [(name, NAME_Y), (date, 0.0)] {
+            let lines = std::iter::once(row.name.as_str()).chain(row.detail.split('\n'));
+            for (j, line) in lines.enumerate().take(g.lines) {
                 let line = self.ellipsized(&BODY, line, room);
-                self.text(c, &BODY, &line, (x0 + TEXT_X, mid + y), HAlign::Left, style);
+                let y = mid + first_y + LINE_PITCH * j as f32;
+                self.text(c, &BODY, &line, (x0 + g.text_x, y), HAlign::Left, style);
             }
         }
-        let bottom = LIST_TOP + LIST_ROW * shown as f32;
+        let bottom = g.top + g.row_h * shown as f32;
         self.more_arrows(
             c,
-            MID[0],
-            [LIST_TOP, bottom - ARROW_LIFT],
-            s.first > 0,
-            s.first + shown < count,
+            g.mid[0],
+            [g.top, bottom - ARROW_LIFT],
+            v.first > 0,
+            v.first + shown < count,
         );
-        if let Some(note) = &s.message {
-            let at = (MID[0], LIST_WINDOW[3] + 6.0);
+        if let Some(note) = &v.message {
+            let at = (g.mid[0], g.window[3] + 6.0);
             self.text(c, &BODY, note, at, HAlign::Center, tint::NOTE);
         }
     }
@@ -1185,6 +1470,67 @@ mod tests {
 
     fn window_point([x0, y0, x1, y1]: [f32; 4]) -> [f32; 2] {
         [(x0 + x1) * 0.5 * 2.5, (y0 + y1) * 0.5 * (960.0 / 448.0)]
+    }
+
+    /// The window follows the selection a row at a time and stays full.
+    #[test]
+    fn the_list_window_keeps_the_selection_in_view_and_full() {
+        assert_eq!(list_first(3, 3, 12), 3);
+        assert_eq!(list_first(10, 3, 12), 4);
+        assert_eq!(list_first(2, 4, 12), 2);
+        assert_eq!(list_first(11, 11, 12), 12 - LIST_SHOWN);
+        assert_eq!(list_first(2, 0, 3), 0);
+        assert_eq!(list_first(0, 0, 0), 0);
+    }
+
+    /// The view's hit test names the list row and the popup button the
+    /// screen's own row test finds.
+    #[test]
+    fn the_list_view_hits_rows_and_popup_buttons() {
+        let font = small_font();
+        let names: Vec<String> = (0..12).map(|i| format!("S{i}")).collect();
+        let mut m = ShellMenus::new(&|_, english| english.into());
+        m.set_campaign_saves(names, Vec::new());
+        m.campaign_saves.current = Some("S6".into());
+        m.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+        let v = m.campaign_saves.list_view(&m.back);
+        assert_eq!(v.rows.len(), 12);
+        assert_eq!(v.first, 12 - LIST_SHOWN);
+        let point = window_point(CampaignSaves::list_row(2));
+        let size = [1280.0, 960.0];
+        assert_eq!(
+            list_target_at(&font, &v, point, size),
+            Some(ListTarget::Row(12 - LIST_SHOWN + 2))
+        );
+        assert_eq!(row_at(&font, &m, point, size), Some(2));
+        m.saves_step_to(SaveStep::Delete);
+        let v = m.campaign_saves.list_view(&m.back);
+        assert!(!v.shown);
+        let p = m.campaign_saves.popup_layout(&font).unwrap();
+        let point = window_point(p.buttons[1]);
+        assert_eq!(
+            list_target_at(&font, &v, point, size),
+            Some(ListTarget::Popup(1))
+        );
+        // A hidden window without a popup is hit nowhere.
+        let mut hidden = v.clone();
+        hidden.popup = None;
+        let row = window_point(CampaignSaves::list_row(2));
+        assert_eq!(list_target_at(&font, &hidden, row, size), None);
+        // At the list's end only the upper arrow is drawn and hit; the save
+        // screen itself takes no arrow press.
+        m.saves_step_to(SaveStep::List);
+        let v = m.campaign_saves.list_view(&m.back);
+        assert!(v.shown && v.first > 0 && v.first + LIST_SHOWN == v.rows.len());
+        let up = window_point([MID[0] - 1.0, LIST_TOP - 9.0, MID[0] + 1.0, LIST_TOP - 7.0]);
+        assert_eq!(
+            list_target_at(&font, &v, up, size),
+            Some(ListTarget::More { down: false })
+        );
+        assert_eq!(row_at(&font, &m, up, size), None);
+        let bottom = LIST_TOP + LIST_ROW * LIST_SHOWN as f32;
+        let below = window_point([MID[0] - 1.0, bottom + 1.0, MID[0] + 1.0, bottom + 3.0]);
+        assert_eq!(list_target_at(&font, &v, below, size), None);
     }
 
     #[test]

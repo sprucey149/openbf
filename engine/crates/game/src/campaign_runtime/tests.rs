@@ -515,6 +515,57 @@ fn unlimited_reinforcements_never_fires_ticket_count_change_defeat() {
 }
 
 #[test]
+fn enable_flyer_path_toggles_every_route_with_that_name() {
+    use crate::classdb::fnv1a_lowercase as h;
+    use core::vehicle::flyer::FlyerPath;
+    use manifest::script_ir::{FnDef, ScriptDef, Stmt};
+    let script = ScriptDef {
+        main: 0,
+        fns: vec![FnDef {
+            name: "main".into(),
+            params: 0,
+            vararg: false,
+            locals: 0,
+            body: vec![Stmt::Return(vec![])],
+        }],
+    };
+    let (mut walk, mut rt) = synthetic_runtime(script);
+    let path = |name: &str| FlyerPath {
+        name: h(name),
+        ..FlyerPath::default()
+    };
+    walk.sim.flyer_paths = vec![path("Pickup"), path("capture"), path("pickup"), path("7")];
+    let on = |sim: &core::sim::Sim| {
+        sim.flyer_paths
+            .iter()
+            .map(|p| p.enabled)
+            .collect::<Vec<_>>()
+    };
+    let mut call = |sim: &mut core::sim::Sim, args: Vec<Value>| {
+        call_script(&mut rt, sim, "EnableFlyerPath", args)
+    };
+
+    // Case-blind name match; both routes sharing the name switch off.
+    call(&mut walk.sim, vec![Value::str("PICKUP"), Value::Num(0.0)]);
+    assert_eq!(on(&walk.sim), [false, true, false, true]);
+    // Any argument count but two is ignored.
+    call(&mut walk.sim, vec![Value::str("pickup")]);
+    call(
+        &mut walk.sim,
+        vec![Value::str("capture"), Value::Num(0.0), Value::Num(1.0)],
+    );
+    assert_eq!(on(&walk.sim), [false, true, false, true]);
+    // The flag is truncated: 0.5 disables, 1.9 and a numeric string enable,
+    // a non-number disables. A number names the route by its text.
+    call(&mut walk.sim, vec![Value::str("capture"), Value::Num(0.5)]);
+    call(&mut walk.sim, vec![Value::str("pickup"), Value::Num(1.9)]);
+    assert_eq!(on(&walk.sim), [true, false, true, true]);
+    call(&mut walk.sim, vec![Value::str("capture"), Value::str("1")]);
+    call(&mut walk.sim, vec![Value::Num(7.0), Value::Bool(true)]);
+    assert_eq!(on(&walk.sim), [true, true, true, false]);
+}
+
+#[test]
 fn set_game_rules_campaign_disables_side_select_and_ambush_spawns_main_team() {
     use manifest::script_ir::{Expr, FnDef, ScriptDef, Stmt};
     let script = ScriptDef {

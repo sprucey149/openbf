@@ -100,6 +100,9 @@ pub(in super::super) fn retarget(
                     }
                     (_, Some(at)) => {
                         retarget_point(sim, me, st, at, nt);
+                        if crate::goals::ground_ctf(sim) {
+                            ctf_last_hub_shortcut(sim, me, st, at, nt);
+                        }
                         set_last_waypoint(st, at, Refresh::None);
                     }
                     (_, None) => clear(st),
@@ -109,7 +112,13 @@ pub(in super::super) fn retarget(
                 st.target_cp = None;
                 match sim.unit(carrier) {
                     Some(c) => {
-                        let at = c.soldier.pos + crate::ai::rotate_xz(offset, c.soldier.yaw);
+                        // A mounted ground flag carrier is where his vehicle is.
+                        let base = c
+                            .mount
+                            .filter(|_| sim.carries_flag(carrier))
+                            .and_then(|m| sim.vehicle(m.vehicle))
+                            .map_or(c.soldier.pos, |v| v.pos);
+                        let at = base + crate::ai::rotate_xz(offset, c.soldier.yaw);
                         retarget_board(sim, me, st, at, nt);
                         set_last_waypoint(st, at, Refresh::None);
                     }
@@ -663,3 +672,39 @@ pub(super) fn retarget_phase_a(
     st.target_cp = nearest(&|c| !mine(c)).or_else(|| nearest(&|_| true));
     clear(st);
 }
+
+/// Card GCTF: a ground CTF fetch or carry walk whose goal (the flag, the
+/// capture point) lies inside its destination hub takes its last leg as soon
+/// as the bot is inside that hub too, instead of walking on to the hub's
+/// centre first. BF2 GEO1's hub 9 has its centre inside the bunker
+/// `geo_bldg_bunker_1` and flag 0 in its 30 m radius: fetchers walked past the
+/// flag into the bunker wall and carriers stalled in it, 12-18 m short of
+/// their capture region. The last leg keeps its corner walk round barriers.
+/// OURS: replace: the original's local planner on the last hub
+/// (`FUN_002c0718`). measure: geo1 CW stalled carriers.
+fn ctf_last_hub_shortcut(sim: &Sim, me: UnitHandle, st: &mut AiState, at: Vec3, nt: &mut NavTick) {
+    let (Some(g), Some(u), Some(r)) = (sim.nav.as_ref(), sim.unit(me), st.route()) else {
+        return;
+    };
+    if u.mount.is_some() || r.is_last() || r.next_hub != r.dest_hub {
+        return;
+    }
+    let Some(hub) = g.hubs.get(usize::from(r.dest_hub)) else {
+        return;
+    };
+    let pos = u.soldier.pos;
+    if nav::xz_dist(pos, hub.pos) > hub.radius
+        || nav::xz_dist(at, hub.pos) > hub.radius
+        || (pos.y - at.y).abs() > CTF_SHORTCUT_RISE
+    {
+        return;
+    }
+    if let Some(last) = plan_leg(sim, st, me, r.dest_hub, r.dest_hub, None, nt) {
+        st.nav.route = Some(last);
+    }
+}
+
+/// Card GCTF: how far above or below the goal a bot inside its last hub may
+/// stand and still take the last leg at once (a storey).
+/// OURS: measure: geo1 CW stalled carriers.
+const CTF_SHORTCUT_RISE: f32 = 3.0;

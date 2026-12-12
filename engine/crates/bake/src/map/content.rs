@@ -173,6 +173,10 @@ pub(super) fn bake_content(
         Content::Common => None,
     };
     let side_buf = side_source.as_ref().map(|(bytes, _)| bytes.as_slice());
+    // Issue #202: the faction side LVLs a placed class is pulled from, read
+    // once the walk knows which classes the map lacks; set at most once.
+    let named_sides: std::cell::OnceCell<Vec<(std::path::PathBuf, Vec<u8>)>> =
+        std::cell::OnceCell::new();
     let sky_source = sky_sublevel
         .map(|(path, _)| crate::safe_names::read_lvl(path).with_context(|| path.to_string()))
         .transpose()?;
@@ -261,7 +265,7 @@ pub(super) fn bake_content(
     // contest to the map's own), so their models, collision, skel nodes and
     // manifest rows bake like the map's. Their PROPs go to the side-classes
     // file `bf2_tur.ron` (`bake classes`), not to this map's classes.ron.
-    if let Some(side) = side_buf {
+    if kind == Content::Map {
         let mut placed = std::collections::BTreeSet::new();
         let mut defined = std::collections::HashSet::new();
         for c in expanded.iter().chain(&layer_chunks) {
@@ -282,15 +286,28 @@ pub(super) fn bake_content(
         for w in mode_layers.iter().flat_map(|l| &l.group) {
             placed.extend(w.instances.iter().map(|i| i.class.to_ascii_lowercase()));
         }
-        let (pulled, taken) = crate::side_classes::pull_side_classes(side, &placed, &defined)?;
-        if !taken.is_empty() {
-            eprintln!(
-                "side classes: {} chunk(s) from SIDE/TUR.LVL for {}",
-                pulled.len(),
-                taken.join(" ")
-            );
+        let mut taken = Vec::new();
+        if let Some(side) = side_buf {
+            let (pulled, tur) = crate::side_classes::pull_side_classes(side, &placed, &defined)?;
+            if !tur.is_empty() {
+                eprintln!(
+                    "side classes: {} chunk(s) from SIDE/TUR.LVL for {}",
+                    pulled.len(),
+                    tur.join(" ")
+                );
+            }
+            layer_chunks.extend(pulled);
+            taken = tur;
         }
-        layer_chunks.extend(pulled);
+        // Issue #202: a placed class still missing comes from the faction
+        // side LVL's sublevel of its name (BF1 Geonosis' forward centre).
+        let wanted = placed
+            .iter()
+            .filter(|c| !defined.contains(*c) && !taken.contains(c))
+            .cloned()
+            .collect();
+        let named = crate::side_classes::pull_named_for_map(lvl_path, &wanted, &named_sides);
+        layer_chunks.extend(named);
     }
     let top_level = expanded.len();
     expanded.extend(layer_chunks);

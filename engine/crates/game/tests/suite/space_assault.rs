@@ -452,12 +452,27 @@ fn reaching_the_limit_ends_the_round_with_victory() {
     assert_eq!(b.sim.outcome, None);
     b.sim.events.clear();
     b.destroy("comms_imp", Some(killer));
-    assert_eq!(b.sim.outcome, Some(1));
+    // The win and lose lines' event now; the round ends 4 s later.
     assert!(b
         .sim
         .events
         .iter()
-        .any(|e| matches!(e, Event::TeamDefeated { team: 0 })));
+        .any(|e| matches!(e, Event::SpaceScoreReached { team: 1 })));
+    assert_eq!(b.sim.outcome, None);
+    let mut defeated = false;
+    // Destroyed between steps, at the next step's tick: the round ends on
+    // the step SPACE_END_TICKS after that one.
+    for _ in 0..=core::sim::SPACE_END_TICKS {
+        assert_eq!(b.sim.outcome, None);
+        b.sim.step(&[]);
+        defeated |= b
+            .sim
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::TeamDefeated { team: 0 }));
+    }
+    assert_eq!(b.sim.outcome, Some(1));
+    assert!(defeated);
 }
 
 fn hub_past_the_offers(b: &Battle, team: u8) -> Vec3 {

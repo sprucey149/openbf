@@ -70,15 +70,24 @@ impl LauncherPaths {
         let checkout_root =
             find_checkout_root(&exe_dir).or_else(|| cwd.and_then(find_checkout_root));
 
-        // A checkout build packs into the repository's `dist/`; a release
-        // folder keeps `openbf` right beside the launcher.
+        let data_dir = extensions::profile::resolve_data_dir(exe_path, cwd, data_dir_env);
+
+        // A checkout build packs into the repository's `dist/`.
+        // A bundled release with a hidden `bin/` runtime directory keeps the pristine
+        // `openbf-engine` inside `bin/` and writes the built game + `openbf.pak` to
+        // `openbf_data/game/openbf(.exe)` (keeping the bundle/bin pristine and macOS
+        // `.app` completely read-only).
+        // A flat release folder keeps `openbf` right beside the launcher.
         let openbf_name = format!("openbf{EXE_SUFFIX}");
+        let bin_dir = discover_runtime_bin_dir(&exe_dir);
         let game_out = match &checkout_root {
             Some(root) if in_cargo_target(&exe_dir) => root.join("dist").join(&openbf_name),
-            _ => exe_dir.join(&openbf_name),
+            _ => match &bin_dir {
+                Some(_) => data_dir.join("game").join(&openbf_name),
+                None => exe_dir.join(&openbf_name),
+            },
         };
 
-        let data_dir = extensions::profile::resolve_data_dir(exe_path, cwd, data_dir_env);
         Self {
             config_path: data_dir.join("launcher.ron"),
             logs_dir: data_dir.join("logs"),
@@ -89,19 +98,51 @@ impl LauncherPaths {
         }
     }
 
-    /// Locate the compiled `bake` executable (beside the launcher,
-    /// `openbf_data/tools/bake`, or in a checkout's
+    /// Hidden runtime directory (`versions/<cur>/bin`, `<exe_dir>/bin`, or
+    /// macOS `Contents/Resources/bin`) when running from a packaged release bundle.
+    pub fn runtime_bin_dir(&self) -> Option<PathBuf> {
+        discover_runtime_bin_dir(&self.exe_dir)
+    }
+
+    /// Top-level install directory owning `versions/`, `current.json`, and
+    /// `openbf_data/`.
+    pub fn install_root(&self) -> PathBuf {
+        install_root_from_exe_dir(&self.exe_dir)
+    }
+
+    /// True when running from a packaged release layout (never a dev checkout
+    /// or `target/` directory), where self-updates are allowed.
+    pub fn is_bundled_release(&self) -> bool {
+        self.runtime_bin_dir().is_some()
+            && self.checkout_root.is_none()
+            && !in_cargo_target(&self.exe_dir)
+    }
+
+    /// True when running from a macOS `.app` bundle that is App-Translocated
+    /// or whose parent folder is read-only (cannot write `openbf_data/`).
+    pub fn macos_translocated_or_unwritable(&self) -> bool {
+        is_macos_bundle_unwritable(&self.exe_dir, &self.data_dir)
+    }
+
+    /// Locate the compiled `bake` executable (`bin/openbf-bake`, `bin/bake`,
+    /// beside the launcher, `openbf_data/tools/bake`, or in a checkout's
     /// `engine/target/{release,debug}`), preferring one that writes this
     /// build's mod converter version (`extensions::mods::pick_bake_bin`).
     pub fn bake_bin(&self) -> Option<PathBuf> {
         let name = format!("bake{EXE_SUFFIX}");
-        extensions::mods::pick_bake_bin(
-            [
-                self.exe_dir.join(&name),
-                self.data_dir.join("tools").join(&name),
-            ]
+        let prefixed = format!("openbf-bake{EXE_SUFFIX}");
+        let bin_candidates = self
+            .runtime_bin_dir()
             .into_iter()
-            .chain(self.checkout_targets(&name)),
+            .flat_map(|bin| [bin.join(&prefixed), bin.join(&name)]);
+        extensions::mods::pick_bake_bin(
+            bin_candidates
+                .chain([
+                    self.exe_dir.join(&prefixed),
+                    self.exe_dir.join(&name),
+                    self.data_dir.join("tools").join(&name),
+                ])
+                .chain(self.checkout_targets(&name)),
         )
     }
 
@@ -131,30 +172,60 @@ impl LauncherPaths {
             if target.exists() {
                 let _ = std::fs::remove_file(&target);
             }
-            std::fs::rename(&tmp, &target).with_context(|| {
-                format!("installing embedded ffmpeg at {}", target.display())
-            })?;
+            std::fs::rename(&tmp, &target)
+                .with_context(|| format!("installing embedded ffmpeg at {}", target.display()))?;
         }
         Ok(Some(target))
     }
 
     /// Locate a bundled or explicitly configured `ffmpeg` executable:
-    /// `OPENBF_FFMPEG`, `openbf_data/tools/ffmpeg(.exe)`, beside the launcher,
-    /// `<exe_dir>/tools/ffmpeg(.exe)`, or `<exe_dir>/openbf_data/tools/ffmpeg(.exe)`.
+    /// `OPENBF_FFMPEG`, `bin/ffmpeg(.exe)`, `openbf_data/tools/ffmpeg(.exe)`,
+    /// beside the launcher, `<exe_dir>/tools/ffmpeg(.exe)`, or
+    /// `<exe_dir>/openbf_data/tools/ffmpeg(.exe)`.
     /// Returns `None` when none of those exist (callers may then fall back to `PATH`).
     pub fn ffmpeg_bin(&self) -> Option<PathBuf> {
         if let Some(ov) = std::env::var_os("OPENBF_FFMPEG").filter(|s| !s.is_empty()) {
             return Some(PathBuf::from(ov));
         }
         let name = format!("ffmpeg{EXE_SUFFIX}");
-        [
-            self.data_dir.join("tools").join(&name),
-            self.exe_dir.join(&name),
-            self.exe_dir.join("tools").join(&name),
-            self.exe_dir.join("openbf_data").join("tools").join(&name),
-        ]
-        .into_iter()
-        .find(|p| p.is_file())
+        self.runtime_bin_dir()
+            .into_iter()
+            .map(|bin| bin.join(&name))
+            .chain([
+                self.data_dir.join("tools").join(&name),
+                self.exe_dir.join(&name),
+                self.exe_dir.join("tools").join(&name),
+                self.exe_dir.join("openbf_data").join("tools").join(&name),
+            ])
+            .find(|p| p.is_file())
+    }
+
+    /// Locate a bundled relocatable Python 3.10+ interpreter (or `OPENBF_PYTHON` override).
+    /// Returns `None` when none is bundled (callers may then fall back to `PATH`).
+    pub fn python_bin(&self) -> Option<PathBuf> {
+        if let Some(ov) = std::env::var_os("OPENBF_PYTHON").filter(|s| !s.is_empty()) {
+            return Some(PathBuf::from(ov));
+        }
+        let mut candidates = Vec::new();
+        for root in self
+            .runtime_bin_dir()
+            .into_iter()
+            .chain([self.data_dir.join("tools")])
+        {
+            let py_dir = root.join("python");
+            #[cfg(target_os = "windows")]
+            {
+                candidates.push(py_dir.join("python.exe"));
+                candidates.push(py_dir.join("bin").join("python.exe"));
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                candidates.push(py_dir.join("bin").join("python3"));
+                candidates.push(py_dir.join("bin").join("python"));
+                candidates.push(py_dir.join("python3"));
+            }
+        }
+        candidates.into_iter().find(|p| p.is_file())
     }
 
     /// The stock bake a mod scan resolves replacements against and a
@@ -170,13 +241,17 @@ impl LauncherPaths {
             .filter(|p| p.is_dir())
     }
 
-    /// Locate the base game executable used by `--write-pack`: `game` beside
-    /// the launcher, a release folder's existing `openbf`, or a checkout's
-    /// `engine/target/{release,debug}/game`.
+    /// Locate the base game executable used by `--write-pack`: `bin/openbf-engine`,
+    /// `bin/game`, `game` beside the launcher, a release folder's existing `openbf`,
+    /// or a checkout's `engine/target/{release,debug}/game`.
     pub fn base_game_bin(&self) -> Option<PathBuf> {
         let name = format!("game{EXE_SUFFIX}");
+        let engine_name = format!("openbf-engine{EXE_SUFFIX}");
         let release_openbf = (!in_cargo_target(&self.exe_dir)).then(|| self.game_out.clone());
-        std::iter::once(self.exe_dir.join(&name))
+        self.runtime_bin_dir()
+            .into_iter()
+            .flat_map(|bin| [bin.join(&engine_name), bin.join(&name)])
+            .chain(std::iter::once(self.exe_dir.join(&name)))
             .chain(release_openbf)
             .chain(self.checkout_targets(&name))
             .find(|p| p.is_file())
@@ -225,6 +300,11 @@ impl LauncherPaths {
     /// Location of `openbf_data/mods/` (filesystem source of truth for legacy mods).
     pub fn mods_dir(&self) -> PathBuf {
         extensions::profile::mods_dir(&self.data_dir)
+    }
+
+    /// Portable mod-cache summary and cleanup handle (`openbf_data/mod_cache/`).
+    pub fn mod_cache(&self) -> crate::cache::ModCache {
+        crate::cache::ModCache::new(&self.data_dir)
     }
 
     /// Location of `openbf_data/mod_cache/` (versioned converted asset cache).
@@ -277,6 +357,129 @@ fn query_extensions_from_bin(bin: &Path) -> Option<Vec<extensions::ExtensionMani
     ron::from_str(&text).ok()
 }
 
+/// A release version folder name such as `v0.2.0`.
+fn is_version_dir_name(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix('v'))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Match ONLY the exact known versioned or `.app` layouts (N4):
+/// - `<root>/versions/<v>` -> `<root>`
+/// - `<root>/versions/<v>/bin` -> `<root>`
+/// - `<root>/versions/<v>/<Name>.app/Contents/MacOS` -> `<root>`
+/// - `<parent>/<Name>.app/Contents/MacOS` -> `<parent>`
+fn install_root_from_exe_dir(exe_dir: &Path) -> PathBuf {
+    // Check macOS `.app` bundle (`.../Contents/MacOS`) first, handling both
+    // `<root>/versions/<v>/OpenBF.app/Contents/MacOS` and `<parent>/OpenBF.app/Contents/MacOS`.
+    if exe_dir.file_name().is_some_and(|n| n == "MacOS") {
+        if let Some(contents) = exe_dir.parent().filter(|c| c.file_name().is_some_and(|n| n == "Contents")) {
+            if let Some(app_root) = contents.parent().filter(|a| a.extension().is_some_and(|e| e == "app")) {
+                if let Some(app_parent) = app_root.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    if let Some(versions_dir) = app_parent
+                        .parent()
+                        .filter(|v| v.file_name().is_some_and(|n| n == "versions"))
+                        .filter(|_| is_version_dir_name(app_parent))
+                    {
+                        if let Some(root) = versions_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                            return root.to_path_buf();
+                        }
+                    }
+                    return app_parent.to_path_buf();
+                }
+                return app_root.to_path_buf();
+            }
+        }
+    }
+    // `<root>/versions/<v>` or `<root>/versions/<v>/bin` -> `<root>`.
+    let ver_dir = if exe_dir.file_name().is_some_and(|n| n == "bin") {
+        exe_dir.parent()
+    } else {
+        Some(exe_dir)
+    };
+    if let Some(vd) = ver_dir.filter(|vd| is_version_dir_name(vd)) {
+        if let Some(versions_dir) = vd.parent().filter(|v| v.file_name().is_some_and(|n| n == "versions")) {
+            if let Some(root) = versions_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                return root.to_path_buf();
+            }
+        }
+    }
+    exe_dir.to_path_buf()
+}
+
+fn discover_runtime_bin_dir(exe_dir: &Path) -> Option<PathBuf> {
+    let engine_name = format!("openbf-engine{EXE_SUFFIX}");
+    // Prefer the active versioned directory referenced by `<install_root>/current.json`.
+    let install_root = install_root_from_exe_dir(exe_dir);
+    if let Some(active_ver) = crate::updater::read_active_version(&install_root) {
+        let ver_dir = install_root.join("versions").join(&active_ver);
+        for candidate in [
+            ver_dir.join("bin"),
+            ver_dir
+                .join("OpenBF.app")
+                .join("Contents")
+                .join("Resources")
+                .join("bin"),
+        ] {
+            if candidate.join(&engine_name).is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    let direct = exe_dir.join("bin");
+    if direct.join(&engine_name).is_file() {
+        return Some(direct);
+    }
+    // macOS `.app` bundle: `OpenBF.app/Contents/MacOS/OpenBF` -> `Contents/Resources/bin`.
+    if exe_dir.file_name().is_some_and(|n| n == "MacOS") {
+        if let Some(contents) = exe_dir.parent() {
+            let res_bin = contents.join("Resources").join("bin");
+            if res_bin.join(&engine_name).is_file() {
+                return Some(res_bin);
+            }
+        }
+    }
+    None
+}
+
+fn is_macos_bundle_unwritable(exe_dir: &Path, data_dir: &Path) -> bool {
+    let in_app_bundle = exe_dir.file_name().is_some_and(|n| n == "MacOS")
+        && exe_dir
+            .parent()
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == "Contents");
+    if !in_app_bundle {
+        return false;
+    }
+    if exe_dir
+        .to_string_lossy()
+        .contains("/AppTranslocation/")
+    {
+        return true;
+    }
+    // Probe whether `data_dir` (or its parent) is writable.
+    let probe_dir = if data_dir.is_dir() {
+        data_dir
+    } else if let Some(parent) = data_dir.parent() {
+        parent
+    } else {
+        return true;
+    };
+    let probe = probe_dir.join(format!(".openbf_write_probe_{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            false
+        }
+        Err(_) => true,
+    }
+}
+
 fn in_cargo_target(dir: &Path) -> bool {
     dir.ancestors()
         .any(|a| a.file_name().is_some_and(|n| n == "target"))
@@ -316,6 +519,57 @@ mod tests {
         std::fs::create_dir_all(dir.join("scripts")).unwrap();
         std::fs::write(dir.join("scripts").join("pack.py"), "# stub\n").unwrap();
         dir
+    }
+
+    #[test]
+    fn hidden_bin_release_layout_tucks_engine_and_tools_inside_bin() {
+        let dir = std::env::temp_dir().join(format!("openbf_launcher_bin_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = dir.join(format!("OpenBF{EXE_SUFFIX}"));
+        let engine = bin.join(format!("openbf-engine{EXE_SUFFIX}"));
+        let ffmpeg = bin.join(format!("ffmpeg{EXE_SUFFIX}"));
+        std::fs::write(&engine, b"stub").unwrap();
+        std::fs::write(&ffmpeg, b"stub").unwrap();
+
+        let paths = LauncherPaths::from_exe(&exe, None);
+        assert_eq!(paths.runtime_bin_dir().as_deref(), Some(bin.as_path()));
+        assert_eq!(
+            paths.game_out,
+            dir.join("openbf_data")
+                .join("game")
+                .join(format!("openbf{EXE_SUFFIX}"))
+        );
+        assert_eq!(paths.base_game_bin().as_deref(), Some(engine.as_path()));
+        assert_eq!(paths.data_dir, dir.join("openbf_data"));
+
+        // A stray empty `bin/` without `openbf-engine` must NOT hijack flat layouts (R6).
+        std::fs::remove_file(&engine).unwrap();
+        let flat_paths = LauncherPaths::from_exe(&exe, None);
+        assert_eq!(flat_paths.runtime_bin_dir(), None);
+        assert_eq!(flat_paths.game_out, dir.join(format!("openbf{EXE_SUFFIX}")));
+
+        // N4: an unrelated folder named `versions` at arbitrary depth MUST NOT hijack install_root.
+        let stray_exe = PathBuf::from(format!("/opt/versions/OpenBF/x/openbf-launcher{EXE_SUFFIX}"));
+        let stray_paths = LauncherPaths::from_exe(&stray_exe, None);
+        assert_eq!(
+            stray_paths.install_root(),
+            PathBuf::from("/opt/versions/OpenBF/x")
+        );
+        // One level down is not a version folder either; real ones are.
+        assert_eq!(
+            install_root_from_exe_dir(Path::new("/opt/versions/OpenBF")),
+            PathBuf::from("/opt/versions/OpenBF")
+        );
+        assert_eq!(install_root_from_exe_dir(Path::new("/opt/versions/v1.2.0")), PathBuf::from("/opt"));
+        assert_eq!(install_root_from_exe_dir(Path::new("/opt/versions/v1.2.0/bin")), PathBuf::from("/opt"));
+        assert_eq!(
+            install_root_from_exe_dir(Path::new("/opt/versions/tools/bin")),
+            PathBuf::from("/opt/versions/tools/bin")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -415,7 +669,10 @@ mod tests {
         assert_eq!(paths.config_path, custom.join("launcher.ron"));
         assert_eq!(paths.mods_dir(), custom.join("mods"));
         assert_eq!(paths.mod_cache_dir(), custom.join("mod_cache"));
-        assert_eq!(paths.extensions_profile_path(), custom.join("extensions.ron"));
+        assert_eq!(
+            paths.extensions_profile_path(),
+            custom.join("extensions.ron")
+        );
         assert_eq!(
             paths.startup_error_path(),
             custom.join("last_startup_error.ron")

@@ -510,6 +510,7 @@ pub(super) fn prepare_round(
                         &j.missions_dir,
                         map,
                         &mode,
+                        Some([j.row_armies[0].as_str(), j.row_armies[1].as_str()]),
                         j.mission_era(),
                     ));
                 }
@@ -909,15 +910,10 @@ pub(super) struct Loading {
 }
 
 /// Use the input layer's existing unified/raw HID filtering on loading too:
-/// one physical controller exposed twice must not turn one press into a skip.
+/// one physical controller exposed twice must not turn one press into a skip,
+/// and a device that is not a gamepad (#203) never counts.
 fn usable_pads(g: &gilrs::Gilrs) -> Vec<gilrs::GamepadId> {
-    input::usable_pads(
-        g.gamepads()
-            .map(|(id, p)| (id, input::pad_kind(&p), input::hw_id(&p))),
-    )
-    .into_iter()
-    .map(|(id, _)| id)
-    .collect()
+    input::usable_ids(g)
 }
 
 pub(super) fn pad_buttons_down(g: &gilrs::Gilrs) -> bool {

@@ -186,7 +186,8 @@ pub const SETTING_SCOPES: &[(&str, SettingScope)] = {
         ("fps_counter", Host),
         ("network_meter", Host),
         // Graphics and the window.
-        ("low_power_resolution", Host),
+        ("graphics_tier", Host),
+        ("colour_style", Host),
         ("auto_quality", Host),
         ("terrain_lod", Host),
         ("hard_shadows", Host),

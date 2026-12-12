@@ -515,6 +515,7 @@ fn the_fly_height_ceiling_pulls_down_within_five_metres() {
         ceiling: 20.0,
         human: true,
         bot_jet: None,
+        no_jet: false,
     };
     let mut s = hover(&c, 0.0, (FWD, 0), 0);
     s.pos.y = 10.0;

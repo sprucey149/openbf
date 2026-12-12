@@ -1289,6 +1289,32 @@ fn a_droid_past_the_boundary_dies_when_the_countdown_ends() {
     }
 }
 
+/// Card BNDY: the droid keeps its own countdown. Flown outside while its owner
+/// stands inside, only the droid goes; the owner never counts down.
+#[test]
+fn a_droid_outside_with_its_soldier_inside_takes_only_the_droid() {
+    let (mut sim, owner, _) = setup(true);
+    sim.boundary = square(20.0);
+    launch(&mut sim);
+    let events = loop {
+        sim.step(&[FORWARD]);
+        assert!(sim.unit(owner).is_some(), "the owner lives");
+        assert_eq!(
+            sim.unit(owner).unwrap().leaving,
+            None,
+            "the owner is inside"
+        );
+        if sim.droids.is_empty() {
+            break sim.events.clone();
+        }
+        assert!(sim.tick < 1000, "never died");
+    };
+    assert_eq!(gone(&events), [DroidEnd::Destroyed]);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Event::EnvDeath { .. } | Event::Kill { .. })));
+}
+
 /// The boundary tests what a member controls (`re-boundary.md` T2b): handed back
 /// outside, the countdown clears and the droid is left where it is.
 #[test]
@@ -1363,8 +1389,11 @@ fn a_droid_with_no_ground_under_it_is_soon_destroyed() {
             events.extend(sim.events.iter().cloned());
             alive += sim.droids.len();
             // The owner stands on something; only the droid is out over nothing.
+            // Held still in the air he would read as wedged to the rescue
+            // (sim/rescue.rs) and die with no safe spot, so clear its run too.
             let u = sim.unit_mut(owner).unwrap();
             (u.soldier.pos, u.soldier.vel) = (feet, Vec3::ZERO);
+            u.rescue = Default::default();
             if let Some(d) = sim.droids.first() {
                 drift = drift.max(d.pos.with_y(0.0).distance(start.with_y(0.0)));
             }

@@ -593,31 +593,22 @@ fn each_with(walk: &WalkSim, ears: Vec3, handles: bool, mut play: impl FnMut(&st
             }
             // The player's own line (card SQACK, re-squad-orders.md section 2):
             // at the press, whether or not anyone is in reach; MOVE OUT and AT
-            // EASE say the same one. The side's names, PROVISIONAL: the PS2
-            // reads the issuer's CLASS (`SCField*Sound` / `SCDriverGetInSound`; the same names on
-            // every class but the two smugglers'). It does not cut the line
-            // before it off as the PS2's own slot does. The squad's answers
-            // are the voice queue's (`announce::Commander::orders`).
-            // BF1's names: BF2 has no `*_com_chatter_tac_*`, so this is
-            // SILENT on BF2 maps (`SoundLib::play` is silent for a name it
-            // does not hold). On BF1 maps it plays a streamed take: the
-            // per-map `snd_` banks bake `samples: []` for these names and the
-            // lookup falls through to the GLOBAL streams
+            // EASE say the same one. The issuer's CLASS names it (its
+            // `SCField*` / `SCDriver*` / `SCGunner*Sound`, `walk::SquadLines`): the
+            // smugglers and Wookiees say `wok_...`, a class naming none (the
+            // female marksman) says nothing. It does not cut the line before
+            // it off as the PS2's own slot does. The squad's answers are the
+            // voice queue's (`announce::Commander::orders`). BF2 classes name
+            // none: a BF2 battle's order lines are `VOSound` events
+            // (`crate::vo::Vo::orders`). On BF1 maps it plays a streamed take:
+            // the per-map `snd_` banks bake `samples: []` for these names and
+            // the lookup falls through to the GLOBAL streams
             // (`analysis/re-sound-global.md`; `tests/global_sound.rs` pins it).
-            Event::Command { slot, kind, .. } => {
-                let team = walk
-                    .sim
-                    .players
-                    .get(usize::from(*slot))
-                    .copied()
-                    .flatten()
-                    .and_then(|h| walk.sim.unit(h))
-                    .map_or(0, |u| u.team);
-                let side = &walk.teams[usize::from(team).min(1)].faction;
-                // The bank keys on the faction; `default_trooper`'s "team" has
-                // no chatter of its own, so a map with no faction says nothing.
-                if matches!(side.as_str(), "all" | "imp" | "rep" | "cis") {
-                    play(&order_line_sound(side, *kind), ears);
+            // Only the issuer's own machine says it: a LAN guest does not
+            // hear the host's "follow me" (the line is local to the issuer).
+            Event::Command { slot, kind, .. } if walk.is_local_slot(*slot) => {
+                if let Some(name) = order_line(walk, *slot, *kind) {
+                    play(name, ears);
                 }
             }
             _ => {}
@@ -686,6 +677,57 @@ pub fn cries<'a>(walk: &'a WalkSim, mut cry: impl FnMut(Cry<'a>)) {
     }
 }
 
+/// Finding 24 of the 2026-12-09 voice audit: the soldiers a damage region
+/// hurts this update, each with his class's `DamageRegionSound`, as
+/// (unit slot, name, pos). The original plays it on the soldier's one
+/// voice - the handle his hurt and death cries use - on every update a
+/// region hurts him, only while that voice is idle (PC 0x00489f80 then
+/// 0x00535c50): one take at a time, restarted for as long as he stays in,
+/// never cutting a cry, and cut by his next hurt or death cry. The caller
+/// keeps those rules ([`region_cry_asks`]). Read from the sim, never part
+/// of it.
+pub fn region_cries(walk: &WalkSim) -> Vec<(u32, &str, Vec3)> {
+    let sim = &walk.sim;
+    if sim.damage_regions.is_empty() {
+        return Vec::new();
+    }
+    sim.units
+        .iter()
+        .enumerate()
+        .filter(|(_, u)| sim.in_damage_region(u))
+        .filter_map(|(i, u)| {
+            let class = walk.team_template(u.team).class(u.spec.class);
+            let name = class.cries.damage_region.as_deref()?;
+            Some((i as u32, name, u.soldier.pos))
+        })
+        .collect()
+}
+
+/// [`region_cries`] joined to a tick's cry asks `asks` (unit, hash, pos):
+/// a region's choke is asked only for a unit whose voice is idle
+/// (`crying` false) and that asked no hurt or death cry this tick, and only
+/// when the bank holds the sound (`known`): the original keeps a class's
+/// entry only when its sound exists (PC 0x00535c50's list is filled by the
+/// class reader, which drops a name with no properties), so a class whose
+/// choke sound is in none of the map's banks says nothing. BF2's droids'
+/// `cis_inf_com_chatter_wound` is in the BF2 banks and is said.
+pub fn region_cry_asks(
+    walk: &WalkSim,
+    asks: &mut Vec<(u32, u32, Vec3)>,
+    crying: impl Fn(u32) -> bool,
+    known: impl Fn(&str) -> bool,
+) -> Vec<(u32, String, Vec3)> {
+    let mut added = Vec::new();
+    for (unit, name, pos) in region_cries(walk) {
+        if crying(unit) || asks.iter().any(|a| a.0 == unit) || !known(name) {
+            continue;
+        }
+        asks.push((unit, crate::classdb::fnv1a_lowercase(name), pos));
+        added.push((unit, name.to_owned(), pos));
+    }
+    added
+}
+
 pub fn station_asks(walk: &WalkSim) -> Vec<(u16, u32, Vec3)> {
     let sim = &walk.sim;
     sim.stations
@@ -711,16 +753,18 @@ pub fn fire_sound_starts(first_of_pull: bool, wc: &core::weapon::WeaponClass) ->
     first_of_pull || wc.salvo_delay[0] > 0.0
 }
 
-/// The sound property of the player's own line for an order (`kind` is
-/// `Event::Command`'s byte): 2-D, on the tac stream.
-pub fn order_line_sound(side: &str, kind: u8) -> String {
-    let suffix = match kind {
-        0 => "follow",
-        1 => "hold",
-        4 => "needgunner",
-        _ => "moveout",
-    };
-    format!("{side}_inf_com_chatter_tac_{suffix}")
+/// The sound property of player `slot`'s own line for an order (`kind` is
+/// `Event::Command`'s byte): his class's key for it from the seat he gave it
+/// from (2-D, on the tac stream). None: his class names none.
+pub fn order_line(walk: &WalkSim, slot: u8, kind: u8) -> Option<&str> {
+    let h = walk.sim.players.get(usize::from(slot)).copied().flatten()?;
+    let u = walk.sim.unit(h)?;
+    let seat = walk.sim.order_seat(slot).map(|(_, s)| s);
+    walk.team_template(u.team)
+        .class(u.spec.class)
+        .cries
+        .squad
+        .line(kind, seat)
 }
 
 /// Dev referee (cards SNDC, FOLY): every sound a headless replay's ticks
@@ -802,6 +846,18 @@ pub fn choke_loops(walk: &WalkSim) -> Vec<(core::unit::UnitHandle, String, Vec3)
         .collect()
 }
 
+/// The sounds each unit holds on its own handle this tick (`SoundLib::hero_samples`):
+/// a hero's weapon hum and flight sound, and every class's low-health voice.
+///
+/// Card UTALK, the low-health voice (re-unit-chatter.md 2.8; B1 the soldier
+/// update `FUN_00205cc8` 116846-116861, both games): a living unit at or
+/// under its class's MaxHealth x `LowHealthThreshold` asks its
+/// `LowHealthSound` on its own handle whenever that handle is idle - a
+/// sample-bank sound (Ewok breathing, Jawa chatter, Vader's breath) or a
+/// stream line (the wampa's, the Gungans') alike, never on a voice slot.
+/// Every class that authors it sets the threshold at or over 1 (Gungans,
+/// Ewoks, Jawas, the wampa: 1.1), so they say it for as long as they live;
+/// at its death the ask ends and the handle's sound is stopped.
 pub fn hero_sample_asks(walk: &WalkSim) -> Vec<(core::unit::UnitHandle, String, Vec3)> {
     let mut asks = Vec::new();
     for (i, u) in walk.sim.units.iter().enumerate() {
@@ -809,14 +865,14 @@ pub fn hero_sample_asks(walk: &WalkSim) -> Vec<(core::unit::UnitHandle, String, 
             index: i as u32,
             gen: u.gen,
         };
-        if !sounds_as_hero(&walk.sim, u) {
-            continue;
-        }
         let class = walk.team_template(u.team).class(u.spec.class);
         if u.alive && u.health.cur <= u.health.max * class.cries.low_threshold {
             if let Some(name) = &class.cries.low_health {
                 asks.push((handle, name.clone(), u.soldier.pos));
             }
+        }
+        if !sounds_as_hero(&walk.sim, u) {
+            continue;
         }
         if saber_visible(u, &walk.sim.weapon_classes) {
             if let Some(name) = &class.cries.hero.saber_ambient {
@@ -933,8 +989,22 @@ pub fn sound_names(
 
 impl SoundLog {
     pub fn new(map_dir: &std::path::Path, walk: &WalkSim) -> SoundLog {
+        SoundLog::new_for(map_dir, walk, None)
+    }
+
+    /// [`SoundLog::new`] for a battle of `mission`: the bank is loaded as
+    /// the game loads it (`SoundLib::load_for`: a mod map's stock fallback
+    /// banks, the mission's sub-levels).
+    pub fn new_for(
+        map_dir: &std::path::Path,
+        walk: &WalkSim,
+        mission: Option<&crate::mission::MissionDef>,
+    ) -> SoundLog {
         let names = sound_names(map_dir, walk);
-        let mut lib = crate::sounds::SoundLib::load(map_dir);
+        let mut lib = match mission {
+            Some(m) => crate::sounds::SoundLib::load_for(map_dir, m),
+            None => crate::sounds::SoundLib::load(map_dir),
+        };
         let table = lib.as_mut().and_then(|sl| sl.for_walk(map_dir, walk));
         let mut foley = crate::foley::Foley::load(map_dir, walk, table);
         if std::env::var("SOUND_LOG_WHO").as_deref() == Ok("reach") {
@@ -986,6 +1056,13 @@ impl SoundLog {
             let hash = c.name.map_or(0, crate::classdb::fnv1a_lowercase);
             asks.push((c.unit, hash, c.pos));
         });
+        // Finding 24: a `region` row per damage-region choke asked.
+        let crying = |u: u32| lib.as_ref().is_some_and(|l| l.crying(u));
+        let known = |n: &str| lib.as_ref().is_none_or(|l| l.has(n));
+        for (unit, name, pos) in region_cry_asks(walk, &mut asks, crying, known) {
+            let d = heard.dist(pos);
+            let _ = writeln!(csv, "{tick},region,{name},{unit},{d:.1}");
+        }
         if let Some(lib) = lib.as_mut() {
             starts.extend(lib.cries(&asks, &heard).into_iter().map(|(_, s)| s));
         }
@@ -1101,12 +1178,15 @@ impl SoundLog {
 
     /// Card UCALL: the battle's voice after the tick - the units' combat
     /// calls through the bank's gates (`Commander::gate_calls`), a `call`
-    /// row each (`name|call|outcome`: `queued`, or why not - `take_locked`,
-    /// `interval`, `probability`, `far`, `unknown`; `name` `-` for a class
-    /// without the key; card UTALK's squad talk alike, a `LowHealth` ask
-    /// only when queued; card UVO2's BF2 lines as `Vo(<event index>)`, the
-    /// index in `crate::vo::EVENTS`), then the voice queue's frame: a `voice` row per
-    /// line started (commander lines, squad answers and calls alike).
+    /// row each (`name|call|outcome`: `queued` on a voice slot, `shot` for a
+    /// sample-bank line played as a 3-D one-shot (a `shot` row too), or why
+    /// not - `take_locked`, `interval`, `probability`, `far`, `unknown`;
+    /// `name` `-` for a class without the key; card UVO2's BF2 lines as
+    /// `Vo(<event index>)`, the index in `crate::vo::EVENTS`), then the voice
+    /// slots' frame: a `voice` row per line started on ANY slot, as
+    /// `name|slot` (`slot` the slot's stream hash in hex; commander lines,
+    /// squad answers and calls alike). The low-health voice is a unit's own
+    /// handle's, in [`SoundLog::tick`]'s `start` rows.
     pub fn voice(&mut self, tick: usize, walk: &mut WalkSim) {
         use std::fmt::Write as _;
         let heard = listener(walk);
@@ -1114,19 +1194,19 @@ impl SoundLog {
             return;
         };
         for (a, r) in v.gate_calls(lib, &heard) {
-            // A low-health voice asks every tick its handle is idle (card
-            // UTALK): only the lines it queues are rows.
+            // The cockpit and loudspeaker lines ask every tick: only the
+            // lines they queue are rows.
             let every_tick = matches!(
                 a.call,
-                core::sim::Call::LowHealth
-                    | core::sim::Call::Cockpit
-                    | core::sim::Call::Loudspeaker
+                core::sim::Call::Cockpit | core::sim::Call::Loudspeaker
             );
             if every_tick && r.is_err() {
                 continue;
             }
+            let streamed = a.name.as_deref().is_some_and(|n| lib.streamed(n));
             let outcome = match r {
-                Ok(_) => "queued",
+                Ok(_) if streamed => "queued",
+                Ok(_) => "shot",
                 Err(crate::sounds::Refused::TakeLocked) => "take_locked",
                 Err(crate::sounds::Refused::Interval) => "interval",
                 Err(crate::sounds::Refused::Probability) => "probability",
@@ -1142,15 +1222,19 @@ impl SoundLog {
                 a.unit
             );
         }
+        for l in std::mem::take(&mut v.shots) {
+            let d = l.at.map_or(0.0, |p| heard.dist(p));
+            let _ = writeln!(self.csv, "{tick},shot,{},-1,{d:.1}", l.name);
+        }
         for name in v.gate_script_sounds(lib) {
             let _ = writeln!(self.csv, "{tick},script,{name},-1,0.0");
         }
-        let started = v.frame(&walk.sim, Some(walk.player), core::TICK_DT, |l| {
+        v.frame(&walk.sim, Some(walk.player), core::TICK_DT, |l| {
             lib.line_secs(l)
         });
-        if let Some(l) = started {
+        for (slot, l) in &v.started {
             let d = l.at.map_or(0.0, |p| heard.dist(p));
-            let _ = writeln!(self.csv, "{tick},voice,{},-1,{d:.1}", l.name);
+            let _ = writeln!(self.csv, "{tick},voice,{}|{slot:08x},-1,{d:.1}", l.name);
         }
     }
 

@@ -32,6 +32,8 @@ mod gal;
 pub(super) mod galactic;
 #[path = "front/galaxy.rs"]
 pub(super) mod galaxy;
+#[path = "front/gc_voice_player.rs"]
+pub(super) mod gc_voice_player;
 #[path = "front/players.rs"]
 mod players;
 #[path = "front/profiles.rs"]
@@ -64,8 +66,15 @@ pub(super) struct FrontShell {
     /// It is up.
     ia_open: bool,
     /// The settings page is up, at this cursor.
-    settings: Option<(PausePage, usize)>,
+    pub(super) settings: Option<(PausePage, usize)>,
+    /// The page the settings were opened on: Back there closes them (a shell
+    /// Options row opens one category, the GC menu's Options row the Options
+    /// page with every category).
+    settings_root: PausePage,
     settings_animation: ui::pause_draw::Animation,
+    /// The Galactic Conquest screens' animations (their value stacks' and
+    /// each seat's view-only menu's).
+    gc_anims: ui::shell_ps2::galactic::GcAnimations,
     sounds: Option<game::sounds::SoundLib>,
     pub(super) music: Option<audio::MusicVoice>,
     /// Synced audio track for an active cutscene in `cutscenes`.
@@ -85,6 +94,8 @@ pub(super) struct FrontShell {
     gal_music: Option<(f32, Vec<audio::StreamTake>)>,
     /// Whether `self.music` currently plays `gal_music` instead of `shell_soundtrack`.
     active_gal_music: bool,
+    /// The Galactic Conquest advisor's voice, from the same `bf2_gal1` bank.
+    pub(super) gc_voice: gc_voice_player::GcVoicePlayer,
     /// `shell_soundtrack`'s gain (x its bus) and takes, and which one plays
     /// when (re-bf2-menus ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§4.4).
     music_takes: Option<(f32, Vec<audio::StreamTake>)>,
@@ -152,7 +163,10 @@ impl FrontShell {
         let music_takes = sounds
             .as_ref()
             .and_then(|sl| sl.stream_takes(ui::shell_ps2::MUSIC));
-        let gal_music = game::sounds::SoundLib::load(&assets_dir.join("bf2_gal1"))
+        // Kept for the GC advisor's lines (`gc_voice_player`), not only for its music.
+        let gal_sounds = game::sounds::SoundLib::load(&assets_dir.join("bf2_gal1"));
+        let gal_music = gal_sounds
+            .as_ref()
             .and_then(|sl| sl.stream_takes("metagame_menu_music"))
             .or_else(|| {
                 sounds
@@ -160,6 +174,7 @@ impl FrontShell {
                     .and_then(|sl| sl.stream_takes("metagame_menu_music"))
             });
         FrontShell {
+            gc_voice: gc_voice_player::GcVoicePlayer::new(gal_sounds),
             menus: Self::menus(assets_dir),
             picker: None,
             save_name: None,
@@ -169,7 +184,9 @@ impl FrontShell {
             ia: None,
             ia_open: false,
             settings: None,
+            settings_root: PausePage::Options,
             settings_animation: Default::default(),
+            gc_anims: Default::default(),
             sounds,
             music: None,
             movie_audio: None,
@@ -345,6 +362,7 @@ fn setting_sound(
         | Row::CareerAwards
         | Row::HardShadows
         | Row::WindowMode
+        | Row::GraphicsQuality
             if input.confirm || input.left || input.right =>
         {
             Some(MenuSound::Accept)
@@ -1043,7 +1061,7 @@ impl App {
                 pad_look_sensitivity: settings.pad_look_sensitivity,
                 rc_flight_controls: settings.flight_controls == input::FlightControls::RcMode2,
                 invert_y: settings.invert_y,
-                low_power_resolution: settings.low_power_resolution,
+                graphics_quality: game::graphics_tier::menu_quality(settings),
                 terrain_lod: settings.terrain_lod,
                 hard_shadows: settings.hard_shadows,
                 scene_softness: settings.scene_softness,
@@ -1137,7 +1155,7 @@ impl App {
                             == input::FlightControls::RcMode2,
                         fov_scale: self.profile.settings.fov_scale,
                         first_person: self.profile.settings.viewpoint.is_first(),
-                        low_power_resolution: self.profile.settings.low_power_resolution,
+                        graphics_quality: game::graphics_tier::menu_quality(&self.profile.settings),
                         hard_shadows: self.profile.settings.hard_shadows,
                         auto_quality: self.profile.settings.auto_quality,
                         split: model.split.map(|_| {
@@ -1180,17 +1198,78 @@ impl App {
         ) {
             self.sync_campaign_menu_state(&mut front, edges);
             let gc_seats = self.gc_local_seats(&front);
+            let on_gc = front.menus.page == ui::shell_ps2::Page::GalacticConquest;
+            if on_gc {
+                // The GC paths below step the screens without the shell's own frame.
+                front.menus.tick(dt);
+            }
+            // The pointer on a GC screen (hover focuses, a click confirms), from the screens
+            // as last drawn.
+            let size = self.renderer.as_ref().map(|r| {
+                let (w, h) = r.size();
+                [w as f32, h as f32]
+            });
+            if let (true, Some(size)) = (on_gc, size) {
+                // The wheel moves a GC value stack's view, as on the shell's own stacks.
+                ui::shell_ps2::galactic::gc_scroll(&front.menus, &front.gc_anims, wheel, size);
+            }
+            let gc_target = match (on_gc, pointer, size, front.view.as_ref()) {
+                (true, Some((point, _)), Some(size), Some(view)) => {
+                    front.menus.galactic.hover_body = None;
+                    view.gc_target_at(&front.menus, &front.gc_anims, point, size)
+                }
+                _ => None,
+            };
             let cmd = if let Some((owners, ids)) = gc_seats {
                 // Several players here (splitscreen, a LAN machine with further players;
                 // section 4.9): each seat's own pad, not the merged edges.
                 let keys =
                     self.key_menu_edges | front.party_key_repeat.step(self.prev_key_menu & 15, dt);
-                let presses = galactic::gc_seat_presses(&owners, &ids, &party_presses, keys);
-                galactic::step_gc_seats(&mut front.menus, self.active_gc.as_ref(), &presses)
-            } else if front.menus.page == ui::shell_ps2::Page::GalacticConquest {
+                let mut presses = galactic::gc_seat_presses(&owners, &ids, &party_presses, keys);
+                // The mouse acts for the keyboard's seat (section 4.9).
+                let local = galactic::gc_keyboard_seat(&owners);
+                let mouse_seat = galactic::gc_seat_id(&ids, local);
+                let mut menu_cmd = None;
+                match gc_target {
+                    Some(ui::shell_ps2::galactic::GcTarget::ViewMenu { seat, row }) => {
+                        if seat == mouse_seat {
+                            menu_cmd = front.menus.point_galactic_view_menu(seat, row, click);
+                        }
+                    }
+                    Some(target) => presses.extend(galactic::gc_pointer_press(
+                        &mut front.menus.galactic,
+                        self.active_gc.as_ref(),
+                        mouse_seat,
+                        local,
+                        target,
+                        click,
+                    )),
+                    None => {}
+                }
+                let cmd =
+                    galactic::step_gc_seats(&mut front.menus, self.active_gc.as_ref(), &presses);
+                menu_cmd.or(cmd)
+            } else if on_gc {
                 // One player here: no seat of its own to open a view-only menu.
                 front.menus.galactic.view_menus.clear();
-                let extra = galactic::gc_extra_input(edges);
+                let mut extra = galactic::gc_extra_input(edges);
+                if let Some(target) = gc_target {
+                    let p = ui::shell_ps2::galactic::press_for(
+                        &mut front.menus.galactic,
+                        target,
+                        click,
+                    );
+                    let (a, b) = (&mut input, p.input);
+                    a.up |= b.up;
+                    a.down |= b.down;
+                    a.left |= b.left;
+                    a.right |= b.right;
+                    a.confirm |= b.confirm;
+                    a.back |= b.back;
+                    start |= p.start;
+                    extra.delete |= p.extra.delete;
+                    extra.select_body = extra.select_body.or(p.extra.select_body);
+                }
                 front.menus.step_galactic_with_extra(input, start, extra)
             } else {
                 front.menus.step(input, start, dt)
@@ -1226,6 +1305,7 @@ impl App {
                 ) => self.campaign_command(&mut front, cmd),
                 Some(ui::shell_ps2::ShellCommand::Settings(page)) => {
                     front.settings = Some((PausePage::Settings(page), 0));
+                    front.settings_root = PausePage::Settings(page);
                 }
                 // Issue #194 B19: opened from the Splitscreen mode list, the
                 // session takes the Players screen's seats along.
@@ -1242,6 +1322,14 @@ impl App {
                 Some(ui::shell_ps2::ShellCommand::Quit) => quit = true,
                 Some(ui::shell_ps2::ShellCommand::OpenGalacticConquest) => {
                     self.open_galactic_conquest(&mut front);
+                }
+                // The GC menu's Options row: the shared Options pages over the GC screens
+                // (the GC page stays, so a LAN campaign carries on under them).
+                Some(ui::shell_ps2::ShellCommand::Galactic(
+                    ui::shell_ps2::galactic::GcUiCommand::OpenOptions,
+                )) => {
+                    front.settings = Some((PausePage::Options, 0));
+                    front.settings_root = PausePage::Options;
                 }
                 Some(ui::shell_ps2::ShellCommand::Galactic(gc_cmd)) => {
                     launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
@@ -1364,16 +1452,30 @@ impl App {
         let mut setting_clicked = Vec::new();
         let mut pending_mp = None;
         let mut pending_name = None;
-        let mut gc_egui_cmd = None;
-        // Several players here: the mouse acts only for its own seat (section 4.9).
-        let gc_mouse_seat = self
-            .gc_local_seats(&front)
-            .map(|(owners, ids)| galactic::gc_seat_id(&ids, galactic::gc_keyboard_seat(&owners)));
+        let on_gc = front.menus.page == ui::shell_ps2::Page::GalacticConquest;
+        if on_gc {
+            // A new GC screen replays the shell's entrance as well as its stacks'.
+            if front.gc_anims.advance(&front.menus.galactic, dt) {
+                front.menus.on_page = 0.0;
+            }
+        }
         if let (Some(r), Some(overlay), Some(window)) =
             (&mut self.renderer, &mut self.overlay, &self.window)
         {
             let (w, h) = r.size();
             let native_options = front.view.as_ref().is_some_and(|v| v.can_draw_pause());
+            if on_gc && !front.menus.covered {
+                // The galaxy's markers in the window's physical pixels, the HUD pass's own.
+                front.menus.galactic.overlay = match (
+                    front.galaxy_view.as_ref(),
+                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                ) {
+                    (Some(gv), Some(state)) => {
+                        gv.build_ui_overlay(state, &front.menus.galactic, [w as f32, h as f32])
+                    }
+                    _ => Default::default(),
+                };
+            }
             if let Some(v) = front.view.as_mut() {
                 v.set_icons(icons);
                 match ia {
@@ -1393,6 +1495,13 @@ impl App {
                                 &front.settings_animation,
                                 [w, h],
                             );
+                        } else if on_gc {
+                            v.update_shell_galactic(
+                                &front.menus,
+                                has_movie,
+                                &front.gc_anims,
+                                [w, h],
+                            );
                         } else {
                             v.update_shell(&front.menus, has_movie, [w, h]);
                         }
@@ -1403,35 +1512,9 @@ impl App {
             let notice = &mut self.load_notice;
             let mp = &mut front.mp;
             let name_edit = &mut front.name_edit;
-            let draw_gc_egui = front.menus.page == ui::shell_ps2::Page::GalacticConquest
-                && !front.menus.covered;
-            if draw_gc_egui {
-                let scale = window.scale_factor().fmax(0.5) as f32;
-                let logical_vp = [
-                    window.inner_size().width as f32 / scale,
-                    window.inner_size().height as f32 / scale,
-                ];
-                if let (Some(gv), Some(state)) = (
-                    front.galaxy_view.as_ref(),
-                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
-                ) {
-                    front.menus.galactic.overlay =
-                        gv.build_ui_overlay(state, &front.menus.galactic, logical_vp);
-                } else {
-                    front.menus.galactic.overlay = Default::default();
-                }
-            }
-            let gc_session = self.active_gc.as_ref();
-            let gc_ui = &mut front.menus.galactic;
             let mut mp_draw = None;
             let mut name_done = None;
             let paint = overlay.begin(window, |ctx| {
-                if draw_gc_egui {
-                    gc_egui_cmd = match gc_mouse_seat {
-                        Some(seat) => galactic::draw_gc_seats_egui(ctx, gc_ui, gc_session, seat),
-                        None => ui::shell_ps2::galactic::draw_galactic_egui(ctx, gc_ui),
-                    };
-                }
                 if let Some(page) = mp.as_mut() {
                     mp_draw = Some(super::lobby::draw_mp(ctx, page));
                 }
@@ -1503,6 +1586,8 @@ impl App {
                         galaxy::GalaxyCameraMode::Overview
                     };
                     gv.set_camera_mode(mode);
+                    let (w, h) = r.size();
+                    gv.set_viewport([w as f32, h as f32]);
                     (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);
                     let frame = gv.advance_and_build(state, dt);
                     r.set_point_lights(frame.lights);
@@ -1535,9 +1620,6 @@ impl App {
                 self.request_close(super::CloseReason::Error);
             }
         }
-        if let Some(gc_cmd) = gc_egui_cmd {
-            launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
-        }
         if let Some(sound) = control_clicked.and_then(|row| self.activate_control_row(row)) {
             front.cue(sound);
         }
@@ -1568,6 +1650,22 @@ impl App {
             sounds.set_user_volumes(s.effects_volume, s.dialogue_volume);
         }
         front.play_cues(self.audio.as_mut(), dt);
+        // The GC advisor: what the campaign and its screens asked for this frame.
+        if front.menus.page == ui::shell_ps2::Page::GalacticConquest {
+            if let Some(gc) = self.active_gc.as_mut() {
+                gc.observe_voice(&front.menus.galactic);
+                front.gc_voice.ask(gc.take_voice());
+            }
+        }
+        {
+            let s = &self.profile.settings;
+            front
+                .gc_voice
+                .step(self.audio.as_mut(), dt, s.effects_volume, s.dialogue_volume);
+        }
+        if launch_gc {
+            front.gc_voice.drop_queue();
+        }
         // Issue #194: an Instant Action launched over the Splitscreen mode list plays with the
         // Players screen's seats, in their order; any other launch plays alone.
         let split_launch = (front.menus.page == ui::shell_ps2::Page::SplitModes
@@ -1827,11 +1925,12 @@ impl App {
                 return;
             }
             MenuAction::ClosePage => {
+                let root = front.settings_root;
                 front.settings = front.settings.and_then(|(page, _)| {
-                    let (parent, row) = page.parent()?;
-                    if parent == PausePage::Options {
+                    if page == root {
                         return None;
                     }
+                    let (parent, row) = page.parent()?;
                     let model = ui::menu::MenuModel {
                         page: Some(parent),
                         ..Default::default()
@@ -1904,8 +2003,8 @@ impl App {
             MenuAction::ToggleHardShadows => s.hard_shadows = !s.hard_shadows,
             MenuAction::ToggleSceneSoftness => s.scene_softness = !s.scene_softness,
             MenuAction::ToggleInvertY => s.invert_y = !s.invert_y,
-            MenuAction::ToggleLowPowerResolution => {
-                s.low_power_resolution = !s.low_power_resolution
+            MenuAction::SetGraphicsTier(i) => {
+                s.set_graphics_tier(game::graphics_tier::GraphicsTier::from_index(i as usize))
             }
             MenuAction::CycleInputIcons(dir) => s.input_icons = s.input_icons.cycled(dir),
             MenuAction::ToggleViewpoint => s.viewpoint = s.viewpoint.toggled(),
@@ -1940,5 +2039,8 @@ impl App {
 #[cfg(test)]
 #[path = "front/tests.rs"]
 mod tests;
+#[cfg(test)]
+#[path = "front/gc_shots.rs"]
+mod gc_shots;
 #[cfg(test)]
 pub(super) use tests::test_take;

@@ -1605,18 +1605,24 @@ fn a_ctf_offense_member_guards_escorts_chases_and_fetches() {
         carrier: sim.handle(4),
     };
     think(&mut sim);
+    // Ground 1-flag: the two nearest chase; the third holds the point he
+    // carries to (`goals::ONE_FLAG_CHASE_SLOTS`, card GCTF).
     assert_eq!(
         steps(&sim),
         vec![
             Some(CtfStep::Guard),
-            Some(CtfStep::Chase),
+            Some(CtfStep::Hold),
             Some(CtfStep::Chase),
             Some(CtfStep::Chase)
         ]
     );
     assert_eq!(
-        sim.ai_goals.steer(sim.handle(1)),
+        sim.ai_goals.steer(sim.handle(3)),
         Some(Steer::Go(GoalTarget::Unit(sim.handle(4))))
+    );
+    assert_eq!(
+        sim.ai_goals.steer(sim.handle(1)),
+        Some(Steer::Defend(GoalTarget::Point(Vec3::new(80.0, 0.0, 0.0))))
     );
 
     sim.ctf.as_mut().expect("ctf").flags[0].status = FlagStatus::AtHome;
@@ -1626,6 +1632,213 @@ fn a_ctf_offense_member_guards_escorts_chases_and_fetches() {
         sim.ai_goals.steer(sim.handle(1)),
         Some(Steer::Go(GoalTarget::Flag(0)))
     );
+}
+
+/// Card GCTF (OURS): in a ground CTF round a Destroy goal whose station is
+/// down files nobody: its members move to the team's other goal on the 1 s
+/// tick, and it fills again once the station stands. Outside CTF they stay.
+#[test]
+fn ground_ctf_refiles_the_members_of_a_downed_station_goal() {
+    use crate::goals::{GoalKind, GoalTarget};
+    use crate::sim::ctf::CtfState;
+    let run = |ctf: bool| {
+        let mut sim = world(&[Some(0), None, None]);
+        sim.stations
+            .push(crate::sim::Station::new(0, Vec3::new(40.0, 0.0, 30.0), 2.0));
+        if ctf {
+            let far = Vec3::new(0.0, -10000.0, 0.0);
+            sim.ctf = Some(CtfState::new_two_flag(5, far, far, far, far));
+        }
+        let wall = sim
+            .ai_goals
+            .add(0, GoalKind::Destroy, 50.0, Some(GoalTarget::Station(0)))
+            .expect("goal");
+        let other = sim
+            .ai_goals
+            .add(0, GoalKind::Deathmatch, 50.0, None)
+            .expect("goal");
+        let count = |sim: &Sim, id: u32| {
+            (0..4)
+                .filter(|&i| {
+                    sim.ai_goals
+                        .of(i, sim.units[i].gen)
+                        .is_some_and(|g| g.id == id)
+                })
+                .count()
+        };
+        let second = |sim: &mut Sim| {
+            sim.tick = sim.ai_goals.next_tick;
+            crate::goals::step(sim);
+        };
+        second(&mut sim);
+        assert_eq!((count(&sim, wall), count(&sim, other)), (2, 2));
+        sim.stations[0].destroyed = true;
+        second(&mut sim);
+        let down = (count(&sim, wall), count(&sim, other));
+        sim.stations[0].destroyed = false;
+        // A new life is filed at once: the goal with the fewest members.
+        sim.units[1].gen += 1;
+        sim.units[2].gen += 1;
+        crate::goals::step(&mut sim);
+        (down, count(&sim, wall))
+    };
+    assert_eq!(run(true), ((0, 4), 2), "ground CTF");
+    assert_eq!(run(false), ((2, 2), 2), "no CTF");
+}
+
+/// Card GCTF (OURS): in a ground 1-flag round the four members nearest a
+/// loose flag fetch it and the rest hold the point they carry to; a 2-flag
+/// round keeps every member on the fetch.
+#[test]
+fn ground_one_flag_sends_the_nearest_four_to_the_flag() {
+    use crate::goals::{CtfStep, GoalTarget, Steer};
+    use crate::sim::ctf::CtfState;
+    let run = |two_flag: bool| {
+        let mut sim = world(&[Some(0), None, None]);
+        for k in 4..8 {
+            sim.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(0, Vec3::new(40.0, 0.0, k as f32 * 2.0))
+            })
+            .expect("spawned");
+        }
+        let flag_at = Vec3::new(40.0, 0.0, 30.0);
+        let far = Vec3::new(0.0, -10000.0, 0.0);
+        sim.ctf = Some(if two_flag {
+            CtfState::new_two_flag(5, far, far, flag_at, flag_at)
+        } else {
+            CtfState::new_ground_one_flag(u32::MAX, flag_at, far, far)
+        });
+        let flag = if two_flag { 1 } else { 0 };
+        sim.ai_goals
+            .add(
+                0,
+                crate::goals::GoalKind::CtfOffense,
+                100.0,
+                Some(GoalTarget::Ctf {
+                    region: Vec3::new(80.0, 0.0, 0.0),
+                    flag: Some(flag),
+                }),
+            )
+            .expect("goal");
+        sim.tick += 1;
+        for u in &mut sim.units {
+            u.ai.last_think = sim.tick - 1;
+        }
+        crate::goals::step(&mut sim);
+        sim
+    };
+    let sim = run(false);
+    let team0: Vec<usize> = (0..sim.units.len())
+        .filter(|&i| sim.units[i].team == 0)
+        .collect();
+    let steps: Vec<_> = team0
+        .iter()
+        .map(|&i| sim.ai_goals.ctf_of(sim.handle(i)).map(|m| m.step))
+        .collect();
+    // Units at z 0, 2, 4, 6 (slots 0-3) and 8-14 (the four added): the
+    // flag stands at z 30, so the four added are nearest.
+    assert_eq!(steps[..4], [Some(CtfStep::Hold); 4], "{steps:?}");
+    assert_eq!(steps[4..], [Some(CtfStep::Fetch); 4], "{steps:?}");
+    assert_eq!(
+        sim.ai_goals.steer(sim.handle(team0[0])),
+        Some(Steer::Defend(GoalTarget::Point(Vec3::new(80.0, 0.0, 0.0))))
+    );
+    let sim = run(true);
+    assert!(
+        (0..sim.units.len())
+            .filter(|&i| sim.units[i].team == 0)
+            .all(|i| sim.ai_goals.ctf_of(sim.handle(i)).map(|m| m.step) == Some(CtfStep::Fetch)),
+        "2-flag fetchers"
+    );
+}
+
+/// Card GCTF (OURS): in a ground 1-flag round every friend escorts the
+/// carrier, however far and however many (the original: 4 within 50 m, the
+/// rest cover the flag); a 2-flag round keeps the original's slots. A Hold
+/// member walks on past enemies until he is near the region his side
+/// carries to.
+#[test]
+fn ground_one_flag_every_friend_escorts_and_holders_walk_on() {
+    use crate::goals::{ctf_keeps_walking, CtfStep, GoalTarget, ONE_FLAG_HOLD_WALK};
+    use crate::sim::ctf::{CtfState, FlagStatus};
+    let region = Vec3::new(80.0, 0.0, 0.0);
+    let run = |two_flag: bool| {
+        let mut sim = world(&[Some(0), None, None]);
+        // Six more friends, 100-150 m from the carrier (slot 0).
+        for k in 0..6 {
+            sim.spawn(&UnitSpec {
+                controller: Controller::Ai,
+                ..UnitSpec::trooper(0, Vec3::new(-100.0 - k as f32 * 10.0, 0.0, 0.0))
+            })
+            .expect("spawned");
+        }
+        let flag_at = Vec3::new(40.0, 0.0, 30.0);
+        let far = Vec3::new(0.0, -10000.0, 0.0);
+        let mut ctf = if two_flag {
+            CtfState::new_two_flag(5, far, far, flag_at, flag_at)
+        } else {
+            CtfState::new_ground_one_flag(u32::MAX, flag_at, far, far)
+        };
+        ctf.enable_ground_rules();
+        let flag = if two_flag { 1 } else { 0 };
+        ctf.flags[usize::from(flag)].status = FlagStatus::Carried {
+            carrier: sim.handle(0),
+        };
+        sim.ctf = Some(ctf);
+        sim.ai_goals
+            .add(
+                0,
+                crate::goals::GoalKind::CtfOffense,
+                100.0,
+                Some(GoalTarget::Ctf {
+                    region,
+                    flag: Some(flag),
+                }),
+            )
+            .expect("goal");
+        sim.tick += 1;
+        for u in &mut sim.units {
+            u.ai.last_think = sim.tick - 1;
+        }
+        crate::goals::step(&mut sim);
+        sim
+    };
+    let steps = |sim: &Sim| -> Vec<Option<CtfStep>> {
+        (0..sim.units.len())
+            .filter(|&i| sim.units[i].team == 0 && i != 0)
+            .map(|i| sim.ai_goals.ctf_of(sim.handle(i)).map(|m| m.step))
+            .collect()
+    };
+    let sim = run(false);
+    let s = steps(&sim);
+    assert!(s.len() >= 6 && s.iter().all(|m| *m == Some(CtfStep::Escort)), "{s:?}");
+    let sim = run(true);
+    let s = steps(&sim);
+    let escorts = s.iter().filter(|m| **m == Some(CtfStep::Escort)).count();
+    assert!(escorts <= crate::goals::ESCORT_SLOTS, "{s:?}");
+    assert!(s.contains(&Some(CtfStep::Cover)), "{s:?}");
+
+    // An enemy carrier: the two nearest chase, the rest hold and walk on.
+    let mut sim = run(false);
+    sim.ctf.as_mut().unwrap().flags[0].status = FlagStatus::Carried {
+        carrier: sim.handle(4),
+    };
+    sim.tick += 1;
+    for u in &mut sim.units {
+        u.ai.last_think = sim.tick - 1;
+    }
+    crate::goals::step(&mut sim);
+    let holder = (0..sim.units.len())
+        .find(|&i| {
+            sim.units[i].team == 0
+                && sim.ai_goals.ctf_of(sim.handle(i)).map(|m| m.step) == Some(CtfStep::Hold)
+        })
+        .expect("a holder");
+    assert!(ctf_keeps_walking(&sim, sim.handle(holder)), "far from his region");
+    sim.unit_mut(sim.handle(holder)).unwrap().soldier.pos =
+        region + Vec3::new(ONE_FLAG_HOLD_WALK - 1.0, 0.0, 0.0);
+    assert!(!ctf_keeps_walking(&sim, sim.handle(holder)), "at his region");
 }
 
 #[test]
@@ -1691,4 +1904,67 @@ fn a_ctf_defense_member_guards_returns_dropped_and_chases_carrier() {
         sim.ai_goals.steer(sim.handle(0)),
         Some(Steer::Go(GoalTarget::Unit(carrier)))
     );
+}
+
+/// Card GCTF: a ground CTF carrier and his escorts keep walking when they
+/// see an enemy, and a fetcher does within 10 m of the flag (the original's
+/// CTF agent message handler, `FUN_002c5e38`); a guard and a far fetcher
+/// may stop to fight. Space and campaign rounds are not touched.
+#[test]
+fn ground_ctf_runners_keep_walking_past_enemies() {
+    use crate::goals::{ctf_keeps_walking, CtfStep, GoalTarget};
+    use crate::sim::ctf::{CtfState, FlagStatus};
+    let mut sim = world(&[Some(0), None, None]);
+    let flag_at = Vec3::new(40.0, 0.0, 30.0);
+    let far = Vec3::new(0.0, -10000.0, 0.0);
+    let mut ctf = CtfState::new_ground_one_flag(u32::MAX, flag_at, far, far);
+    ctf.enable_ground_rules();
+    sim.ctf = Some(ctf);
+    sim.ai_goals
+        .add(
+            0,
+            crate::goals::GoalKind::CtfOffense,
+            70.0,
+            Some(GoalTarget::Ctf {
+                region: Vec3::new(80.0, 0.0, 0.0),
+                flag: Some(0),
+            }),
+        )
+        .expect("goal");
+    let think = |sim: &mut Sim| {
+        sim.tick += 1;
+        for u in &mut sim.units {
+            u.ai.last_think = sim.tick - 1;
+        }
+        crate::goals::step(sim);
+    };
+    let step = |sim: &Sim, i: usize| sim.ai_goals.ctf_of(sim.handle(i)).map(|m| m.step);
+    think(&mut sim);
+    assert_eq!(step(&sim, 1), Some(CtfStep::Fetch));
+    sim.unit_mut(sim.handle(1)).unwrap().soldier.pos = flag_at + Vec3::new(30.0, 0.0, 0.0);
+    // An offense fetcher's fight ends at his next agent update while the flag
+    // lies uncarried, so he walks on at any distance.
+    assert!(ctf_keeps_walking(&sim, sim.handle(1)), "far from the flag");
+    sim.unit_mut(sim.handle(1)).unwrap().soldier.pos = flag_at + Vec3::new(9.0, 0.0, 0.0);
+    assert!(ctf_keeps_walking(&sim, sim.handle(1)), "at the flag");
+
+    sim.ctf.as_mut().unwrap().flags[0].status = FlagStatus::Carried {
+        carrier: sim.handle(0),
+    };
+    think(&mut sim);
+    assert_eq!(step(&sim, 0), Some(CtfStep::Carry));
+    assert!(ctf_keeps_walking(&sim, sim.handle(0)), "the carrier");
+    for i in 1..4 {
+        if step(&sim, i) == Some(CtfStep::Escort) {
+            assert!(ctf_keeps_walking(&sim, sim.handle(i)), "escort {i}");
+        }
+    }
+
+    // A space round keeps the port's fight.
+    let mut space = CtfState::new_space_one_flag(5, flag_at, far, far);
+    space.flags[0].status = FlagStatus::Carried {
+        carrier: sim.handle(0),
+    };
+    sim.ctf = Some(space);
+    assert!(!ctf_keeps_walking(&sim, sim.handle(0)));
 }

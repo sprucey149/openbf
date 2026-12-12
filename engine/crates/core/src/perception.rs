@@ -674,9 +674,11 @@ pub fn scan(sim: &Sim, me: UnitHandle, st: &mut AiState, tier: Tier) -> (u8, u8)
             cand.push((d2, (2, t.id), Foe::Turret(t.id), at));
         }
     }
-    if let Some(crate::goals::Steer::Destroy(crate::goals::GoalTarget::Station(target_si))) =
-        sim.ai_goals.steer(me)
-    {
+    let goal_station = match sim.ai_goals.steer(me) {
+        Some(crate::goals::Steer::Destroy(crate::goals::GoalTarget::Station(si))) => Some(si),
+        _ => None,
+    };
+    if let Some(target_si) = goal_station {
         if let Some(s) = sim.stations.get(usize::from(target_si)).filter(|s| {
             !s.destroyed
                 && s.health.max > 0.0
@@ -692,6 +694,35 @@ pub fn scan(sim: &Sim, me: UnitHandle, st: &mut AiState, tier: Tier) -> (u8, u8)
             if in_cone(view, off, d2, sim.omni_radius) && d2 < station_reach * station_reach {
                 cand.push((d2, (3, u64::from(target_si)), Foe::Station(target_si), at));
             }
+        }
+    }
+    for target_si in objective_stations(sim, me, u) {
+        if goal_station == Some(target_si) {
+            continue;
+        }
+        let Some(s) = sim.stations.get(usize::from(target_si)).filter(|s| {
+            !s.destroyed
+                && s.health.max > 0.0
+                && s.team.is_none_or(|t| sim.hostile(u.team, t))
+                && (s.ai_damage_threshold <= 0.0
+                    || s.health.cur > s.ai_damage_threshold * s.health.max)
+        }) else {
+            continue;
+        };
+        // On foot as the script goal's; in a seat, the seat's own reach (an
+        // AT-AT's guns reach past a soldier's kit).
+        let reach = if u.mount.is_some() {
+            query
+        } else {
+            scan_radius(sim, u)
+        }
+        .fmax(view_distance(Stance::Stand, tier.view_mult));
+        let station_reach = turret_view_distance(tier.view_mult).fmin(reach) + s.sphere_radius;
+        let at = s.sphere_centre;
+        let off = at - eye;
+        let d2 = off.dot(off);
+        if in_cone(view, off, d2, sim.omni_radius) && d2 < station_reach * station_reach {
+            cand.push((d2, (3, u64::from(target_si)), Foe::Station(target_si), at));
         }
     }
     cand.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
@@ -851,6 +882,47 @@ pub(crate) fn scan_radius(sim: &Sim, u: &crate::unit::Unit) -> f32 {
         .filter(|h| !sim.weapon_locked(u, h.class))
         .map(|h| range(h.class));
     held.fold(range(u.weapon_class), crate::fmath::max) + 5.0 * u.consts.max_speed
+}
+
+/// Issue #202 (D7, OURS): the buildings of the standing, hostile destroyable posts `u`
+/// shoots as its objective. A bot on foot shoots the one its commander's draw sent it to
+/// attack ([`crate::commander::Objective::Attack`] of a destroyable post); a bot in a
+/// ground vehicle's seat (a walker's, a hover's, a building turret's) takes every one in
+/// its seat's reach, so an AT-AT turns its guns on Hoth's shield generator as it walks in.
+/// Flyers keep their own targeting. The original's capture behaviour gives up on a post
+/// with no capture region after 5 s and draws again (`re-command-walker-post.md` §8);
+/// openbf makes the objective one to fight for instead. trace: a PS2 observation of
+/// bots and AT-ATs at the Hoth generator. Empty on a map with no destroyable post.
+pub(crate) fn objective_stations(sim: &Sim, me: UnitHandle, u: &crate::unit::Unit) -> Vec<u16> {
+    let hostile = |c: &crate::cp::CommandPost| {
+        c.destroyable && !c.killed && c.owner.is_some_and(|o| sim.hostile(u.team, o))
+    };
+    if !sim.cps.iter().any(hostile) {
+        return Vec::new();
+    }
+    let seat = u.mount.and_then(|m| sim.vehicle(m.vehicle)).map(|v| v.kind);
+    match seat {
+        Some(crate::vehicle::VehicleKind::Flyer) => Vec::new(),
+        Some(_) => sim
+            .cps
+            .iter()
+            .filter(|c| hostile(c))
+            .filter_map(|c| c.station)
+            .collect(),
+        None => {
+            let t = usize::from(u.team.min(1));
+            match sim.commander[t].of(me.index) {
+                Some(crate::commander::Objective::Attack(ci)) => sim
+                    .cps
+                    .get(ci as usize)
+                    .filter(|c| hostile(c))
+                    .and_then(|c| c.station)
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            }
+        }
+    }
 }
 
 /// [`scan_radius`], or for a bot in a ground vehicle's seat the longer of

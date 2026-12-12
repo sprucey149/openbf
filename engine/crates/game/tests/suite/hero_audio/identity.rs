@@ -157,9 +157,21 @@ fn actual_same_tick_hero_spawn_and_death_preserve_event_message_and_real_spawn_v
         Vec::new(),
         Vec::new(),
     );
-    commander.calls(&walk.sim, &walk.teams);
+    commander.calls(&walk.sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
     let expected = walk.teams[0].class(1).cries.hero.spawned.as_ref().unwrap();
     let mut lib = library(&root);
+    // The spawn line is said at the hero, through the bank's gates.
+    let ears = walk.sim.units[i].soldier.pos;
+    let gated = commander.gate_calls(&mut lib, ears);
+    assert!(
+        gated
+            .iter()
+            .any(|(a, r)| a.call == core::sim::Call::HeroSpawned
+                && a.name.as_ref() == Some(expected)
+                && !a.own
+                && r.as_ref().is_ok_and(|l| l.mode_3d)),
+        "{gated:?}"
+    );
     let line = commander
         .queue
         .step(0.0, |line| {

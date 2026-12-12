@@ -790,11 +790,15 @@ mod tests {
     }
 
     fn synth_entc(name: &str, geometry: &str) -> Vec<u8> {
+        synth_entc_base(name, geometry, "prop")
+    }
+
+    fn synth_entc_base(name: &str, geometry: &str, base: &str) -> Vec<u8> {
         let mut prop = mungefs::fnv1a_lowercase("GeometryName")
             .to_le_bytes()
             .to_vec();
         prop.extend(zstr(geometry));
-        let mut p = chunk(b"BASE", &zstr("prop"));
+        let mut p = chunk(b"BASE", &zstr(base));
         p.extend(chunk(b"TYPE", &zstr(name)));
         p.extend(chunk(b"PROP", &prop));
         chunk(b"entc", &p)
@@ -955,6 +959,103 @@ mod tests {
         assert_eq!(geometry("tur_placed"), Some(Some("tp".into())));
         assert_eq!(geometry("own_class"), Some(Some("own".into())));
         assert_eq!(geometry("tur_unplaced"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Issue #202: a placed `commandpost` class the map does not define comes
+    /// from the faction side LVL (`SIDE/REP.LVL` for a `rep_` class), from
+    /// the sublevel its name hashes to, as BF1 Geonosis' mission loads its
+    /// forward centre. A class in a sublevel of another name, a placed class
+    /// of another base, and an unplaced command post stay out.
+    #[test]
+    fn a_placed_command_post_class_is_pulled_from_its_side_lvl() {
+        let root = scratch_dir("openbf-bake-test-named-side-pull");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("MAP")).unwrap();
+        std::fs::create_dir_all(root.join("SIDE")).unwrap();
+        let out = root.join("out");
+
+        let mut rep = Vec::new();
+        // (sublevel, class, base, model)
+        for (sublevel, class, base, model, seed) in [
+            ("rep_bldg_fwd", "rep_bldg_fwd", "commandpost", "fwd", 1),
+            ("rep_inf_basic", "rep_bldg_other", "commandpost", "other", 2),
+            ("rep_prop_crate", "rep_prop_crate", "prop", "crate", 3),
+            (
+                "rep_bldg_unplaced",
+                "rep_bldg_unplaced",
+                "commandpost",
+                "unp",
+                4,
+            ),
+        ] {
+            let mut sub = synth_modl(model, seed);
+            sub.extend(synth_entc_base(class, model, base));
+            rep.extend(synth_lvl_wrapper(sublevel, &sub));
+        }
+        std::fs::write(root.join("SIDE/REP.LVL"), synth_ucfb(&rep)).unwrap();
+
+        let mut body = synth_entc("own_class", "own");
+        body.extend(synth_modl("own", 5));
+        body.extend(synth_wrld("base", "own_class"));
+        for (layer, class) in [
+            ("layer_a", "REP_Bldg_Fwd"),
+            ("layer_b", "rep_bldg_other"),
+            ("layer_c", "rep_prop_crate"),
+        ] {
+            body.extend(synth_lvl_wrapper(layer, &synth_wrld(layer, class)));
+        }
+        let map = root.join("MAP/map.lvl");
+        std::fs::write(&map, synth_ucfb(&body)).unwrap();
+        let m = bake_map(map.to_str().unwrap(), out.to_str().unwrap(), None).expect("bake");
+
+        assert_eq!(m.models, vec!["own".to_string(), "fwd".to_string()]);
+        assert!(out.join("models/fwd.glb").is_file());
+        for absent in ["other", "crate", "unp"] {
+            assert!(
+                !out.join(format!("models/{absent}.glb")).exists(),
+                "{absent}"
+            );
+        }
+        let geometry = |n: &str| {
+            m.classes
+                .iter()
+                .find(|k| k.name == n)
+                .map(|k| k.geometry.clone())
+        };
+        assert_eq!(geometry("rep_bldg_fwd"), Some(Some("fwd".into())));
+        assert_eq!(geometry("rep_bldg_other"), None);
+        assert_eq!(geometry("rep_prop_crate"), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_broken_side_lvl_is_skipped_not_fatal() {
+        let root = scratch_dir("openbf-bake-test-named-side-broken");
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("MAP")).unwrap();
+        std::fs::create_dir_all(root.join("SIDE")).unwrap();
+        let out = root.join("out");
+
+        let mut sub = synth_modl("fwd", 1);
+        sub.extend(synth_entc_base("rep_bldg_fwd", "fwd", "commandpost"));
+        let rep = synth_lvl_wrapper("rep_bldg_fwd", &sub);
+        std::fs::write(root.join("SIDE/REP.LVL"), synth_ucfb(&rep)).unwrap();
+        // Not a munged file at all: a mod's broken side LVL.
+        std::fs::write(root.join("SIDE/CIS.LVL"), b"not a level").unwrap();
+
+        let mut body = synth_entc("own_class", "own");
+        body.extend(synth_modl("own", 5));
+        body.extend(synth_wrld("base", "own_class"));
+        for (layer, class) in [("layer_a", "rep_bldg_fwd"), ("layer_b", "cis_bldg_fwd")] {
+            body.extend(synth_lvl_wrapper(layer, &synth_wrld(layer, class)));
+        }
+        let map = root.join("MAP/map.lvl");
+        std::fs::write(&map, synth_ucfb(&body)).unwrap();
+        let m = bake_map(map.to_str().unwrap(), out.to_str().unwrap(), None)
+            .expect("a broken side LVL must not fail the bake");
+
+        assert_eq!(m.models, vec!["own".to_string(), "fwd".to_string()]);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

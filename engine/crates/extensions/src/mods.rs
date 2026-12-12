@@ -75,6 +75,10 @@ pub fn pick_bake_bin(candidates: impl IntoIterator<Item = PathBuf>) -> Option<Pa
         .cloned()
 }
 pub const CACHE_META_FILE: &str = "cache_meta.ron";
+/// The Galactic Conquest overlay `bake mod-convert` imports from a PC mod's
+/// `custom_gc_<n>.lvl` (plan 4.10), relative to the mod's cache directory. A
+/// hand-written `galactic.ron` beside the mod replaces it.
+pub const MOD_CACHE_GC_OVERLAY: &str = "galactic/imported.ron";
 pub const MOD_MANIFEST_FILE: &str = "openbf_mod.ron";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

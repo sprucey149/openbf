@@ -343,17 +343,20 @@ impl Sim {
         let prev = deka.prev_buttons;
         let edge = |b: u32| pad.buttons & b != 0 && prev & b == 0;
         let cramped = self.droideka_cramped(deka, class, u.soldier.pos);
+        // A flag carrier neither rolls up nor sprints (card GCTF; checked
+        // against the original game). He may still unroll.
+        let carrier = self.carries_flag(self.handle(i));
         Some(Input {
             fwd: PadState::axis(pad.ly),
             strafe: PadState::axis(pad.lx),
             turn: PadState::axis(pad.rx),
-            fold: edge(buttons::ROLL_STANCE),
+            fold: edge(buttons::ROLL_STANCE) && !(carrier && deka.walk_state()),
             shield: edge(buttons::SECONDARY_FIRE),
             jump: edge(buttons::JUMP),
             // The maintainer (2026-11-01): a player's droideka sprints in ball
             // form only. Bots do not sprint. Held like a soldier's, where the
             // disc latches: OURS, measure: the maintainer's live ball sprint.
-            boost: human && pad.pressed(buttons::SPRINT),
+            boost: human && pad.pressed(buttons::SPRINT) && !carrier,
             human,
             free_sprint: u.is_player && self.cheats_of(u).infinite_stamina,
             cramped,
@@ -368,6 +371,9 @@ impl Sim {
         deka.alive = u.alive;
         if u.controller == Controller::Ai {
             deka.order = crate::ai::droideka::form_order(&u.ai);
+            if self.carries_flag(self.handle(i)) {
+                deka.order = Order::Deploy;
+            }
         }
         let scale = u.soldier.mouse_scale();
         let pitch = droideka_pitch(class, u.soldier.pitch, pad, scale, crate::TICK_DT);
@@ -400,6 +406,10 @@ impl Sim {
         deka.alive = self.units[i].alive;
         if self.units[i].controller == Controller::Ai {
             deka.order = crate::ai::droideka::form_order(&self.units[i].ai);
+            // A bot carrying a flag walks: no ball (card GCTF).
+            if self.carries_flag(self.handle(i)) {
+                deka.order = Order::Deploy;
+            }
         }
         let u = &mut self.units[i];
         // Native droideka control has no zoom path. Its look always uses the

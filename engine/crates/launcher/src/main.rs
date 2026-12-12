@@ -178,6 +178,7 @@ impl GpuState {
         }
         self.queue.submit(Some(encoder.finish()));
         frame.present();
+        app.on_first_frame_presented();
 
         for id in &full_output.textures_delta.free {
             self.egui_renderer.free_texture(id);
@@ -252,7 +253,16 @@ impl ApplicationHandler<UserEvent> for Host {
 
         match event {
             WindowEvent::CloseRequested => {
-                self.app.cancel_build_if_running();
+                if self.app.is_promoting_update() {
+                    self.app
+                        .show_toast("Finishing update activation — please wait a moment");
+                    gpu.window.request_redraw();
+                    return;
+                }
+                self.app.cancel_update_if_downloading();
+                // Hide first: the blocking child kill can take a moment.
+                gpu.window.set_visible(false);
+                self.app.stop_build_for_exit();
                 self.gpu = None;
                 event_loop.exit();
             }
@@ -272,8 +282,9 @@ impl ApplicationHandler<UserEvent> for Host {
                 if actions.minimize {
                     gpu.window.set_minimized(true);
                 }
-                if actions.launch_and_close {
-                    self.app.cancel_build_if_running();
+                if actions.launch_and_close && !self.app.is_installing_update() {
+                    gpu.window.set_visible(false);
+                    self.app.stop_build_for_exit();
                     // Hide and destroy the launcher window + wgpu surface before
                     // spawning the game (which runs after the event loop exits) so
                     // the window vanishes immediately even if OS security scanning
@@ -284,9 +295,10 @@ impl ApplicationHandler<UserEvent> for Host {
                     event_loop.exit();
                     return;
                 }
-                if actions.close {
-                    self.app.cancel_build_if_running();
+                if actions.close && !self.app.is_promoting_update() {
+                    self.app.cancel_update_if_downloading();
                     gpu.window.set_visible(false);
+                    self.app.stop_build_for_exit();
                     self.gpu = None;
                     event_loop.exit();
                     return;
@@ -309,6 +321,10 @@ fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(first) = args.first().map(String::as_str) {
         match first {
+            "--version" | "-V" => {
+                println!("openbf-launcher {}", launcher::updater::CURRENT_VERSION);
+                return Ok(());
+            }
             "--audio-restore-worker" => {
                 let kind = args
                     .get(1)
@@ -323,12 +339,15 @@ fn main() -> Result<()> {
         }
     }
 
+    let paths = LauncherPaths::discover();
+    if launcher::updater::maybe_handoff_to_current_version(&paths) {
+        return Ok(());
+    }
     let event_loop = EventLoop::<UserEvent>::with_user_event()
         .build()
         .context("creating event loop")?;
     event_loop.set_control_flow(ControlFlow::Wait);
     let wake_proxy = event_loop.create_proxy();
-    let paths = LauncherPaths::discover();
     let app = LauncherApp::new(paths, move || {
         let _ = wake_proxy.send_event(UserEvent::Wake);
     });
@@ -407,7 +426,7 @@ fn run_headless_setup(args: &[String]) -> Result<()> {
         &paths,
         &cfg,
         Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(None)),
+        Arc::new(Mutex::new(Vec::new())),
         Arc::new(StdoutSink),
     )
 }

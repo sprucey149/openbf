@@ -82,6 +82,23 @@ impl Parts<'_> {
     }
 }
 
+/// Each side's LinkedTurrets: the mainframe becomes a station with health.
+fn linked_turrets(sim: &mut Sim, def: &SpaceAssaultDef, parts: &Parts) -> Vec<LinkedTurretSet> {
+    def.turrets
+        .iter()
+        .map(|set| LinkedTurretSet {
+            mainframe: parts.station(sim, &set.mainframe),
+            team: set.team.saturating_sub(1),
+            turrets: set
+                .turrets
+                .iter()
+                .filter_map(|name| instance_of(parts.instances, name))
+                .collect(),
+            disabled: false,
+        })
+        .collect()
+}
+
 fn add_regen(sa: &mut SpaceAssault, sim: &Sim, parts: &Parts, station: u16) {
     if sa.regen.iter().any(|(s, _)| *s == station) {
         return;
@@ -267,6 +284,9 @@ pub struct SpaceRound {
     pub team_text: [String; 2],
     pub win_vo: [String; 2],
     pub lose_vo: [String; 2],
+    /// A space one-flag round's links ([`SpaceAssaultDef::links_only`]): its
+    /// mainframe lines and text only, no Space Assault HUD.
+    pub links_only: bool,
 }
 
 impl SpaceRound {
@@ -306,6 +326,11 @@ pub fn install(
     db: &ClassDb,
 ) {
     let parts = Parts { instances, db };
+    if def.links_only {
+        let sets = linked_turrets(sim, def, &parts);
+        sim.install_space_links(sets);
+        return;
+    }
     let mut sa = SpaceAssault::new(score_limit);
     let objectives = objectives(def);
     sa.objectives_left = vec![0; objectives.len()];
@@ -368,18 +393,7 @@ pub fn install(
             sa.destroyables.push(linked);
         }
     }
-    for set in &def.turrets {
-        sa.turrets.push(LinkedTurretSet {
-            mainframe: parts.station(sim, &set.mainframe),
-            team: set.team.saturating_sub(1),
-            turrets: set
-                .turrets
-                .iter()
-                .filter_map(|name| instance_of(instances, name))
-                .collect(),
-            disabled: false,
-        });
-    }
+    sa.turrets = linked_turrets(sim, def, &parts);
     for (frigate, turrets) in &def.frigate_turrets {
         let Some(frigate) = parts.station(sim, frigate) else {
             continue;

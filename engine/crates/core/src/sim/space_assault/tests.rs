@@ -238,18 +238,139 @@ fn a_bot_scores_nothing_for_its_own_ship_and_a_human_pays() {
     assert_eq!(w.sim.space_team_points().unwrap().0, [0, -18]);
 }
 
+/// Step the space rules one tick at a time, `n` ticks.
+fn run_ticks(sim: &mut Sim, n: u64) {
+    for _ in 0..n {
+        sim.tick += 1;
+        sim.tick_space_assault(crate::TICK_DT);
+    }
+}
+
 #[test]
-fn the_limit_ends_the_round_for_the_scorer() {
+fn the_limit_ends_the_round_for_the_scorer_four_seconds_later() {
     let mut w = world(18);
     let killer = soldier(&mut w.sim, 0);
     w.sim
         .damage_station(w.console, &desc(50.0), 1.0, Some(killer), Some(0));
+    // The win and lose lines' event comes at once; the round goes on.
+    assert!(w
+        .sim
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::SpaceScoreReached { team: 0 })));
+    assert_eq!(w.sim.outcome, None);
+    w.sim.events.clear();
+    run_ticks(&mut w.sim, SPACE_END_TICKS - 1);
+    assert_eq!(w.sim.outcome, None);
+    assert!(!w
+        .sim
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::TeamDefeated { .. })));
+    run_ticks(&mut w.sim, 1);
     assert_eq!(w.sim.outcome, Some(0));
     assert!(w
         .sim
         .events
         .iter()
         .any(|e| matches!(e, Event::TeamDefeated { team: 1 })));
+}
+
+#[test]
+fn only_the_first_team_to_reach_the_limit_says_it_and_wins() {
+    let mut w = world(1);
+    let blue = soldier(&mut w.sim, 0);
+    let red = soldier(&mut w.sim, 1);
+    bot_kill(&mut w.sim, red, Some(blue));
+    let other = soldier(&mut w.sim, 0);
+    bot_kill(&mut w.sim, other, Some(red));
+    let reached: Vec<_> = w
+        .sim
+        .events
+        .iter()
+        .filter(|e| matches!(e, Event::SpaceScoreReached { .. }))
+        .collect();
+    assert_eq!(reached, [&Event::SpaceScoreReached { team: 0 }]);
+    run_ticks(&mut w.sim, SPACE_END_TICKS);
+    assert_eq!(w.sim.outcome, Some(0));
+}
+
+#[test]
+fn a_campaign_space_round_never_reaches_the_limit() {
+    let mut w = world(1);
+    w.sim.battle.campaign_rules = true;
+    let killer = soldier(&mut w.sim, 1);
+    let bot = soldier(&mut w.sim, 0);
+    bot_kill(&mut w.sim, bot, Some(killer));
+    run_ticks(&mut w.sim, SPACE_END_TICKS + 1);
+    assert_eq!(w.sim.outcome, None);
+    assert!(!w
+        .sim
+        .events
+        .iter()
+        .any(|e| matches!(e, Event::SpaceScoreReached { .. })));
+}
+
+fn linked_turret(sim: &mut Sim, instance: u32, team: u8) -> VehicleHandle {
+    sim.add_building_turret(
+        VehicleSpec {
+            kind: VehicleKind::Turret,
+            class: 0,
+            home_team: Some(team),
+            neutral_when_empty: false,
+            spawn_pad: None,
+            pos: Vec3::ZERO,
+            yaw: 0.0,
+            max_health: 100.0,
+            health_type: HealthType::Vehicle,
+            seats: vec![],
+        },
+        glam::Quat::IDENTITY,
+        None,
+        instance,
+        (TurretFall::Hidden, vec![]),
+    )
+}
+
+#[test]
+fn a_one_flag_round_links_its_turrets_without_a_space_assault() {
+    let mut sim = Sim::empty(1);
+    let mainframe = station(&mut sim, 100.0, 1);
+    let turret = linked_turret(&mut sim, 42, 1);
+    sim.install_space_links(vec![LinkedTurretSet {
+        mainframe: Some(mainframe),
+        team: 1,
+        turrets: vec![42],
+        disabled: false,
+    }]);
+    assert!(sim.space_assault.is_none());
+    let before = sim.hash();
+    sim.tick_space_links();
+    assert!(sim.events.is_empty());
+    sim.damage_station(mainframe, &desc(100.0), 1.0, None, Some(0));
+    sim.tick_space_links();
+    assert_eq!(sim.vehicle(turret).unwrap().team, None);
+    assert!(sim.events.iter().any(|e| matches!(
+        e,
+        Event::SpaceLinkChanged {
+            kind: 1,
+            index: 0,
+            up: false
+        }
+    )));
+    assert_ne!(sim.hash(), before, "the link state is in the sim hash");
+    sim.events.clear();
+    sim.repair_station(mainframe, 100.0);
+    sim.tick_space_links();
+    assert_eq!(sim.vehicle(turret).unwrap().team, Some(1));
+    assert!(sim.events.iter().any(|e| matches!(
+        e,
+        Event::SpaceLinkChanged {
+            kind: 1,
+            index: 0,
+            up: true
+        }
+    )));
 }
 
 #[test]
@@ -391,6 +512,8 @@ fn a_death_reaching_the_limit_ends_the_round() {
     let killer = soldier(&mut w.sim, 1);
     let bot = soldier(&mut w.sim, 0);
     bot_kill(&mut w.sim, bot, Some(killer));
+    assert_eq!(w.sim.outcome, None);
+    run_ticks(&mut w.sim, SPACE_END_TICKS);
     assert_eq!(w.sim.outcome, Some(1));
 }
 

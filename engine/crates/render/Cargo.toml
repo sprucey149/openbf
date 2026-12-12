@@ -12,6 +12,8 @@ bytemuck = { workspace = true }
 pollster = { workspace = true }
 image = { workspace = true }
 thiserror = { workspace = true }
+# The graphics tier's look is read from the game's tier table (`look.rs`).
+serde = { workspace = true }
 
 [features]
 # Test hooks only (`Renderer::acquire_delay`); the game never enables it.

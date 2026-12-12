@@ -1038,14 +1038,14 @@ def main():
                          "(default: on for macOS, off elsewhere; --no-app-bundle keeps the flat file)")
     ap.add_argument("--bf2-only", action="store_true",
                     help="build from Battlefront II alone (ignore any cached extracted/bf1 tree)")
-    ap.add_argument("--session-stats", action="store_true",
-                    help="dev only: build the game with the session-stats feature (one JSON file per round in "
-                         "openbf_data/session_stats/; LAN still plays with builds without it)")
+    # Session stats are on in every build until V1 (game::dev::DEFAULT_ON); the old flag is kept
+    # so an old command line still works, and does nothing.
+    ap.add_argument("--session-stats", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--no-vr", action="store_true",
                     help="build the game binary without the bundled OpenBF VR extension")
     a = ap.parse_args()
-    if a.session_stats and (a.game_bin or a.bake_only):
-        sys.exit("pack: --session-stats builds the game; it cannot apply to --game-bin or --bake-only")
+    if a.session_stats:
+        print("pack: --session-stats is no longer needed: every build records session stats until V1")
     if a.no_vr and (a.game_bin or a.bake_only):
         sys.exit("pack: --no-vr builds the game; it cannot apply to --game-bin or --bake-only")
     if a.baked:
@@ -1084,8 +1084,6 @@ def main():
 def game_features(a):
     """The game's cargo features: `vr` is bundled by default unless `--no-vr` is passed."""
     args = ["--no-default-features"] if getattr(a, "no_vr", False) else []
-    if getattr(a, "session_stats", False):
-        args += ["--features", "session-stats"]
     return args
 
 

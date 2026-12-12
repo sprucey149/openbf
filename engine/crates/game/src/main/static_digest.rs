@@ -145,16 +145,19 @@ pub(super) fn run(args: &[String]) -> Result<()> {
 }
 
 fn one(a: &Args, map: &str, mode: &str) -> Result<serde_json::Value> {
-    let dir = a.assets.join(map);
-    let (scene, load) = game::assets::load_battle_scene(&dir, mode)
-        .with_context(|| format!("load {}", dir.display()))?;
-    if let Some((path, Err(error))) = load.common {
-        bail!("common assets at {} unreadable: {error:#}", path.display());
-    }
-    let armies = a
-        .teams
-        .clone()
-        .unwrap_or_else(|| super::net_soak::default_armies(&scene.manifest.source_game));
+    let armies = a.teams.clone().unwrap_or_else(|| {
+        super::net_soak::default_armies(
+            &game::assets::map_source_game(&a.assets.join(map)).unwrap_or_default(),
+        )
+    });
+    let scene = super::round_setup::load_round_scene(
+        &a.assets,
+        &a.missions,
+        map,
+        mode,
+        Some(&armies),
+        None,
+    )?;
     let setup = round(map, mode, armies);
     let walk = super::round_setup::build_round(&scene, &setup, &a.missions, &a.assets, 0)?;
     let sim = &walk.sim;

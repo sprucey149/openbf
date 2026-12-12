@@ -101,6 +101,8 @@ pub const CURSOR_SHEET: &str = "cursor";
 /// from the safe area's [M] (ink rows 36-147 px of 480 on
 /// `title_pressstart.png`; from the screen's edge they land 24 px higher).
 pub const LOGO: [f32; 4] = [0.0, 22.4 - 38.0, 512.0, 22.4 - 38.0 + 256.0];
+/// The planet screen's briefing box (its title and three lines).
+pub(crate) const BRIEFING: [f32; 4] = [36.0, 304.0, 476.0, 396.0];
 /// The prompt's run top [M] (`title_pressstart.png`: its ink rows 427-441
 /// px, a row's ink starts 4.5 units below its run's top), centred.
 pub const PROMPT_TOP: f32 = 394.0;
@@ -191,6 +193,9 @@ pub enum RowId {
     LanHost,
     LanJoin,
     Online,
+    /// `[ours]` A Galactic Conquest screen's row (its index), labelled by the
+    /// screen itself ([`galactic`]).
+    Galactic(u8),
 }
 
 impl RowId {
@@ -246,6 +251,7 @@ impl RowId {
             RowId::LanHost => ("openbf.mp.lanhost", "LAN: Host Game"),
             RowId::LanJoin => ("openbf.mp.lanjoin", "LAN: Join Game"),
             RowId::Online => ("openbf.mp.online", "Online"),
+            RowId::Galactic(_) => ("openbf.gc.row", ""),
         }
     }
 }
@@ -661,7 +667,11 @@ impl ShellMenus {
     /// (disabled by default until `galactic/galaxy.ron` + `bf2_gal1` are baked).
     pub fn set_galactic_available(&mut self, available: bool) {
         for stack in [&mut self.singleplayer, &mut self.split_modes] {
-            if let Some(k) = stack.rows.iter().position(|r| r.id == RowId::GalacticConquest) {
+            if let Some(k) = stack
+                .rows
+                .iter()
+                .position(|r| r.id == RowId::GalacticConquest)
+            {
                 if stack.rows[k].enabled != available {
                     stack.rows[k].enabled = available;
                     if !available && stack.focus == k {
@@ -1181,10 +1191,22 @@ pub fn row_at(
     point: [f32; 2],
     size: [f32; 2],
 ) -> Option<usize> {
+    stack_row_at(font, menus.stack()?, menus.on_page, point, size)
+}
+
+/// Find an enabled row of `stack`, revealed `on_page` seconds into its
+/// entrance, beneath a window-space pointer: the hit test of
+/// [`Ctx::stack_page`].
+pub fn stack_row_at(
+    font: &HudFont,
+    stack: &Stack,
+    on_page: f32,
+    point: [f32; 2],
+    size: [f32; 2],
+) -> Option<usize> {
     if size[0] <= 0.0 || size[1] <= 0.0 {
         return None;
     }
-    let stack = menus.stack()?;
     let box_w = 4.0 / 3.0 * size[1];
     let origin_x = if stack.left {
         0.0
@@ -1200,7 +1222,7 @@ pub fn row_at(
         .enumerate()
         .find_map(|(i, (row, [x0, y0, x1, y1]))| {
             (row.enabled
-                && menus.on_page >= ROW_REVEAL * (i + 1) as f32
+                && on_page >= ROW_REVEAL * (i + 1) as f32
                 && x >= x0
                 && x <= x1
                 && y >= y0
@@ -1252,34 +1274,11 @@ impl Ctx<'_> {
                 .campaign_descs
                 .get(m.campaign_selected)
                 .map_or(entry.desc_fallback, String::as_str);
-            self.bordered(&centre, [36.0, 304.0, 476.0, 396.0]);
-            self.text(
-                &centre,
-                &crate::typography::BODY,
-                title,
-                (52.0, 316.0),
-                HAlign::Left,
-                tint::TITLE,
-            );
             let (body, body_tint) = match m.campaign_notice.as_deref() {
                 Some(notice) => (notice, tint::WARNING),
                 None => (desc, tint::BODY),
             };
-            for (i, line) in self
-                .wrapped(&crate::typography::LIST, body, 408.0)
-                .iter()
-                .take(3)
-                .enumerate()
-            {
-                self.text(
-                    &centre,
-                    &crate::typography::LIST,
-                    line,
-                    (52.0, 340.0 + i as f32 * 16.0),
-                    HAlign::Left,
-                    body_tint,
-                );
-            }
+            self.briefing(&centre, BRIEFING, title, body, body_tint, 3);
             self.help(size, true, Prompt::Accept, &m.campaign_launch_label);
             return;
         }
@@ -1292,7 +1291,7 @@ impl Ctx<'_> {
             return;
         }
         if m.page == Page::GalacticConquest {
-            self.galactic_page(m, size);
+            // Drawn with its animations by `crate::hud_draw::draw_shell_galactic`.
             return;
         }
         let Some(stack) = m.stack() else {
@@ -1302,15 +1301,9 @@ impl Ctx<'_> {
             self.text(&centre, &ITEM, &m.prompt, at, HAlign::Center, style);
             return;
         };
-        let Some(font) = self.face(ITEM.face) else {
+        if self.face(ITEM.face).is_none() {
             return;
-        };
-        let lay = stack_layout(font, stack);
-        let s = if stack.left {
-            screen_at(size, Anchor::Left)
-        } else {
-            centre
-        };
+        }
         if matches!(m.page, Page::AskTraining)
             || (m.page == Page::CampaignMenu && m.campaign_quit_confirm)
         {
@@ -1336,6 +1329,76 @@ impl Ctx<'_> {
                 );
             }
         }
+        let back = (m.page != Page::AskTraining).then_some(m.back.as_str());
+        self.stack_page(
+            stack,
+            m.on_page,
+            m.pulse.alpha(),
+            size,
+            [back, Some(&m.select)],
+        );
+    }
+
+    /// A briefing box (the planet screen's): the `rect` border, `title` in
+    /// the title tint and at most `lines` of `body` under it in `body_tint`.
+    pub(crate) fn briefing(
+        &mut self,
+        s: &crate::hud_draw::Screen,
+        rect: [f32; 4],
+        title: &str,
+        body: &str,
+        body_tint: crate::typography::Tint,
+        lines: usize,
+    ) {
+        let [x0, y0, x1, _] = rect;
+        self.bordered(s, rect);
+        self.text(
+            s,
+            &crate::typography::BODY,
+            title,
+            (x0 + 16.0, y0 + 12.0),
+            HAlign::Left,
+            tint::TITLE,
+        );
+        for (i, line) in self
+            .wrapped(&crate::typography::LIST, body, x1 - x0 - 32.0)
+            .iter()
+            .take(lines)
+            .enumerate()
+        {
+            self.text(
+                s,
+                &crate::typography::LIST,
+                line,
+                (x0 + 16.0, y0 + 36.0 + i as f32 * 16.0),
+                HAlign::Left,
+                body_tint,
+            );
+        }
+    }
+
+    /// A shell stack `on_page` seconds into its flashy entrance, its focused
+    /// row pulsing at `pulse`: the title bar, the rows, the note under them
+    /// and the help lines `help` (Back, then Accept; `None` draws none).
+    /// The drawing of [`stack_row_at`].
+    pub(crate) fn stack_page(
+        &mut self,
+        stack: &Stack,
+        on_page: f32,
+        pulse: f32,
+        size: [f32; 2],
+        help: [Option<&str>; 2],
+    ) {
+        use crate::spawn_draw::{screen_at, Anchor};
+        let Some(font) = self.face(ITEM.face) else {
+            return;
+        };
+        let lay = stack_layout(font, stack);
+        let s = if stack.left {
+            screen_at(size, Anchor::Left)
+        } else {
+            screen_at(size, Anchor::Centre)
+        };
         if !stack.title.is_empty() {
             let title = FlashyRow {
                 rect: lay.title,
@@ -1345,9 +1408,8 @@ impl Ctx<'_> {
                 style: tint::TITLE,
                 font: &TITLE,
             };
-            self.flashy_row(&s, &title, m.on_page);
+            self.flashy_row(&s, &title, on_page);
         }
-        let pulse = m.pulse.alpha();
         for (k, (row, r)) in stack.rows.iter().zip(&lay.rows).enumerate() {
             let row = Self::flashy_row_from_stack(
                 row,
@@ -1358,11 +1420,11 @@ impl Ctx<'_> {
                 pulse,
                 &ITEM,
             );
-            let t = m.on_page - ROW_REVEAL * (k + 1) as f32;
+            let t = on_page - ROW_REVEAL * (k + 1) as f32;
             self.flashy_row(&s, &row, t);
         }
         if let (Some(note), Some(last)) = (&stack.note, lay.rows.last()) {
-            let t = m.on_page - ROW_REVEAL * (stack.rows.len() + 1) as f32;
+            let t = on_page - ROW_REVEAL * (stack.rows.len() + 1) as f32;
             let a = flashy(t).text_a;
             if a > 0.0 {
                 let at = (last[0] + 4.0, last[3] + ROW_PITCH - ROW_H + 6.0);
@@ -1370,10 +1432,13 @@ impl Ctx<'_> {
                 self.text(&s, &ITEM, note, at, HAlign::Left, style);
             }
         }
-        if m.page != Page::AskTraining {
-            self.help(size, false, Prompt::Back, &m.back);
+        let [back, accept] = help;
+        if let Some(back) = back {
+            self.help(size, false, Prompt::Back, back);
         }
-        self.help(size, true, Prompt::Accept, &m.select);
+        if let Some(accept) = accept {
+            self.help(size, true, Prompt::Accept, accept);
+        }
     }
 
     /// Build a stack row's [`FlashyRow`] at its laid-out `rect`. The bar and
@@ -1456,5 +1521,7 @@ pub(crate) struct FlashyRow<'a> {
     pub(crate) font: &'static crate::typography::TextStyle,
 }
 
+#[cfg(test)]
+pub(crate) mod frame_identity;
 #[cfg(test)]
 mod tests;

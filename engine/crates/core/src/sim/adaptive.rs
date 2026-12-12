@@ -179,8 +179,8 @@ impl Sim {
             return Some(sa.points.map(|p| share_pm(i64::from(p), lim)));
         }
         if let Some(ctf) = &self.ctf {
-            let lim = i64::from(ctf.score_limit.max(1));
-            return Some(ctf.team_points.map(|p| share_pm(i64::from(p), lim)));
+            let lim = ctf.limits().map(|l| i64::from(l.max(1)));
+            return Some([0, 1].map(|t| share_pm(i64::from(ctf.team_points[t]), lim[t])));
         }
         if let Some((points, limits)) = self.team_points() {
             return Some(

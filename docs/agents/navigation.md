@@ -9,11 +9,10 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 | Topic | Authoritative Home | Notes |
 |---|---|---|
 | **Product Decisions & Scope** | `PLAN.md` | Feature decisions, platform support, non-goals. |
-| **Crate & Module Map** | `engine/CRATES.md` | Module ownership, line counts, standing invariants. Check via `scripts/size_report.sh --check-map`. |
-| **Reverse Engineering Notes** | `analysis/` (indexed by `analysis/INDEX.md`) | PS2 ELF functions, field offsets, game mechanics. Check via `scripts/analysis_index.py`. |
-| **Black Box & Diagnostics** | `analysis/dev-tools.md` | F9 black box snapshot format, debug flags, offline parsers. |
+| **Crate & Module Map** | this page and each crate's `lib.rs` header | Where each subsystem's code lives. `scripts/size_report.sh` reports file sizes. |
+| **Black Box & Diagnostics** | `engine/crates/game/src/blackbox.rs`, `engine/crates/game/examples/blackbox_read.rs` | F9 black box snapshot format and its reader. |
 | **Developer Scripts & Tooling** | `scripts/README.md` | CLI scripts, testing tools, bake orchestration. |
-| **Task Ownership & Status** | [GitHub issues](https://github.com/sprucey149/openbf/issues) | Work list, ownership, current status and remaining acceptance. Historical evidence stays in `docs/loop/cards/`. |
+| **Task Ownership & Status** | [GitHub issues](https://github.com/sprucey149/openbf/issues) | Work list, ownership, current status and remaining acceptance. |
 
 ---
 
@@ -24,7 +23,7 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 - **Entry Points**: `engine/crates/game/src/main.rs`, `engine/crates/game/src/main/`
 - **Core Implementation**:
   - Simulation loop: `engine/crates/core/src/sim/step.rs`
-  - Bot navigation: `engine/crates/core/src/ai/route.rs`, `engine/crates/core/src/ai/behave/brain.rs`
+  - Bot navigation: `engine/crates/core/src/ai/route.rs`, `engine/crates/core/src/ai/brain.rs`
   - Soldier motor & weapons: `engine/crates/core/src/soldier.rs`, `engine/crates/core/src/weapon.rs`
   - Tow-cable mechanics: `engine/crates/core/src/vehicle/tow.rs`
 - **Verification Commands**:
@@ -36,7 +35,7 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
   - Long simulation sweeps: `python3 scripts/sweep_seeds.py --seeds 1..3 --maps tat1,hot1`
 
 ### 2. Missions & Input Profiles
-- **Player-Visible Scope**: Game profile selection (`ps2-only`, `pc-only`, `xbox-only`, `mixed`), mission playlist generation, era rosters.
+- **Player-Visible Scope**: Game profile selection (one copy type or mixed), mission playlist generation, era rosters.
 - **Entry Points**: `scripts/input_scan.py`, `scripts/gen_missions.py`
 - **Core Implementation**:
   - Manifest schema: `engine/crates/manifest/src/lib.rs`
@@ -47,12 +46,12 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 - **Evidence & Receipts**: `openbf.inputs.json`, `openbf.sources.json` written alongside builds.
 
 ### 3. Assets & Offline Baking
-- **Player-Visible Scope**: Asset extraction from retail discs/installs, geometry, textures, audio decoding.
-- **Entry Points**: `scripts/pack.py`, `scripts/rebake.sh`, `scripts/pack_profiles.sh`
+- **Player-Visible Scope**: Asset extraction from the player's own copies, geometry, textures, audio decoding.
+- **Entry Points**: the launcher's setup (`engine/crates/launcher/src/pipeline/`), `scripts/pack.py`, `scripts/rebake.sh`, `scripts/pack_profiles.sh`
 - **Core Implementation**:
-  - Disc format parsing: `engine/crates/mungefs/src/lib.rs`
+  - Original file format parsing: `engine/crates/mungefs/src/lib.rs`
   - Asset conversion: `engine/crates/bake/src/map.rs`, `engine/crates/bake/src/sounds.rs`
-  - PS2 gameplay correction tables: `engine/crates/bake/src/gameplay.rs`
+  - Gameplay correction tables: `engine/crates/bake/src/gameplay.rs`
 - **Verification Commands**:
   - Unit tests: `cargo test --release -p mungefs --lib`, `cargo test --release -p bake --lib`
   - Deterministic bake diff: `scripts/cmp_bake.sh`
@@ -81,8 +80,8 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 - **Evidence**: F9 sound event records, retail audio recordings.
 
 ### 6. Packaging & Distribution
-- **Player-Visible Scope**: Standalone executable package (`openbf` / `openbf.pak`).
-- **Entry Points**: `scripts/pack.py`, `scripts/pack_profiles.sh`
+- **Player-Visible Scope**: The launcher release (`.github/workflows/release.yml`, `docs/release-signing.md`), its updater (`engine/crates/launcher/src/updater/`) and the standalone game package (`openbf` / `openbf.pak`).
+- **Entry Points**: `engine/crates/launcher/src/pipeline/mod.rs`, `scripts/release_stage.py`, `scripts/pack.py`, `scripts/pack_profiles.sh`
 - **Core Implementation**:
   - Archive format: `engine/crates/pak/src/lib.rs`
   - Package writer CLI: `engine/crates/game/src/main.rs` (`--write-pack`)

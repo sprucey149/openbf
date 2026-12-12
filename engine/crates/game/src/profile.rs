@@ -3,8 +3,8 @@
 //! The profile catalog stores each player separately. Cheats remain session-scoped.
 //!
 //! Location: `$OPENBF_PROFILE` (single-file tests/dev override) else `profiles.ron` in
-//! [`data_dir`], `openbf_data/` beside the game file (the maintainer, 2026-10-21: on every
-//! OS, nothing in %APPDATA% or ~/.config).
+//! [`data_dir`]: the launcher's `openbf_data/`, or `openbf_data/` beside the game file
+//! (the maintainer, 2026-10-21: on every OS, nothing in %APPDATA% or ~/.config).
 //! Saves are atomic (write `.tmp`, rename).
 
 use anyhow::{Context, Result};
@@ -187,15 +187,24 @@ pub struct Settings {
     pub pad_look_sensitivity: f32,
     #[serde(default)]
     pub invert_y: bool,
-    /// Low Power Resolution: the world draws smaller when frames run long
-    /// (`game::dyn_res`), the HUD at full size. Off by default.
+    /// Graphics Quality (issue #198, `game::graphics_tier`): Low, Medium,
+    /// High or Ultra, saved by name. New profiles start on Medium (D11).
     #[serde(default)]
-    pub low_power_resolution: bool,
+    pub graphics_tier: crate::graphics_tier::GraphicsTier,
+    /// The colour style (D2); `None` is the tier's own
+    /// (`graphics_tier::ColourStyle::for_tier`). No row yet: the grade
+    /// arrives with High's HDR packet.
+    #[serde(default)]
+    pub colour_style: Option<crate::graphics_tier::ColourStyle>,
     /// Automatic quality (LAN §8b.2, `game::quality_governor`): the world's
-    /// render scale follows the frame times. On by default; off keeps
-    /// Low Power Resolution's choice.
+    /// render scale follows the frame times, from the tier's world cap down,
+    /// then the tier's own steps. On by default; off draws at the tier's
+    /// world cap. (Low Power Resolution folded into the tiers, D5.)
     #[serde(default = "yes")]
     pub auto_quality: bool,
+    /// Distant terrain, Hard shadows and Scene softness are overrides on
+    /// the tier (D7): choosing a tier sets them to its values
+    /// ([`Settings::set_graphics_tier`]).
     #[serde(default)]
     pub terrain_lod: bool,
     /// Hard directional shadows from nearby soldiers, vehicles and scenery.
@@ -320,9 +329,19 @@ impl Settings {
         self.viewpoint = defaults.viewpoint;
         self.fps_counter = defaults.fps_counter;
         self.network_meter = defaults.network_meter;
-        self.low_power_resolution = defaults.low_power_resolution;
         self.auto_quality = defaults.auto_quality;
-        self.hard_shadows = defaults.hard_shadows;
+        self.colour_style = defaults.colour_style;
+        self.set_graphics_tier(defaults.graphics_tier);
+    }
+
+    /// Choose a tier: its overrides (Hard shadows, Scene softness, Distant
+    /// terrain) take its own values, so the row no longer reads Custom.
+    pub fn set_graphics_tier(&mut self, tier: crate::graphics_tier::GraphicsTier) {
+        let o = crate::graphics_tier::Overrides::of(tier);
+        self.graphics_tier = tier;
+        self.hard_shadows = o.hard_shadows;
+        self.scene_softness = o.scene_softness;
+        self.terrain_lod = o.terrain_lod;
     }
 }
 
@@ -346,7 +365,8 @@ impl Default for Settings {
             mouse_sensitivity: MOUSE_SENSITIVITY_DEFAULT,
             pad_look_sensitivity: 1.0,
             invert_y: false,
-            low_power_resolution: false,
+            graphics_tier: Default::default(),
+            colour_style: None,
             terrain_lod: false,
             hard_shadows: true,
             scene_softness: false,
@@ -398,13 +418,31 @@ pub struct BattleStats {
     pub points: i32,
 }
 
-/// Where the game keeps what it writes (the profile, the playtest snapshots of
-/// a packed build): `openbf_data/` beside the running game file, on every OS.
+/// Where the game keeps what it writes (the profile, saves, logs, the playtest
+/// snapshots of a packed build): `OPENBF_DATA_DIR` (the launcher sets it), else
+/// the launcher's `openbf_data/` when the game runs from `openbf_data/game/`,
+/// else `openbf_data/` beside the running game file, on every OS
+/// (`extensions::profile::resolve_game_data_dir`). The first call also moves
+/// what older builds wrote to `openbf_data/game/openbf_data/` into it.
 pub fn data_dir() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|e| e.parent().map(|p| p.join("openbf_data")))
-        .unwrap_or_else(|| PathBuf::from("openbf_data"))
+    let exe = std::env::current_exe().ok();
+    let env = std::env::var_os(extensions::profile::DATA_DIR_ENV);
+    let dir = extensions::profile::resolve_game_data_dir(exe.as_deref(), env.as_deref());
+    static MIGRATE: std::sync::Once = std::sync::Once::new();
+    MIGRATE.call_once(|| {
+        let report = extensions::profile::migrate_nested_data(&dir);
+        if !report.is_empty() {
+            let _ = extensions::profile::log_migration(&dir, &report);
+            eprintln!(
+                "profile: moved {} item(s) from the old game data folder into {} ({} kept aside, {} left)",
+                report.moved,
+                dir.display(),
+                report.kept_aside.len(),
+                report.failed.len()
+            );
+        }
+    });
+    dir
 }
 
 /// One Rise of the Empire save: the PS2 card's campaign file
@@ -871,6 +909,33 @@ mod tests {
         assert!(!back.hard_shadows);
         settings.reset_graphics();
         assert!(settings.hard_shadows);
+    }
+
+    /// Issue #198: the tier saves by name, choosing one sets its overrides,
+    /// a changed override reads Custom, and Reset restores Medium.
+    #[test]
+    fn graphics_tier_saves_sets_its_overrides_and_resets_to_medium() {
+        use crate::graphics_tier::{is_custom, GraphicsTier};
+        let old: Settings = ron::from_str("(assist_intensity: 0.7)").unwrap();
+        assert_eq!(old.graphics_tier, GraphicsTier::Medium);
+        assert_eq!(old.colour_style, None);
+        let mut s = Settings::default();
+        s.set_graphics_tier(GraphicsTier::Low);
+        assert!(!s.hard_shadows && !is_custom(&s));
+        let text = ron::to_string(&s).unwrap();
+        assert!(text.contains("graphics_tier:Low"), "{text}");
+        let back: Settings = ron::from_str(&text).unwrap();
+        assert_eq!(back.graphics_tier, GraphicsTier::Low);
+        s.hard_shadows = true;
+        assert!(is_custom(&s));
+        s.terrain_lod = true;
+        s.scene_softness = true;
+        s.reset_graphics();
+        assert_eq!(s.graphics_tier, GraphicsTier::Medium);
+        assert!(s.hard_shadows && !s.terrain_lod && !s.scene_softness && !is_custom(&s));
+        // A profile from before the row lost Low Power Resolution still loads.
+        let older: Settings = ron::from_str("(low_power_resolution: true)").unwrap();
+        assert_eq!(older.graphics_tier, GraphicsTier::Medium);
     }
 
     #[test]

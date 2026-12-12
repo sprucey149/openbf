@@ -98,6 +98,44 @@ pub fn add_leaving_line(layout: &mut manifest::hud::HudLayout) {
     });
 }
 
+/// The element of the centre message line ([`add_centre_message_line`]).
+pub const CENTRE_MESSAGE_ELEM: &str = "player1centremessage";
+
+/// Add the centre message line to BF2's layout: a game event's line at the
+/// screen's centre in yellow, as the original's centre message draws a flag
+/// reset (checked against the original game, PC 0x524d40). It sits above
+/// the "Leaving Battlefield" line so both can show. It stays off until
+/// [`feed`] sends a [`HudModel::centre_message`].
+pub fn add_centre_message_line(layout: &mut manifest::hud::HudLayout) {
+    use manifest::hud::{HudArg, HudNode};
+    fn node(name: &str, args: Vec<HudArg>) -> HudNode {
+        HudNode {
+            name: name.to_owned(),
+            args,
+            children: Vec::new(),
+        }
+    }
+    let (s, n) = (|v: &str| HudArg::Str(v.to_owned()), HudArg::Num);
+    let [r, g, b] = message_color::YELLOW.map(f32::from);
+    layout.nodes.push(HudNode {
+        name: "Text".to_owned(),
+        args: vec![s(CENTRE_MESSAGE_ELEM)],
+        children: vec![
+            node("textstyle", vec![s("Shadow")]),
+            node("textalignment", vec![s("Center"), s("Center")]),
+            node("textfont", vec![s("gamefont_medium")]), // typography: HUD tree
+            // OURS: placed above the leaving line; measure: the original's
+            // centre message position.
+            node("Position", vec![n(0.5), n(0.4), n(0.0), s("Viewport")]),
+            node("color", vec![n(r), n(g), n(b)]),
+            node("zorder", vec![n(5.0)]),
+            node("eventtext", vec![s("player1.centreMessage")]),
+            node("eventenable", vec![s("player1.centreMessage")]),
+            node("eventdisable", vec![s("player1.centreMessageOff")]),
+        ],
+    });
+}
+
 /// The elements of the teammate view's label ([`add_spectate_lines`]).
 pub const SPECTATE_ELEM: &str = "player1spectatename";
 pub const SPECTATE_HINT_ELEM: &str = "player1spectatehint";
@@ -320,6 +358,9 @@ pub struct HudModel {
     /// The flown droid is outside the map's boundary and counting down: the line
     /// the HUD shows at the screen's centre (`re-boundary.md` 5).
     pub leaving: Option<String>,
+    /// A game event's centre message (a ground flag's reset or carry
+    /// limit); `None` hides it ([`add_centre_message_line`]).
+    pub centre_message: Option<String>,
     /// The teammate view's label while the player watches his teammates
     /// (issue #182); `None` hides it.
     pub spectate: Option<HudSpectate>,
@@ -648,8 +689,16 @@ pub fn feed_with_reticle(
     let own = usize::from(m.player_team.min(1));
     for (slot, team) in [(1, own), (2, 1 - own)] {
         if m.ctf {
-            if let Some((points, _)) = m.team_points {
+            if let Some((points, limits)) = m.team_points {
                 let pts = points[team];
+                // A side's own target shows only when the two differ
+                // (card GCTF's per-side targets); one shared target keeps
+                // the plain count.
+                let text = if limits[0] != limits[1] {
+                    format!("{pts}/{}", limits[team])
+                } else {
+                    format!("{pts}")
+                };
                 put(
                     &format!("player1.team{slot}.texture"),
                     EventValue::Text(
@@ -667,7 +716,7 @@ pub fn feed_with_reticle(
                 );
                 put(
                     &format!("player1.team{slot}.pointsText"),
-                    EventValue::Text(format!("{pts}")),
+                    EventValue::Text(text),
                 );
                 put(
                     &format!("player1.team{slot}.reinforcementsDisable"),
@@ -730,6 +779,20 @@ pub fn feed_with_reticle(
             if hud.last("player1.leaving").is_some() {
                 hud.forget("player1.leaving");
                 hud.send("player1.leavingOff", EventValue::None, has_mesh);
+            }
+        }
+    }
+
+    match m.centre_message.as_ref() {
+        Some(text) => hud.publish(
+            "player1.centreMessage",
+            EventValue::Text(text.clone()),
+            has_mesh,
+        ),
+        None => {
+            if hud.last("player1.centreMessage").is_some() {
+                hud.forget("player1.centreMessage");
+                hud.send("player1.centreMessageOff", EventValue::None, has_mesh);
             }
         }
     }
@@ -1131,13 +1194,45 @@ fn panel() -> Frame {
         .corner_radius(4.0)
 }
 
-/// A controller-mapping warning (card PADM: a pad whose camera stick or
-/// FIRE resolved to nothing), bottom-centre above the HUD bars, on every
-/// screen — never a silently dead camera.
+/// How long the controller notice stays up, then how long it fades (#203).
+pub const PAD_WARNING_SECS: f64 = 8.0;
+const PAD_WARNING_FADE: f64 = 1.0;
+
+/// How opaque the notice is `shown` seconds after it first appeared: full,
+/// then fading out, then gone.
+pub fn pad_warning_alpha(shown: f64) -> f32 {
+    (((PAD_WARNING_SECS - shown) / PAD_WARNING_FADE).clamp(0.0, 1.0)) as f32
+}
+
+/// A controller-mapping notice (card PADM: the pad the player is using has
+/// no camera stick or FIRE mapped), bottom-centre above the HUD bars. Since
+/// #203 it is a toast: up for [`PAD_WARNING_SECS`] each time the text
+/// changes or comes back after a second away, then gone; the log keeps the
+/// full line.
 pub fn draw_pad_warning(ctx: &egui::Context, text: &str) {
+    let id = egui::Id::new("pad_warning_shown");
+    let now = ctx.input(|i| i.time);
+    let key = egui::Id::new(text).value();
+    // (text key, first shown, last drawn)
+    let (k, first, last) = ctx
+        .data(|d| d.get_temp::<(u64, f64, f64)>(id))
+        .unwrap_or((key, now, now));
+    let first = if k != key || now - last > 1.0 {
+        now
+    } else {
+        first
+    };
+    ctx.data_mut(|d| d.insert_temp(id, (key, first, now)));
+    let alpha = pad_warning_alpha(now - first);
+    if alpha <= 0.0 {
+        return;
+    }
+    ctx.request_repaint();
     egui::Area::new(egui::Id::new("pad_warning"))
         .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -96.0))
+        .interactable(false)
         .show(ctx, |ui| {
+            ui.set_opacity(alpha);
             panel().show(ui, |ui| {
                 ui.set_max_width(640.0);
                 ui.label(crate::typography::egui_text(
@@ -1389,6 +1484,44 @@ pub fn round_banner(outcome: Option<u8>, team_names: &[String; 2]) -> Option<Str
 }
 
 #[cfg(test)]
+mod pad_warning_tests {
+    use super::{draw_pad_warning, pad_warning_alpha, PAD_WARNING_SECS};
+
+    /// #203: the controller notice is a toast, not a fixture on every screen.
+    #[test]
+    fn the_controller_notice_shows_then_fades_away() {
+        assert_eq!(pad_warning_alpha(0.0), 1.0);
+        assert_eq!(pad_warning_alpha(PAD_WARNING_SECS - 1.0), 1.0);
+        let mid = pad_warning_alpha(PAD_WARNING_SECS - 0.5);
+        assert!(mid > 0.0 && mid < 1.0, "{mid}");
+        assert_eq!(pad_warning_alpha(PAD_WARNING_SECS), 0.0);
+        assert_eq!(pad_warning_alpha(PAD_WARNING_SECS + 60.0), 0.0);
+    }
+
+    /// Drawn every frame: up first, gone after its time, back for a new text.
+    #[test]
+    fn the_controller_notice_comes_back_only_for_new_text() {
+        let ctx = egui::Context::default();
+        let shown = |t: f64, text: &str| {
+            let input = egui::RawInput {
+                time: Some(t),
+                ..Default::default()
+            };
+            let out = ctx.run(input, |ctx| draw_pad_warning(ctx, text));
+            !out.shapes.is_empty()
+        };
+        let mut t = 0.0;
+        assert!(shown(t, "a"));
+        while t < PAD_WARNING_SECS + 0.5 {
+            t += 0.25;
+            shown(t, "a");
+        }
+        assert!(!shown(t + 0.25, "a"), "gone after its time");
+        assert!(shown(t + 0.5, "b"), "a new notice shows");
+    }
+}
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn the_round_banner_names_the_winner_as_players_know_it() {
@@ -1426,6 +1559,7 @@ mod tests {
             damage_flash: 0.0,
             gauge: Default::default(),
             leaving: None,
+            centre_message: None,
             spectate: None,
             team_names: ["rep".into(), "cis".into()],
             tickets: [150, 143],
@@ -2040,6 +2174,32 @@ mod team_points_tests {
     }
 
     #[test]
+    fn ctf_per_side_targets_show_each_sides_own_target() {
+        let mut hud = crate::hud_tree::fixture::target_hud();
+        let model = HudModel {
+            player_team: 1,
+            ctf: true,
+            tickets: [999_999; 2],
+            team_points: Some(([2, 1], [5, 4])),
+            ..Default::default()
+        };
+        feed(&mut hud, &model, &|_| false);
+        // team1 is the viewer's own side (team 1 here), team2 the other.
+        assert_eq!(
+            hud.last("player1.team1.pointsText"),
+            Some(&EventValue::Text("1/4".to_owned()))
+        );
+        assert_eq!(
+            hud.last("player1.team2.pointsText"),
+            Some(&EventValue::Text("2/5".to_owned()))
+        );
+        assert_eq!(
+            hud.last("player1.team1.texture"),
+            Some(&EventValue::Text("hud_flag_icon".to_owned()))
+        );
+    }
+
+    #[test]
     fn ctf_from_a_mod_script_shows_the_onscreen_flag_icon() {
         let mut hud = crate::hud_tree::fixture::target_hud();
         let model = HudModel {
@@ -2146,6 +2306,42 @@ mod spectate_tests {
         hud.advance(0.1);
         assert_eq!(shown(&hud, SPECTATE_ELEM), None, "off again");
         assert_eq!(shown(&hud, SPECTATE_HINT_ELEM), None);
+    }
+
+    /// Card GCTF: the centre message line is off until the model carries a
+    /// message, shows it in yellow, and goes off with it.
+    #[test]
+    fn the_centre_message_shows_while_the_model_has_one() {
+        let mut layout = manifest::hud::HudLayout {
+            name: "t".into(),
+            nodes: vec![],
+        };
+        add_centre_message_line(&mut layout);
+        let none = manifest::hud::HudLayout {
+            name: "none".into(),
+            nodes: vec![],
+        };
+        let mut hud = Hud::new(&layout, &none);
+        hud.send("initialize", EventValue::None, &|_| false);
+        hud.advance(0.0);
+        let shown = |hud: &Hud| {
+            let e = &hud.elems[hud.find(CENTRE_MESSAGE_ELEM).unwrap()];
+            (e.fader.state != 0).then(|| e.text.clone())
+        };
+        let mut m = HudModel::default();
+        feed(&mut hud, &m, &|_| false);
+        hud.advance(0.1);
+        assert_eq!(shown(&hud), None);
+        m.centre_message = Some("The flag has been reset".into());
+        feed(&mut hud, &m, &|_| false);
+        hud.advance(0.1);
+        assert_eq!(shown(&hud).as_deref(), Some("The flag has been reset"));
+        let e = &hud.elems[hud.find(CENTRE_MESSAGE_ELEM).unwrap()];
+        assert_eq!(e.color, message_color::YELLOW.map(f32::from));
+        m.centre_message = None;
+        feed(&mut hud, &m, &|_| false);
+        hud.advance(0.1);
+        assert_eq!(shown(&hud), None);
     }
 }
 
@@ -2270,7 +2466,10 @@ mod draw_hud_in_tests {
         let (_, ctx) = shapes([1280.0, 720.0], |ctx| {
             draw_hud_in(ctx, &m, cell, 2, 1.0, [0.0, 100.0]);
         });
-        assert!(area_in(&ctx, "hud_timer").is_none(), "no timer under the banner");
+        assert!(
+            area_in(&ctx, "hud_timer").is_none(),
+            "no timer under the banner"
+        );
         let area = |name: &'static str| area_in(&ctx, name).expect("the salted area");
         assert!(cell.contains_rect(timer), "{timer:?} in {cell:?}");
         assert!((timer.center().x - cell.center().x).abs() < 1.0);

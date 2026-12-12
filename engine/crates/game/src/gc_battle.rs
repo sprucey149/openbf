@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use core::sim::{Sim, TeamBonusConfig, TeamBonuses};
+use core::sim::{Sim, TeamBonusConfig, TeamBonusKind, TeamBonuses};
 use core::skill::Difficulty;
 use galactic::{BattleKind, GcBattle, GcDifficulty, GcState, SideController};
 use manifest::galactic::MapRef;
@@ -31,6 +31,15 @@ pub struct GcRound {
     pub sky_world: Option<String>,
     /// Whether the 5-second in-battle team-bonus announcement has fired this round.
     pub bonus_announced: bool,
+    /// Each mission team's bonuses already announced, so one activated later
+    /// is announced when it appears.
+    pub bonuses_said: [Vec<TeamBonusKind>; 2],
+    /// Each team's Reinforcement (garrison) top-up as last seen, for its
+    /// rising edge.
+    pub garrison_seen: [bool; 2],
+    /// The battle map is a BF1 one: its own `<L>_bonus_<S>_<kind>` lines
+    /// speak, not BF2's `team_bonus_*`.
+    pub bf1_lines: bool,
 }
 
 impl GcRound {
@@ -63,6 +72,9 @@ impl GcRound {
                 None
             },
             bonus_announced: false,
+            bonuses_said: Default::default(),
+            garrison_seen: [false; 2],
+            bf1_lines: battle.map.game.eq_ignore_ascii_case("bf1"),
         }
     }
 
@@ -92,27 +104,68 @@ impl GcRound {
         out
     }
 
-    /// Trigger the 5-second (`TEAM_BONUS_ANNOUNCE_TICK`) in-battle team-bonus announcement once.
-    /// Queues `team_bonus_<id>` into `walk.voice` when present (played if baked, ignored if absent).
+    /// The in-battle bonus lines (checked against the original game: BF2's
+    /// bonus manager). 5 s into the battle, and again whenever a bonus
+    /// activates after that, the listener hears one line per active bonus
+    /// of either team, in his own side's voice:
+    /// `team_bonus_<bonus>_<us|them>_<listener side>`. When a team's
+    /// Reinforcement card tops it up, he hears
+    /// `team_bonus_garrison_used_by_<us|them>_<listener side>`. On a BF1 map
+    /// the lines are BF1's own `<listener side>_bonus_<owner side>_<kind>`
+    /// ([`bonus_line`]). Nothing is said before the local player's first
+    /// spawn or after the battle is decided (the commander's gate); a line
+    /// due then waits for the gate. Presentation only: reads the sim, queues
+    /// on `walk.voice`. Returns the lines queued.
     pub fn maybe_announce_bonuses(&mut self, walk: &mut WalkSim) -> Vec<String> {
-        if self.bonus_announced
-            || walk.sim.team_bonuses.is_empty()
-            || walk.sim.tick < TEAM_BONUS_ANNOUNCE_TICK
-        {
+        let sim = &walk.sim;
+        let Some(voice) = walk.voice.as_mut() else {
+            return Vec::new();
+        };
+        if !voice.announcer.speaks() {
             return Vec::new();
         }
-        self.bonus_announced = true;
-        let mut cues = Vec::new();
-        for team in 0..2u8 {
-            for cfg in walk.sim.team_bonuses.active_for(team) {
-                let cue = format!("team_bonus_{}", cfg.kind().id());
-                if let Some(voice) = walk.voice.as_mut() {
-                    voice.queue.ask(core::announcer::Line::commander(&cue));
+        let listener = voice.announcer.listener();
+        let factions = [0, 1].map(|t| voice.faction(t).unwrap_or("").to_owned());
+        let factions = [factions[0].as_str(), factions[1].as_str()];
+        let mut lines = Vec::new();
+        if sim.tick >= TEAM_BONUS_ANNOUNCE_TICK {
+            self.bonus_announced = true;
+            for team in 0..2u8 {
+                for cfg in sim.team_bonuses.active_for(team) {
+                    let kind = cfg.kind();
+                    let said = &mut self.bonuses_said[usize::from(team)];
+                    if said.contains(&kind) {
+                        continue;
+                    }
+                    said.push(kind);
+                    lines.extend(bonus_line(
+                        kind.id(),
+                        usize::from(team),
+                        listener,
+                        factions,
+                        self.bf1_lines,
+                    ));
                 }
-                cues.push(cue);
             }
         }
-        cues
+        for team in 0..2u8 {
+            let fired = sim.team_bonuses.garrison_fired(team);
+            let seen = &mut self.garrison_seen[usize::from(team)];
+            if fired && !*seen {
+                lines.extend(bonus_line(
+                    GARRISON_USED,
+                    usize::from(team),
+                    listener,
+                    factions,
+                    self.bf1_lines,
+                ));
+            }
+            *seen = fired;
+        }
+        for name in &lines {
+            voice.queue.ask(core::announcer::Line::commander(name));
+        }
+        lines
     }
 
     /// Map a mission team outcome (`0` or `1`) back to canonical GC side (`0` or `1`).
@@ -134,6 +187,47 @@ impl GcRound {
         sim.team_bonuses = tb;
         sim.metagame_heroes = self.metagame_rules;
     }
+}
+
+/// The bonus id the original's garrison top-up line is built from.
+pub const GARRISON_USED: &str = "garrison_used_by";
+
+/// The line the listener (mission team `listener`) hears about bonus `id`
+/// of mission team `owner`, with the teams' sides `factions`.
+///
+/// BF2: `team_bonus_<id>_<us|them>_<listener side>` (87 lines in the BF2 map
+/// banks). BF1 maps: BF1's planetary-bonus line
+/// `<listener side>_bonus_<owner side>_<kind>` for the cards BF1 has a kind
+/// for (sabotage, garrison and its top-up -> reserves, bacta tanks ->
+/// medical, leader -> hero, sensor array -> sensors); the other cards have
+/// no BF1 line and say nothing. None for a side outside the four armies.
+pub fn bonus_line(
+    id: &str,
+    owner: usize,
+    listener: usize,
+    factions: [&str; 2],
+    bf1: bool,
+) -> Option<String> {
+    let side = |t: usize| {
+        factions
+            .get(t)
+            .copied()
+            .filter(|f| matches!(*f, "all" | "imp" | "rep" | "cis"))
+    };
+    let l = side(listener)?;
+    if bf1 {
+        let kind = match id {
+            "sabotage" => "sabotage",
+            "garrison" | GARRISON_USED => "reserves",
+            "bacta_tanks" => "medical",
+            "leader" => "hero",
+            "sensor_array" => "sensors",
+            _ => return None,
+        };
+        return Some(format!("{l}_bonus_{}_{kind}", side(owner)?));
+    }
+    let who = if owner == listener { "us" } else { "them" };
+    Some(format!("team_bonus_{id}_{who}_{l}"))
 }
 
 /// Force local player `slot` onto mission `team` (`0` or `1`) behind the spawn map,
@@ -203,12 +297,26 @@ pub fn catalog_key_for_map(assets_dir: &Path, map: &MapRef) -> String {
     }
 }
 
+/// BF1's hero classes, named for the hero rather than `*_hero_*`.
+const BF1_HERO_CLASSES: &[&str] = &[
+    "all_inf_lukeskywalker",
+    "imp_inf_darthvader",
+    "cis_inf_countdooku",
+    "rep_inf_macewindu",
+];
+
 /// Map a BF1 or BF2 class ODF name to a Galactic Conquest unit role (§4.6).
 ///
 /// Roles match `Economy::units`: `soldier`, `assault`, `sniper`, `engineer`,
 /// `officer`, `special`, `pilot`, `marine`.
+///
+/// A hero is never a role the shop sells: under GC rules heroes come only with the leader
+/// card, so a hero class in a mission's roster (BF1's `*_inf_<hero>` classes) is left out.
 pub fn class_role_for_name(class_name: &str) -> &'static str {
     let lower = class_name.to_ascii_lowercase();
+    if lower.contains("_hero_") || BF1_HERO_CLASSES.contains(&lower.as_str()) {
+        return "hero";
+    }
     if lower.contains("pilot") {
         return "pilot";
     }
@@ -216,6 +324,7 @@ pub fn class_role_for_name(class_name: &str) -> &'static str {
         return "marine";
     }
     if lower.contains("sniper")
+        || lower.contains("scout")
         || lower.contains("marksman")
         || lower.contains("sharpshooter")
         || lower.contains("assassin")
@@ -233,6 +342,7 @@ pub fn class_role_for_name(class_name: &str) -> &'static str {
         return "officer";
     }
     if lower.contains("rocketeer")
+        || lower.contains("arc_trooper")
         || lower.contains("vanguard")
         || lower.contains("heavy")
         || lower.contains("assault")
@@ -298,6 +408,14 @@ mod tests {
         assert_eq!(class_role_for_name("all_inf_smuggler"), "engineer");
         assert_eq!(class_role_for_name("rep_inf_ep3_officer"), "officer");
         assert_eq!(class_role_for_name("imp_inf_dark_trooper"), "special");
+        // BF1: the scout carries the sniper rifle, the ARC trooper is the heavy (rocket)
+        // trooper, and hero classes are never sold.
+        assert_eq!(class_role_for_name("imp_inf_scout_trooper"), "sniper");
+        assert_eq!(class_role_for_name("imp_inf_scout_troopersnow"), "sniper");
+        assert_eq!(class_role_for_name("rep_inf_arc_trooper"), "assault");
+        assert_eq!(class_role_for_name("all_inf_lukeskywalker"), "hero");
+        assert_eq!(class_role_for_name("imp_inf_darthvader"), "hero");
+        assert_eq!(class_role_for_name("rep_hero_yoda"), "hero");
         assert_eq!(class_role_for_name("cis_inf_droideka"), "special");
         assert_eq!(class_role_for_name("rep_inf_ep3_jettrooper"), "special");
         assert_eq!(class_role_for_name("all_inf_pilot"), "pilot");
@@ -419,6 +537,9 @@ mod tests {
             metagame_rules: true,
             sky_world: None,
             bonus_announced: false,
+            bonuses_said: Default::default(),
+            garrison_seen: [false; 2],
+            bf1_lines: false,
         };
         assert_eq!(round.team_for_gc_side(0), 1);
         assert_eq!(round.team_for_gc_side(1), 0);
@@ -434,20 +555,143 @@ mod tests {
         assert_eq!(sim.side_choice[0], core::sim::SideChoice::Team2);
         assert_eq!(sim.spawn_stage[0], core::sim::SpawnStage::Map);
 
-        // 5-second announcement trigger fires once at tick >= 150 and never fails without voice.
+        // Without a voice there is nothing to say and no announcement.
         let mut walk = WalkSim::new(2, glam::Vec3::ZERO, None);
         round.bonuses[0] = Some(TeamBonusConfig::SensorArray);
         round.apply_to_sim(&mut walk.sim);
-        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK - 1;
+        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK;
         assert!(round.maybe_announce_bonuses(&mut walk).is_empty());
         assert!(!round.bonus_announced);
+    }
 
-        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK;
-        let cues = round.maybe_announce_bonuses(&mut walk);
-        assert_eq!(cues, vec!["team_bonus_sensor_array".to_owned()]);
-        assert!(round.bonus_announced);
+    /// A GC round on `factions` whose listener (team 0) has spawned.
+    fn announcing(factions: [&str; 2], bf1: bool) -> (GcRound, WalkSim) {
+        let round = GcRound {
+            gc_side_for_team: [0, 1],
+            bonuses: [None, None],
+            allowed_units: [BTreeSet::new(), BTreeSet::new()],
+            metagame_rules: true,
+            sky_world: None,
+            bonus_announced: false,
+            bonuses_said: Default::default(),
+            garrison_seen: [false; 2],
+            bf1_lines: bf1,
+        };
+        let mut walk = WalkSim::new(2, glam::Vec3::ZERO, None);
+        let mut voice = crate::announce::Commander::new(
+            core::announcer::BattleLines::default(),
+            factions,
+            0,
+            Vec::new(),
+            Vec::new(),
+        );
+        voice.announcer.player_spawned();
+        walk.voice = Some(voice);
+        (round, walk)
+    }
 
-        // Must not fire a second time.
+    fn baked(map: &str, mission: &str) -> Option<crate::sounds::SoundLib> {
+        let engine = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let dir = engine.join("assets_baked").join(map);
+        let def = crate::mission::MissionDef::load(&engine.join("missions").join(mission)).ok()?;
+        crate::sounds::SoundLib::load_for(&dir, &def)
+    }
+
+    /// The bonus lines name the listener's side and us/them, wait for the
+    /// 5 s mark and the first spawn, announce a later activation, and say
+    /// the garrison top-up once; every name is a property of the real
+    /// BF2 Kashyyyk bank (CW sub-level) and so plays.
+    #[test]
+    fn gc_bonus_lines_resolve_in_a_real_bf2_bank() {
+        let (mut round, mut walk) = announcing(["rep", "cis"], false);
+        walk.sim.team_bonuses.activate(0, TeamBonusConfig::SensorArray);
+        walk.sim.team_bonuses.activate(
+            1,
+            TeamBonusConfig::from_id_and_params("leader", &BTreeMap::new()).unwrap(),
+        );
+        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK - 1;
         assert!(round.maybe_announce_bonuses(&mut walk).is_empty());
+        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK;
+        let first = round.maybe_announce_bonuses(&mut walk);
+        assert_eq!(
+            first,
+            ["team_bonus_sensor_array_us_rep", "team_bonus_leader_them_rep"]
+        );
+        assert!(round.maybe_announce_bonuses(&mut walk).is_empty());
+        // A bonus activated later is announced when it appears.
+        walk.sim.tick += 300;
+        let garrison = TeamBonusConfig::from_id_and_params("garrison", &BTreeMap::new()).unwrap();
+        walk.sim.team_bonuses.activate(0, garrison);
+        let later = round.maybe_announce_bonuses(&mut walk);
+        assert_eq!(later, ["team_bonus_garrison_us_rep"]);
+        // The listener on the other team hears the same card as theirs.
+        assert_eq!(
+            bonus_line("leader", 1, 1, ["rep", "cis"], false).as_deref(),
+            Some("team_bonus_leader_us_cis")
+        );
+        let used = bonus_line(GARRISON_USED, 1, 0, ["rep", "cis"], false).unwrap();
+        assert_eq!(used, "team_bonus_garrison_used_by_them_rep");
+        let Some(lib) = baked("bf2_kas2", "bf2_kas2_con_cw.ron") else {
+            return;
+        };
+        for name in first.iter().chain(&later).chain([&used]) {
+            assert!(lib.streamed(name), "{name} is not a line of bf2_kas2 CW");
+        }
+    }
+
+    /// The garrison top-up's rising edge says its line once, behind the
+    /// first-spawn gate.
+    #[test]
+    fn gc_garrison_top_up_is_announced_once() {
+        let (mut round, mut walk) = announcing(["all", "imp"], false);
+        let garrison = TeamBonusConfig::from_id_and_params("garrison", &BTreeMap::new()).unwrap();
+        walk.sim.team_bonuses.activate(1, garrison);
+        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK;
+        assert_eq!(
+            round.maybe_announce_bonuses(&mut walk),
+            ["team_bonus_garrison_them_all"]
+        );
+        // Drain the enemy's reserves under the threshold: the sim fires it.
+        walk.sim.battle = core::battle::Battle::new([100, 100]);
+        walk.sim.step(&[]);
+        assert!(!walk.sim.team_bonuses.garrison_fired(1));
+        walk.sim.battle.teams[1].reinforcements = 10.0;
+        walk.sim.step(&[]);
+        assert!(walk.sim.team_bonuses.garrison_fired(1));
+        assert_eq!(
+            round.maybe_announce_bonuses(&mut walk),
+            ["team_bonus_garrison_used_by_them_all"]
+        );
+        assert!(round.maybe_announce_bonuses(&mut walk).is_empty());
+    }
+
+    /// BF1 maps speak BF1's planetary-bonus lines; each resolves in the
+    /// real BF1 Naboo bank, and a card BF1 has no kind for stays silent.
+    #[test]
+    fn gc_bonus_lines_on_bf1_maps_use_bf1_lines() {
+        let (mut round, mut walk) = announcing(["rep", "cis"], true);
+        for id in ["sabotage", "bacta_tanks", "leader", "sensor_array", "garrison", "supplies"] {
+            let cfg = TeamBonusConfig::from_id_and_params(id, &BTreeMap::new()).unwrap();
+            walk.sim.team_bonuses.activate(1, cfg);
+        }
+        walk.sim.tick = TEAM_BONUS_ANNOUNCE_TICK;
+        let mut lines = round.maybe_announce_bonuses(&mut walk);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "rep_bonus_cis_hero",
+                "rep_bonus_cis_medical",
+                "rep_bonus_cis_reserves",
+                "rep_bonus_cis_sabotage",
+                "rep_bonus_cis_sensors",
+            ]
+        );
+        let Some(lib) = baked("bf1_nab1", "bf1_nab1_con_cw.ron") else {
+            return;
+        };
+        for name in &lines {
+            assert!(lib.streamed(name), "{name} is not a line of bf1_nab1 CW");
+        }
     }
 }

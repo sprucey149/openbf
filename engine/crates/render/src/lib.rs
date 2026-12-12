@@ -80,6 +80,7 @@ pub mod hud;
 mod leaf;
 mod light_beam;
 mod lighting;
+mod look;
 pub mod made;
 mod mesh;
 mod particle_blur;
@@ -122,6 +123,7 @@ pub use frame_ab::FrameAb;
 pub use grass::{sprite_quad, sway, GrassClass, GrassPatch, GrassSprite, ViewAxes};
 pub use leaf::{LeafClass, LeafObject, LeafSprite};
 pub use light_beam::{Beam, Cross, TOP_ALPHA as BEAM_TOP_ALPHA};
+pub use look::Look;
 pub use lighting::{
     decode as srgb_decode, encode as srgb_encode, light_sum, CharacterLightRegion,
     CharacterLightVolume, DirLight, FarFade, Fog, Lighting, WaterDiffuse, WaterShading,
@@ -464,6 +466,8 @@ pub struct Renderer {
     /// frame's level and colour ([`Renderer::set_underwater`]).
     underwater: underwater::UnderwaterState,
     bloom: bloom::BloomState,
+    /// The graphics tier's look ([`Renderer::set_look`], `look.rs`).
+    look: look::Look,
     particle_blur: particle_blur::ParticleBlur,
     heat_character_mask: wgpu::RenderPipeline,
     water_reflect: water_reflect::WaterReflectState,

@@ -7,26 +7,28 @@ scripts, menus or localization. Nothing from it belongs in git.
 ## Adding them
 
 They come from the community PC conversion of the Xbox Battlefront II DLC, not
-from this project or from either game disc. Its addon folder is usually called
-`DLC_XBOX` and holds `addme.script` and `data/_LVL_PC/`. Put that whole folder
-anywhere under `iso/`, under any name. The other folders in such a pack, such as
-`UPDATE_XBOX`, are recognized and ignored.
+from this project or from either game: the pack
+[Xbox DLC and Title Update Content for PC](https://www.moddb.com/mods/xbox-dlc-content-for-pc/downloads/xbox-dlc-and-title-update-content-for-pc)
+on ModDB. Its addon folder is usually called
+`DLC_XBOX` and holds `addme.script` and `data/_LVL_PC/`:
 
 ```text
-iso/
-  (your BF1 and BF2 discs, as usual)
-  DLC_XBOX/
-    addme.script
-    data/_LVL_PC/SIDE/dlc.lvl
-    data/_LVL_PC/SOUND/hero.lvl
-    ...
+DLC_XBOX/
+  addme.script
+  data/_LVL_PC/SIDE/dlc.lvl
+  data/_LVL_PC/SOUND/hero.lvl
+  ...
 ```
 
-Then build as usual. `python3 scripts/input_scan.py` prints what it found and
-says `Kit Fisto and Asajj Ventress used`. Adding or removing the folder makes
-the next `scripts/pack.py` bake everything again.
+In the launcher, choose that folder under **Options > DLC Heroes**, then press
+**Setup > Build game** (**Rebuild game** if the game is already built) ([install.md](../docs/install.md#dlc-heroes-optional)).
+Clearing the folder and rebuilding removes them again.
 
-A disc that was rebuilt to hold the DLC is refused, as any modified disc is.
+For the `pack.py` route, put the folder anywhere under `iso/`, under any name.
+The other folders in such a pack, such as `UPDATE_XBOX`, are recognized and
+ignored. `python3 scripts/input_scan.py` says `Kit Fisto and Asajj Ventress used`.
+
+A copy of the game that was changed to hold the DLC is refused, as any modified copy is.
 
 ## In the game
 
@@ -35,7 +37,7 @@ installed and is disabled at Off otherwise. With the option On, Kit Fisto joins
 the light side and Asajj Ventress joins the dark side in Hero Assault. Both are
 added alongside the original roster. Conquest keeps each map's authored heroes.
 
-The PS2 and PC DLC formats use the same combat rules.
+Every DLC format uses the same combat rules.
 
 ## What they are missing
 
@@ -53,17 +55,17 @@ Fisto's bubble sounds are baked.
 
 `scripts/rebake.sh` runs `scripts/bake_dlc.py` as its `dlc` group, and after its
 `side` group, which clears the heroes' files. It passes the folder the scan chose
-in `OPENBF_DLC_DIR`, and `OPENBF_DLC_DONOR` when a PC copy can lend a PS2 copy its
+in `OPENBF_DLC_DIR`, and `OPENBF_DLC_DONOR` when a PC copy can lend the chosen copy its
 larger textures. Without a folder, it removes an earlier bake's enabling files.
 
 ```sh
 REBAKE_OUT="$PWD/my-bake" scripts/rebake.sh dlc  # a relative path would be under engine/
 ```
 
-`detect_dlc` in `scripts/dlc_inputs.py` accepts a folder, side file or ISO and
+`detect_dlc` in `scripts/dlc_inputs.py` accepts a folder, side file or image file and
 returns `DlcSource` records with `path`, `platform`, `member`, `offset`, `size`
 and bounded `read_bytes()`. It checks parsed class records and geometry format,
-never a file name. A retail disc returns an empty list. Multiple records are
+never a file name. A retail copy returns an empty list. Multiple records are
 alternative copies; use one. `detect_hero_sounds` finds the smallest LVL holding
 the bubble sounds' name hash.
 
@@ -77,7 +79,7 @@ Hero dependency classes and textures have their own `dlch_` names, and all outpu
 are staged before installation, so a shared source name cannot replace a retail
 class or texture. The effect layer is read after every retail one, so a shared
 effect name stays retail's, and likewise for sounds. Any console BF2 `INGAME.LVL`
-serves as the animation reference: the PS2 and Xbox ones give identical output.
+serves as the animation reference: every console one gives identical output.
 
 The supplied melee programs use the existing saber implementation. Two source
 quirks are accepted explicitly: `BendTimeTo` becomes `BlendTimeTo`, and numeric

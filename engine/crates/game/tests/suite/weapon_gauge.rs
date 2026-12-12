@@ -388,57 +388,166 @@ fn ps2_reload_publishes_to_bf2_reticle_bits_for_both_source_games() {
     }
 }
 
-/// The maintainer's fourth LAN playtest: the arc caster's charge did not show.
-/// Every arc caster a player can carry fills the ring while held and reports a
-/// full charge: BF2's dark trooper and Jawa (counted weapons, the ring's charge
-/// rule as BF2 has it) and BF1's clone pilot, whose arc caster is unlimited and
-/// heats per shot, so the heat rule alone left its ring empty while charging.
+/// Every soldier class of a game whose kit carries an arc caster in any slot,
+/// on either trigger. Each class file of the bake is read on its own beside
+/// the game's shared file, so a side's own definition is the one read, and a
+/// Jawa is armed as every round arms it ([`game::jawa::arm`]).
+fn arc_caster_classes(game: &str) -> Vec<(String, ClassRoster)> {
+    let root = game::assets::baked_root().join("classes");
+    let shared = if game == "bf2" {
+        "bf2_ingame.ron"
+    } else {
+        "bf1_common.ron"
+    };
+    let donor = game::jawa::donor(&root).ok();
+    let mut files: Vec<String> = std::fs::read_dir(&root)
+        .map(|d| {
+            d.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| n.starts_with(&format!("{game}_")) && n.ends_with(".ron"))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    let arc = |w: &core::weapon::WeaponClass| w.name.contains("arccaster");
+    let mut found: Vec<(String, ClassRoster)> = Vec::new();
+    for file in files {
+        let mut db = game::classdb::ClassDb::default();
+        if db.load(&root.join(&file)).is_err() || db.load(&root.join(shared)).is_err() {
+            continue;
+        }
+        let mut names: Vec<String> = db
+            .names()
+            .filter(|n| game::roster::is_soldier_chain(&db, n))
+            .map(str::to_owned)
+            .collect();
+        names.sort();
+        for name in names {
+            let Ok(mut roster) = ClassRoster::build(&db, &name, 0, None) else {
+                continue;
+            };
+            if let Some(donor) = &donor {
+                game::jawa::arm(donor, &mut roster).unwrap();
+            }
+            let carries = arc(&roster.weapon) || roster.held.iter().any(|h| arc(&h.weapon));
+            if carries && !found.iter().any(|(_, r)| r.class == name) {
+                found.push((file.clone(), roster));
+            }
+        }
+    }
+    found
+}
+
+/// Bring the arc caster to hand on whichever trigger carries it: the primary
+/// switch swaps channel 0's slots into `weapon`, the secondary switch walks
+/// channel 1. Returns the fire button that triggers it and its
+/// MaxPressedTime.
+fn arc_caster_in_hand(walk: &mut game::walk::WalkSim, class: &str) -> (u32, f32) {
+    let me = walk.player.index as usize;
+    let is_arc = |walk: &game::walk::WalkSim, k: usize| {
+        walk.sim.weapon_classes[k].name.contains("arccaster")
+    };
+    let in_hand = |walk: &game::walk::WalkSim, fire: u32| {
+        let u = &walk.sim.units[me];
+        if fire == buttons::FIRE {
+            Some(u.weapon_class).filter(|k| is_arc(walk, *k))
+        } else {
+            u.cur1
+                .and_then(|k| u.held.get(usize::from(k)))
+                .map(|h| h.class)
+                .filter(|k| is_arc(walk, *k))
+        }
+    };
+    let (switch, fire) = {
+        let u = &walk.sim.units[me];
+        match u.held.iter().find(|h| is_arc(walk, h.class)) {
+            _ if is_arc(walk, u.weapon_class) => (0, buttons::FIRE),
+            Some(h) if h.channel == 1 => (buttons::SWITCH_SECONDARY, buttons::SECONDARY_FIRE),
+            Some(_) => (buttons::SWITCH_WEAPON, buttons::FIRE),
+            None => panic!("{class}: no arc caster in the sim's kit"),
+        }
+    };
+    for k in 0..(10.0 / core::TICK_DT) as usize {
+        if in_hand(walk, fire).is_some() {
+            break;
+        }
+        let pad = PadState {
+            buttons: if k % 2 == 0 { switch } else { 0 },
+            ..PadState::default()
+        };
+        walk.step_tick(&[pad]);
+    }
+    let k =
+        in_hand(walk, fire).unwrap_or_else(|| panic!("{class}: the arc caster never came to hand"));
+    // Let any switch delay run out before the trigger is held.
+    for _ in 0..(2.0 / core::TICK_DT) as usize {
+        walk.step_tick(&[PadState::default()]);
+    }
+    (fire, walk.sim.weapon_classes[k].max_pressed_time)
+}
+
+/// The maintainer's fourth and fifth LAN playtests: the arc caster's charge
+/// did not show. Every soldier class of either game that carries an arc
+/// caster, in any slot and on either trigger, fills the ring while it is held
+/// and reports a full charge: BF2's dark trooper and Jawa (counted weapons,
+/// the ring's charge rule as BF2 has it), BF1's clone pilot, whose arc caster
+/// is unlimited and heats per shot, so the heat rule alone left its ring
+/// empty while charging, and BF1's Jawa, armed with BF2's.
 #[test]
 fn every_arc_caster_fills_the_ring_and_reports_a_full_charge() {
     let root = game::assets::baked_root();
-    for (game, side, class) in [
-        ("bf2", "imp", "imp_inf_dark_trooper"),
-        ("bf2", "des", "tat_inf_jawa"),
-        ("bf1", "rep", "rep_inf_clone_pilot"),
+    if !root.join("classes/bf1_rep.ron").exists() || !root.join("classes/bf2_imp.ron").exists() {
+        eprintln!("SKIP: requires both local baked discs");
+        return;
+    }
+    let mut seen = Vec::new();
+    for game in ["bf1", "bf2"] {
+        for (file, roster) in arc_caster_classes(game) {
+            let class = roster.class.clone();
+            let mut walk = walk_of(&roster);
+            let (fire, max) = arc_caster_in_hand(&mut walk, &class);
+            println!("{game} {file} {class}: fire {fire:#x}, {max} s");
+            assert!(max > 0.0, "{class}: the arc caster charges");
+            // BF2's layout has no ring on the second weapon row, so a charge on
+            // the secondary trigger shows nothing, as there (re-heat-hud.md
+            // 7.1). No stock class carries an arc caster on that trigger; one
+            // that did would need a decision before this test is changed.
+            assert_eq!(fire, buttons::FIRE, "{class}: arc caster on channel 1");
+            let held = PadState {
+                buttons: fire,
+                ..PadState::default()
+            };
+            let gauge = |walk: &game::walk::WalkSim| game::hud_feed::weapon_gauge(walk);
+            assert_eq!(gauge(&walk).charge, None, "{class}: not pressed");
+            let ticks = (max * 0.5 / core::TICK_DT).round() as usize;
+            for _ in 0..ticks {
+                walk.step_tick(&[held]);
+            }
+            let half = gauge(&walk);
+            assert!((half.ring - 0.5).abs() < 0.1, "{class}: half way: {half:?}");
+            assert_eq!(half.charge, Some(half.ring), "{class}");
+            assert!(!half.charged(), "{class}: half is not full");
+            for _ in 0..ticks * 3 {
+                walk.step_tick(&[held]);
+            }
+            let full = gauge(&walk);
+            assert_eq!(full.ring, 1.0, "{class}: held past MaxPressedTime");
+            assert!(full.charged(), "{class}: full");
+            walk.step_tick(&[PadState::default()]);
+            walk.step_tick(&[PadState::default()]);
+            assert_eq!(gauge(&walk).charge, None, "{class}: released");
+            seen.push(format!("{game} {class}"));
+        }
+    }
+    for must in [
+        "bf2 imp_inf_dark_trooper",
+        "bf2 tat_inf_jawa",
+        "bf1 rep_inf_clone_pilot",
+        "bf1 tat_inf_jawa",
     ] {
-        // The desert natives are no army: their classes load as the Jawa's own.
-        let db = if side == "des" {
-            game::jawa::donor(&root.join("classes"))
-        } else {
-            load_classdb(&root.join("classes"), game, &[side])
-        };
-        let Ok(db) = db else {
-            eprintln!("SKIP: no {game} {side} class bake");
-            continue;
-        };
-        let roster = ClassRoster::build(&db, class, 0, None).unwrap();
-        let w = &roster.weapon;
-        assert!(w.name.contains("arccaster"), "{class} holds {}", w.name);
-        let max = w.max_pressed_time;
-        println!(
-            "{class}: {} {max} s, unlimited {}",
-            w.name,
-            w.infinite_ammo()
+        assert!(
+            seen.iter().any(|s| s == must),
+            "{must} missing from {seen:?}"
         );
-        let mut walk = walk_of(&roster);
-        let gauge = |walk: &game::walk::WalkSim| game::hud_feed::weapon_gauge(walk);
-        assert_eq!(gauge(&walk).charge, None, "{class}: not pressed");
-        let ticks = (max * 0.5 / core::TICK_DT).round() as usize;
-        for _ in 0..ticks {
-            walk.step_tick(&[FIRE]);
-        }
-        let half = gauge(&walk);
-        assert!((half.ring - 0.5).abs() < 0.1, "{class}: half way: {half:?}");
-        assert_eq!(half.charge, Some(half.ring), "{class}");
-        assert!(!half.charged(), "{class}: half is not full");
-        for _ in 0..ticks * 3 {
-            walk.step_tick(&[FIRE]);
-        }
-        let full = gauge(&walk);
-        assert_eq!(full.ring, 1.0, "{class}: held past MaxPressedTime");
-        assert!(full.charged(), "{class}: full");
-        walk.step_tick(&[PadState::default()]);
-        walk.step_tick(&[PadState::default()]);
-        assert_eq!(gauge(&walk).charge, None, "{class}: released");
     }
 }

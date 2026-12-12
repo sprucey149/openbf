@@ -6,6 +6,12 @@ use super::*;
 /// audio, traces and Tier-4 artifacts).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
+    /// A Space Assault team reached the score limit: its win line and the
+    /// other side's lose line play now, and the round ends
+    /// [`SPACE_END_TICKS`](crate::sim::SPACE_END_TICKS) later.
+    SpaceScoreReached {
+        team: u8,
+    },
     SpaceLinkChanged {
         kind: u8,
         index: u16,
@@ -36,6 +42,11 @@ pub enum Event {
         team: u8,
     },
     FlagReset {
+        flag: u8,
+    },
+    /// A ground 1-flag carry ran past its limit ([`crate::sim::ctf::ONE_FLAG_CARRY_LIMIT`]);
+    /// a [`Event::FlagReset`] for the same flag follows.
+    FlagCarryTimeout {
         flag: u8,
     },
     MineBlast {
@@ -478,6 +489,22 @@ pub enum Event {
         pos: Vec3,
         killer: Option<UnitHandle>,
     },
+    /// A destroyable post's building fell (issue #202): post `cp` is
+    /// unscheduled and keeps its team `owner`, its Lost event (B1
+    /// `FUN_00298310` -> `FUN_0029cc00`, B2 `FUN_00351208` -> `FUN_00354e10`).
+    /// `killer` is the building's killer, if any; the game layer credits a
+    /// post award only to an enemy of `owner`.
+    PostDestroyed {
+        cp: u32,
+        owner: Option<u8>,
+        killer: Option<UnitHandle>,
+    },
+    /// A destroyed destroyable post's building was rebuilt to full health and
+    /// the post is back (issue #202, D2); `by` the repairer when known.
+    PostRebuilt {
+        cp: u32,
+        by: Option<UnitHandle>,
+    },
     /// A dead soldier dropped an item (card PWUP); `item` indexes
     /// [`Sim::item_classes`].
     ItemDropped {
@@ -576,8 +603,9 @@ pub enum Call {
     ///
     /// [`ORDER_REACH`]: crate::squad::ORDER_REACH
     Yes,
-    /// Card UTALK: the class's `LowHealthSound`. Never in the sim's events:
-    /// its handle is the sound side's (`game::announce::Commander::calls`).
+    /// Card UTALK: the class's `LowHealthSound`. Never in the sim's events
+    /// and never a voice-slot call: each unit says it on its own sound
+    /// handle (`game::event_sounds::hero_sample_asks`).
     LowHealth,
     Cockpit,
     Loudspeaker,
@@ -626,6 +654,9 @@ pub enum DeathCause {
     /// no safe spot to put him back on (`sim/rescue.rs`). One ticket, like
     /// a fall.
     Embedded,
+    /// Outside the map's boundary past the countdown (`Sim::tick_boundary`,
+    /// `analysis/re-boundary.md` T1, T2): no killer, one ticket, no score.
+    Boundary,
 }
 
 impl DeathCause {
@@ -633,11 +664,17 @@ impl DeathCause {
     /// death regions and its world floor kill past the cheat (the kill's
     /// third argument is 0 — `analysis/re-kill-floor.md`), and so does a
     /// destroyed vehicle's (re-vehicle-death 10.1 item 4); its landing damage
-    /// and blasts are ordinary damage, which the cheat stops.
+    /// and blasts are ordinary damage, which the cheat stops. The boundary's
+    /// kill runs the invincibility test (`re-boundary.md` T1: its third
+    /// argument is 1), so the cheat spares a player outside.
     pub fn cheat_spares(self) -> bool {
         matches!(
             self,
-            DeathCause::Fall | DeathCause::Blast | DeathCause::Water | DeathCause::DamageRegion
+            DeathCause::Fall
+                | DeathCause::Blast
+                | DeathCause::Water
+                | DeathCause::DamageRegion
+                | DeathCause::Boundary
         )
     }
 }

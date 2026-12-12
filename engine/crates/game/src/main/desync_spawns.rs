@@ -25,7 +25,6 @@
 //! first tick the two sides differ. A spawn at or after that tick is marked
 //! `after-divergence` (the side that differs saw its own world from there).
 //! The probes read the sim and change nothing in it.
-#![allow(clippy::disallowed_methods)] // f32::max/min: a harness, not the LAN sim (LAN_MULTIPLAYER.md §7)
 
 use anyhow::{bail, Context, Result};
 use core::unit::SpawnPost;
@@ -167,6 +166,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         &missions,
         &setup.map,
         &setup.mode,
+        Some([setup.armies[0].as_str(), setup.armies[1].as_str()]),
         setup.era.as_deref(),
     ));
     if let Some((path, Err(error))) = load.common {
@@ -245,7 +245,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                     b.tick, at.x, at.y, at.z, p.0, p.1, stick.0, stick.1, pad.buttons
                 ));
             }
-            w.max_push = w.max_push.max(p.0);
+            w.max_push = core::fmath::max(w.max_push, p.0);
             w.max_shut = w.max_shut.max(p.1);
             w.probed += 1;
             w.last = at;

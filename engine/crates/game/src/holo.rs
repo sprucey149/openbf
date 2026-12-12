@@ -30,7 +30,11 @@
 //!
 //! The axial flare and authored scan-line scroll follow §16.
 //! PROVISIONAL / not built: the direction of the icon's turn ([H]), END1's and HOT1's holograms on a building that is not the
-//! post's own (they stand at the post).
+//! post's own (they stand at the post). PROVISIONAL: the Hoth shield
+//! generator's hologram stands at its bone's height over the post's origin
+//! but not at the bone's 18.9 m forward offset (see
+//! [`HEIGHT_SHIELD_GENERATOR`]); replace: place it at the whole bone, turned
+//! with the post, checked in a windowed run.
 
 mod build;
 
@@ -52,7 +56,9 @@ pub const STEP: f32 = 1.0 / 30.0;
 /// `com_bldg_invisible_controlzone` and `com_bldg_untakeable_controlzone`,
 /// and BF2's `com_bldg_inv_untakeable_controlzone` (BF2 `INGAME.LVL`, BF1
 /// `COMMON.LVL`; the drawn ones name `com_holo_controlzone`). The campaign
-/// layers mark their objectives with these.
+/// layers mark their objectives with these. The fallback for a post class
+/// no loaded class table holds; otherwise the class's own `HoloOdf` decides
+/// ([`HoloArt::load`]).
 const NO_HOLOGRAM: [&str; 3] = [
     "com_bldg_invisible_controlzone",
     "com_bldg_untakeable_controlzone",
@@ -104,11 +110,40 @@ pub const CONTROLZONE: HoloClass = HoloClass {
     turn_on_time: 2.2,
 };
 
+/// BF1 Endor's `com_holo_controlzone_small` (the bunker panel's `HoloOdf`,
+/// `bf1_end1` classes): `HoloHeight` 2.5, `HoloSize` 1.5, every other key as
+/// [`CONTROLZONE`].
+pub const SMALL: HoloClass = HoloClass {
+    height: 2.5,
+    size: 1.5,
+    ..CONTROLZONE
+};
+
+/// The hologram class a post's `HoloOdf` names. A class the port has no
+/// record of is drawn as [`CONTROLZONE`] (both games' posts name only these
+/// two).
+pub fn holo_class(odf: &str) -> HoloClass {
+    if odf.eq_ignore_ascii_case("com_holo_controlzone_small") {
+        SMALL
+    } else {
+        CONTROLZONE
+    }
+}
+
+/// `HoloOdf`, the post class's hologram class (fnv 0x6a83ed9c).
+const HOLO_ODF: u32 = 0x6a83_ed9c;
+
 /// `hp_hologram` over the post's origin: `com_bldg_controlzone` and its
 /// `_large` model (`lead_tmp/b1dk/re/hp_census.py`, RAM).
 pub const HEIGHT: f32 = 0.320;
 pub const HEIGHT_LARGE: f32 = 1.363;
 pub const HEIGHT_BUNKER_PANEL: f32 = 0.670;
+/// `hoth_bldg_shieldgenerator`'s `hp_hologram`: its `skel` in the PS2
+/// HOT/HOT1.LVL of both games (BF1 chunk at 0x12f118, BF2 at 0x2c51d8)
+/// puts the bone at (0.435, -1.649, 18.923) under the model root, unrotated.
+/// The model's floor is at -2.19 m, so the hologram stands just above the
+/// ground at the generator's front.
+pub const HEIGHT_SHIELD_GENERATOR: f32 = -1.649;
 
 /// The relation colours of a game's team table (§3; BF1 re-kamino-decks §6).
 pub fn relation_rgb(rel: Relation, bf1: bool) -> [u8; 3] {
@@ -272,8 +307,11 @@ pub struct HoloArt {
     /// By faction key (all | imp | rep | cis).
     pub icons: HashMap<&'static str, Parts>,
     pub heights: HashMap<String, f32>,
-    /// The posts with no hologram ([`has_hologram`]), by name.
+    /// The posts with no hologram, by name: their class names no `HoloOdf`
+    /// ([`has_hologram`] for a class no table holds).
     pub bare: std::collections::HashSet<String>,
+    /// Each post's hologram class where it is not [`CONTROLZONE`], by name.
+    pub classes: HashMap<String, HoloClass>,
 }
 
 /// Faction key → the icon model's side name.
@@ -288,7 +326,8 @@ const SIDES: [(&str, &str); 4] = [
 /// `geometry` where the map's own class table has it: the `_large` model
 /// carries it at 1.363 m, and BF1's `com_bldg_major_controlzone` is that
 /// model (BF2's is the ordinary one; both `common.ron`), Endor's bunker
-/// panel at 0.670 m (its 2.5 m to the side is not built).
+/// panel at 0.670 m (its 2.5 m to the side is not built), the Hoth shield
+/// generator at -1.649 m (its 18.9 m forward is not built).
 pub fn bone_height(class: &str, geometry: Option<&str>, bf1: bool) -> f32 {
     let class = class.to_ascii_lowercase();
     let large = geometry.is_some_and(|g| g.to_ascii_lowercase().contains("controlzone_large"))
@@ -297,6 +336,8 @@ pub fn bone_height(class: &str, geometry: Option<&str>, bf1: bool) -> f32 {
         HEIGHT_LARGE
     } else if class == "end_bldg_bunker_controlpanel" {
         HEIGHT_BUNKER_PANEL
+    } else if class == "hoth_bldg_shieldgenerator" {
+        HEIGHT_SHIELD_GENERATOR
     } else {
         HEIGHT
     }
@@ -308,6 +349,11 @@ impl HoloArt {
         pos + Vec3::Y * self.heights.get(name).copied().unwrap_or(HEIGHT)
     }
 
+    /// The hologram class of the post `name`.
+    pub fn class_of(&self, name: &str) -> &HoloClass {
+        self.classes.get(name).unwrap_or(&CONTROLZONE)
+    }
+
     /// The icons of `common_<game>` and the scene's posts' heights. A
     /// missing icon is printed and not drawn.
     pub fn load(r: &mut Renderer, scene: &Scene) -> Self {
@@ -316,23 +362,60 @@ impl HoloArt {
             bf1: game != "bf2",
             ..HoloArt::default()
         };
-        // Every instance, not the conquest layout's posts: a campaign makes
-        // posts of the capture-region-less objective zones too (geo1's
-        // `goto`, `obj3_wheel`, `MapLayout::from_mission_manifest`).
-        art.bare = scene
-            .manifest
-            .instances
-            .iter()
-            .filter(|i| !has_hologram(&i.class))
-            .map(|i| i.name.clone())
-            .collect();
-        for cp in &crate::layout::MapLayout::from_manifest(&scene.manifest).cps {
+        // The map's own classes, then the shared ones: where a post class's
+        // record is, its `HoloOdf` names its hologram, and a record with
+        // none has no hologram (BF1 Geonosis' techno unions, BF2 Endor's
+        // bunker panel; the post links its building's `HoloOdf` hologram,
+        // BF2 `FUN_00354b08`).
+        let mut db = crate::classdb::ClassDb::default();
+        let _ = db.load_map(&scene.dir);
+        if let Some(root) = scene.dir.parent() {
+            for f in crate::roster::class_files(&game, &[]) {
+                let p = root.join("classes").join(f);
+                if pak::exists(&p) {
+                    let _ = db.load(&p);
+                }
+            }
+        }
+        // Every post instance, not the conquest layout's posts: a campaign
+        // makes posts of the capture-region-less objective zones too (geo1's
+        // `goto`, `obj3_wheel`, `MapLayout::from_mission_manifest`), and the
+        // destroyable posts (issue #202) are admitted later.
+        for i in &scene.manifest.instances {
+            let record = db
+                .resolve(&i.class)
+                .and_then(|c| db.get(c))
+                .filter(|d| d.base.eq_ignore_ascii_case("commandpost"));
+            let odf = match record {
+                Some(d) => d
+                    .props
+                    .iter()
+                    .find(|p| p.0 == HOLO_ODF)
+                    .map(|p| p.1.as_str()),
+                None if has_hologram(&i.class) => Some("com_holo_controlzone"),
+                None => None,
+            };
+            let Some(odf) = odf else {
+                art.bare.insert(i.name.clone());
+                continue;
+            };
+            let class = holo_class(odf);
+            if class != CONTROLZONE {
+                art.classes.insert(i.name.clone(), class);
+            }
+            if record.is_none()
+                && !scene
+                    .resolve_class(&i.class)
+                    .is_some_and(|c| c.base.eq_ignore_ascii_case("commandpost"))
+            {
+                continue;
+            }
             // The class's geometry, drawn or not (the port draws no BF1 post).
             let geometry = scene
-                .resolve_class(&cp.class)
+                .resolve_class(&i.class)
                 .and_then(|c| c.geometry.as_deref());
             art.heights
-                .insert(cp.name.clone(), bone_height(&cp.class, geometry, art.bf1));
+                .insert(i.name.clone(), bone_height(&i.class, geometry, art.bf1));
         }
         let Some(common) = scene.dir.parent().map(|d| d.join(format!("common_{game}"))) else {
             return art;
@@ -563,12 +646,27 @@ pub fn holo_draws(
     camera: &Camera,
     out: &mut Vec<ParticleDraw>,
 ) {
+    holo_draws_as(art, &CONTROLZONE, h, origin, faction, viewer, camera, out);
+}
+
+/// [`holo_draws`] for a post whose hologram class is `c`.
+#[allow(clippy::too_many_arguments)]
+pub fn holo_draws_as(
+    art: &HoloArt,
+    c: &HoloClass,
+    h: &Holo,
+    origin: Vec3,
+    faction: Option<&str>,
+    viewer: u8,
+    camera: &Camera,
+    out: &mut Vec<ParticleDraw>,
+) {
     let rgb = relation_rgb(Relation::of(h.team, viewer), art.bf1);
     let icon = h
         .team
         .and(faction)
         .and_then(|f| art.icons.get(f.to_ascii_lowercase().as_str()));
-    draw_holo(&CONTROLZONE, h, origin, icon, art.bf1, rgb, camera, out);
+    draw_holo(c, h, origin, icon, art.bf1, rgb, camera, out);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -719,7 +817,8 @@ impl Holos {
                 .and_then(|t| walk.teams.get(usize::from(t)))
                 .map(|t| t.faction.as_str());
             let origin = art.origin(&cp.def.name, cp.def.pos);
-            holo_draws(art, h, origin, faction, viewer, camera, &mut out);
+            let c = art.class_of(&cp.def.name);
+            holo_draws_as(art, c, h, origin, faction, viewer, camera, &mut out);
         }
         build::draws(&self.builds, art, walk, camera, &mut out);
         out
@@ -766,8 +865,9 @@ pub fn still_draws(art: &HoloArt, scene: &Scene, camera: &Camera) -> Vec<Particl
             .and_then(|(m, t)| m.teams.get(usize::from(t) - 1))
             .map(|t| t.faction.as_str());
         let origin = art.origin(&cp.name, cp.pos);
-        holo_draws(
+        holo_draws_as(
             art,
+            art.class_of(&cp.name),
             &Holo::steady(team),
             origin,
             faction,
@@ -1225,6 +1325,61 @@ mod tests {
         assert!((90..230).contains(&pops), "{pops} pops in 10 min");
     }
 
+    /// Issue #202: a post class's own `HoloOdf` decides its hologram. BF1
+    /// Geonosis' techno unions name none, BF1 Endor's bunker panel names the
+    /// small one, the Hoth generator and the plain posts the standard one.
+    #[test]
+    #[ignore = "requires GPU and the bf1_geo1 / bf1_end1 / bf1_hot1 bakes"]
+    fn a_post_class_without_holo_odf_has_no_hologram() {
+        let root = crate::assets::baked_root();
+        let mut renderer = Renderer::new_headless(64, 64).unwrap();
+        let geo = crate::assets::load_scene(&root.join("bf1_geo1")).unwrap();
+        let art = HoloArt::load(&mut renderer, &geo);
+        let unions: Vec<&str> = geo
+            .manifest
+            .instances
+            .iter()
+            .filter(|i| i.class.eq_ignore_ascii_case("geo_bldg_technounion_cp"))
+            .map(|i| i.name.as_str())
+            .collect();
+        assert!(!unions.is_empty());
+        for n in unions {
+            assert!(art.bare.contains(n), "{n} draws a hologram");
+        }
+        let plain = geo
+            .manifest
+            .instances
+            .iter()
+            .find(|i| i.class.eq_ignore_ascii_case("com_bldg_controlzone"))
+            .unwrap();
+        assert!(!art.bare.contains(&plain.name));
+        let end = crate::assets::load_scene(&root.join("bf1_end1")).unwrap();
+        let art = HoloArt::load(&mut renderer, &end);
+        let panel = end
+            .manifest
+            .instances
+            .iter()
+            .find(|i| i.class.eq_ignore_ascii_case("end_bldg_bunker_controlpanel"))
+            .unwrap();
+        assert!(!art.bare.contains(&panel.name));
+        assert_eq!(*art.class_of(&panel.name), SMALL);
+        assert_eq!(art.heights.get(&panel.name), Some(&HEIGHT_BUNKER_PANEL));
+        let hot = crate::assets::load_scene(&root.join("bf1_hot1")).unwrap();
+        let art = HoloArt::load(&mut renderer, &hot);
+        let shield = hot
+            .manifest
+            .instances
+            .iter()
+            .find(|i| i.class.eq_ignore_ascii_case("hoth_bldg_shieldgenerator"))
+            .unwrap();
+        assert!(!art.bare.contains(&shield.name));
+        assert_eq!(*art.class_of(&shield.name), CONTROLZONE);
+        assert_eq!(
+            art.heights.get(&shield.name),
+            Some(&HEIGHT_SHIELD_GENERATOR)
+        );
+    }
+
     #[test]
     fn the_large_post_carries_its_hologram_higher() {
         let h = bone_height;
@@ -1239,5 +1394,29 @@ mod tests {
         assert_eq!(h("com_bldg_major_controlzone", None, false), 0.32);
         assert_eq!(h("end_bldg_bunker_controlpanel", None, true), 0.67);
         assert_eq!(h("com_bldg_controlzone", None, true), 0.32);
+    }
+
+    /// The Hoth shield generator's hologram stands at its own bone's height
+    /// in both games (the same skeleton in BF1's and BF2's HOT1), not the
+    /// plain post's 0.32 m.
+    #[test]
+    fn the_hoth_shield_generator_carries_its_hologram_at_its_bone() {
+        for bf1 in [true, false] {
+            for geometry in [Some("hoth_bldg_shieldgenerator"), None] {
+                assert_eq!(
+                    bone_height("hoth_bldg_shieldgenerator", geometry, bf1),
+                    -1.649
+                );
+                assert_eq!(
+                    bone_height("HOTH_bldg_ShieldGenerator", geometry, bf1),
+                    HEIGHT_SHIELD_GENERATOR
+                );
+            }
+        }
+        // A class of another name keeps the default.
+        assert_eq!(
+            bone_height("hoth_bldg_shieldgenerator_dst", None, true),
+            HEIGHT
+        );
     }
 }

@@ -16,6 +16,16 @@ fn tutorial_followup_modal_discards_mouse_preview_and_resume_turn() {
 }
 
 #[test]
+fn p_is_the_galactic_conquest_shop_key() {
+    assert_eq!(menu_key(KeyCode::KeyP), MENU_SHOP);
+    let held = menu_bits(menu_key(KeyCode::KeyP), true);
+    assert_eq!(held, MENU_SHOP);
+    // A fresh press is an edge; holding it is not.
+    assert_eq!(menu_edges(held, 0, 0, false), MENU_SHOP);
+    assert_eq!(menu_edges(held, held, 0, false), 0);
+}
+
+#[test]
 fn saved_wheel_movement_is_repaired_before_sampling() {
     let mut settings = crate::profile::Settings::default();
     let table = &mut settings.keyboard_bindings.table;

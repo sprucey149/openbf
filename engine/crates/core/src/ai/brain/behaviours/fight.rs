@@ -8,7 +8,7 @@ use crate::ai::draw::{
 };
 use crate::ai::state::{AiState, FightState, HoldState, NavTick, Walk};
 use crate::ai::{
-    census, route, snipe, tactic, CIRCLE_PAUSE, CIRCLE_STOP, DODGE_COOLDOWN, FIGHT_BEYOND,
+    census, route, snipe, tactic, AIM_TOLERANCE, CIRCLE_PAUSE, CIRCLE_STOP, DODGE_COOLDOWN, FIGHT_BEYOND,
     FIGHT_SPACING, FIGHT_STEP, HOLD_CLOSE, HOLD_COMMIT, HOLD_MOVE_PERIOD, HOLD_QUIET, HOLD_SPACING,
     HOLD_SPOT_RADIUS, HOLD_STRAFE, REACT_COOLDOWN, REACT_STEP, RING_BACK, RING_SNAP, ROLL_LANE,
     ROLL_LEAD, ROLL_PAST, ROLL_REACH, SIDESTEP_TICKS, STAND_CROUCH, STAND_SHARE,
@@ -78,7 +78,11 @@ pub(in crate::ai) fn fight_position(
     // Card HVYW: against a vehicle every bot stands where it is and shoots
     // (the PS2's stand mode and its band's stop, 4.4 / 4.5; its flank and
     // behind modes are not built) - no ring 75 m round a tank.
-    let stands = e.mount.is_some() || (stander && (anywhere || stands_at(wc, range)));
+    // A soldier on foot steeply above or below, past the pitch the bot's gun
+    // can take: no shot from here, by either style ([`beyond_pitch`]).
+    let steep = beyond_pitch(tk, e);
+    let stands =
+        !steep && (e.mount.is_some() || (stander && (anywhere || stands_at(wc, range))));
     let live = st.hold.filter(|h| sim.tick < h.until);
     let mut h = live.unwrap_or(HoldState {
         spot: pos,
@@ -118,7 +122,7 @@ pub(in crate::ai) fn fight_position(
         // Card TEAM: with no ring point and the target out of reach, walk
         // at the target. Pausing here left BF1 Kashyyyk's last four soldiers
         // 57 m apart in water that refused every ring point (Hard, seed 2).
-        let point = ring_point(sim, tk, e.soldier.pos).or_else(|| {
+        let point = ring_point_from(sim, tk, e.soldier.pos, steep).or_else(|| {
             (nav::xz_dist(pos, e.soldier.pos) >= wc.ai_range[2]).then_some(e.soldier.pos)
         });
         match point {
@@ -177,6 +181,28 @@ pub(in crate::ai) fn fight_position(
         }
     }
     st.hold = Some(h);
+}
+
+/// Is soldier `e` (on foot) steeply above or below bot `tk.me`, past the
+/// pitch its gun can take ([`crate::soldier::Soldier::pitch_limits`], the
+/// class's `PitchLimits`, with the trigger's own [`AIM_TOLERANCE`])? Then
+/// the trigger never opens (`gunner_foot::run`: the pitch error never comes
+/// under the tolerance), so the bot must not stand or pause where it is.
+/// The PS2's ring is the weapon's band whatever the distance
+/// (`FUN_002d9228`), which takes such a bot away from under its target; the
+/// port's ring no wider than the bot's distance did not.
+pub(in crate::ai) fn beyond_pitch(tk: &Tick, e: &Unit) -> bool {
+    if e.mount.is_some() {
+        return false;
+    }
+    let to = e.capsule().center() - tk.eye;
+    let len = to.length();
+    if len < 1e-3 {
+        return false;
+    }
+    let pitch = fmath::asin((to.y / len).clamp(-1.0, 1.0));
+    let (lo, hi) = tk.u.soldier.pitch_limits(&tk.u.consts);
+    pitch <= lo - AIM_TOLERANCE || pitch >= hi + AIM_TOLERANCE
 }
 
 /// Does a bot whose style is to stand STAND with its target at `range`, or
@@ -249,13 +275,26 @@ pub(in crate::ai) fn ring_walk(sim: &Sim, st: &AiState) -> Option<Vec3> {
 /// beyond the target is walked to (kept off the far side, 8 seeds x 32 maps
 /// lost the gain in contact: 11.2 -> 10.2 % against the old 10.0 %).
 fn ring_point(sim: &Sim, tk: &Tick, target: Vec3) -> Option<Vec3> {
+    ring_point_from(sim, tk, target, false)
+}
+
+/// [`ring_point`]; `steep` (the target past the gun's pitch,
+/// [`beyond_pitch`]) takes the PS2's own band, not capped at the bot's
+/// distance, and lets the point lie farther back: a bot under or over its
+/// target has to step back to get a shot at all. Without it two last units
+/// a floor apart on BF1 Bespin Platforms (one 4.6 m straight over the
+/// other, 1 m apart in plan) drew rings under 1 m wide, refused every
+/// point, paused for good and never fired: Normal 40 %, 1/1 tickets, no
+/// outcome in 90,000 ticks (ISSUE-135, seeds 56 and 57 at a88b23d16).
+fn ring_point_from(sim: &Sim, tk: &Tick, target: Vec3, steep: bool) -> Option<Vec3> {
     let Tick { me, u, wc, .. } = *tk;
     let pos = u.soldier.pos;
     let [min, opt, max] = wc.ai_range;
     let d = nav::xz_dist(pos, target);
+    let cap = if steep { f32::MAX } else { d };
     let (lo, hi) = (
-        (opt - 0.2 * (opt - min)).fmin(d),
-        (opt + 0.2 * (max - opt)).fmin(d),
+        (opt - 0.2 * (opt - min)).fmin(cap),
+        (opt + 0.2 * (max - opt)).fmin(cap),
     );
     let draw = |k: u32| unit_unit(me.index, sim.tick, me.gen, SALT_CIRCLE ^ k);
     (0..4u32).find_map(|k| {
@@ -284,7 +323,7 @@ fn ring_point(sim: &Sim, tk: &Tick, target: Vec3) -> Option<Vec3> {
             };
             let len = nav::xz_dist(pos, q);
             // (A hub's point may lie beyond the ring: still no backing away.)
-            if len < 2.0 || nav::xz_dist(q, target) > d + RING_BACK {
+            if len < 2.0 || (!steep && nav::xz_dist(q, target) > d + RING_BACK) {
                 return None;
             }
             let y = sim.ground_point_under(Vec3::new(q.x, pos.y + rise, q.z), false);
@@ -391,7 +430,7 @@ pub(in crate::ai) fn react(
     if x < moves && !walking {
         let ring = enemy
             .filter(|_| st.fight.mode != 0 && st.cmd.is_none() && !wc.ai_distance_table())
-            .and_then(|e| ring_point(sim, tk, e.soldier.pos))
+            .and_then(|e| ring_point_from(sim, tk, e.soldier.pos, beyond_pitch(tk, e)))
             .filter(|p| !sim.death_regions.iter().any(|r| r.contains(*p + Vec3::Y)));
         if let Some(p) = ring {
             h.spot = p;

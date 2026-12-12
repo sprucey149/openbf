@@ -3,8 +3,6 @@
 use super::*;
 use core::fmath::FloatExt;
 
-/// How long the seat view is held after the player dies in a vehicle (BF2: 4 s).
-pub const DEATH_VIEW_HOLD: f32 = 4.0;
 const HANDOVER_RATE: f32 = 2.0;
 const HANDOVER_REACH_SQUARED: f32 = 900.0;
 
@@ -241,25 +239,19 @@ impl WalkSim {
     pub(super) fn next_seat_view(&self) -> Option<Camera> {
         let me = self.sim.units.get(self.player.index as usize)?;
         if !me.alive {
-            return self.seat_view_holds().then_some(()).and(self.seat_view);
+            return self.seat_view;
         }
         me.mount.is_some().then(|| self.camera())
     }
 
-    /// Does a dead rider's seat view still hold? On the ground it holds
-    /// until he respawns: the PS2 player camera keeps its last matrix once
-    /// the hull's destructor clears what it follows (`re-vehicle-death.md`
-    /// §11). Space keeps its 4 s expiry. replace: a PS2 capture of a ground
-    /// vehicle death held on the spawn screen past 4 s.
-    fn seat_view_holds(&self) -> bool {
-        self.seat_view_timer > 0.0 || !self.space_battle()
-    }
-
+    /// A dead rider's held seat view: it holds until he respawns, on the
+    /// ground and in space alike. The PS2 player camera keeps its last
+    /// matrix once the hull's destructor clears what it follows, and the
+    /// death camera set up on the crash is not current (`re-vehicle-death.md`
+    /// §11, a Space Assault crash). replace: a PS2 capture of a vehicle death
+    /// held on the spawn screen past 4 s.
     pub(super) fn held_seat_view(&self) -> Option<Camera> {
         let me = self.sim.units.get(self.player.index as usize)?;
-        if !self.seat_view_holds() {
-            return None;
-        }
         self.seat_view.filter(|_| !me.alive && !me.body)
     }
 

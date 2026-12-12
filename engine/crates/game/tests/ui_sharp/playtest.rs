@@ -133,7 +133,9 @@ fn verify_graphics(out: &std::path::Path) {
     }
     let mut settings = game::profile::Settings {
         fov_scale: cap,
-        low_power_resolution: true,
+        graphics_tier: game::graphics_tier::GraphicsTier::Low,
+        hard_shadows: false,
+        scene_softness: true,
         fps_counter: 1,
         viewpoint: game::profile::Settings::default().viewpoint.toggled(),
         music_volume: 0.33,
@@ -144,7 +146,9 @@ fn verify_graphics(out: &std::path::Path) {
     expected.fov_scale = defaults.fov_scale;
     expected.viewpoint = defaults.viewpoint;
     expected.fps_counter = defaults.fps_counter;
-    expected.low_power_resolution = defaults.low_power_resolution;
+    expected.graphics_tier = defaults.graphics_tier;
+    expected.hard_shadows = defaults.hard_shadows;
+    expected.scene_softness = defaults.scene_softness;
     settings.reset_graphics();
     assert_eq!(
         settings, expected,

@@ -42,6 +42,15 @@ pub(in super::super) enum GcCommandResult {
     ReturnToShell,
 }
 
+/// One Galactic Conquest advisor request for the shell's voice player (`gc_voice.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in super::super) enum GcVoice {
+    /// Play this `mtg_*` line from the galaxy bank, after the others asked with it.
+    Say(String),
+    /// Stop the line playing and drop the ones waiting.
+    Stop,
+}
+
 /// Who applies a campaign's actions (module header).
 pub(in super::super) enum GcDriver {
     /// This machine alone: single player and splitscreen.
@@ -117,6 +126,10 @@ pub(in super::super) struct GcSession {
     seed_counter: u64,
     /// Who applies the actions (module header).
     pub driver: GcDriver,
+    /// Advisor lines asked for since the shell last took them (`gc_voice.rs`).
+    voice: Vec<GcVoice>,
+    /// What the voice observer saw last (`gc_voice.rs`).
+    voice_seen: voice::VoiceSeen,
 }
 
 /// Per-profile Galactic Conquest save directory: `<data_dir>/galactic/<owner_profile>/`.
@@ -145,11 +158,12 @@ pub(in super::super) fn saves_dir(data_dir: &Path, owner_profile: &str) -> PathB
 pub(in super::super) fn gc_extra_input(edges: u32) -> GcExtraInput {
     let square = edges & game::kbm::MENU_SQUARE != 0;
     GcExtraInput {
-        shop: edges & game::kbm::MENU_NORTH != 0,
+        shop: edges & game::kbm::MENU_SHOP != 0,
         prev_fleet: edges & game::kbm::MENU_L1 != 0,
         next_fleet: edges & game::kbm::MENU_R1 != 0,
         delete: square,
         end_turn: square,
+        select_body: None,
     }
 }
 
@@ -328,6 +342,7 @@ pub(in super::super) fn gc_seat_presses<Id: Copy + PartialEq>(
                     next_fleet: p.r1,
                     delete: p.west,
                     end_turn: p.west,
+                    select_body: None,
                 },
             })
         })
@@ -353,42 +368,54 @@ pub(in super::super) fn gc_seat_presses<Id: Copy + PartialEq>(
     out
 }
 
-/// Draw the GC screen's egui layer for a machine with several seats, the mouse acting for
-/// `mouse_seat` (the keyboard's, [`gc_keyboard_seat`]). The live screens keep its clicks
-/// only when that seat may drive them ([`gc_focus`]); otherwise they are drawn from a copy
-/// and change nothing. On the sides screen the mouse is the first seat's: in splitscreen it
-/// flips no seat's side and only confirms; on a LAN machine it moves this machine's rows as
-/// the first seat's cursor does. The seats' view-only menus come last, only the mouse
-/// seat's taking clicks.
-pub(in super::super) fn draw_gc_seats_egui(
-    ctx: &ui::egui::Context,
-    gc: &mut GcUiState,
+/// The mouse's press on a machine with several seats, acting for `mouse_seat` (the keyboard's,
+/// [`gc_keyboard_seat`]; `pane` its local seat) over `target`. Hover writes (the cursor, the
+/// site, the highlighted marker) happen only when that seat may drive the screen
+/// ([`gc_mouse_drives`]); otherwise the press changes nothing, except on the splitscreen sides
+/// screen: a click on the mouse seat's own row flips its side, and the host seat's click on
+/// Confirm Sides starts (its Start). The press goes to [`step_gc_seats`] with the pads'.
+pub(in super::super) fn gc_pointer_press(
+    ui: &mut GcUiState,
     session: Option<&GcSession>,
     mouse_seat: u8,
-) -> Option<GcUiCommand> {
-    let focus = gc_focus(gc, session);
-    let lead = gc_lead_seat(gc, session);
-    let cmd = if gc_mouse_drives(gc, session, mouse_seat) {
-        ui::shell_ps2::galactic::draw_galactic_egui(ctx, gc)
-    } else {
-        let mut view = gc.clone();
-        let cmd = ui::shell_ps2::galactic::draw_galactic_egui(ctx, &mut view);
-        match cmd {
-            Some(GcUiCommand::ConfirmSides(_))
-                if focus == GcFocus::EachSeat && mouse_seat == lead =>
-            {
-                Some(GcUiCommand::ConfirmSides(
-                    gc.seats.iter().map(|s| (s.seat, s.side)).collect(),
-                ))
-            }
-            _ => None,
-        }
+    pane: u8,
+    target: ui::shell_ps2::galactic::GcTarget,
+    click: bool,
+) -> Option<GcSeatPress> {
+    use ui::shell_ps2::galactic::{press_for, GcTarget};
+    let mut press = GcSeatPress {
+        seat: mouse_seat,
+        pane,
+        keyboard: true,
+        ..Default::default()
     };
-    let menu = ui::shell_ps2::galactic::draw_gc_view_menus(ctx, gc, Some(mouse_seat));
-    menu.or(cmd)
+    if gc_mouse_drives(ui, session, mouse_seat) {
+        let p = press_for(ui, target, click);
+        press.input = p.input;
+        press.start = p.start;
+        press.extra = p.extra;
+        return p.any().then_some(press);
+    }
+    let focus = gc_focus(ui, session);
+    if focus != GcFocus::EachSeat || !click {
+        return None;
+    }
+    let row = match target {
+        GcTarget::Row(row) | GcTarget::Step { row, .. } => row,
+        _ => return None,
+    };
+    match ui.seats.get(row) {
+        // A seat's own row flips its own side.
+        Some(seat) if seat.seat == mouse_seat => press.input.confirm = true,
+        Some(_) => return None,
+        // Confirm Sides: the host seat's Start.
+        None if mouse_seat == gc_lead_seat(ui, session) => press.start = true,
+        None => return None,
+    }
+    Some(press)
 }
 
-/// Whether the mouse, acting for `mouse_seat`, drives the live screens ([`draw_gc_seats_egui`]).
+/// Whether the mouse, acting for `mouse_seat`, drives the live screens ([`gc_pointer_press`]).
 pub(in super::super) fn gc_mouse_drives(
     ui: &GcUiState,
     session: Option<&GcSession>,
@@ -508,6 +535,7 @@ fn merge_press(merged: &mut GcSeatPress, p: &GcSeatPress) {
     x.next_fleet |= y.next_fleet;
     x.delete |= y.delete;
     x.end_turn |= y.end_turn;
+    x.select_body = x.select_body.or(y.select_body);
 }
 
 /// `seat`'s name: its LAN seat's, else its row on the sides screen, else "P<n>".
@@ -617,28 +645,40 @@ fn parse_overlay_file(path: &Path) -> Option<GalaxyLayer> {
     }
 }
 
-/// Scan `<data_dir>/mods/<mod_id>/galactic.ron` for each active mod and
-/// `<data_dir>/galactic/overlays/*.ron` for user overlays, parsing each existing file
-/// as a [`GalaxyLayer`]. Read/parse errors are logged and skipped.
+/// Scan `<data_dir>/mods/<mod_id>/galactic.ron` for each active mod (else the overlay
+/// `bake mod-convert` imported from the mod's PC Galactic Conquest, in its cache) and
+/// `<data_dir>/galactic/overlays/*.ron` for user overlays, parsing each existing file as a
+/// [`GalaxyLayer`]. Each layer comes with the mod it belongs to (`None` for a user overlay).
+/// Read/parse errors are logged and skipped. An imported overlay is trimmed to `base` first
+/// ([`trim_imported_overlay`]), so a stale import never sinks the whole mod merge.
 pub(in super::super) fn load_overlays_from_data_dir(
     data_dir: &Path,
-    active_mod_folders: &[(String, String)],
-) -> Vec<GalaxyLayer> {
+    mounted: &[game::mods_runtime::MountedMod],
+    base: &GalaxyDef,
+) -> Vec<(Option<String>, GalaxyLayer)> {
     let mut overlays = Vec::new();
+    let mut imported = Vec::new();
     let mods_root = data_dir.join("mods");
-    for (mod_id, folder_name) in active_mod_folders {
-        let by_id = mods_root.join(mod_id).join("galactic.ron");
+    for m in mounted {
+        let by_id = mods_root.join(&m.mod_id).join("galactic.ron");
         let candidate = if by_id.is_file() {
             Some(by_id)
-        } else if !folder_name.is_empty() && folder_name != mod_id {
-            let by_folder = mods_root.join(folder_name).join("galactic.ron");
+        } else if !m.folder_name.is_empty() && m.folder_name != m.mod_id {
+            let by_folder = mods_root.join(&m.folder_name).join("galactic.ron");
             by_folder.is_file().then_some(by_folder)
         } else {
             None
         };
         if let Some(path) = candidate {
             if let Some(layer) = parse_overlay_file(&path) {
-                overlays.push(layer);
+                overlays.push((Some(m.mod_id.clone()), layer));
+            }
+            continue;
+        }
+        let path = m.cache_dir.join(extensions::mods::MOD_CACHE_GC_OVERLAY);
+        if path.is_file() {
+            if let Some(layer) = parse_overlay_file(&path) {
+                imported.push((m.mod_id.clone(), layer));
             }
         }
     }
@@ -658,12 +698,98 @@ pub(in super::super) fn load_overlays_from_data_dir(
         paths.sort();
         for path in paths {
             if let Some(layer) = parse_overlay_file(&path) {
-                overlays.push(layer);
+                overlays.push((None, layer));
             }
         }
     }
 
+    // Imported overlays come last: a hand-written placement of the same map wins.
+    for (mod_id, layer) in imported {
+        let placed: BTreeSet<MapRef> = overlays
+            .iter()
+            .flat_map(|(_, l)| l.bodies.values())
+            .flat_map(|b| b.sites.values().map(|s| s.map.clone()))
+            .collect();
+        let (layer, notes) = trim_imported_overlay(layer, base, &placed);
+        for n in notes {
+            eprintln!("galactic: imported GC of mod {mod_id}: {n}");
+        }
+        overlays.push((Some(mod_id), layer));
+    }
     overlays
+}
+
+/// An imported overlay as the merge can take it: sites only on bodies `base` has, none whose
+/// map an earlier overlay already placed, and lanes only between bodies `base` has. The
+/// importer checks the same against the galaxy it was baked with; this guards a mod cache
+/// that outlived that galaxy. Returns what was left out.
+pub(in super::super) fn trim_imported_overlay(
+    mut layer: GalaxyLayer,
+    base: &GalaxyDef,
+    placed: &BTreeSet<MapRef>,
+) -> (GalaxyLayer, Vec<String>) {
+    let mut notes = Vec::new();
+    layer.bodies.retain(|id, body| {
+        if !base.bodies.contains_key(id) {
+            notes.push(format!(
+                "body {id} is not in the galaxy; its sites are left out"
+            ));
+            return false;
+        }
+        body.sites.retain(|site_id, site| {
+            let keep = !placed.contains(&site.map);
+            if !keep {
+                notes.push(format!(
+                    "site {site_id} is already placed by another overlay"
+                ));
+            }
+            keep
+        });
+        !body.sites.is_empty()
+    });
+    layer.lanes.retain(|l| {
+        let keep = base.bodies.contains_key(&l.a) && base.bodies.contains_key(&l.b);
+        if !keep {
+            notes.push(format!(
+                "lane {}-{} names a body not in the galaxy",
+                l.a, l.b
+            ));
+        }
+        keep
+    });
+    (layer, notes)
+}
+
+/// The custom eras mod overlays declare, as merge inputs (an overlay's sides come before the
+/// ones read from the mod's mission files, plan 4.10). A user overlay's eras belong to no mod
+/// and are left out.
+fn overlay_era_inputs(overlays: &[(Option<String>, GalaxyLayer)]) -> Vec<ModEraInput> {
+    let mut out: Vec<ModEraInput> = Vec::new();
+    for (mod_id, layer) in overlays {
+        for (era_id, era) in &layer.eras {
+            let Some(mod_id) = mod_id else {
+                eprintln!("galactic: user overlay era {era_id} left out: it names no mod");
+                continue;
+            };
+            if out.iter().any(|e| &e.era_id == era_id) {
+                continue;
+            }
+            let name = |i: usize| {
+                if era.side_names[i].is_empty() {
+                    side_display_name(&era.sides[i])
+                } else {
+                    era.side_names[i].clone()
+                }
+            };
+            out.push(ModEraInput {
+                mod_id: mod_id.clone(),
+                era_id: era_id.clone(),
+                sides: era.sides.clone(),
+                side_names: [name(0), name(1)],
+            });
+        }
+    }
+    out
 }
 
 fn resolve_custom_era_sides(
@@ -713,10 +839,16 @@ struct ModInputs {
     era_display_names: BTreeMap<String, String>,
 }
 
-fn gather_mod_inputs(mounted: &[game::mods_runtime::MountedMod]) -> ModInputs {
+fn gather_mod_inputs(
+    mounted: &[game::mods_runtime::MountedMod],
+    overlay_eras: Vec<ModEraInput>,
+) -> ModInputs {
     let mut mod_maps = Vec::new();
-    let mut mod_eras = Vec::new();
-    let mut era_mod_map = BTreeMap::new();
+    let mut era_mod_map: BTreeMap<String, String> = overlay_eras
+        .iter()
+        .map(|e| (e.era_id.clone(), e.mod_id.clone()))
+        .collect();
+    let mut mod_eras = overlay_eras;
     let mut era_display_names = BTreeMap::new();
 
     for m in mounted {
@@ -927,17 +1059,14 @@ impl GcSession {
         scene_positions: &BTreeMap<String, [f32; 3]>,
         splitscreen: bool,
     ) -> Self {
-        let mod_folders: Vec<(String, String)> = mounted
-            .iter()
-            .map(|m| (m.mod_id.clone(), m.folder_name.clone()))
-            .collect();
-        let overlays = load_overlays_from_data_dir(data_dir, &mod_folders);
+        let tagged = load_overlays_from_data_dir(data_dir, mounted, &base_def);
         let ModInputs {
             maps: mod_maps,
             eras: mod_eras,
             era_mod_map,
             era_display_names,
-        } = gather_mod_inputs(mounted);
+        } = gather_mod_inputs(mounted, overlay_era_inputs(&tagged));
+        let overlays: Vec<GalaxyLayer> = tagged.into_iter().map(|(_, l)| l).collect();
 
         let def = if overlays.is_empty() && mod_maps.is_empty() && mod_eras.is_empty() {
             base_def
@@ -1003,6 +1132,8 @@ impl GcSession {
             cached_saves: Vec::new(),
             seed_counter,
             driver: GcDriver::Local,
+            voice: Vec::new(),
+            voice_seen: Default::default(),
         }
     }
 
@@ -1109,6 +1240,10 @@ impl GcSession {
         let Some(state) = self.state.as_mut() else {
             return Err("no active galactic conquest state".into());
         };
+        // The result line needs the battle's attacker, which the outcome clears.
+        if let Some(p) = &state.pending {
+            self.voice_seen.attacker = Some(p.attacker);
+        }
         let result = apply_outcome(state, GcOutcome { winner: winner_side })?;
         let campaign_over = result.campaign_winner.is_some();
         self.last_result = Some(result);
@@ -1137,19 +1272,21 @@ impl GcSession {
         }
         for (id, scen) in &self.def.scenarios {
             if !scenarios.iter().any(|s| &s.id == id) {
+                // A mod era shows the name its mod gives it.
+                let era_name = self
+                    .era_display_names
+                    .get(&scen.era)
+                    .cloned()
+                    .unwrap_or_else(|| era_display_name(&scen.era));
                 scenarios.push(GcScenarioOption {
                     id: id.clone(),
-                    label: format!(
-                        "{} — {}",
-                        side_display_name(&scen.human_side),
-                        era_display_name(&scen.era)
-                    ),
-                    era: era_display_name(&scen.era),
+                    label: format!("{} - {}", side_display_name(&scen.human_side), era_name),
+                    era: era_name.clone(),
                     human_side: side_display_name(&scen.human_side),
                     description: format!(
                         "Command {} in {}.",
                         side_display_name(&scen.human_side),
-                        era_display_name(&scen.era)
+                        era_name
                     ),
                 });
             }
@@ -1253,7 +1390,12 @@ impl GcSession {
                 .iter()
                 .any(|m| matches!(m, GcAction::Move { to, land: None, .. } if to == body_id));
 
-            let can_build_here = can_build_fleet(state, active, body_id).is_ok();
+            // Short of credits the build is still offered: pressing it hears the advisor
+            // say so, as on the original's fleet screen.
+            let can_build_here = match can_build_fleet(state, active, body_id) {
+                Ok(_) => true,
+                Err(e) => e.starts_with("not enough credits"),
+            };
             let neighbors = state
                 .galaxy
                 .neighbours(body_id)
@@ -1494,7 +1636,7 @@ impl GcSession {
                         BattleKind::Ground => "Ground",
                     };
                     format!(
-                        "Turn {}: {} at {} — {} victory",
+                        "Turn {}: {} at {} - {} victory",
                         e.turn,
                         kind,
                         e.body,
@@ -1639,7 +1781,21 @@ impl GcSession {
     }
 
     /// Handle one UI command, mutating `GcState`, running AI turns, autosaving, and syncing `ui`.
+    /// The command's own advisor line is asked for from the campaign as it stood before it.
     pub(in super::super) fn handle_command(
+        &mut self,
+        cmd: GcUiCommand,
+        ui: &mut GcUiState,
+        save_dir: &Path,
+        owner_profile: &str,
+    ) -> GcCommandResult {
+        let lines = self.command_voice(&cmd, ui);
+        let res = self.apply_command(cmd, ui, save_dir, owner_profile);
+        self.voice.extend(lines.into_iter().map(GcVoice::Say));
+        res
+    }
+
+    fn apply_command(
         &mut self,
         cmd: GcUiCommand,
         ui: &mut GcUiState,
@@ -1852,6 +2008,8 @@ impl GcSession {
                 self.lan_after_change(ui, ui.screen);
                 self.ask_launch(res)
             }
+            // The shell opens the shared Options pages over the GC screens.
+            GcUiCommand::OpenOptions => GcCommandResult::Stay,
             GcUiCommand::ReturnToShell | GcUiCommand::QuitToShell => {
                 if !self.is_lan_peer() {
                     self.autosave(save_dir);
@@ -2786,6 +2944,9 @@ impl GcSession {
     }
 }
 
+#[path = "gc_voice.rs"]
+mod voice;
+
 #[cfg(test)]
 #[path = "galactic_lan_tests.rs"]
 mod lan_tests;
@@ -3440,6 +3601,156 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
+    /// The overlay `bake mod-convert` imports from a PC mod GC (cache `galactic/imported.ron`)
+    /// gives the session its site, its era's sides and its scenario; a body the galaxy lacks
+    /// is trimmed instead of sinking the merge, and a hand-written `galactic.ron` replaces it.
+    #[test]
+    fn imported_mod_gc_overlay_joins_the_session() {
+        let tmp =
+            std::env::temp_dir().join(format!("openbf_gc_imported_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let data_dir = tmp.join("openbf_data");
+        let cache_dir = tmp.join("cache/kotor_mod");
+        std::fs::create_dir_all(cache_dir.join("galactic")).unwrap();
+
+        let mut base_def = test_galaxy_def();
+        let mut kas = base_def.bodies["nab"].clone();
+        kas.name = "Kashyyyk".into();
+        kas.anchor = Anchor::Entity("kas".into());
+        kas.sky_world = "kas".into();
+        kas.sites = BTreeMap::from([(
+            "bf2.kas2".into(),
+            Site {
+                map: MapRef {
+                    game: "bf2".into(),
+                    code: "kas2".into(),
+                },
+                role: SiteRole::Ground,
+                marker: SiteMarker::Ring,
+                values: None,
+                tags: Vec::new(),
+                links: None,
+            },
+        )]);
+        base_def.bodies.insert("kas".into(), kas);
+        for other in ["nab", "tat"] {
+            base_def.lanes.push(Lane {
+                a: "kas".into(),
+                b: other.into(),
+                eras: LaneEras::All,
+            });
+        }
+
+        let imported = r#"(
+            bodies: {
+                "kas": (sites: {
+                    "mod.kotor_mod.kor1": (map: (game: "mod:kotor_mod", code: "kor1"), role: Ground),
+                }),
+                "zzz": (sites: {
+                    "mod.kotor_mod.kor2": (map: (game: "mod:kotor_mod", code: "kor2"), role: Ground),
+                }),
+            },
+            lanes: [(a: "kas", b: "zzz", eras: Only(["k"]))],
+            eras: {
+                "k": (sides: ("jed", "sit"), side_names: ("Jedi Order", "Sith Empire"),
+                      starts: {"jed": ["tat"], "sit": ["kas"]}),
+            },
+            scenarios: {
+                "mod.kotor_mod.kotor": (era: "k", name_key: "kotor", human_side: "sit", holds: ["kas"]),
+            },
+        )"#;
+        std::fs::write(
+            cache_dir.join(extensions::mods::MOD_CACHE_GC_OVERLAY),
+            imported,
+        )
+        .unwrap();
+
+        let map = |key: &str| extensions::mods::ModMapSummary {
+            stock_row: None,
+            map_key: key.into(),
+            legacy_code: key.into(),
+            display_name: key.into(),
+            description: String::new(),
+            source_lvl: format!("{key}.lvl"),
+            variant_title: None,
+            modes_cw: Vec::new(),
+            modes_gcw: Vec::new(),
+            // The mission files would give other sides; the overlay's win.
+            modes_custom_eras: BTreeMap::from([("k".into(), vec!["con".into()])]),
+            missions: Vec::new(),
+            sound_planets: Vec::new(),
+            era_overrides: BTreeMap::new(),
+        };
+        let mounted = vec![game::mods_runtime::MountedMod {
+            mod_id: "kotor_mod".into(),
+            namespace: "kotor_mod".into(),
+            folder_name: "kotor_mod".into(),
+            display_name: "KOTOR Mod".into(),
+            legacy_addon_id: None,
+            cache_dir: cache_dir.clone(),
+            source_fingerprint: "fp".into(),
+            maps: vec![map("kor1"), map("kor2")],
+            declared_overrides: Vec::new(),
+            replacement_key: String::new(),
+            replaces_gameplay: false,
+            warnings: Vec::new(),
+        }];
+        let mut installed = test_installed_maps();
+        for code in ["kor1", "kor2"] {
+            installed.insert(MapRef {
+                game: "mod:kotor_mod".into(),
+                code: code.into(),
+            });
+        }
+        installed.insert(MapRef {
+            game: "bf2".into(),
+            code: "kas2".into(),
+        });
+
+        let session = GcSession::from_def_and_mods(
+            base_def.clone(),
+            &data_dir,
+            installed.clone(),
+            &mounted,
+            &BTreeMap::new(),
+            false,
+        );
+        assert!(session.def.bodies["kas"]
+            .sites
+            .contains_key("mod.kotor_mod.kor1"));
+        assert!(
+            !session.def.bodies.contains_key("zzz"),
+            "the unknown body is trimmed"
+        );
+        let era = &session.def.eras["k"];
+        assert_eq!(era.sides, ["jed".to_owned(), "sit".to_owned()]);
+        assert_eq!(era.starts["sit"], ["kas"]);
+        assert_eq!(
+            session.era_mod_map.get("k").map(String::as_str),
+            Some("kotor_mod")
+        );
+        let scenario = &session.def.scenarios["mod.kotor_mod.kotor"];
+        assert_eq!(scenario.human_side, "sit");
+        let mut ui = GcUiState::default();
+        session.sync_ui(&mut ui);
+        assert!(ui.scenarios.iter().any(|s| s.id == "mod.kotor_mod.kotor"));
+
+        // A hand-written overlay beside the mod replaces the import.
+        std::fs::create_dir_all(data_dir.join("mods/kotor_mod")).unwrap();
+        std::fs::write(data_dir.join("mods/kotor_mod/galactic.ron"), "()").unwrap();
+        let session = GcSession::from_def_and_mods(
+            base_def,
+            &data_dir,
+            installed,
+            &mounted,
+            &BTreeMap::new(),
+            false,
+        );
+        assert!(!session.def.scenarios.contains_key("mod.kotor_mod.kotor"));
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
     #[test]
     fn victory_movie_queues_once_for_decided_winner() {
         assert_eq!(victory_movie_name("rep"), "gcwinrep1");
@@ -3985,6 +4296,11 @@ mod tests {
         let p = gc_seat_presses(&free, &[(0, 0), (1, 1)], &[(11, y)], 0)[0];
         assert_eq!(p.seat, 1);
         assert!(p.extra.shop && p.extra.end_turn && p.extra.next_fleet && !p.input.back);
+        // The keyboard's P is its shop, for the keyboard's seat.
+        let k = gc_seat_presses::<u32>(&owners, &[(0, 0), (1, 1)], &[], game::kbm::MENU_SHOP)[0];
+        assert!(k.keyboard && k.seat == 1 && k.extra.shop && !k.input.back);
+        assert!(gc_extra_input(game::kbm::MENU_SHOP).shop);
+        assert!(!gc_extra_input(32).shop);
     }
 
     /// The seats with an open view-only menu.
@@ -4096,6 +4412,78 @@ mod tests {
         split_step(&mut session, &mut menus, &save_dir, &[esc0]);
         assert_eq!(menus.galactic.screen, GcScreen::GcPause);
         assert!(view_seats(&menus).is_empty());
+    }
+
+    #[test]
+    fn gc_split_a_pointer_from_a_seat_that_may_not_drive_changes_nothing() {
+        use ui::shell_ps2::galactic::GcTarget;
+        let (mut session, mut menus, save_dir) = split_campaign(&[(0, 0), (1, 0)], "ptr");
+        let before = menus.galactic.clone();
+        // P2 holds the mouse: hovering or clicking a marker neither highlights nor selects.
+        for click in [false, true] {
+            let p = gc_pointer_press(
+                &mut menus.galactic,
+                Some(&session),
+                1,
+                1,
+                GcTarget::Body(1),
+                click,
+            );
+            assert!(p.is_none());
+        }
+        assert_eq!(menus.galactic, before);
+        // P1's mouse selects, through the same seat press path as its pad.
+        let p = gc_pointer_press(
+            &mut menus.galactic,
+            Some(&session),
+            0,
+            0,
+            GcTarget::Body(1),
+            true,
+        )
+        .expect("the commander's click");
+        assert_eq!(menus.galactic.hover_body, Some(1));
+        let id = menus.galactic.bodies[1].id.clone();
+        assert_eq!(
+            split_step(&mut session, &mut menus, &save_dir, &[p]),
+            Some(GcUiCommand::SelectBody(id))
+        );
+    }
+
+    #[test]
+    fn gc_split_sides_the_host_seats_click_on_confirm_confirms() {
+        use ui::shell_ps2::galactic::GcTarget;
+        let mut menus = ShellMenus::new(&|_k, en| en.to_owned());
+        menus.page = Page::GalacticConquest;
+        menus.galactic.from_split = true;
+        menus.galactic.seats = (0..2)
+            .map(|seat| ui::shell_ps2::galactic::GcSeatAssignment {
+                seat,
+                name: format!("P{}", seat + 1),
+                side: 0,
+                editable: true,
+            })
+            .collect();
+        menus.galactic.set_screen(GcScreen::Sides);
+        let confirm = GcTarget::Row(2);
+        // P2's click on Confirm does nothing; on its own row it flips its side only.
+        assert!(gc_pointer_press(&mut menus.galactic, None, 1, 1, confirm, true).is_none());
+        let p = gc_pointer_press(&mut menus.galactic, None, 1, 1, GcTarget::Row(1), true).unwrap();
+        assert_eq!(step_gc_seats(&mut menus, None, &[p]), None);
+        let sides: Vec<u8> = menus.galactic.seats.iter().map(|s| s.side).collect();
+        assert_eq!(sides, [0, 1]);
+        // P1 (the host seat) may not flip P2's row, and its click on Confirm starts.
+        assert!(
+            gc_pointer_press(&mut menus.galactic, None, 0, 0, GcTarget::Row(1), true).is_none()
+        );
+        let p = gc_pointer_press(&mut menus.galactic, None, 0, 0, confirm, true).unwrap();
+        assert_eq!(
+            step_gc_seats(&mut menus, None, &[p]),
+            Some(ShellCommand::Galactic(GcUiCommand::ConfirmSides(vec![
+                (0, 0),
+                (1, 1)
+            ])))
+        );
     }
 
     #[test]

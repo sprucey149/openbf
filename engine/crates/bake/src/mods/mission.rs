@@ -285,6 +285,7 @@ pub fn mission_to_ron(
                 .iter()
                 .map(|(name, actions)| (name.clone(), actions.iter().map(world_action).collect()))
                 .collect(),
+            object_respawned: Vec::new(),
         },
         class_properties: m.class_properties.clone(),
         script_setup: (m.script_pick.is_some() || m.script_multiplayer)

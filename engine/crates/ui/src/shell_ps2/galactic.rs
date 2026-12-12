@@ -2,9 +2,11 @@
 //!
 //! Pure, headless-testable state snapshots (`GcUiState` and summaries),
 //! `GcUiCommand`s emitted back to `game` via `ShellCommand::Galactic`, pad/keyboard
-//! navigation (`ShellMenus::step_galactic` / `step_galactic_with_extra`), 2D HUD
-//! overlay rendering (`Ctx::galactic_page`), and interactive egui rendering
-//! (`draw_galactic_egui`) for mouse, keyboard, and gamepad alike.
+//! navigation (`ShellMenus::step_galactic` / `step_galactic_with_extra`), and the
+//! drawing and hit test of every screen through the shell's shared components
+//! (`view`: the shell stack, the value stack, the list window and popups, the HUD
+//! primitives). The mouse goes through the same steps: a pointer target becomes a
+//! press (`hit::press_for`), hover focusing and a click confirming.
 
 use super::{Page, ShellCommand, ShellMenus};
 use crate::menu::MenuInput;
@@ -285,6 +287,9 @@ pub struct GcExtraInput {
     /// Pad X / Keyboard Space: end the turn on `GalaxyOverview` (the shell's
     /// Square is its Done, as on the stats pages).
     pub end_turn: bool,
+    /// A click on a galaxy marker (`GalaxyOverview`): select that body (its index in
+    /// `GcUiState::bodies`), as a direction press selects a neighbour.
+    pub select_body: Option<usize>,
 }
 
 /// Commands emitted from the Galactic Conquest UI back to `game`.
@@ -352,6 +357,8 @@ pub enum GcUiCommand {
     DeleteSave {
         save_id: String,
     },
+    /// The GC menu's Options row: the shared Options pages over the GC screens.
+    OpenOptions,
     QuitToShell,
 }
 
@@ -416,7 +423,8 @@ pub struct GcProjectedBeacon {
     pub out_of_play: bool,
 }
 
-/// Per-frame 2D projections computed by `GalaxyView` for the egui galaxy overlay.
+/// Per-frame 2D projections computed by `GalaxyView` for the galaxy overlay, in the
+/// window's physical pixels (the HUD pass's own).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct GcViewportOverlay {
     pub lanes: Vec<GcProjectedLane>,
@@ -440,7 +448,16 @@ pub struct GcViewMenu {
 }
 
 /// The GC menu's rows, shared by the commander's menu and the view-only one.
-pub const GC_MENU_ROWS: [&str; 5] = ["Resume", "Save Game", "Save As New", "Load Game", "Quit to Shell"];
+/// Resume and Options first, as on the Rise of the Empire menu; Options opens the shared
+/// Options pages.
+pub const GC_MENU_ROWS: [&str; 6] = [
+    "Resume",
+    "Options",
+    "Save Game",
+    "Save As New",
+    "Load Game",
+    "Quit to Shell",
+];
 
 /// The view-only menu's extra row on a LAN guest: leaving the LAN game is its own choice.
 pub const GC_MENU_LEAVE: &str = "Leave Game";
@@ -507,9 +524,18 @@ pub struct GcUiState {
     pub campaign_end: Option<GcEndSummary>,
     pub saves: Vec<GcSaveSummary>,
     pub saves_mode_save: bool,
-    /// The save `Saves` asks about before deleting it (pad Square or the
-    /// row's Delete button once; Square, A or Yes again deletes it).
+    /// The save `Saves` asks about before deleting it (pad Square or a click
+    /// on the Delete help once): the shared Yes / No popup.
     pub delete_confirm: Option<String>,
+    /// The delete popup's focus is on Yes. It opens on No, as the campaign
+    /// save list and the PS2 do (`[ours]` for GC: the original has no GC save
+    /// list of its own).
+    pub delete_focus_yes: bool,
+    /// The save list's first shown row ([`super::campaign_saves::list_first`]).
+    pub list_first: usize,
+    /// The galaxy marker under the pointer this frame (its index in `bodies`): drawn
+    /// highlighted only, so the camera does not chase the pointer.
+    pub hover_body: Option<usize>,
     pub status_message: Option<String>,
     pub overlay: GcViewportOverlay,
     /// This machine may act now (single player: always). A LAN watcher, or a
@@ -570,6 +596,9 @@ impl Default for GcUiState {
             saves: Vec::new(),
             saves_mode_save: false,
             delete_confirm: None,
+            delete_focus_yes: false,
+            list_first: 0,
+            hover_body: None,
             status_message: None,
             overlay: GcViewportOverlay::default(),
             can_act: true,
@@ -586,7 +615,7 @@ pub fn stock_scenarios() -> Vec<GcScenarioOption> {
     vec![
         GcScenarioOption {
             id: "cw_rep".into(),
-            label: "Republic — Clone Wars".into(),
+            label: "Republic - Clone Wars".into(),
             era: "Clone Wars".into(),
             human_side: "Republic".into(),
             description: "Lead the Grand Army of the Republic against the Separatist Alliance."
@@ -594,21 +623,21 @@ pub fn stock_scenarios() -> Vec<GcScenarioOption> {
         },
         GcScenarioOption {
             id: "cw_cis".into(),
-            label: "CIS — Clone Wars".into(),
+            label: "CIS - Clone Wars".into(),
             era: "Clone Wars".into(),
             human_side: "CIS".into(),
             description: "Command the Separatist droid armies to overthrow the Republic.".into(),
         },
         GcScenarioOption {
             id: "gcw_all".into(),
-            label: "Rebel Alliance — Galactic Civil War".into(),
+            label: "Rebel Alliance - Galactic Civil War".into(),
             era: "Galactic Civil War".into(),
             human_side: "Rebels".into(),
             description: "Rally the Rebel Alliance to free the galaxy from Imperial rule.".into(),
         },
         GcScenarioOption {
             id: "gcw_imp".into(),
-            label: "Galactic Empire — Galactic Civil War".into(),
+            label: "Galactic Empire - Galactic Civil War".into(),
             era: "Galactic Civil War".into(),
             human_side: "Empire".into(),
             description: "Crush the Rebellion and secure Imperial order across the galaxy.".into(),
@@ -638,17 +667,26 @@ impl GcUiState {
         self.cursor = 0;
         self.secondary_cursor = 0;
         self.delete_confirm = None;
+        self.list_first = 0;
     }
 
-    /// First step of deleting save `id`: ask, delete nothing yet.
+    /// First step of deleting save `id`: ask, delete nothing yet. The question
+    /// opens on No.
     pub fn ask_delete(&mut self, id: &str) {
         self.delete_confirm = Some(id.to_owned());
+        self.delete_focus_yes = false;
     }
 
     /// The answer to [`Self::ask_delete`]: yes deletes the save asked about.
     pub fn answer_delete(&mut self, yes: bool) -> Option<GcUiCommand> {
         let save_id = self.delete_confirm.take()?;
         yes.then_some(GcUiCommand::DeleteSave { save_id })
+    }
+
+    /// Whether this screen opens the purchase menu on the shop button (pad North, keyboard P;
+    /// section 4.13): the galaxy overview and the body view.
+    pub fn opens_shop(&self) -> bool {
+        matches!(self.screen, GcScreen::GalaxyOverview | GcScreen::BodyView)
     }
 
     /// Currently focused body summary, if any.
@@ -712,11 +750,11 @@ impl GcUiState {
         self.card_pick_choices.len() + 1 // + "No Card"
     }
 
-    fn saves_row_count(&self) -> usize {
+    pub(crate) fn saves_row_count(&self) -> usize {
         self.saves.len() + usize::from(self.saves_mode_save)
     }
 
-    fn has_free_card_slot(&self) -> bool {
+    pub(crate) fn has_free_card_slot(&self) -> bool {
         self.held_cards.iter().any(Option::is_none)
     }
 }
@@ -726,6 +764,72 @@ fn wrap_step(current: usize, len: usize, delta: isize) -> usize {
         return 0;
     }
     (current as isize + delta).rem_euclid(len as isize) as usize
+}
+
+/// The node a stick or arrow press moves to on the galaxy overview (section 4.13): among
+/// `neighbours` (id, screen position), the one whose screen direction from `origin` best
+/// matches `aim` (`+x` right, `+y` up), ahead of it only. Ties go to the lower id.
+pub fn lane_step<'a>(
+    origin: [f32; 2],
+    aim: [f32; 2],
+    neighbours: impl IntoIterator<Item = (&'a str, [f32; 2])>,
+) -> Option<&'a str> {
+    let len = aim[0].hypot(aim[1]);
+    if len <= 1e-6 {
+        return None;
+    }
+    // Screen y grows downward.
+    let aim = glam::Vec2::new(aim[0], -aim[1]) / len;
+    let origin = glam::Vec2::from(origin);
+    neighbours
+        .into_iter()
+        .filter_map(|(id, pos)| {
+            let delta = glam::Vec2::from(pos) - origin;
+            let dist = delta.length();
+            if dist <= 1e-4 {
+                return None;
+            }
+            let dot = (delta / dist).dot(aim);
+            (dot > 0.0).then_some((dot, id))
+        })
+        .max_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| idb.cmp(ida)))
+        .map(|(_, id)| id)
+}
+
+impl GcUiState {
+    /// The body a direction press moves the overview cursor to (section 4.13): the selected
+    /// body's lane neighbour nearest the direction on screen. With no lane neighbour that way,
+    /// the nearest-direction body of all, so a body off this era's lanes is still reachable.
+    /// `None` without the 3D overview's positions (the caller steps the list instead).
+    fn overview_step(&self, aim: [f32; 2]) -> Option<usize> {
+        let current = self.current_body()?;
+        let pos_of = |id: &str| {
+            self.overlay
+                .bodies
+                .iter()
+                .find(|b| b.id == id)
+                .map(|b| b.pos)
+        };
+        let origin = pos_of(&current.id)?;
+        let lane = current
+            .neighbors
+            .iter()
+            .filter_map(|n| Some((n.as_str(), pos_of(n)?)));
+        let id = lane_step(origin, aim, lane).or_else(|| {
+            let all = self
+                .overlay
+                .bodies
+                .iter()
+                .filter(|b| b.id != current.id)
+                .map(|b| (b.id.as_str(), b.pos));
+            lane_step(origin, aim, all)
+        });
+        // No body at all that way: stay.
+        Some(
+            id.and_then(|id| self.bodies.iter().position(|b| b.id == id))
+                .unwrap_or(self.selected_body),
+        )
+    }
 }
 
 /// Step Galactic Conquest input directly on `GcUiState`.
@@ -1004,10 +1108,34 @@ fn step_galaxy_overview(
     if extra.end_turn && gc.can_act {
         return (Some(GcUiCommand::SkipTurn), false, Some(MenuSound::Accept));
     }
+    if let Some(i) = extra.select_body.filter(|&i| i < gc.bodies.len()) {
+        if i == gc.selected_body {
+            return (None, false, None);
+        }
+        gc.selected_body = i;
+        let id = gc.bodies[i].id.clone();
+        return (
+            Some(GcUiCommand::SelectBody(id)),
+            false,
+            Some(MenuSound::Select),
+        );
+    }
     let n = gc.bodies.len();
     if n > 0 && (input.up || input.left || input.down || input.right) {
-        let delta = if input.up || input.left { -1 } else { 1 };
-        gc.selected_body = wrap_step(gc.selected_body, n, delta);
+        // The lane neighbour nearest the direction (section 4.13); the list order without
+        // the overview's screen positions.
+        let aim = [
+            f32::from(i8::from(input.right) - i8::from(input.left)),
+            f32::from(i8::from(input.up) - i8::from(input.down)),
+        ];
+        let next = gc.overview_step(aim).unwrap_or_else(|| {
+            let delta = if input.up || input.left { -1 } else { 1 };
+            wrap_step(gc.selected_body, n, delta)
+        });
+        if next == gc.selected_body {
+            return (None, false, None);
+        }
+        gc.selected_body = next;
         let id = gc.bodies[gc.selected_body].id.clone();
         return (
             Some(GcUiCommand::SelectBody(id)),
@@ -1159,8 +1287,13 @@ fn step_purchase(
             let Some(item) = gc.shop_units.get(gc.cursor) else {
                 return (None, false, None);
             };
-            if item.owned || !item.affordable {
+            if item.owned {
                 return (None, false, None);
+            }
+            // Unaffordable: asked anyway, so the advisor can say the credits are short.
+            if !item.affordable {
+                let unit_id = item.id.clone();
+                return (Some(GcUiCommand::BuyUnit { unit_id }), false, None);
             }
             (
                 Some(GcUiCommand::BuyUnit {
@@ -1174,8 +1307,12 @@ fn step_purchase(
             let Some(item) = gc.shop_cards.get(gc.cursor) else {
                 return (None, false, None);
             };
-            if !item.affordable || !gc.has_free_card_slot() {
+            if !gc.has_free_card_slot() {
                 return (None, false, None);
+            }
+            if !item.affordable {
+                let card_id = item.id.clone();
+                return (Some(GcUiCommand::BuyCard { card_id }), false, None);
             }
             (
                 Some(GcUiCommand::BuyCard {
@@ -1186,7 +1323,7 @@ fn step_purchase(
             )
         }
         GcPurchaseTab::Fleet => {
-            if !gc.can_build_fleet_here || gc.credits < gc.fleet_cost {
+            if !gc.can_build_fleet_here {
                 return (None, false, None);
             }
             let body_id = gc
@@ -1286,7 +1423,12 @@ fn step_gc_pause(
             gc.screen = to;
             (None, false, Some(MenuSound::Accept))
         }
-        1 => {
+        1 => (
+            Some(GcUiCommand::OpenOptions),
+            false,
+            Some(MenuSound::Accept),
+        ),
+        2 => {
             gc.saves_mode_save = true;
             gc.set_screen(GcScreen::Saves);
             (
@@ -1295,12 +1437,12 @@ fn step_gc_pause(
                 Some(MenuSound::Accept),
             )
         }
-        2 => (
+        3 => (
             Some(GcUiCommand::SaveGame { save_id: None }),
             false,
             Some(MenuSound::Accept),
         ),
-        3 => {
+        4 => {
             gc.saves_mode_save = false;
             gc.set_screen(GcScreen::Saves);
             (
@@ -1385,20 +1527,33 @@ fn step_saves(
     input: MenuInput,
     extra: GcExtraInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    // Asking before a delete: Square or A deletes, anything else keeps it.
+    // Asking before a delete, the shared Yes / No popup (focus on No): Up and
+    // Down move between its buttons, A answers the focused one, Square is Yes
+    // and B is No.
     if gc.delete_confirm.is_some() {
-        let yes = extra.delete || input.confirm;
-        let no = input.back || input.up || input.down || input.left || input.right;
-        if yes || no {
-            let cmd = gc.answer_delete(yes);
-            let cue = if yes {
-                MenuSound::Accept
-            } else {
-                MenuSound::Exit
-            };
-            return (cmd, false, Some(cue));
+        if input.up || input.down {
+            gc.delete_focus_yes = !gc.delete_focus_yes;
+            return (None, false, Some(MenuSound::Select));
         }
-        return (None, false, None);
+        let answer = if extra.delete {
+            Some(true)
+        } else if input.confirm {
+            Some(gc.delete_focus_yes)
+        } else if input.back {
+            Some(false)
+        } else {
+            None
+        };
+        let Some(yes) = answer else {
+            return (None, false, None);
+        };
+        let cmd = gc.answer_delete(yes);
+        let cue = if yes {
+            MenuSound::Accept
+        } else {
+            MenuSound::Exit
+        };
+        return (cmd, false, Some(cue));
     }
     if input.back {
         let to = if gc.return_screen == GcScreen::ScenarioSelect {
@@ -1413,6 +1568,7 @@ fn step_saves(
     if count > 0 && (input.up || input.down) {
         let delta = if input.up { -1 } else { 1 };
         gc.cursor = wrap_step(gc.cursor, count, delta);
+        gc.list_first = super::campaign_saves::list_first(gc.cursor, gc.list_first, count);
         return (None, false, Some(MenuSound::Select));
     }
     let save_idx = if gc.saves_mode_save {
@@ -1474,7 +1630,12 @@ impl ShellMenus {
         if self.page != Page::GalacticConquest {
             return None;
         }
+        let before = self.galactic.screen;
         let (cmd, leave, cue) = step_state(&mut self.galactic, input, start, extra);
+        // A new screen replays the shell's flashy entrance.
+        if self.galactic.screen != before {
+            self.on_page = 0.0;
+        }
         if let Some(sound) = cue {
             self.cues.play(sound);
         }
@@ -1513,6 +1674,37 @@ impl ShellMenus {
         cmd.map(ShellCommand::Galactic)
     }
 
+    /// A pointer on row `row` of `seat`'s view-only GC menu: hover moves its
+    /// cursor there (a live row only), a click chooses it
+    /// ([`pick_view_menu_row`]).
+    pub fn point_galactic_view_menu(
+        &mut self,
+        seat: u8,
+        row: usize,
+        click: bool,
+    ) -> Option<ShellCommand> {
+        let live = gc_view_menu_rows(&self.galactic)
+            .get(row)
+            .is_some_and(|r| r.1);
+        let menu = self
+            .galactic
+            .view_menus
+            .iter_mut()
+            .find(|m| m.seat == seat)?;
+        if !live {
+            return None;
+        }
+        menu.cursor = row;
+        if !click {
+            return None;
+        }
+        let (cmd, cue) = pick_view_menu_row(&mut self.galactic, seat, row);
+        if let Some(sound) = cue {
+            self.cues.play(sound);
+        }
+        cmd.map(ShellCommand::Galactic)
+    }
+
     /// Splitscreen `GcScreen::Sides`: one seat's own press ([`step_sides_for_seat`]).
     pub fn step_galactic_sides_for_seat(
         &mut self,
@@ -1533,7 +1725,13 @@ impl ShellMenus {
 }
 
 mod draw;
-pub use draw::{draw_galactic_egui, draw_gc_view_menus};
+mod hit;
+mod view;
+pub use draw::GcAnimations;
+pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
+pub use view::body_globe_area;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;

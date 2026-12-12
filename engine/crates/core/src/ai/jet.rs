@@ -126,8 +126,13 @@ fn hop_spot(sim: &Sim, tk: &Tick) -> Option<Vec3> {
                     b.enabled && b.stops(nav::SOLDIER) && b.crosses_r(pos.xz(), spot.xz(), radius)
                 })
             });
+        // Card BNDY2 (OURS): never a hop past the map's boundary, where the
+        // countdown would start (bf2_tat2 Hero Assault's Jango and Boba Fett
+        // hopped out over the edge about once a round). measure: whether the
+        // PS2's hop spots read the boundary.
         (!barred
             && !line_blocked
+            && !sim.boundary.outside(spot.x, spot.z)
             && hop_sky_clear(sim, me, spot)
             && hop_floor_clear(sim, pos, spot)
             && discretionary_landing_clear(sim, pos, spot, tk.u.consts.max_speed))
@@ -306,6 +311,9 @@ pub(super) fn run(
                             })
                         })
                         && distance >= 20.0
+                        // Card BNDY2 (OURS): no hover attack on a contact
+                        // past the boundary.
+                        && !sim.boundary.outside(p.x, p.z)
                         && c.jet_fuel_cost > 0.0
                         && c.max_speed > 0.0
                         && distance / c.max_speed <= (s.fuel - c.jet_fuel_initial) / c.jet_fuel_cost

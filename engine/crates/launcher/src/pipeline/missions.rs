@@ -5,6 +5,7 @@
 //! setup's temporary staging directory (which is deleted once packing finishes),
 //! keeping the game folder completely free of `scripts/` and `engine/` clutter.
 
+use super::extract_lua;
 use super::rebake::BakeTrees;
 use super::scan::{ci_path, BuildPlan, GameId, GameSource};
 use super::{args, ExecCtx};
@@ -89,6 +90,14 @@ const BF2_LUA_LVLS: &[(&str, &str)] = &[
     ("inshell", "INSHELL.LVL"),
 ];
 
+/// Every embedded script and correction file (name, text), for the build stamp.
+pub(crate) fn embedded_files() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EMBEDDED_PY
+        .iter()
+        .chain(EMBEDDED_CORRECTIONS)
+        .map(|(name, body)| (*name, *body))
+}
+
 /// Materialized copies of the embedded mission scripts inside the setup temp dir.
 pub struct MaterializedMissions {
     pub scripts_dir: PathBuf,
@@ -117,18 +126,28 @@ impl MaterializedMissions {
         })
     }
 
-    /// Extract compiled Lua bytecode from the active game LVLs into `trees.lua_root`.
+    /// Extract compiled Lua bytecode from the active game LVLs into `trees.lua_root`
+    /// directly in pure Rust (zero Python subprocesses).
     pub fn extract_lua(&self, ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
-        let script = self.scripts_dir.join("extract_lua.py");
         for (game, tree) in trees.games() {
             let lvls = match game {
                 GameId::Bf1 => BF1_LUA_LVLS,
                 GameId::Bf2 => BF2_LUA_LVLS,
             };
             for (sub, rel) in lvls {
+                ctx.check_cancelled()?;
+                let src = ci_path(tree, rel);
                 let out = trees.lua_root.join(game.as_str()).join(sub);
-                std::fs::create_dir_all(&out)?;
-                ctx.run_python(&script, &args![ci_path(tree, rel), "--out", out], &[])?;
+                let report = extract_lua::extract_lvl_scripts(&src, &out)?;
+                for warn in &report.warnings {
+                    ctx.log(warn);
+                }
+                ctx.log(&format!(
+                    "extracted {}/{sub}: {} scripts, {} configs",
+                    game.as_str(),
+                    report.scripts,
+                    report.configs
+                ));
             }
         }
         Ok(())
@@ -213,17 +232,118 @@ impl MaterializedMissions {
         ]);
     }
 
-    /// Generate `common_bf2/shell/credits.json` from BF2 `SHELL.LVL` for console builds.
+    /// Generate `common_bf2/shell/credits.json` from BF2 `SHELL.LVL` directly in pure Rust.
     pub fn generate_shell_credits(
         &self,
         ctx: &ExecCtx,
         shell_lvl: &Path,
         credits_out: &Path,
     ) -> Result<()> {
-        ctx.run_python(
-            &self.scripts_dir.join("gen_missions.py"),
-            &args!["--shell-credits", shell_lvl, credits_out],
-            &[],
-        )
+        ctx.check_cancelled()?;
+        let count = extract_lua::write_shell_credits(shell_lvl, credits_out)?;
+        if count > 0 {
+            ctx.log(&format!("baked {count} shell credit lines"));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn materialized_embedded_py_modules_all_import_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "openbf_embedded_py_import_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mat = MaterializedMissions::materialize(&dir).expect("materialize scripts");
+
+        // Fixed minimum expected set (so dropping any module from EMBEDDED_PY fails).
+        let expected_modules = [
+            "extract_lua",
+            "gen_missions",
+            "gameplay_missions",
+            "campaign_ir",
+            "campaign_programs",
+            "version_census",
+            "version_geometry",
+            "version_sky",
+        ];
+
+        let run_ast_and_import_check = |scripts_dir: &Path| -> Option<std::process::Output> {
+            let script = format!(
+                r#"import ast, importlib, os, sys
+scripts_dir = r'{dir}'
+sys.path.insert(0, scripts_dir)
+expected = {expected:?}
+present = {{f[:-3] for f in os.listdir(scripts_dir) if f.endswith('.py')}}
+missing_expected = [m for m in expected if m not in present]
+if missing_expected:
+    sys.exit(f'missing expected modules: {{missing_expected}}')
+stdlib = set(sys.stdlib_module_names) | set(sys.builtin_module_names)
+missing_imports = []
+for mod in sorted(present):
+    src = open(os.path.join(scripts_dir, mod + '.py'), encoding='utf-8').read()
+    tree = ast.parse(src, filename=mod + '.py')
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                root = alias.name.split('.')[0]
+                if root not in stdlib and root not in present:
+                    missing_imports.append((mod, root))
+        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
+            root = node.module.split('.')[0]
+            if root not in stdlib and root not in present:
+                missing_imports.append((mod, root))
+if missing_imports:
+    sys.exit(f'unresolved local imports: {{missing_imports}}')
+for mod in sorted(present):
+    importlib.import_module(mod)
+"#,
+                dir = scripts_dir.display(),
+                expected = expected_modules
+            );
+            match Command::new("python3").args(["-I", "-c", &script]).output() {
+                Ok(out) => Some(out),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => panic!("failed to invoke python3: {e}"),
+            }
+        };
+
+        // Skip, not fail, without a usable python3 >= 3.10 (sys.stdlib_module_names);
+        // this also covers the Windows Store stub, which exits non-zero.
+        let usable_python = Command::new("python3")
+            .args(["-I", "-c", "import sys; print(sys.version_info >= (3, 10))"])
+            .output()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "True");
+        if !usable_python {
+            eprintln!("skipping embedded module check: no python3 >= 3.10");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let Some(out) = run_ast_and_import_check(&mat.scripts_dir) else {
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        };
+        assert!(
+            out.status.success(),
+            "embedded Python AST/import check failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        // Self-check: removing an inside-function imported module (`campaign_ir.py`)
+        // MUST cause the AST/import check to fail (proving the test is non-hollow, N2).
+        std::fs::remove_file(mat.scripts_dir.join("campaign_ir.py")).unwrap();
+        let bad_out = run_ast_and_import_check(&mat.scripts_dir).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(
+            !bad_out.status.success(),
+            "removing campaign_ir.py must fail the embedded module check"
+        );
     }
 }

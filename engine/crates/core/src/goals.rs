@@ -235,10 +235,17 @@ pub enum CtfStep {
     /// `HomeRegion`) or, with none, on the flag (type 1, a point), while
     /// another carries it.
     Cover = 7,
+    /// OURS (card GCTF): a ground 1-flag member past the fetch or chase
+    /// slots ([`ONE_FLAG_FETCH_SLOTS`] / [`ONE_FLAG_CHASE_SLOTS`]) holds a
+    /// point on the way from the flag's home to the region he carries to
+    /// ([`ONE_FLAG_HOLD_OUT`], kept in the member's `offset`), walking on
+    /// past enemies to it ([`ONE_FLAG_HOLD_WALK`]).
+    Hold = 9,
 }
 
 /// A CTFOffense member's agent: its goal, its life, its state and, while it
-/// escorts, the carrier and its place behind him.
+/// escorts, the carrier and its place behind him (`offset`, in his frame).
+/// A ground 1-flag Hold member's `offset` is the point he holds (world).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CtfMember {
     pub goal: u32,
@@ -453,6 +460,8 @@ impl AiGoals {
             },
             (CtfStep::Chase, Some(c)) => Steer::Go(GoalTarget::Unit(c)),
             (CtfStep::Guard | CtfStep::Cover, _) => Steer::Defend(GoalTarget::Flag(flag)),
+            (CtfStep::Hold, _) if m.offset != Vec3::ZERO => Steer::Defend(GoalTarget::Point(m.offset)),
+            (CtfStep::Hold, _) => Steer::Defend(GoalTarget::Point(region)),
             (CtfStep::Escort | CtfStep::Chase, None) => Steer::Stand,
         }
     }
@@ -466,7 +475,7 @@ impl AiGoals {
             GoalKind::Defend => true,
             GoalKind::CtfOffense | GoalKind::CtfDefense => self
                 .ctf_of(h)
-                .is_some_and(|m| matches!(m.step, CtfStep::Guard | CtfStep::Cover)),
+                .is_some_and(|m| matches!(m.step, CtfStep::Guard | CtfStep::Cover | CtfStep::Hold)),
             _ => false,
         };
         (defends && hold.goal == g.id && hold.life == h.gen).then_some(hold)
@@ -477,10 +486,22 @@ impl AiGoals {
         self.hold_of(h)?.hint
     }
 
-    /// `FUN_002e7580`: the goal of `team` with the fewest members for its
-    /// share of the weight.
+    /// [`Self::pick_from`] over all the team's goals.
+    #[cfg(test)]
     fn pick(&self, team: u8) -> Option<u32> {
-        let goals = || self.slots.iter().flatten().filter(|g| g.team == team);
+        self.pick_from(team, &[])
+    }
+
+    /// `FUN_002e7580`: the goal of `team` with the fewest members for its
+    /// share of the weight, over the team's goals other than `skip` (card
+    /// GCTF: [`down_object_goals`]; empty outside ground CTF).
+    fn pick_from(&self, team: u8, skip: &[u32]) -> Option<u32> {
+        let goals = || {
+            self.slots
+                .iter()
+                .flatten()
+                .filter(|g| g.team == team && !skip.contains(&g.id))
+        };
         let sum: f32 = goals().map(|g| g.weight).sum();
         if sum == 0.0 {
             return None;
@@ -619,6 +640,7 @@ pub fn step(sim: &mut Sim) {
     if tick {
         sim.ai_goals.next_tick = sim.tick + TICK;
     }
+    let down = down_object_goals(sim);
     let goals = &mut sim.ai_goals;
     goals.member.resize(n, None);
     for (i, u) in sim.units.iter().enumerate() {
@@ -628,7 +650,7 @@ pub fn step(sim: &mut Sim) {
         }
         let filed = goals.member[i].and_then(|(id, life)| {
             let g = goals.goal(id)?;
-            (g.team == u.team).then_some(life)
+            (g.team == u.team && !down.contains(&id)).then_some(life)
         });
         let refile = match filed {
             Some(life) => life != u.gen,
@@ -636,11 +658,41 @@ pub fn step(sim: &mut Sim) {
         };
         if refile {
             goals.member[i] = None;
-            goals.member[i] = goals.pick(u.team).map(|id| (id, u.gen));
+            goals.member[i] = goals.pick_from(u.team, &down).map(|id| (id, u.gen));
         }
     }
     ctf_agents(sim);
     defend_hints(sim);
+}
+
+/// OURS (card GCTF): in a ground CTF round, the script's Destroy and Defend
+/// goals whose station is down. Their members are re-filed on the 1 s tick
+/// into the team's other goals, and none is filed into them until the
+/// station stands again (an engineer's rebuild). Without it, each member of
+/// such a goal hunted the nearest enemy for the rest of the round
+/// (`ai::route::retarget`, no target): on BF2 Kashyyyk CTF (CW) the
+/// script's wooden-wall goals, 30 of each side's 160, turned that share of
+/// both teams into roaming hunters once the walls fell (1.5-15 min), and the
+/// carriers they met seldom got home. measure: kas2 2-flag CW minutes to
+/// the target (card GCTF); trace: what the original's agent does when its
+/// Destroy or Defend target is destroyed.
+fn down_object_goals(sim: &Sim) -> Vec<u32> {
+    if !ground_ctf(sim) {
+        return Vec::new();
+    }
+    sim.ai_goals
+        .slots
+        .iter()
+        .flatten()
+        .filter(|g| matches!(g.kind, GoalKind::Destroy | GoalKind::Defend))
+        .filter(|g| match g.target {
+            Some(GoalTarget::Station(s)) => {
+                sim.stations.get(usize::from(s)).is_none_or(|s| s.destroyed)
+            }
+            _ => false,
+        })
+        .map(|g| g.id)
+        .collect()
 }
 
 /// The CTF offense agent of every CTFOffense member, in unit order. A new
@@ -733,13 +785,34 @@ fn ctf_agent(sim: &Sim, i: usize) -> Option<CtfMember> {
         CtfStep::Chase => enemy,
         CtfStep::Guard => !friend,
         CtfStep::Cover => !mine && carrier.is_some(),
+        CtfStep::Hold => match carrier {
+            None => {
+                flag.allow_ai_pickup
+                    && one_flag_spare(sim, i, u, g.id, flag.current_pos, ONE_FLAG_FETCH_SLOTS)
+            }
+            Some(c) => {
+                enemy && one_flag_spare(sim, i, u, g.id, carrier_pos(sim, c), ONE_FLAG_CHASE_SLOTS)
+            }
+        },
     };
     let step = match prev {
         Some(m) if !thinks || stays(m.step) => m.step,
         _ => match carrier {
-            None if flag.allow_ai_pickup => CtfStep::Fetch,
+            None if flag.allow_ai_pickup => {
+                if one_flag_spare(sim, i, u, g.id, flag.current_pos, ONE_FLAG_FETCH_SLOTS) {
+                    CtfStep::Hold
+                } else {
+                    CtfStep::Fetch
+                }
+            }
             None => CtfStep::Guard,
             Some(_) if mine => CtfStep::Carry,
+            // OURS (card GCTF): in a ground 1-flag round every friend escorts
+            // the carrier, behind him in the original's formation (one more
+            // row every two escorts), where the original lets 4 within 50 m
+            // escort ([`ESCORT_SLOTS`], [`ESCORT_NEAR`]) and the rest defend
+            // the flag. measure: PS2 bots-only 1-flag captures a round.
+            Some(_) if friend && one_flag_ground(sim) => CtfStep::Escort,
             Some(c) if friend => {
                 let near = sim.unit(c).is_some_and(|o| {
                     o.soldier.pos.distance_squared(u.soldier.pos) < ESCORT_NEAR * ESCORT_NEAR
@@ -761,16 +834,149 @@ fn ctf_agent(sim: &Sim, i: usize) -> Option<CtfMember> {
                     CtfStep::Cover
                 }
             }
-            Some(_) => CtfStep::Chase,
+            Some(c) => {
+                if one_flag_spare(sim, i, u, g.id, carrier_pos(sim, c), ONE_FLAG_CHASE_SLOTS) {
+                    CtfStep::Hold
+                } else {
+                    CtfStep::Chase
+                }
+            }
         },
+    };
+    let offset = match prev {
+        // A Hold member keeps the point he took when the step began.
+        Some(m) if step == CtfStep::Hold && m.step == CtfStep::Hold => m.offset,
+        _ if step == CtfStep::Hold => match g.target {
+            Some(GoalTarget::Ctf { region, .. }) => {
+                hold_point(sim, i, u, flag.home_pos, region).unwrap_or(Vec3::ZERO)
+            }
+            _ => Vec3::ZERO,
+        },
+        _ => prev.map_or(Vec3::ZERO, |m| m.offset),
     };
     Some(CtfMember {
         goal: g.id,
         life: u.gen,
         step,
         carrier,
-        offset: prev.map_or(Vec3::ZERO, |m| m.offset),
+        offset,
     })
+}
+
+/// OURS (card GCTF): where a ground 1-flag Hold member stands: this share
+/// of the way from the flag's home to the region his side carries to, plus
+/// [`ONE_FLAG_HOLD_SPREAD`] for every other member (three rows), so the
+/// spare members wait on the carry way ahead of the flag instead of in the
+/// region in the enemy's spawn. measure: tat3 1-flag captures a round (card
+/// GCTF).
+pub const ONE_FLAG_HOLD_OUT: f32 = 0.4;
+pub const ONE_FLAG_HOLD_SPREAD: f32 = 0.1;
+
+/// OURS (card GCTF): a ground 1-flag Hold member walks on past an enemy he
+/// sees, shooting as he goes, until he is this close (m) to the region his
+/// side carries to ([`ctf_keeps_walking`]).
+pub const ONE_FLAG_HOLD_WALK: f32 = 30.0;
+
+/// Whether this is a ground 1-flag round outside a campaign (card GCTF).
+fn one_flag_ground(sim: &Sim) -> bool {
+    ground_ctf(sim)
+        && sim
+            .ctf
+            .as_ref()
+            .is_some_and(|s| s.mode == crate::sim::CtfMode::OneFlag)
+}
+
+/// Hold member `i`'s point: [`ONE_FLAG_HOLD_OUT`] (and his row's
+/// [`ONE_FLAG_HOLD_SPREAD`]) of the planning graph's way from the flag's
+/// home `from` to `region`, the routing table's first choice at every hub
+/// (no draw), moved out of any barrier. `None` with no graph or no way.
+fn hold_point(sim: &Sim, i: usize, u: &crate::unit::Unit, from: Vec3, region: Vec3) -> Option<Vec3> {
+    let g = sim.nav.as_ref()?;
+    let m = crate::ai::route::mover(sim, u);
+    let dest = crate::ai::route::unit_goal_hub(sim, g, m, region)?;
+    let mut cur = crate::ai::route::unit_goal_hub(sim, g, m, from)?;
+    let mut way = vec![from];
+    let mut arc = None;
+    for _ in 0..g.hubs.len().min(64) {
+        way.push(g.hub(cur)?.pos);
+        if cur == dest {
+            break;
+        }
+        let (a, next) = g.next_hop(cur, dest, m, arc, None, 0)?;
+        arc = Some(a);
+        cur = next;
+    }
+    way.push(region);
+    let total: f32 = way.windows(2).map(|w| crate::nav::xz_dist(w[0], w[1])).sum();
+    let mut ahead = total * (ONE_FLAG_HOLD_OUT + (i % 3) as f32 * ONE_FLAG_HOLD_SPREAD);
+    for w in way.windows(2) {
+        let leg = crate::nav::xz_dist(w[0], w[1]);
+        if leg >= ahead {
+            let p = w[0] + (w[1] - w[0]) * (ahead / leg.max(1e-3));
+            let q = g.clear_goal(p.xz(), crate::unit::SOLDIER_RADIUS, crate::nav::SOLDIER);
+            return Some(Vec3::new(q.x, w[1].y, q.y));
+        }
+        ahead -= leg;
+    }
+    Some(region)
+}
+
+/// OURS (card GCTF): how many members of a team go for the flag in a
+/// ground 1-flag round: the nearest fetch it while nobody carries, and the
+/// nearest chase an enemy carrier. The original sends every CTF offense
+/// member (state 2 and state 5, checked against the original game); with 16
+/// a side every pickup was made in a crowd of both teams, carriers lived a
+/// few seconds and most 1-flag rounds ended with under one capture. The rest
+/// hold the point they carry to ([`CtfStep::Hold`]). measure: PS2 bots-only
+/// 1-flag captures a round.
+pub const ONE_FLAG_FETCH_SLOTS: usize = 4;
+pub const ONE_FLAG_CHASE_SLOTS: usize = 2;
+
+/// Where carrier `c` is (his vehicle when mounted).
+fn carrier_pos(sim: &Sim, c: UnitHandle) -> Vec3 {
+    sim.unit(c).map_or(Vec3::ZERO, |o| {
+        o.mount
+            .and_then(|m| sim.vehicle(m.vehicle))
+            .map_or(o.soldier.pos, |v| v.pos)
+    })
+}
+
+/// Whether unit slot `i` (`u`) is past [`ONE_FLAG_FETCH_SLOTS`] / [`ONE_FLAG_CHASE_SLOTS`] for the flag at
+/// `at` in a ground 1-flag round: that many members of his goal stand
+/// nearer to it (ties: the lower slot).
+fn one_flag_spare(
+    sim: &Sim,
+    i: usize,
+    u: &crate::unit::Unit,
+    goal: u32,
+    at: Vec3,
+    slots: usize,
+) -> bool {
+    let one_flag = sim
+        .ctf
+        .as_ref()
+        .is_some_and(|s| s.mode == crate::sim::CtfMode::OneFlag);
+    if !one_flag || !ground_ctf(sim) {
+        return false;
+    }
+    let mine = u.soldier.pos.distance_squared(at);
+    let nearer = sim
+        .units
+        .iter()
+        .enumerate()
+        .filter(|(j, o)| {
+            *j != i
+                && o.alive
+                && o.team == u.team
+                && o.controller == Controller::Ai
+                && sim.ai_goals.of(*j, o.gen).is_some_and(|g| g.id == goal)
+                && {
+                    let d = o.soldier.pos.distance_squared(at);
+                    d < mine || (d == mine && *j < i)
+                }
+        })
+        .count();
+    nearer >= slots
 }
 
 /// `FUN_002e0610` kind 3 times [`ESCORT_SCALE`]: escort `slot`'s place
@@ -821,6 +1027,107 @@ fn walk(hold: &mut DefendHold) {
 
 /// The mover is done with a walk to `p`: arrived at a destination the
 /// request to `p` set (`FUN_002bc2b8` no longer busy).
+/// A fetcher this close to its flag ignores an enemy it sees, m (the
+/// PS2's 100 m^2 test in `FUN_002c5e38`).
+pub const CTF_FETCH_IGNORE: f32 = 10.0;
+
+/// Whether ground CTF member `h` keeps walking when he sees an enemy
+/// instead of stopping to fight: the original's CTF agent message handler
+/// (`FUN_002c5e38`, checked against the original game) keeps the carrier
+/// (state 3) and an escort (state 4) on their walk, shooting as they go
+/// (`FUN_002c26b0`), and a fetcher (state 2) within [`CTF_FETCH_IGNORE`] of
+/// the flag ignores the sighting; only the other states enter the fight
+/// (state 8). A CTFOffense fetcher farther out does enter it, but the
+/// agent's update (`FUN_002c5a88`, state 8, checked against the original
+/// game) sends the fight back to state 1 while the flag is in his own hands
+/// or nobody's, and state 1 picks the fetch again: while the flag lies
+/// uncarried the fight lasts one agent update and the fetcher walks on.
+/// PROVISIONAL: that one update (0.8 s) of fight is not modelled; the
+/// fetcher keeps walking throughout. measure: a PS2 fetcher's stop per
+/// sighting on a 2-flag midfield. Ground rounds outside a campaign only, so
+/// space and campaign rounds keep the port's fight as before.
+pub fn ctf_keeps_walking(sim: &Sim, h: UnitHandle) -> bool {
+    let Some(ctf) = sim
+        .ctf
+        .as_ref()
+        .filter(|c| !c.is_space() && !sim.battle.campaign_rules)
+    else {
+        return false;
+    };
+    let Some(m) = sim.ai_goals.ctf_of(h) else {
+        return false;
+    };
+    match m.step {
+        CtfStep::Carry | CtfStep::Escort => true,
+        CtfStep::Hold => {
+            match (sim.ai_goals.of(h.index as usize, h.gen).and_then(|g| g.target), sim.unit(h)) {
+                (Some(GoalTarget::Ctf { region, .. }), Some(u)) => {
+                    crate::nav::xz_dist(region, u.soldier.pos) > ONE_FLAG_HOLD_WALK
+                }
+                _ => false,
+            }
+        }
+        CtfStep::Fetch
+            if sim
+                .ai_goals
+                .of(h.index as usize, h.gen)
+                .is_some_and(|g| g.kind == GoalKind::CtfOffense) =>
+        {
+            true
+        }
+        CtfStep::Fetch => {
+            let flag = match sim
+                .ai_goals
+                .of(h.index as usize, h.gen)
+                .and_then(|g| g.target)
+            {
+                Some(GoalTarget::Ctf { flag: Some(f), .. }) | Some(GoalTarget::Flag(f)) => {
+                    ctf.flags.get(usize::from(f))
+                }
+                _ => None,
+            };
+            match (flag, sim.unit(h)) {
+                (Some(f), Some(u)) => {
+                    f.current_pos.distance_squared(u.soldier.pos)
+                        < CTF_FETCH_IGNORE * CTF_FETCH_IGNORE
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Where ground CTF offense member `h` is fetching a flag, while he is: the
+/// flag's place now. Ground rounds outside a campaign only (card GCTF).
+pub fn ctf_fetch_target(sim: &Sim, h: UnitHandle) -> Option<Vec3> {
+    let ctf = sim
+        .ctf
+        .as_ref()
+        .filter(|c| !c.is_space() && !sim.battle.campaign_rules)?;
+    let m = sim.ai_goals.ctf_of(h)?;
+    if m.step != CtfStep::Fetch {
+        return None;
+    }
+    let g = sim.ai_goals.of(h.index as usize, h.gen)?;
+    if g.kind != GoalKind::CtfOffense {
+        return None;
+    }
+    match g.target {
+        Some(GoalTarget::Ctf { flag: Some(f), .. }) => {
+            ctf.flags.get(usize::from(f)).map(|f| f.current_pos)
+        }
+        _ => None,
+    }
+}
+
+/// Whether this is a ground CTF round outside a campaign (card GCTF).
+pub fn ground_ctf(sim: &Sim) -> bool {
+    sim.ctf
+        .as_ref()
+        .is_some_and(|c| !c.is_space() && !sim.battle.campaign_rules)
+}
+
 fn walked(u: &crate::unit::Unit, p: Vec3) -> bool {
     u.ai.mv.arrived && crate::nav::xz_dist(u.ai.mv.dest, p) <= crate::ai::ARRIVED_SLACK
 }
@@ -859,6 +1166,10 @@ fn defend_hold(sim: &Sim, i: usize) -> Option<DefendHold> {
         GoalKind::CtfOffense => match (sim.ai_goals.ctf_of(sim.handle(i))?.step, g.target?) {
             (CtfStep::Guard | CtfStep::Cover, GoalTarget::Ctf { flag: Some(f), .. }) => {
                 GoalTarget::Flag(f)
+            }
+            (CtfStep::Hold, GoalTarget::Ctf { region, .. }) => {
+                let at = sim.ai_goals.ctf_of(sim.handle(i))?.offset;
+                GoalTarget::Point(if at != Vec3::ZERO { at } else { region })
             }
             _ => return None,
         },

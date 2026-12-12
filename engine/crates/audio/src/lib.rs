@@ -9,7 +9,7 @@ pub mod limiter;
 #[cfg(feature = "backend")]
 pub mod output;
 pub mod stream;
-pub use stream::{MusicVoice, StreamTake, TakeReader};
+pub use stream::{restored_has_signal, MusicVoice, StreamTake, TakeReader};
 
 /// What the mixer is handed for a level, rate and pan the game computed: a
 /// non-finite level is silence (unity for +inf), a non-finite rate plays
@@ -118,6 +118,21 @@ impl SoundData {
         #[cfg(not(feature = "backend"))]
         {
             0
+        }
+    }
+
+    /// Whether any decoded sample is not silence; true without a backend.
+    pub fn has_signal(&self) -> bool {
+        #[cfg(feature = "backend")]
+        {
+            self.inner
+                .frames
+                .iter()
+                .any(|f| f.left != 0.0 || f.right != 0.0)
+        }
+        #[cfg(not(feature = "backend"))]
+        {
+            true
         }
     }
 

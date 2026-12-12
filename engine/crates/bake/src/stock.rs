@@ -13,7 +13,7 @@ use extensions::mods::catalog::{
     StockDependency, CATALOG_DIR, CATALOG_GENERATOR_VERSION, CATALOG_SCHEMA_VERSION,
     STOCK_BAKE_FILE,
 };
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -24,10 +24,17 @@ pub enum StockAssets {
     Archive {
         archive: pak::Archive,
         names: BTreeSet<String>,
+        /// Entries texture packs replaced: relative name -> the archive entry
+        /// holding the stock original.
+        originals: BTreeMap<String, String>,
     },
 }
 
 const ARCHIVE_ROOT: &str = "assets_baked/";
+/// A game built with texture packs keeps each replaced original here and
+/// lists what packs wrote in `applied.json` (the launcher writes both).
+const PACKS_STOCK: &str = "visual_stock/";
+const PACKS_APPLIED: &str = "visual_stock/applied.json";
 
 impl StockAssets {
     pub fn open(path: &Path) -> Result<Self> {
@@ -39,22 +46,56 @@ impl StockAssets {
         }
         let archive = pak::find_archive(path)
             .ok_or_else(|| anyhow!("{} carries no game archive", path.display()))?;
-        let names = archive
+        let mut names: BTreeSet<String> = archive
             .names()
             .filter_map(|n| n.strip_prefix(ARCHIVE_ROOT))
             .map(str::to_owned)
             .collect();
-        Ok(Self::Archive { archive, names })
+        // Mods convert against the stock game: read the originals texture
+        // packs replaced, and hide files packs added.
+        let mut originals = BTreeMap::new();
+        if archive.names().any(|n| n == PACKS_APPLIED) {
+            let raw = archive.read_entry(PACKS_APPLIED)?;
+            let applied: BTreeMap<String, String> = serde_json::from_slice(&raw)
+                .context("reading the texture pack record in the game archive")?;
+            let all: BTreeSet<&str> = archive.names().collect();
+            for name in applied.keys() {
+                let Some(rel) = name.strip_prefix(ARCHIVE_ROOT) else {
+                    continue;
+                };
+                let original = format!("{PACKS_STOCK}{name}");
+                if all.contains(original.as_str()) {
+                    originals.insert(rel.to_owned(), original);
+                } else {
+                    names.remove(rel);
+                }
+            }
+        }
+        Ok(Self::Archive {
+            archive,
+            names,
+            originals,
+        })
     }
 
     /// The bytes of `rel` (relative to the baked asset root, `/`-separated).
     pub fn read(&self, rel: &str) -> Option<Vec<u8>> {
         match self {
             Self::Dir(d) => std::fs::read(d.join(rel)).ok(),
-            Self::Archive { archive, names } => names
-                .contains(rel)
-                .then(|| archive.read_entry(&format!("{ARCHIVE_ROOT}{rel}")).ok())
-                .flatten(),
+            Self::Archive {
+                archive,
+                names,
+                originals,
+            } => {
+                if !names.contains(rel) {
+                    return None;
+                }
+                let entry = originals
+                    .get(rel)
+                    .cloned()
+                    .unwrap_or_else(|| format!("{ARCHIVE_ROOT}{rel}"));
+                archive.read_entry(&entry).ok()
+            }
         }
     }
 
@@ -543,4 +584,48 @@ fn update_bake_info(assets_dir: &Path, f: impl FnOnce(&mut StockBakeInfo)) -> Re
 /// the PC copy because they only change presentation (`crate::gameplay`).
 pub fn presentation_hashes(game: SourceGame) -> BTreeSet<u32> {
     crate::gameplay::presentation_hashes(game.key())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_packed_build_with_texture_packs_reads_as_stock() {
+        let dir = std::env::temp_dir().join(format!("openbf_stock_packs_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name.replace('/', "_"));
+            std::fs::write(&path, bytes).unwrap();
+            (name.to_owned(), path)
+        };
+        let entries = vec![
+            file("assets_baked/a/tex.ktx2", b"pack payload"),
+            file("assets_baked/a/kept.ron", b"kept"),
+            file("assets_baked/a/added.glb", b"companion"),
+            file("visual_stock/assets_baked/a/tex.ktx2", b"stock original"),
+            file(
+                "visual_stock/applied.json",
+                br#"{"assets_baked/a/tex.ktx2":"x","assets_baked/a/added.glb":"y"}"#,
+            ),
+        ];
+        let stub = dir.join("stub");
+        std::fs::write(&stub, b"exe").unwrap();
+        let game = dir.join("game");
+        pak::write_pack_at(
+            &stub,
+            &game,
+            &game.with_file_name(pak::PAK_NAME),
+            &entries,
+            0,
+        )
+        .unwrap();
+        let stock = StockAssets::open(&game).unwrap();
+        assert_eq!(stock.read("a/tex.ktx2").unwrap(), b"stock original");
+        assert_eq!(stock.read("a/kept.ron").unwrap(), b"kept");
+        assert!(stock.read("a/added.glb").is_none() && !stock.exists("a/added.glb"));
+        assert_eq!(stock.list("a"), ["a/kept.ron", "a/tex.ktx2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

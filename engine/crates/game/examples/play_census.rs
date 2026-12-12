@@ -1391,6 +1391,7 @@ fn bots_probe(world: &mut World, out: &mut String) {
                         core::sim::DeathCause::Lost => "bot-lost",
                         core::sim::DeathCause::Stalled => "bot-stalled",
                         core::sim::DeathCause::VehicleDestroyed => "bot-with-vehicle",
+                        core::sim::DeathCause::Boundary => "bot-boundary",
                         _ => "bot-other",
                     };
                     spots.add(what, p);
@@ -1826,6 +1827,7 @@ fn roam_probe(world: &mut World, out: &mut String) {
                         core::sim::DeathCause::Lost => "death-lost",
                         core::sim::DeathCause::Stalled => "death-stalled",
                         core::sim::DeathCause::Suicide => "death-suicide",
+                        core::sim::DeathCause::Boundary => "death-boundary",
                         _ => "death-other",
                     };
                     spots.add(what, f);

@@ -18,11 +18,17 @@ use crate::state::GcState;
 /// Unused scene slots in `bf2_gal1` reserved for auto-placed mod frontier bodies (§4.10).
 pub const FRONTIER_SLOTS: [&str; 5] = ["star08", "star09", "star11", "star14", "star19"];
 
-/// Radius (in galaxy scene units) for generated outer-ring frontier anchors once all
-/// [`FRONTIER_SLOTS`] are occupied.
-const OUTER_RING_RADIUS: f32 = 24.0;
-/// Angular step (radians) between generated outer-ring frontier anchors.
-const OUTER_RING_STEP_RAD: f32 = 0.7;
+/// Once all [`FRONTIER_SLOTS`] are taken, frontier bodies go on an outer ring: an ellipse
+/// around the galaxy's bodies, this far (galaxy scene units) outside their bounds.
+/// OURS: a layout choice; it keeps the ring on the stock overview screen.
+/// measure: the ring on screen in the 3D overview at 4:3 and 16:9.
+const OUTER_RING_MARGIN: f32 = 24.0;
+/// The ring's centre and half extents when no body has a known position (no scene data):
+/// the stock galaxy's bounds.
+const OUTER_RING_FALLBACK: ([f32; 2], [f32; 2]) = ([21.0, 21.5], [196.0, 142.5]);
+/// Angular step (radians) between outer-ring frontier anchors: the golden angle, so no two
+/// bodies ever share a place however many there are.
+const OUTER_RING_STEP_RAD: f32 = 2.399_963;
 
 /// Summary of an active mod map fed into [`apply_mod_content`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,8 +54,10 @@ pub struct ModEraInput {
 ///
 /// `scene_positions` maps lowercase galaxy-scene entity names (`tat`, `star08`) to their
 /// positions, as [`scene_positions`] reads them; frontier bodies link to their nearest
-/// neighbours by it. Returns the validated merged definition along with any non-fatal warnings
-/// (such as a custom era whose graph failed `validate_era` and was left out).
+/// neighbours by it. An overlay's era starts fill a custom era that has none, and its
+/// scenarios (an imported PC mod GC) join under their own ids. Returns the validated merged
+/// definition along with any non-fatal warnings (such as a custom era whose graph failed
+/// `validate_era`, or a scenario that names a missing body, and was left out).
 pub fn apply_mod_content(
     def: &GalaxyDef,
     overlays: &[GalaxyLayer],
@@ -128,7 +136,7 @@ pub fn apply_mod_content(
 
         // Precedence 5: create a new frontier body linked to its two nearest bodies or star
         // nodes by galaxy position.
-        let anchor = next_frontier_anchor(&merged, &mut outer_ring_index);
+        let anchor = next_frontier_anchor(&merged, &mut outer_ring_index, scene_positions);
         let own_pos = anchor_position(&anchor, scene_positions);
         let link_targets =
             pick_frontier_link_targets(&merged, &extra_lanes, own_pos, scene_positions);
@@ -200,6 +208,53 @@ pub fn apply_mod_content(
                 "custom era {} (mod {}) excluded: {}",
                 era_input.era_id, era_input.mod_id, err
             ));
+        }
+    }
+
+    // 4. Overlay era starts, then overlay scenarios (an imported PC mod GC's fixed start).
+    for layer in overlays {
+        for (era_id, le) in &layer.eras {
+            let Some(era) = merged.eras.get_mut(era_id) else {
+                continue;
+            };
+            if !era.starts.is_empty() || le.starts.is_empty() {
+                continue;
+            }
+            for (side, bodies) in &le.starts {
+                let known: Vec<String> = bodies
+                    .iter()
+                    .filter(|b| merged.bodies.contains_key(*b))
+                    .cloned()
+                    .collect();
+                if era.sides.contains(side) && !known.is_empty() {
+                    era.starts.insert(side.clone(), known);
+                }
+            }
+        }
+    }
+    for layer in overlays {
+        for (id, scenario) in &layer.scenarios {
+            let skip = if merged.scenarios.contains_key(id) {
+                Some("scenario id already exists".to_owned())
+            } else if let Some(era) = merged.eras.get(&scenario.era) {
+                if !era.sides.contains(&scenario.human_side) {
+                    Some(format!("side {} is not in its era", scenario.human_side))
+                } else {
+                    scenario
+                        .holds
+                        .iter()
+                        .find(|b| !merged.bodies.contains_key(*b))
+                        .map(|b| format!("holds {b}, not a body"))
+                }
+            } else {
+                Some(format!("era {} is not available", scenario.era))
+            };
+            match skip {
+                Some(why) => warnings.push(format!("scenario {id} skipped: {why}")),
+                None => {
+                    merged.scenarios.insert(id.clone(), scenario.clone());
+                }
+            }
         }
     }
 
@@ -280,17 +335,48 @@ fn match_sound_planet(def: &GalaxyDef, sound_planets: &[String]) -> Option<Strin
     Some(id)
 }
 
-fn next_frontier_anchor(def: &GalaxyDef, outer_ring_index: &mut usize) -> Anchor {
+fn next_frontier_anchor(
+    def: &GalaxyDef,
+    outer_ring_index: &mut usize,
+    scene: &BTreeMap<String, [f32; 3]>,
+) -> Anchor {
     for &slot in &FRONTIER_SLOTS {
         if !is_slot_used(def, slot) {
             return Anchor::Slot(slot.to_owned());
         }
     }
+    let (centre, half) = outer_ring(def, scene);
     let angle = (*outer_ring_index as f32) * OUTER_RING_STEP_RAD;
     *outer_ring_index += 1;
-    let x = OUTER_RING_RADIUS * angle.cos();
-    let z = OUTER_RING_RADIUS * angle.sin();
+    let x = centre[0] + (half[0] + OUTER_RING_MARGIN) * angle.cos();
+    let z = centre[1] + (half[1] + OUTER_RING_MARGIN) * angle.sin();
     Anchor::Pos([x, 0.0, z])
+}
+
+/// The outer ring's centre and half extents (x, z): the bounds of every body at a scene
+/// entity or slot. Bodies at a free position (the ring's own) are left out, so the ring
+/// keeps its size as it fills.
+fn outer_ring(def: &GalaxyDef, scene: &BTreeMap<String, [f32; 3]>) -> ([f32; 2], [f32; 2]) {
+    let placed: Vec<[f32; 3]> = def
+        .bodies
+        .values()
+        .filter(|b| !matches!(b.anchor, Anchor::Pos(_)))
+        .filter_map(|b| anchor_position(&b.anchor, scene))
+        .collect();
+    if placed.is_empty() {
+        return OUTER_RING_FALLBACK;
+    }
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in placed {
+        for (i, v) in [p[0], p[2]].into_iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    (
+        [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0],
+        [(hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0],
+    )
 }
 
 fn is_slot_used(def: &GalaxyDef, slot: &str) -> bool {

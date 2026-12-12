@@ -1,0 +1,490 @@
+//! Graphics tiers (issue #198, `analysis/plan/GRAPHICS_TIERS.md`): one
+//! Graphics Quality setting picks Low, Medium, High or Ultra, and the tier
+//! table ([`SHIPPED`], RON kept in this file) turns it into a [`render::Look`].
+//!
+//! - Medium is the default and today's image: its look is
+//!   `render::Look::default()`, the renderer as it drew before tiers.
+//! - Low is the original look, cheaper (the table's comments).
+//! - High and Ultra are not in the table yet: they draw as Medium until their
+//!   modern effects land ([`GraphicsTier::drawn`]); the menu says so.
+//! - The Graphics page's Hard shadows, Scene softness and Distant terrain
+//!   rows are overrides on top of the tier: choosing a tier sets them to its
+//!   values, and one changed after that shows the tier as Custom.
+//! - Below the render scales, the automatic quality governor steps down the
+//!   tier's ladder ([`TierLadder`], `quality_governor::TierHook`), never below
+//!   Low and never above the player's choice.
+//! - Low Power Resolution folded into the tiers: a tier's world cap is the top
+//!   of its render scale ladder, and the governor steps on from there.
+//!
+//! Nothing here reaches the sim: the look moves only what the renderer draws,
+//! so LAN peers may run different tiers.
+
+use std::sync::OnceLock;
+
+use render::Look;
+use serde::{Deserialize, Serialize};
+
+/// The player's Graphics Quality choice. Saved by name.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GraphicsTier {
+    Low,
+    #[default]
+    Medium,
+    High,
+    Ultra,
+}
+
+impl GraphicsTier {
+    /// Every tier, lowest first: the menu's order.
+    pub const ALL: [GraphicsTier; 4] = [Self::Low, Self::Medium, Self::High, Self::Ultra];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::Ultra => "Ultra",
+        }
+    }
+
+    /// The tier's place in [`GraphicsTier::ALL`] (the menu's index).
+    pub fn index(self) -> usize {
+        Self::ALL.iter().position(|t| *t == self).unwrap_or(1)
+    }
+
+    /// The tier at `index` in [`GraphicsTier::ALL`], Medium past the end.
+    pub fn from_index(index: usize) -> Self {
+        Self::ALL.get(index).copied().unwrap_or_default()
+    }
+
+    /// A tier by name, any case (`--graphics-tier`, `OPENBF_GRAPHICS_TIER`).
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|t| t.name().eq_ignore_ascii_case(name.trim()))
+    }
+
+    /// The tier the table draws for this choice: itself when the table lists
+    /// it, else Medium (High and Ultra until their packets land).
+    pub fn drawn(self) -> Self {
+        if table().entry(self).is_some() {
+            self
+        } else {
+            Self::Medium
+        }
+    }
+}
+
+/// The colour style (D2): the original colours, or the Sci-fi grade. Saved by
+/// name; `None` in the profile is the tier's own default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColourStyle {
+    Original,
+    SciFi,
+}
+
+impl ColourStyle {
+    /// The style a tier takes when the player chose none: Sci-fi at High and
+    /// Ultra (D2), the original colours below. Nothing draws a grade yet
+    /// (the HDR packet does); until then every tier shows the original colours.
+    pub fn for_tier(choice: Option<ColourStyle>, tier: GraphicsTier) -> ColourStyle {
+        choice.unwrap_or(match tier {
+            GraphicsTier::Low | GraphicsTier::Medium => ColourStyle::Original,
+            GraphicsTier::High | GraphicsTier::Ultra => ColourStyle::SciFi,
+        })
+    }
+}
+
+/// One step of a tier's governor ladder: a look field set toward a cheaper
+/// value.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Step {
+    SunShadows(bool),
+    HalfBloom(bool),
+    FoliageDensity(f32),
+    DrawDistance(f32),
+    ParticleLodBias(f32),
+}
+
+impl Step {
+    fn apply(self, look: &mut Look) {
+        match self {
+            Step::SunShadows(on) => look.sun_shadows = on,
+            Step::HalfBloom(on) => look.half_bloom = on,
+            Step::FoliageDensity(v) => look.foliage_density = v,
+            Step::DrawDistance(v) => look.draw_distance = v,
+            Step::ParticleLodBias(v) => look.particle_lod_bias = v,
+        }
+    }
+}
+
+/// A tier's row of the table.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TierEntry {
+    pub tier: GraphicsTier,
+    #[serde(default)]
+    pub look: Look,
+    /// The governor's steps below this tier, applied in order.
+    #[serde(default)]
+    pub ladder: Vec<Step>,
+}
+
+/// The tier table ([`SHIPPED`], RON kept in this file).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TierTable {
+    pub tiers: Vec<TierEntry>,
+}
+
+/// The table compiled into the game.
+pub const SHIPPED: &str = r#"
+// Graphics tiers (issue #198, analysis/plan/GRAPHICS_TIERS.md): each tier's look and
+// the automatic quality governor's steps below it, cheapest last. A look field left
+// out keeps Medium's value (render::Look's default, the renderer before tiers).
+// High and Ultra are not listed yet: they draw as Medium until their modern effects
+// land. OPENBF_GRAPHICS_TIERS=<file> reads another table, for tuning without a build.
+(
+    tiers: [
+        (
+            tier: Low,
+            // OURS, PROVISIONAL, measure: the Low budget (Mustafar four views at 4K,
+            // GPU p50 at least 25 % below Medium; kas2 XL four views, main-thread CPU
+            // p50 at least 2 ms below) on the couch PC with OPENBF_FRAMEAB.
+            look: (
+                sun_shadows: false,
+                half_bloom: true,
+                draw_distance: 0.75,
+                foliage_density: 0.5,
+                particle_lod_bias: 1.0,
+                world_cap: 0.75,
+            ),
+            // The floor: the governor never steps below Low.
+            ladder: [],
+        ),
+        (
+            tier: Medium,
+            look: (),
+            // Below the render scales, Medium steps toward Low's look, the most
+            // GPU time first. OURS, measure: each step's saving with OPENBF_FRAMEAB.
+            ladder: [
+                SunShadows(false),
+                HalfBloom(true),
+                FoliageDensity(0.5),
+                DrawDistance(0.75),
+                ParticleLodBias(1.0),
+            ],
+        ),
+    ],
+)
+"#;
+
+impl TierTable {
+    /// Parse a table; it must list Medium (every unlisted tier draws as it).
+    pub fn parse(text: &str) -> anyhow::Result<Self> {
+        let t: TierTable = ron::from_str(text)?;
+        anyhow::ensure!(
+            t.entry(GraphicsTier::Medium).is_some(),
+            "the graphics tier table lists no Medium tier"
+        );
+        Ok(t)
+    }
+
+    pub fn shipped() -> Self {
+        Self::parse(SHIPPED).expect("the shipped tier table parses")
+    }
+
+    pub fn entry(&self, tier: GraphicsTier) -> Option<&TierEntry> {
+        self.tiers.iter().find(|e| e.tier == tier)
+    }
+
+    fn drawn_entry(&self, tier: GraphicsTier) -> &TierEntry {
+        self.entry(tier)
+            .or_else(|| self.entry(GraphicsTier::Medium))
+            .expect("a parsed table lists Medium")
+    }
+
+    /// The tier's own look, before overrides and steps.
+    pub fn base(&self, tier: GraphicsTier) -> Look {
+        self.drawn_entry(tier).look
+    }
+
+    /// How many governor steps the tier has below it.
+    pub fn steps(&self, tier: GraphicsTier) -> usize {
+        self.drawn_entry(tier).ladder.len()
+    }
+
+    /// The look to draw: the tier's, with the player's overrides, then `down`
+    /// steps of its ladder.
+    pub fn look(&self, tier: GraphicsTier, overrides: Overrides, down: usize) -> Look {
+        let entry = self.drawn_entry(tier);
+        let mut look = entry.look;
+        overrides.apply(&mut look);
+        for step in entry.ladder.iter().take(down) {
+            step.apply(&mut look);
+        }
+        look.clamped()
+    }
+}
+
+/// The table in use: `OPENBF_GRAPHICS_TIERS=<file>` when set and valid, else
+/// the shipped one. Read once.
+pub fn table() -> &'static TierTable {
+    static TABLE: OnceLock<TierTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        if let Ok(path) = std::env::var("OPENBF_GRAPHICS_TIERS") {
+            match std::fs::read_to_string(&path)
+                .map_err(anyhow::Error::from)
+                .and_then(|t| TierTable::parse(&t))
+            {
+                Ok(t) => return t,
+                Err(e) => eprintln!("graphics tiers: {path}: {e:#}; using the shipped table"),
+            }
+        }
+        TierTable::shipped()
+    })
+}
+
+/// A tier forced for this run (`--graphics-tier`, `OPENBF_GRAPHICS_TIER`):
+/// it draws with its own values, whatever the profile says, and is never
+/// saved.
+pub fn forced() -> Option<GraphicsTier> {
+    *FORCED.get_or_init(|| {
+        let name = std::env::var("OPENBF_GRAPHICS_TIER").ok()?;
+        let tier = GraphicsTier::parse(&name);
+        if tier.is_none() {
+            eprintln!("OPENBF_GRAPHICS_TIER={name}: not a tier (low, medium, high, ultra)");
+        }
+        tier
+    })
+}
+
+static FORCED: OnceLock<Option<GraphicsTier>> = OnceLock::new();
+
+/// `--graphics-tier <name>`: force a tier for this run ([`forced`]). Call
+/// before the first frame; it wins over `OPENBF_GRAPHICS_TIER`.
+pub fn force(tier: GraphicsTier) {
+    if FORCED.set(Some(tier)).is_err() && forced() != Some(tier) {
+        eprintln!("graphics tier: already chosen for this run; --graphics-tier ignored");
+    }
+}
+
+/// The Graphics page's overrides on top of the tier (D7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Overrides {
+    pub hard_shadows: bool,
+    pub scene_softness: bool,
+    pub terrain_lod: bool,
+}
+
+impl Overrides {
+    /// A tier's own values: what choosing it sets the rows to.
+    pub fn of(tier: GraphicsTier) -> Self {
+        let look = table().base(tier);
+        Self {
+            hard_shadows: look.sun_shadows,
+            scene_softness: look.softness,
+            terrain_lod: look.terrain_lod,
+        }
+    }
+
+    pub fn of_settings(s: &crate::profile::Settings) -> Self {
+        Self {
+            hard_shadows: s.hard_shadows,
+            scene_softness: s.scene_softness,
+            terrain_lod: s.terrain_lod,
+        }
+    }
+
+    fn apply(self, look: &mut Look) {
+        look.sun_shadows = self.hard_shadows;
+        look.softness = self.scene_softness;
+        look.terrain_lod = self.terrain_lod;
+    }
+}
+
+/// The tier a profile draws: the forced one, else its own.
+pub fn active_tier(s: &crate::profile::Settings) -> GraphicsTier {
+    forced().unwrap_or(s.graphics_tier)
+}
+
+/// The look a profile draws `down` governor steps below its tier. A forced
+/// tier ([`forced`]) takes its own values, not the profile's overrides.
+pub fn look_for(s: &crate::profile::Settings, down: usize) -> Look {
+    let tier = active_tier(s);
+    let overrides = match forced() {
+        Some(t) => Overrides::of(t),
+        None => Overrides::of_settings(s),
+    };
+    table().look(tier, overrides, down)
+}
+
+/// Whether the profile's overrides differ from its tier's values: the
+/// Graphics Quality row then reads Custom.
+pub fn is_custom(s: &crate::profile::Settings) -> bool {
+    Overrides::of_settings(s) != Overrides::of(s.graphics_tier)
+}
+
+/// The Graphics Quality row's state for the menu.
+pub fn menu_quality(s: &crate::profile::Settings) -> ui::menu::GraphicsQuality {
+    ui::menu::GraphicsQuality {
+        tier: s.graphics_tier.index() as u8,
+        custom: is_custom(s),
+    }
+}
+
+/// The governor's side of the tiers (`quality_governor::TierHook`): the
+/// steps of the drawn tier's ladder, and how many it stands down.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TierLadder {
+    pub tier: GraphicsTier,
+    pub down: usize,
+}
+
+impl TierLadder {
+    /// Follow the player's tier (a menu change); a ladder that shrank holds
+    /// the governor's step at its floor.
+    pub fn set_tier(&mut self, tier: GraphicsTier) {
+        self.tier = tier;
+        self.down = self.down.min(table().steps(tier));
+    }
+}
+
+impl crate::quality_governor::TierHook for TierLadder {
+    fn steps(&self) -> usize {
+        table().steps(self.tier)
+    }
+    fn apply(&mut self, down: usize) {
+        self.down = down.min(self.steps());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Medium is the renderer as it drew before tiers, so the goldens hold.
+    #[test]
+    fn medium_is_the_untiered_look() {
+        let t = TierTable::shipped();
+        assert_eq!(t.base(GraphicsTier::Medium), Look::default());
+        let defaults = crate::profile::Settings::default();
+        assert_eq!(defaults.graphics_tier, GraphicsTier::Medium);
+        assert_eq!(
+            t.look(GraphicsTier::Medium, Overrides::of_settings(&defaults), 0),
+            Look::default()
+        );
+        assert!(!is_custom(&defaults));
+    }
+
+    /// Low per the plan: shadows off, half the bloom blur, draw distance
+    /// 0.75, half the foliage, particle bias +1, world cap 0.75; nothing
+    /// below it.
+    #[test]
+    fn low_is_the_plans_steps() {
+        let t = TierTable::shipped();
+        let low = t.base(GraphicsTier::Low);
+        assert_eq!(
+            low,
+            Look {
+                sun_shadows: false,
+                softness: false,
+                terrain_lod: false,
+                half_bloom: true,
+                draw_distance: 0.75,
+                foliage_density: 0.5,
+                particle_lod_bias: 1.0,
+                world_cap: 0.75,
+            }
+        );
+        assert_eq!(t.steps(GraphicsTier::Low), 0);
+    }
+
+    /// Medium's ladder ends at Low's look, but for the world cap, which the
+    /// governor's render scales already cover.
+    #[test]
+    fn medium_ladder_floor_is_low() {
+        let t = TierTable::shipped();
+        let steps = t.steps(GraphicsTier::Medium);
+        assert!(steps > 0);
+        let floor = t.look(
+            GraphicsTier::Medium,
+            Overrides::of(GraphicsTier::Medium),
+            steps,
+        );
+        assert_eq!(
+            floor,
+            Look {
+                world_cap: 1.0,
+                ..t.base(GraphicsTier::Low)
+            }
+        );
+        // Past the end changes nothing more.
+        assert_eq!(
+            t.look(
+                GraphicsTier::Medium,
+                Overrides::of(GraphicsTier::Medium),
+                steps + 3
+            ),
+            floor
+        );
+    }
+
+    #[test]
+    fn high_and_ultra_draw_as_medium_for_now() {
+        let t = TierTable::shipped();
+        for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
+            assert_eq!(tier.drawn(), GraphicsTier::Medium);
+            assert_eq!(t.base(tier), Look::default());
+            assert_eq!(t.steps(tier), t.steps(GraphicsTier::Medium));
+        }
+    }
+
+    #[test]
+    fn names_and_indices_round_trip() {
+        for (i, t) in GraphicsTier::ALL.into_iter().enumerate() {
+            assert_eq!(t.index(), i);
+            assert_eq!(GraphicsTier::from_index(i), t);
+            assert_eq!(GraphicsTier::parse(&t.name().to_uppercase()), Some(t));
+        }
+        assert_eq!(GraphicsTier::parse("normal"), None);
+        assert_eq!(
+            ron::to_string(&GraphicsTier::Low).unwrap(),
+            "Low",
+            "saved by name"
+        );
+    }
+
+    #[test]
+    fn colour_style_defaults_by_tier() {
+        assert_eq!(
+            ColourStyle::for_tier(None, GraphicsTier::Medium),
+            ColourStyle::Original
+        );
+        assert_eq!(
+            ColourStyle::for_tier(None, GraphicsTier::Ultra),
+            ColourStyle::SciFi
+        );
+        assert_eq!(
+            ColourStyle::for_tier(Some(ColourStyle::Original), GraphicsTier::High),
+            ColourStyle::Original
+        );
+    }
+
+    #[test]
+    fn a_table_without_medium_is_refused() {
+        assert!(TierTable::parse("(tiers: [(tier: Low)])").is_err());
+        assert!(TierTable::parse("(tiers: [(tier: Medium)])").is_ok());
+    }
+
+    #[test]
+    fn the_ladder_follows_the_tier() {
+        use crate::quality_governor::TierHook;
+        let mut l = TierLadder::default();
+        assert_eq!(l.steps(), table().steps(GraphicsTier::Medium));
+        l.apply(99);
+        assert_eq!(l.down, l.steps());
+        l.set_tier(GraphicsTier::Low);
+        assert_eq!((l.steps(), l.down), (0, 0));
+    }
+}

@@ -270,6 +270,18 @@ impl Fx {
                         }
                     }
                 }
+                // A destroyable post fell (issue #202): 15 blasts at random
+                // in its `KillRegion`, each `Explosion`, `med_explosion` or
+                // `small_explosion` (the post's kill, B1 `FUN_0029cc00`, PC
+                // 0x0047b020). Presentation only: the positions come from a
+                // stream seeded by the event, not the sim's. A library
+                // without the effects (BF2's discs hold none) draws nothing,
+                // as the original's lookup finds none.
+                Event::PostDestroyed { cp, .. } if baked => {
+                    if let Some(region) = sim.cps.get(*cp as usize).and_then(|c| c.kill_region) {
+                        self.kill_region_blasts(&region, sim.tick, *cp);
+                    }
+                }
                 Event::StationDestroyed { class, pos, .. } => {
                     if let Some(x) = sim
                         .station_classes
@@ -396,4 +408,36 @@ fn shield_normal(sim: &Sim, pos: Vec3, dir: Vec3) -> Vec3 {
         )
         .and_then(|hit| hit.normal.try_normalize())
         .map_or(back, |n| if n.dot(back) < 0.0 { -n } else { n })
+}
+
+/// The post kill's blast effects.
+pub const KILL_REGION_BLASTS: [&str; 3] = ["explosion", "med_explosion", "small_explosion"];
+
+/// How many blasts a falling post sets off in its `KillRegion`.
+pub const KILL_REGION_BLAST_COUNT: usize = 15;
+
+impl Fx {
+    /// [`KILL_REGION_BLAST_COUNT`] blasts at random points of `region`: each
+    /// a point of the region's box (size x U[-1, 1] on each local axis) and
+    /// one of the three effects at random. The stream is seeded by the tick
+    /// and the post, so every view of one fall draws the same blasts.
+    pub(crate) fn kill_region_blasts(&mut self, region: &core::region::Region, tick: u64, cp: u32) {
+        let mut rng = Lcg((tick as u32).wrapping_mul(0x9e37_79b9) ^ cp.wrapping_add(0x0bf2_0202));
+        for _ in 0..KILL_REGION_BLAST_COUNT {
+            let v = Vec3::new(
+                rng.float() * 2.0 - 1.0,
+                rng.float() * 2.0 - 1.0,
+                rng.float() * 2.0 - 1.0,
+            );
+            let size = match region.shape {
+                core::region::Shape::Sphere => Vec3::splat(region.w),
+                _ => region.size,
+            };
+            let pos = region.center + region.basis * (size * v);
+            let pick = ((rng.float() * 3.0) as usize).min(2);
+            if self.spawn(KILL_REGION_BLASTS[pick], Frame::at(pos)) {
+                self.queue_last_effect_sound(pos);
+            }
+        }
+    }
 }

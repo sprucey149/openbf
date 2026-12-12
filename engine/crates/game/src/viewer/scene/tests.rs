@@ -511,7 +511,12 @@ fn render_options_switch_live_without_reuploading_the_scene() {
     };
     let mut frames = Vec::new();
     for (terrain, softness) in [(false, false), (true, false), (true, true), (false, false)] {
-        gpu.apply_render_options(&mut r, terrain, softness);
+        let look = render::Look {
+            terrain_lod: terrain,
+            softness,
+            ..Default::default()
+        };
+        gpu.apply_look(&mut r, &look);
         assert_eq!(gpu.draws.len(), count);
         frames.push(frame(&mut r, &gpu));
     }
@@ -584,4 +589,34 @@ fn terrain_detail_mips_promotes_opaque_pc_rgb_and_keeps_ps2_alpha() {
     );
     let ps2 = [128u8, 128, 128, 107, 128, 128, 128, 150];
     assert_eq!(terrain_detail_mips(&[&ps2]), None);
+}
+
+/// Issue #198 (`look_original_exact`): switching to Low and back to Medium
+/// draws the same bytes as never switching, and Low draws something else.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
+fn look_medium_is_exact_after_low() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_kas2")).unwrap();
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let camera = render::Camera {
+        position: Vec3::new(-29.95, 3.23, -46.41),
+        yaw: -0.287f32.to_radians(),
+        pitch: 3.727f32.to_radians(),
+        ..Default::default()
+    };
+    let mut frame = |r: &mut Renderer, tier: GraphicsTier| {
+        let look = table().look(tier, Overrides::of(tier), 0);
+        gpu.apply_look(r, &look);
+        r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+            .unwrap();
+        r.capture_rgba().unwrap().0
+    };
+    let medium = frame(&mut r, GraphicsTier::Medium);
+    let low = frame(&mut r, GraphicsTier::Low);
+    let back = frame(&mut r, GraphicsTier::Medium);
+    assert_ne!(medium, low, "Low draws differently");
+    assert!(medium == back, "Medium is exact after Low");
 }

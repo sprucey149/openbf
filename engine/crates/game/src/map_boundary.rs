@@ -9,8 +9,10 @@ use manifest::ManifestPath;
 /// Map directory -> the paths its boundary names. A map not listed has none: BF1
 /// YAV1, YAV2 and BF2 TAT3 have no `bnd_` chunk; BF2 COR1, DAG1, DEA1, MUS1, MYG1,
 /// NAB2, TAN1 and UTA1 have an empty one, although some carry a path called
-/// `boundary`, which the PS2 never reads.
-const SHAPES: [(&str, &[&str]); 23] = [
+/// `boundary`, which the PS2 never reads. The BF2 space maps' rows (SPA1-4,
+/// SPA6-9; card BNDY2) were read off the PS2 disc's SPA LVLs: each `bnd_`
+/// chunk's `Path` hashes match exactly one baked path name. SPA5 is not baked.
+const SHAPES: [(&str, &[&str]); 31] = [
     ("bf1_bes1", &["Boundary"]),
     ("bf1_bes2", &["boundary1"]),
     ("bf1_end1", &["boundary1"]),
@@ -35,6 +37,14 @@ const SHAPES: [(&str, &[&str]); 23] = [
     ("bf2_kam1", &["1134563362"]),
     ("bf2_kas2", &["boundary1", "boundary2"]),
     ("bf2_pol1", &["pol1"]),
+    ("bf2_spa1", &["B01"]),
+    ("bf2_spa2", &["bound01", "Bound02", "Bound03"]),
+    ("bf2_spa3", &["boundary"]),
+    ("bf2_spa4", &["boundary"]),
+    ("bf2_spa6", &["boundary01"]),
+    ("bf2_spa7", &["boundary01", "boundary02"]),
+    ("bf2_spa8", &["boundary01"]),
+    ("bf2_spa9", &["boundary01", "boundary02"]),
     ("bf2_yav1", &["boundary1"]),
     ("tat2", &["boundary1"]),
 ];
@@ -82,6 +92,27 @@ mod tests {
         let b = boundary("bf1_geo1", &paths);
         assert!(!b.outside(5.0, 5.0));
         assert!(b.outside(105.0, 5.0));
+    }
+
+    /// The space rows: every baked BF2 space map has one, in the chunk's order.
+    #[test]
+    fn every_bf2_space_map_names_its_bnd_paths() {
+        for (map, names) in [
+            ("bf2_spa1", &["B01"][..]),
+            ("bf2_spa2", &["bound01", "Bound02", "Bound03"]),
+            ("bf2_spa3", &["boundary"]),
+            ("bf2_spa4", &["boundary"]),
+            ("bf2_spa6", &["boundary01"]),
+            ("bf2_spa7", &["boundary01", "boundary02"]),
+            ("bf2_spa8", &["boundary01"]),
+            ("bf2_spa9", &["boundary01", "boundary02"]),
+        ] {
+            assert_eq!(shape_names(map), names, "{map}");
+        }
+        // Space units fly round y -256; the test is x and z only.
+        let b = boundary("bf2_spa3", &[path("boundary", 0.0)]);
+        assert!(!b.outside(5.0, 5.0));
+        assert!(b.outside(15.0, 5.0));
     }
 
     #[test]

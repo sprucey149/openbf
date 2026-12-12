@@ -273,12 +273,14 @@ fn mixed_builder(
         let c = copy_of(node, copies.len());
         let (assets, missions) = &copies[c];
         if scenes[c].is_none() {
-            let dir = assets.join(&map);
-            let (scene, load) = game::assets::load_battle_scene(&dir, &mode)
-                .with_context(|| format!("load {}", dir.display()))?;
-            if let Some((path, Err(error))) = load.common {
-                bail!("common assets at {} unreadable: {error:#}", path.display());
-            }
+            let scene = super::round_setup::load_round_scene(
+                assets,
+                missions,
+                &map,
+                &mode,
+                Some(&setup.armies),
+                setup.era.as_deref(),
+            )?;
             scenes[c] = Some(Rc::new(scene));
         }
         let scene = scenes[c].as_ref().expect("loaded");
@@ -322,18 +324,22 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     } else {
         None
     };
-    let dir = a.assets.join(&a.map);
-    let (scene, load) = game::assets::load_battle_scene(&dir, &a.mode)
-        .with_context(|| format!("load {}", dir.display()))?;
-    if let Some((path, Err(error))) = load.common {
-        bail!("common assets at {} unreadable: {error:#}", path.display());
-    }
+    let armies = a.teams.clone().unwrap_or_else(|| {
+        default_armies(&game::assets::map_source_game(&a.assets.join(&a.map)).unwrap_or_default())
+    });
+    // The mission's world layers, as the game and the host's self-check
+    // load them (a ground CTF round's flags and bases live in them).
+    let era = gc.as_ref().map(|(_, b)| b.era_id.clone());
+    let scene = super::round_setup::load_round_scene(
+        &a.assets,
+        &a.missions,
+        &a.map,
+        &a.mode,
+        Some(&armies),
+        era.as_deref(),
+    )?;
     let scene = Rc::new(scene);
     let load_ms = wall.elapsed().as_secs_f64() * 1e3;
-    let armies = a
-        .teams
-        .clone()
-        .unwrap_or_else(|| default_armies(&scene.manifest.source_game));
     let link = LinkParams {
         latency: Micros((a.latency_ms * 1000.0) as u64),
         jitter: Micros((a.jitter_ms * 1000.0) as u64),
@@ -947,6 +953,8 @@ fn summarize(
                 "bytes_out_per_s": (n.bytes_out as f64 / secs).round(),
                 "bytes_in_per_s": (n.bytes_in as f64 / secs).round(),
                 "stats": n.peer.stats,
+                // Card GCTF: this peer's own capture count, at its own tick.
+                "ctf_team_points": n.walk.as_ref().and_then(|w| w.sim.ctf.as_ref()).map(|c| c.team_points),
             })
         })
         .collect();
@@ -1058,6 +1066,9 @@ fn summarize(
         "target": game::netplay::target(),
         "ticks": host_walk.sim.tick,
         "outcome": host_walk.sim.outcome,
+        // Card GCTF: the host's capture count per team (null outside CTF),
+        // so a soak shows directly whether captures happened.
+        "ctf": host_walk.sim.ctf.as_ref().map(|c| serde_json::json!({ "team_points": c.team_points })),
         "virtual_s": (secs * 10.0).round() / 10.0,
         "wall_s": (wall.elapsed().as_secs_f64() * 10.0).round() / 10.0,
         "map_load_ms": load_ms.round(),

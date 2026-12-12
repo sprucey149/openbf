@@ -84,6 +84,8 @@ fn play_event_sounds(
         let hash = c.name.map_or(0, game::classdb::fnv1a_lowercase);
         asks.push((c.unit, hash, c.pos));
     });
+    // The damage regions' chokes share that voice (finding 24).
+    game::event_sounds::region_cry_asks(walk, &mut asks, |u| sl.crying(u), |n| sl.has(n));
     sl.play_cries(audio, &asks, listener);
     // The stations' ambient chatter, one handle per station (card PWST).
     sl.play_station_ambient(audio, &game::event_sounds::station_asks(walk), listener);
@@ -250,8 +252,9 @@ fn start_matchlog(
     Some(log)
 }
 
-/// The round's session stats (`game::session_stats`): only in a build with
-/// the `session-stats` feature. `host`: a LAN round's role (`None`: single
+/// The round's session stats (`game::session_stats`): on in every build
+/// while dev mode is (`game::dev::DEFAULT_ON`, the V1 switch), off with
+/// `OPENBF_SESSION_STATS=0`. `host`: a LAN round's role (`None`: single
 /// player).
 fn start_session_stats(
     scene: &game::assets::Scene,
@@ -260,7 +263,7 @@ fn start_session_stats(
     setup: &BattleSetup,
     host: Option<bool>,
 ) -> Option<game::session_stats::SessionStats> {
-    if !game::session_stats::ENABLED {
+    if !game::session_stats::on_for_play() {
         return None;
     }
     let map = scene.dir.file_name().map_or_else(
@@ -745,8 +748,8 @@ struct App {
     blackbox: Option<game::blackbox::BlackBox>,
     /// Card DPRX: the whole round's record of the player (dev mode).
     matchlog: Option<game::matchlog::MatchLog>,
-    /// The dev-only session stats of the round (`game::session_stats`):
-    /// `None` unless the build has the `session-stats` feature.
+    /// The session stats of the round (`game::session_stats`): `None` when
+    /// they are off (`OPENBF_SESSION_STATS=0`, or dev mode off).
     session_stats: Option<game::session_stats::SessionStats>,
     snapshot_requested: bool,
     snapshot_notice: Option<(bool, std::time::Instant)>,
@@ -758,12 +761,10 @@ struct App {
     /// row of CPU / GPU ms per battle frame (`game::frame_profile`).
     frame_profile: Option<game::frame_profile::FrameProfile>,
     frame_seconds: f32,
-    /// Low Power Resolution's controller (`game::dyn_res`).
-    dyn_res: game::dyn_res::DynRes,
     /// Automatic quality's governor (LAN §8b.2, `game::quality_governor`)
-    /// and the graphics tiers it steps (none yet, issues #93 and #128).
+    /// and the graphics tier's ladder it steps (issue #198).
     governor: game::quality_governor::Governor,
-    tiers: game::quality_governor::NoTiers,
+    tiers: game::graphics_tier::TierLadder,
     /// The governor's note for the fps counter and the net meter, while it
     /// drives a battle.
     quality_note: Option<String>,
@@ -1154,9 +1155,8 @@ impl App {
             restart_clicked: false,
             frame_profile: None,
             frame_seconds: 0.0,
-            dyn_res: game::dyn_res::DynRes::default(),
             governor: Default::default(),
-            tiers: game::quality_governor::NoTiers,
+            tiers: Default::default(),
             quality_note: None,
             acquire_seen: false,
             governor_cpu: None,
@@ -2224,7 +2224,10 @@ impl App {
             self.netplay.as_ref().map(|n| n.is_host()),
         );
         let gpu = std::time::Instant::now();
-        renderer.set_sun_shadows(self.profile.settings.hard_shadows);
+        renderer.set_look(&game::graphics_tier::look_for(
+            &self.profile.settings,
+            self.tiers.down,
+        ));
         self.fx.preload(renderer);
         self.soldier_vis = Some(game::soldier_vis::SoldierVisuals::for_walk(
             renderer,
@@ -2245,7 +2248,7 @@ impl App {
             &self.assets_dir,
             &walk.vehicle_geometry,
         );
-        if let Some(specs) = super::battle::ctf_flag_specs(setup.mission.as_ref(), &walk) {
+        if let Some(specs) = super::battle::ctf_flag_specs(setup.mission.as_ref(), &walk, scene) {
             self.vehicle_vis
                 .configure_ctf_flags(renderer, scene, &specs);
         }
@@ -2509,7 +2512,7 @@ impl App {
         // A battle left before its outcome still writes its session stats.
         if let (Some(s), Some((walk, _))) = (self.session_stats.as_mut(), self.walk.as_ref()) {
             if let Some(p) = s.write(walk, self.feed.round(), Some(&self.feed), "quit") {
-                println!("session stats: wrote {}", p.display());
+                println!("{}", s.wrote_line(&p));
             }
         }
         self.session_stats = None;
@@ -2910,6 +2913,11 @@ impl App {
         if split_live && self.paused && self.gilrs.is_some() {
             self.settle_split_menu(keyboard_player, &seat_live);
         }
+        let gc_shop = matches!(self.screen, Screen::Shell)
+            && self.front.as_ref().is_some_and(|f| {
+                f.menus.page == ui::shell_ps2::Page::GalacticConquest
+                    && f.menus.galactic.opens_shop()
+            });
         let (owner_pad, keyboard_drives) = (self.pause_owner_pad(), self.pause_keyboard_drives());
         // The menu's source pad changed (its owner set, passed on or cleared): this frame's
         // held buttons on the new source are not fresh presses.
@@ -2968,7 +2976,11 @@ impl App {
                     // the ground pause menu only on its own fresh press
                     // (`kbm::menu_edges`).
                     now |= game::kbm::MENU_NORTH;
-                    if matches!(self.screen, Screen::Shell) || stats {
+                    // On the galaxy screens North opens the purchase menu (section 4.13);
+                    // Circle stays their Back.
+                    if gc_shop {
+                        now |= game::kbm::MENU_SHOP;
+                    } else if matches!(self.screen, Screen::Shell) || stats {
                         now |= 32;
                     }
                 }

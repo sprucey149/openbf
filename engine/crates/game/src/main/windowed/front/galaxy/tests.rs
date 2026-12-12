@@ -319,7 +319,7 @@ fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
         "tat",
         &positions,
         &orbitals,
-        BODY_BEACON_RING_PX,
+        72.0,
         vp,
     );
     assert_eq!(beacons.len(), 3);
@@ -610,4 +610,37 @@ fn galaxy_view_renders_overview_and_body_zoom() {
     r.set_particles(body.particles);
     r.render(&body.camera, &body.draws, [0.0, 0.0, 0.0, 1.0])
         .expect("render body view");
+}
+
+/// The body view frames its globe whole and centred in the space the site
+/// list leaves, at 4:3, 16:9 and 21:9, from any line of sight.
+#[test]
+fn the_body_camera_frames_the_globe_in_the_free_area() {
+    let centre = Vec3::new(-145.0, 6.0, -51.0);
+    let radius = 7.5;
+    for viewport in [[1440.0, 1080.0], [1920.0, 1080.0], [2560.0, 1080.0], [1280.0, 720.0]] {
+        let area = ui::shell_ps2::galactic::body_globe_area(viewport);
+        for dir in [Vec3::new(0.3, -0.4, -1.0), Vec3::new(-1.0, 0.1, 0.2), Vec3::NEG_Z] {
+            let cam = frame_globe(dir, centre, radius, PS2_GAL_FOV_Y_RAD, viewport, area, 0.86);
+            // Every point of the sphere lands inside the area, and the disc
+            // spans most of it, centred.
+            let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for i in 0..48 {
+                for j in 1..24 {
+                    let (a, e) = (TAU * i as f32 / 48.0, PI * j as f32 / 24.0);
+                    let n = Vec3::new(e.sin() * a.cos(), e.cos(), e.sin() * a.sin());
+                    let p = project_world_to_screen(&cam, centre + n * radius, viewport).unwrap();
+                    b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+                }
+            }
+            let tag = format!("{viewport:?} {dir:?}: {b:?} in {area:?}");
+            assert!(b[0] >= area[0] && b[1] >= area[1], "{tag}");
+            assert!(b[2] <= area[2] && b[3] <= area[3], "{tag}");
+            let mid = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
+            let want = [(area[0] + area[2]) * 0.5, (area[1] + area[3]) * 0.5];
+            assert!((mid[0] - want[0]).abs() < 4.0 && (mid[1] - want[1]).abs() < 4.0, "{tag}");
+            let fit = ((b[2] - b[0]) / (area[2] - area[0])).max((b[3] - b[1]) / (area[3] - area[1]));
+            assert!(fit > 0.8, "{tag}: the globe fills its area");
+        }
+    }
 }

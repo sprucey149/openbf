@@ -192,8 +192,16 @@ impl Sim {
                 }
             }
         }
+        // Ground CTF keeps its posts for spawning and capture (hideCPs only
+        // hides them from the map, card GCTF) but never bleeds or ends a
+        // round by domination: the original's CTF objective has no such
+        // rule. Space CTF keeps its old path.
+        let ground_ctf = self.ctf.as_ref().is_some_and(|c| !c.is_space());
         if !self.battle.campaign_rules
-            && (self.deathmatch.is_some() || self.space_assault.is_some() || self.cps.is_empty())
+            && (self.deathmatch.is_some()
+                || self.space_assault.is_some()
+                || self.cps.is_empty()
+                || ground_ctf)
         {
             if self.outcome.is_none() {
                 self.check_time_limit();
@@ -224,7 +232,11 @@ impl Sim {
                 }
             }
             if !self.battle.scripted() {
-                if let Some(loser) = cp::tick_domination(&self.cps, &mut self.domination, dt, 2) {
+                let last =
+                    [0, 1].map(|t| self.battle.teams[t].tickets() <= crate::ai::HOLD_ENDGAME);
+                if let Some(loser) =
+                    cp::tick_domination_endgame(&self.cps, &mut self.domination, dt, 2, last)
+                {
                     if self.outcome.is_none() {
                         self.outcome = Some(if loser == 0 { 1 } else { 0 });
                         self.events.push(Event::TeamDefeated { team: loser });
@@ -256,7 +268,7 @@ impl Sim {
                 std::cmp::Ordering::Equal => OUTCOME_DRAW,
             }
         } else if let Some(ctf) = &self.ctf {
-            match ctf.team_points[0].cmp(&ctf.team_points[1]) {
+            match ctf.points_leader() {
                 std::cmp::Ordering::Greater => 0,
                 std::cmp::Ordering::Less => 1,
                 std::cmp::Ordering::Equal => OUTCOME_DRAW,
@@ -292,6 +304,40 @@ mod tests {
     use crate::skill::Difficulty;
     use crate::unit::{Controller, UnitSpec};
     use glam::Vec3;
+
+    /// Ground CTF neither bleeds nor ends by domination when one side holds
+    /// every post (card GCTF); the flag points decide the round.
+    #[test]
+    fn ground_ctf_ignores_domination_and_bleed() {
+        let mut s = Sim::empty(3);
+        s.heightfield = Some(flat_ground());
+        s.battle = Battle::new([150, 150]);
+        for (i, x) in [0.0f32, 60.0].into_iter().enumerate() {
+            s.add_cp(
+                sphere_cp(&format!("cp{i}"), Vec3::new(x, 0.0, -200.0), 8.0, false),
+                Some(0),
+            );
+        }
+        let mut ctf = crate::sim::ctf::CtfState::new_ground_one_flag(
+            5,
+            Vec3::ZERO,
+            Vec3::new(100.0, 0.0, 0.0),
+            Vec3::new(-100.0, 0.0, 0.0),
+        );
+        ctf.enable_ground_rules();
+        s.install_ctf(ctf);
+        let tickets = [s.battle.teams[0].tickets(), s.battle.teams[1].tickets()];
+        for _ in 0..(30 * 40) {
+            s.step(&[PadState::default()]);
+        }
+        assert_eq!(s.outcome, None, "no domination win in ground CTF");
+        assert_eq!(s.domination_left(), None);
+        assert_eq!(
+            [s.battle.teams[0].tickets(), s.battle.teams[1].tickets()],
+            tickets,
+            "no bleed"
+        );
+    }
 
     /// Issue #33 (`analysis/re-round-end.md` §1.1-1.2): one team holding every
     /// post counts 20 s down - the HUD's Victory In / Defeat In - and the

@@ -877,6 +877,7 @@ impl Renderer {
             energy_dome_state: None,
             underwater,
             bloom,
+            look: Default::default(),
             particle_blur,
             heat_character_mask,
             water_reflect,

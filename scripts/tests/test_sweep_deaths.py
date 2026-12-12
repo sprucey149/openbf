@@ -82,5 +82,39 @@ class SweepDeaths(unittest.TestCase):
             self.assertIn("hero_exhausted = hero time drain with no credited attacker", report)
 
 
+
+class CtfBandTests(unittest.TestCase):
+    """Card GCTF: a CTF row where nobody scores is no play, not an even split."""
+
+    @staticmethod
+    def row(winner, points):
+        return dict(winner=winner, points=points)
+
+    def test_draws_with_no_captures_are_no_play(self):
+        self.assertEqual(sweep.ctf_band([self.row(None, (0, 0))] * 8), "no play")
+
+    def test_rows_under_one_capture_a_round_are_no_play(self):
+        # One capture in eight rounds reads as 56 % with draws counted as half a win; it is not play.
+        rows = [self.row(0, (1, 0))] + [self.row(None, (0, 0))] * 7
+        self.assertEqual(sweep.ctf_band(rows), "no play")
+
+    def test_scored_draws_and_wins_get_a_band(self):
+        self.assertEqual(sweep.ctf_band([self.row(None, (2, 2))] * 8), "in")
+        self.assertEqual(sweep.ctf_band([self.row(0, (5, 1))] * 4 + [self.row(1, (1, 5))] * 4), "in")
+        self.assertEqual(sweep.ctf_band([self.row(1, (0, 5))] * 6 + [self.row(None, (0, 0))] * 2), "OUT")
+
+    def test_result_rows_read_timeouts_and_stalled_carriers(self):
+        lines = ("    ctf bf2_hot1: points 0/1 limits 5/5 result team 1 by points at tick 36000 pickups 9/8 drops 9/7 "
+                 "timeouts 2 stalls 3/18\n"
+                 "    ctf bf2_cor1: points 5/0 limits 5/5 result team 0 at tick 17766 pickups 27/0 drops 22/0 timeouts 0\n")
+        with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False) as f:
+            f.write(lines)
+        rows = sweep.parse_ctf(f.name)
+        Path(f.name).unlink()
+        self.assertEqual((rows["bf2_hot1"]["timeouts"], rows["bf2_hot1"]["stalls"]), (2, (3, 18)))
+        self.assertEqual(rows["bf2_hot1"]["winner"], 1)
+        # An older row without the stall count still reads.
+        self.assertEqual((rows["bf2_cor1"]["timeouts"], rows["bf2_cor1"]["stalls"]), (0, (0, 0)))
+
 if __name__ == "__main__":
     unittest.main()

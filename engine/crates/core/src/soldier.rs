@@ -374,6 +374,8 @@ pub struct AirEnv {
     pub human: bool,
     /// The bot mover's separate jet command; never supplied by a player pad.
     pub bot_jet: Option<BotJet>,
+    /// A flag carrier ([`crate::sim::Sim::carries_flag`]): no jet starts.
+    pub no_jet: bool,
 }
 
 /// The AI mover calls the jet slot after a jump, supplies its kick vector,
@@ -391,6 +393,7 @@ impl Default for AirEnv {
             ceiling: DEFAULT_FLY_CEILING,
             human: true,
             bot_jet: None,
+            no_jet: false,
         }
     }
 }

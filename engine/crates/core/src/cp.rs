@@ -152,6 +152,22 @@ pub struct CommandPost {
     /// Whether this command post appears on the minimap / spawn map (`true` by
     /// default; `false` for `*_invisible_*` control zones).
     pub visible: bool,
+    /// A destroyable post (issue #202): a commandpost-class building with
+    /// finite MaxHealth and no capture region (BF1/BF2 Hoth's shield
+    /// generator, BF1 Endor's bunker panel, BF1 Geonosis' techno unions and
+    /// forward centre). It is held by its owner while its building stands
+    /// and cannot be captured; the building's death kills the post
+    /// ([`crate::sim::Sim::post_station_died`]) and a rebuild to full health
+    /// revives it. Set at setup, never changed, so it is not hashed.
+    pub destroyable: bool,
+    /// The station (`Sim::stations` index) whose building is this post, for a
+    /// destroyable post: linked once at setup by manifest instance. Setup-only
+    /// and not hashed.
+    pub station: Option<u16>,
+    /// The post's `KillRegion` (BF1/BF2 Hoth's `CP2_Death`): everything
+    /// inside dies with no killer when the building falls (B1 `FUN_002af108`,
+    /// B1:239503). Setup-only and not hashed.
+    pub kill_region: Option<Region>,
 }
 
 /// The `AISpawnWeight` a post is constructed with (BF2; a command walker's
@@ -190,6 +206,9 @@ impl CommandPost {
             killed: false,
             capturable: true,
             visible: true,
+            destroyable: false,
+            station: None,
+            kill_region: None,
         }
     }
 
@@ -312,13 +331,15 @@ impl CommandPost {
 /// second when the opposing army holds a strict majority of the total bleed
 /// value. Only the opposing army's posts count; a post a native team holds
 /// counts for neither army but stays in the total (analysis/re-tickets-spawn.md
-/// §1.3).
+/// §1.3). A killed post (a destroyed destroyable post, issue #202) is
+/// unscheduled and counts nowhere: the BF1 value loop walks the live posts
+/// only (B1 238664-238693).
 pub fn bf2_bleed_rate(cps: &[CommandPost], team: u8) -> f32 {
     debug_assert!(team < 2);
-    let total: i32 = cps.iter().map(|c| c.def.value_bleed).sum();
+    let live = || cps.iter().filter(|c| !c.killed);
+    let total: i32 = live().map(|c| c.def.value_bleed).sum();
     let opposing = team ^ 1;
-    let enemy: i32 = cps
-        .iter()
+    let enemy: i32 = live()
         .filter(|c| c.owner == Some(opposing))
         .map(|c| c.def.value_bleed)
         .sum();
@@ -349,14 +370,41 @@ pub fn apply_bleed(battle: &mut Battle, cps: &[CommandPost]) -> [f32; 2] {
 /// Domination: the team owning EVERY post (none neutral) for
 /// `BF2_DOMINATION_DEFEAT_SECS` wins, the round ending
 /// `BF2_DOMINATION_DITTY_SECS` after the countdown's 0. `state` = (dominating
-/// team, seconds). Returns the loser then.
+/// team, seconds). Returns the loser then. Only live posts count: a standing
+/// destroyable post is its owner's (issue #202, D1), a destroyed one counts
+/// for nobody.
 pub fn tick_domination(
     cps: &[CommandPost],
     state: &mut Option<(u8, f32)>,
     dt: f32,
     teams: u8,
 ) -> Option<u8> {
-    let dominant = (0..teams).find(|&t| !cps.is_empty() && cps.iter().all(|c| c.owner == Some(t)));
+    tick_domination_endgame(cps, state, dt, teams, [false; 2])
+}
+
+/// [`tick_domination`] with each army's endgame flag (`last[t]`: team `t` is
+/// at its last reinforcements, `crate::ai::HOLD_ENDGAME`). Issue #202 (OURS):
+/// a standing destroyable post of a team in its endgame counts for nobody,
+/// so an army that holds every capture post can still end the round by
+/// domination while the building stands (packet 2's census: rounds stood to
+/// the time limit with the last defenders alive and the building whole).
+/// Identical to [`tick_domination`] on a map with no destroyable post.
+pub fn tick_domination_endgame(
+    cps: &[CommandPost],
+    state: &mut Option<(u8, f32)>,
+    dt: f32,
+    teams: u8,
+    last: [bool; 2],
+) -> Option<u8> {
+    let counted = |c: &&CommandPost| {
+        !c.killed
+            && !(c.destroyable
+                && c.owner
+                    .is_some_and(|o| last.get(usize::from(o)).copied().unwrap_or(false)))
+    };
+    let live = || cps.iter().filter(counted);
+    let dominant =
+        (0..teams).find(|&t| live().next().is_some() && live().all(|c| c.owner == Some(t)));
     match dominant {
         None => {
             *state = None;

@@ -100,6 +100,9 @@ pub const MENU_EAST: u32 = 8192;
 pub const MENU_MAP: u32 = 16384;
 pub const MENU_DETAILS: u32 = 32768;
 pub const MENU_HINTS: u32 = 65536;
+/// Galactic Conquest's purchase menu (plan section 4.13): keyboard P, and the pad's North on
+/// the galaxy screens. A key bit and its menu edge bit alike.
+pub const MENU_SHOP: u32 = 131072;
 
 /// A frame's menu edges from the held bits. With `north_backs` (the ground
 /// pause menu, as BF2's ifs_pausemenu) North's own fresh press is Back (32).
@@ -132,6 +135,7 @@ pub fn menu_key(code: KeyCode) -> u32 {
         KeyCode::Tab => MENU_MAP,
         KeyCode::KeyE => MENU_DETAILS,
         KeyCode::KeyR => MENU_HINTS,
+        KeyCode::KeyP => MENU_SHOP,
         KeyCode::ArrowDown => 2,
         KeyCode::ArrowLeft => 4,
         KeyCode::ArrowRight => 8,
@@ -148,7 +152,7 @@ pub fn menu_key(code: KeyCode) -> u32 {
 }
 
 pub fn menu_bits(keys: u32, shell: bool) -> u32 {
-    let mut bits = keys & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS);
+    let mut bits = keys & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS | MENU_SHOP);
     if keys & KEY_ESCAPE != 0 {
         bits |= if shell { 32 } else { 64 };
     }

@@ -93,9 +93,9 @@ pub(super) fn persist_host(
         MenuAction::ToggleSceneSoftness => {
             profile.settings.scene_softness = !profile.settings.scene_softness
         }
-        MenuAction::ToggleLowPowerResolution => {
-            profile.settings.low_power_resolution = !profile.settings.low_power_resolution
-        }
+        MenuAction::SetGraphicsTier(i) => profile
+            .settings
+            .set_graphics_tier(game::graphics_tier::GraphicsTier::from_index(i as usize)),
         _ => return,
     }
     if let Err(e) = profile.save() {

@@ -49,6 +49,13 @@ pub const GROUND_WEAK_SPOT_FACTOR: f32 = 2.0;
 /// rockets to kill (`re-ordnance-kinds.md` §5.1's table).
 pub const HEAVY_WALKER_WEAK_SPOT_FACTOR: f32 = 4.0;
 
+/// The NotShootingCriticalHit reach: a weak part farther than this from
+/// the shooter asks no line (`50.0` at PC 0x0061bd00).
+pub const CRIT_HINT_REACH: f32 = 50.0;
+/// Its aim cone: the cosine of about 8 degrees (`0.99026805`, the same
+/// function).
+pub const CRIT_HINT_COS: f32 = 0.990_268_05;
+
 /// A weak part: a round can strike it and it scales the hit up.
 fn weak(b: &Body) -> bool {
     b.layers.contains(Layers::ORDNANCE) && b.hit_mult > 1.0
@@ -137,6 +144,42 @@ impl Sim {
             }
         }
         best.map(|(_, k, c)| (k, c))
+    }
+
+    /// The NotShootingCriticalHit test (BF2's player controller, PC
+    /// 0x0061bd00): a shooter at `from` aiming along `fwd` at vehicle `vh`
+    /// misses its weak spots. False when the hull has no weak part, when any
+    /// weak part is over [`CRIT_HINT_REACH`] away, or when a weak part lies
+    /// within the 8 degree cone of the aim and the ray to it meets a weak
+    /// part of that hull first (the original asks for that very body; the
+    /// port's ray names no body, so any weak part counts). Read only.
+    pub fn misses_weak_spots(&self, vh: VehicleHandle, from: Vec3, fwd: Vec3) -> bool {
+        let mut any = false;
+        for b in self.collision.hull(vh) {
+            if !weak(b) {
+                continue;
+            }
+            any = true;
+            let off = centre(b) - from;
+            let dist = off.length();
+            if dist > CRIT_HINT_REACH {
+                return false;
+            }
+            if dist <= 1e-4 {
+                continue;
+            }
+            let dir = off / dist;
+            if fwd.dot(dir) < CRIT_HINT_COS {
+                continue;
+            }
+            let first =
+                self.collision
+                    .ray_with(from, dir, dist, Layers::ORDNANCE, HullFilter::Only(vh));
+            if first.is_some_and(|h| h.hit_mult > 1.0) {
+                return false;
+            }
+        }
+        any
     }
 
     /// The weak part unit `i`'s lock on `t` goes to: `t` is a vehicle and

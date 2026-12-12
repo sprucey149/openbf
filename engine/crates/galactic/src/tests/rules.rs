@@ -351,6 +351,32 @@ fn ai_scores_full_action_set_and_is_deterministic() {
 }
 
 #[test]
+fn ai_values_follow_the_galaxy_tuning() {
+    let mut s = test_state(VictoryRule::TotalConquest, 3);
+    // Side 0 holds every site and no enemy fleet is out: nothing is left to attack.
+    for st in s.sites.values_mut() {
+        if st.owner != SiteOwner::OutOfPlay {
+            st.owner = SiteOwner::Side(0);
+        }
+    }
+    let bodies: Vec<String> = s.galaxy.bodies.keys().cloned().collect();
+    for b in &bodies {
+        s.set_fleet(b, 1, false);
+    }
+    // Full aggression values targets only; none aggression values what side 0 holds.
+    s.galaxy.ai.aggression_permille = 1000;
+    assert!(crate::body_values(&s, 0).values().all(|&v| v == 0));
+    s.galaxy.ai.aggression_permille = 0;
+    let defend = crate::body_values(&s, 0);
+    assert!(defend.values().any(|&v| v > 0));
+    // Turn income counts turncount turns: a larger turncount raises every held body.
+    s.galaxy.ai.turn_count += 5;
+    let more = crate::body_values(&s, 0);
+    assert!(bodies.iter().all(|b| more[b] >= defend[b]));
+    assert!(bodies.iter().any(|b| more[b] > defend[b]));
+}
+
+#[test]
 fn landing_lost_destroys_only_the_attackers_fleet() {
     // Land from orbit and lose: the attacker's fleet is gone.
     let mut s = test_state(VictoryRule::TotalConquest, 10);

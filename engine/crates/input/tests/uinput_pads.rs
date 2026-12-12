@@ -218,6 +218,17 @@ impl VirtualPad {
         version: u16,
         axes: &[(u16, i32, i32, i32, i32)],
     ) -> VirtualPad {
+        VirtualPad::device(name, [vendor, product, version], &XPAD_KEYS, axes, true)
+    }
+
+    /// Any device: these keys and axes, rumble or not.
+    fn device(
+        name: &str,
+        [vendor, product, version]: [u16; 3],
+        keys: &[u16],
+        axes: &[(u16, i32, i32, i32, i32)],
+        rumble: bool,
+    ) -> VirtualPad {
         unsafe {
             let fd = libc::open(
                 c"/dev/uinput".as_ptr(),
@@ -235,16 +246,19 @@ impl VirtualPad {
                     "ioctl {req:x} {v:x}"
                 );
             };
-            for ev in [EV_KEY, EV_ABS, EV_FF] {
+            for ev in [EV_KEY, EV_ABS] {
                 set(UI_SET_EVBIT, ev);
             }
-            for key in XPAD_KEYS {
+            for &key in keys {
                 set(UI_SET_KEYBIT, key);
             }
             // What a memoryless driver advertises: rumble, the periodic
             // waveforms it emulates on the motors, and gain.
-            for bit in FF_BITS {
-                set(UI_SET_FFBIT, bit);
+            if rumble {
+                set(UI_SET_EVBIT, EV_FF);
+                for bit in FF_BITS {
+                    set(UI_SET_FFBIT, bit);
+                }
             }
             for &(code, min, max, fuzz, flat) in axes {
                 set(UI_SET_ABSBIT, code);
@@ -265,7 +279,7 @@ impl VirtualPad {
                 product,
                 version,
                 name: [0; 80],
-                ff_effects_max: 16,
+                ff_effects_max: if rumble { 16 } else { 0 },
             };
             setup.name[..name.len()].copy_from_slice(name.as_bytes());
             assert_eq!(libc::ioctl(fd, UI_DEV_SETUP as _, &setup), 0);
@@ -370,6 +384,231 @@ fn serve_ff(fd: c_int, ff: &FfCount, stop: &AtomicBool) {
             _ => {}
         }
     }
+}
+
+/// #203's keyboard node: "Raspberry Pi Ltd Pi 500+ Keyboard (ISO) System
+/// Control", 2e8a:0011 v0111, with KEY_POWER, KEY_SLEEP, KEY_WAKEUP, the
+/// four BTN_DPAD keys and the hat. A model of the report: it gives the same
+/// GUID and the same unresolved list the reporter's log showed, and udev tags
+/// it a joystick for the d-pad keys.
+fn system_control_node() -> VirtualPad {
+    VirtualPad::device(
+        SYSTEM_CONTROL,
+        [0x2e8a, 0x0011, 0x0111],
+        &[0x74, 0x8e, 0x8f, 0x220, 0x221, 0x222, 0x223],
+        &[(ABS_HAT0X, -1, 1, 0, 0), (ABS_HAT0Y, -1, 1, 0, 0)],
+        false,
+    )
+}
+
+const SYSTEM_CONTROL: &str = "Raspberry Pi Ltd Pi 500+ Keyboard (ISO) System Control";
+
+/// Issue #203: a keyboard's System Control node reached gilrs as pad 1, took
+/// the pad slot and showed the "no mapping" warning. It is now left out of
+/// the usable pads, the active pad and the warnings; a real pad beside it is
+/// read as before.
+#[test]
+#[ignore = "needs /dev/uinput and a seat ACL on new event nodes"]
+fn a_keyboards_system_control_node_is_not_a_pad() {
+    let keyboard = system_control_node();
+    let pad = VirtualPad::xpad("openbf real pad", 0x1209, 0xf011, 0x0001);
+    std::thread::sleep(Duration::from_millis(300));
+    let mut g = input::open_gilrs().unwrap();
+    let kb = wait_for(&mut g, SYSTEM_CONTROL, 1)[0];
+    let real = wait_for(&mut g, "openbf real pad", 1)[0];
+    let map = input::Mapping::ps2_default();
+    assert_eq!(
+        input::guid(&g.gamepad(kb)),
+        "030000008a2e00001100000011010000"
+    );
+    assert_eq!(
+        input::unresolved(&g.gamepad(kb), &map).join(" "),
+        "LeftStickX LeftStickY RightStickX RightStickY RightTrigger2 LeftTrigger2 South \
+         East LeftThumb LeftTrigger West North RightThumb RightTrigger Select",
+        "the report's list, plus East (gilrs no longer maps a missing BTN_EAST)"
+    );
+    assert_eq!(
+        input::devices::verdict(&g.gamepad(kb)),
+        input::devices::Verdict::NotGamepad(input::devices::Reason::NoGamepadButton)
+    );
+    assert!(input::devices::verdict(&g.gamepad(real)).is_gamepad());
+    let usable = input::usable_ids(&g);
+    assert!(
+        !usable.contains(&kb) && usable.contains(&real),
+        "{usable:?}"
+    );
+    // Nothing used yet: no on-screen notice, whatever is connected.
+    assert_eq!(
+        input::log_pads_with(&g, &map, &input::ActivePad::default()),
+        None
+    );
+    // Input on the keyboard node never makes it the active pad.
+    let mut active = input::ActivePad::default();
+    pump_for(&mut g, Duration::from_millis(60));
+    keyboard.axis(ABS_HAT0X, 1);
+    std::thread::sleep(Duration::from_millis(30));
+    input::pump_tracking(&mut g, &mut active);
+    assert_eq!(active.id, None);
+    assert!(
+        g.gamepad(kb).value(gilrs::Axis::DPadX) > 0.5,
+        "the hat event was seen"
+    );
+    keyboard.axis(ABS_HAT0X, 0);
+    // The real pad's input does, as before.
+    pad.axis(ABS_X, 30000);
+    std::thread::sleep(Duration::from_millis(30));
+    input::pump_tracking(&mut g, &mut active);
+    assert_eq!(active.id, Some(real));
+    assert_eq!(input::active_pad_warning(&g, &map, &active), None);
+}
+
+/// Issue #203, mapping lines that did nothing: a line given to gilrs
+/// (`pads.txt` goes this way) now wins over the bundled DB's line for the same
+/// GUID, `SDL_GAMECONTROLLERCONFIG` wins over both, and a GUID carrying SDL
+/// 2.26's name CRC matches. Sets the environment variable: run alone.
+#[test]
+#[ignore = "needs /dev/uinput and a seat ACL on new event nodes"]
+fn mapping_lines_override_the_db_and_match_crc_guids() {
+    // An Xbox 360 pad: 045e:028e v0114 is in the bundled Linux DB.
+    let x360 = VirtualPad::xpad("openbf x360", 0x045e, 0x028e, 0x0114);
+    let other = VirtualPad::xpad("openbf crc", 0x1209, 0xf012, 0x0001);
+    std::thread::sleep(Duration::from_millis(300));
+    let tail = "a:b0,b:b1,x:b2,y:b3,leftx:a0,lefty:a1,rightx:a3,righty:a4,platform:Linux,";
+    let ours = format!("030000005e0400008e02000014010000,ours,{tail}");
+    let crc = format!("03004b3a0912000012f0000001000000,crc line,{tail}");
+    let build = |extra: &str| {
+        gilrs::GilrsBuilder::new()
+            .add_mappings(extra)
+            .build()
+            .unwrap()
+    };
+    std::env::remove_var("SDL_GAMECONTROLLERCONFIG");
+    let mut g = build("");
+    let id = wait_for(&mut g, "openbf x360", 1)[0];
+    let db_name = g.gamepad(id).map_name().map(str::to_owned);
+    assert!(db_name.is_some() && db_name.as_deref() != Some("ours"));
+
+    let mut g = build(&format!("{ours}\n{crc}"));
+    let id = wait_for(&mut g, "openbf x360", 1)[0];
+    assert_eq!(
+        g.gamepad(id).map_name(),
+        Some("ours"),
+        "pads.txt over the DB"
+    );
+    let c = wait_for(&mut g, "openbf crc", 1)[0];
+    assert_eq!(
+        g.gamepad(c).map_name(),
+        Some("crc line"),
+        "a CRC GUID matches"
+    );
+
+    std::env::set_var(
+        "SDL_GAMECONTROLLERCONFIG",
+        format!("030000005e0400008e02000014010000,env,{tail}"),
+    );
+    let mut g = build(&ours);
+    std::env::remove_var("SDL_GAMECONTROLLERCONFIG");
+    let id = wait_for(&mut g, "openbf x360", 1)[0];
+    assert_eq!(
+        g.gamepad(id).map_name(),
+        Some("env"),
+        "the env var over pads.txt"
+    );
+    drop((x360, other));
+}
+
+/// Issue #203: the reporter followed the old warning and set a plain pad line
+/// in SDL_GAMECONTROLLERCONFIG for the System Control node's GUID. gilrs lands
+/// the line's leftx on the hat and a/b/x/y on the d-pad keys, so it "resolves"
+/// a stick and face buttons; the node is still not a pad. Sets the
+/// environment variable: run alone.
+#[test]
+#[ignore = "needs /dev/uinput and a seat ACL on new event nodes"]
+fn a_mapping_line_does_not_make_a_keyboard_node_a_pad() {
+    let keyboard = system_control_node();
+    std::thread::sleep(Duration::from_millis(300));
+    let line = "030000008a2e00001100000011010000,Pi kb,a:b0,b:b1,x:b2,y:b3,back:b4,\
+                leftx:a0,lefty:a1,rightx:a2,righty:a3,righttrigger:a4,platform:Linux,";
+    std::env::set_var("SDL_GAMECONTROLLERCONFIG", line);
+    let mut g = input::open_gilrs().unwrap();
+    std::env::remove_var("SDL_GAMECONTROLLERCONFIG");
+    let kb = wait_for(&mut g, SYSTEM_CONTROL, 1)[0];
+    let p = g.gamepad(kb);
+    assert_eq!(p.map_name(), Some("Pi kb"), "the line applied");
+    assert_eq!(input::pad_kind(&p), input::PadKind::Sdl);
+    let r = input::devices::resolved(&p);
+    assert!(r.left_stick && r.face_buttons > 0, "{r:?}");
+    assert_eq!(
+        input::devices::verdict(&p),
+        input::devices::Verdict::NotGamepad(input::devices::Reason::NoGamepadButton)
+    );
+    assert!(!input::usable_ids(&g).contains(&kb));
+    drop(keyboard);
+}
+
+/// Issue #203: joystick-class devices the capability rule must keep. A Wii
+/// Classic Controller (hid-wiimote: BTN_A.., a KEY_* d-pad, sticks on
+/// ABS_HAT1X..HAT3Y), a BTN_0..BTN_7 multi-axis stick, a wheel with X, Z and
+/// RZ only, and an arcade stick with its d-pad on X/Y.
+#[test]
+#[ignore = "needs /dev/uinput and a seat ACL on new event nodes"]
+fn joystick_class_devices_stay_pads() {
+    let h = |c: u16| (c, -1, 1, 0, 0);
+    let a = |c: u16| (c, -32768, 32767, 16, 128);
+    let devices = [
+        (
+            "openbf wii classic",
+            VirtualPad::device(
+                "openbf wii classic",
+                [0x057e, 0x0306, 0x8600],
+                &[
+                    0x130, 0x131, 0x133, 0x134, 0x138, 0x139, 0x197, 0x13c, 0x19c, 0x136, 0x137,
+                    0x13a, 0x13b, 0x69, 0x6a, 0x67, 0x6c,
+                ],
+                &[a(0x12), a(0x13), a(0x14), a(0x15), a(0x16), a(0x17)],
+                false,
+            ),
+        ),
+        (
+            "openbf multiaxis stick",
+            VirtualPad::device(
+                "openbf multiaxis stick",
+                [0x1209, 0xf0a1, 0x0001],
+                &(0x100..0x108).collect::<Vec<_>>(),
+                &[a(ABS_X), a(ABS_Y), a(0x06), h(ABS_HAT0X), h(ABS_HAT0Y)],
+                false,
+            ),
+        ),
+        (
+            "openbf wheel",
+            VirtualPad::device(
+                "openbf wheel",
+                [0x1209, 0xf0a2, 0x0001],
+                &(0x120..0x12c).collect::<Vec<_>>(),
+                &[a(ABS_X), a(ABS_Z), a(ABS_RZ)],
+                false,
+            ),
+        ),
+        (
+            "openbf arcade",
+            VirtualPad::device(
+                "openbf arcade",
+                [0x1209, 0xf0a3, 0x0001],
+                &(0x120..0x12a).collect::<Vec<_>>(),
+                &[h(ABS_X), h(ABS_Y)],
+                false,
+            ),
+        ),
+    ];
+    std::thread::sleep(Duration::from_millis(400));
+    let mut g = input::open_gilrs().unwrap();
+    for (name, _) in &devices {
+        let id = wait_for(&mut g, name, 1)[0];
+        let v = input::devices::verdict(&g.gamepad(id));
+        assert!(v.is_gamepad(), "{name}: {v:?}");
+        assert!(input::usable_ids(&g).contains(&id), "{name}");
+    }
+    drop(devices);
 }
 
 /// Pump gilrs until `n` pads with this name are connected.
@@ -514,6 +753,23 @@ fn hid_pad_with_its_right_stick_on_z_never_fires() {
         missing.iter().any(|m| m == "RightTrigger2"),
         "the Z stick is not a trigger: {missing:?}"
     );
+    // #203: a partly mapped pad stays a pad; its notice shows only once it
+    // is used, and names what is dead.
+    assert!(input::usable_ids(&g).contains(&id));
+    let mut active = input::ActivePad::default();
+    pump_for(&mut g, Duration::from_millis(60));
+    input::pump_tracking(&mut g, &mut active);
+    assert_eq!(input::active_pad_warning(&g, &map, &active), None);
+    pad.axis(ABS_X, 30000);
+    std::thread::sleep(Duration::from_millis(30));
+    input::pump_tracking(&mut g, &mut active);
+    assert_eq!(active.id, Some(id));
+    let notice = input::active_pad_warning(&g, &map, &active).expect("used: a notice");
+    assert!(
+        notice.contains("camera stick and fire button are"),
+        "{notice}"
+    );
+    pad.axis(ABS_X, 0);
     use gilrs::Button as B;
     for (z, rz) in [(0, 0), (32767, 32767), (-32768, -32768)] {
         pad.axis(ABS_Z, z);

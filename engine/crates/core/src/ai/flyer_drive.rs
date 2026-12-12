@@ -32,7 +32,14 @@
 //! - the pitch stick's error ([`stick_to`]), its slew ([`PITCH_SLEW`]) and the altitude
 //!   law's slope limit ([`CLIMB_SLOPE`]): without them the bots porpoised;
 //! - the connection chords' fallback when all four candidates are blocked;
-//! - the obstacle top in the altitude sweep, hit point + the class radius.
+//! - the obstacle top in the altitude sweep, hit point + the class radius;
+//! - an attack run never asks for more than the AI's flight ceiling: two
+//!   craft chasing each other's aim point climbed together without end
+//!   (`bf1_bes1` seed 81, 817 m after 14 minutes);
+//! - the flyer endgame ([`endgame`], the maintainer 2026-12-09): when the
+//!   round can end only by kills and every living unit is in the air, the bot
+//!   pilots land near a post, get out and hunt on foot, as a turret's gunner
+//!   does (`man::endgame`). A human's craft is never touched.
 //!
 //! NOT BUILT: landing hints (agent states 5, 6), squadrons, transport
 //! approaches on fighter-only maps, BF2
@@ -41,6 +48,7 @@
 //! roll wobble's address-derived phase (the vehicle's generation stands in).
 
 mod admission;
+mod edge;
 mod tow;
 mod transport;
 use crate::fmath::FloatExt;
@@ -127,6 +135,26 @@ const FREE_BURST_THINK_STEP: u64 = 37;
 pub const ATTACK_HOLD: u64 = 2 * crate::TICK_HZ as u64;
 /// OURS: an attack run's steepest climb or dive, rise over run (about 20 degrees).
 pub const ATTACK_SLOPE: f32 = 0.36;
+/// OURS, the flyer endgame: a landing spot is a route hub with open sky
+/// within this of the post nearest the craft (m).
+/// measure: how far from a post a human lands a craft to take it on foot.
+pub const LAND_NEAR: f32 = 40.0;
+/// OURS: how many hubs nearest the post the open-sky test tries.
+const LAND_HUBS: usize = 8;
+/// OURS: a landing spot's floor is within this of its post's height (m).
+const LAND_LEVEL: f32 = 8.0;
+/// OURS: a BF1 craft flies at this height over its landing spot (m)...
+pub const LAND_APPROACH: f32 = 15.0;
+/// ...and starts to land within this of the spot across the ground (m)...
+pub const LAND_RADIUS: f32 = 30.0;
+/// ...with the floor under it no farther down than this (m). A BF2 craft,
+/// which flies its authored paths, starts down over any floor this near.
+/// measure: the PS2's landing hints (agent states 5 and 6, not built).
+pub const LAND_DROP: f32 = 60.0;
+/// OURS: a pilot gets out of a craft still landing once it is this near the
+/// floor (m over the class's landed height) and this slow (m/s).
+pub const LAND_OUT: f32 = 1.0;
+pub const LAND_STILL: f32 = 2.0;
 
 /// Can a bot fly this vehicle? BF2's bots follow authored paths, so a BF2 map
 /// without any has nothing for them to fly.
@@ -328,6 +356,119 @@ fn lift_goal(
     (out, slow)
 }
 
+/// The flyer endgame (OURS, the maintainer 2026-12-09): the round can end
+/// only by kills - each side's tickets no more than its living units, so the
+/// bleed has stopped or the reinforcements are out - and every living unit of
+/// both sides is aboard a flyer, so the fight is all in the air (`bf1_bes1`
+/// seed 81: three cloud cars, two circling each other without a kill). The
+/// bot pilots then land, get out and hunt on foot, and a pilot put down so
+/// boards nothing again ([`super::BOARD_NEVER`]) and counts as still in the
+/// air here, so the others follow him down. Never in a space round
+/// (space has its own end) or a round whose script pays the tickets.
+/// measure: how long a sky-only endgame lasts in the original games.
+pub(crate) fn endgame(sim: &Sim) -> bool {
+    let b = &sim.battle;
+    if sim.space_round() || b.scripted() || b.unlimited_reinforcements {
+        return false;
+    }
+    let mut alive = [0usize; 2];
+    for (_, u) in sim.alive_units() {
+        let Some(n) = alive.get_mut(usize::from(u.team)) else {
+            continue;
+        };
+        let flying = u
+            .mount
+            .and_then(|m| sim.vehicle(m.vehicle))
+            .is_some_and(|v| v.kind == VehicleKind::Flyer);
+        // A pilot already put down still counts, so the rest keep coming down.
+        let put_down = u.mount.is_none()
+            && u.ai
+                .ride
+                .is_some_and(|r| r.block_until == super::BOARD_NEVER);
+        if !flying && !put_down {
+            return false;
+        }
+        *n += 1;
+    }
+    b.teams
+        .iter()
+        .zip(alive)
+        .enumerate()
+        .all(|(i, (t, n))| !b.unlimited_teams[i] && t.tickets() as usize <= n)
+}
+
+/// Get out under the flyer endgame, and stay out.
+pub(super) fn land_out(st: &mut AiState) {
+    super::ride::request_exit(st);
+    if let Some(r) = st.ride.as_mut() {
+        r.block_until = super::BOARD_NEVER;
+    }
+}
+
+/// The flyer endgame's landing spot for a BF1 craft, posts nearest the craft
+/// first: of the route hubs within [`LAND_NEAR`] of a post (by their x and z,
+/// since an authored hub's height is the editor's pick, 0 on `bf1_bes1`) and
+/// then the post itself, the nearest the post with a floor within
+/// [`LAND_LEVEL`] of the post's height and open sky over it. `None` with none
+/// (the craft then comes down over any floor near enough, as a BF2 craft does).
+fn land_spot(sim: &Sim, v: &Vehicle, handle: VehicleHandle) -> Option<Vec3> {
+    let flat = |a: Vec3, b: Vec3| Vec3::new(a.x - b.x, 0.0, a.z - b.z).length();
+    let mut posts: Vec<(f32, usize)> = sim
+        .cps
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (flat(c.def.pos, v.pos), i))
+        .collect();
+    posts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    // The floor at (x, z) near the post's height, with open sky over it.
+    let spot = |x: f32, z: f32, post: Vec3| {
+        let g = sim.flyer_ground(Vec3::new(x, post.y + LAND_LEVEL, z), handle)?;
+        if (g.height - post.y).abs() > LAND_LEVEL {
+            return None;
+        }
+        let at = Vec3::new(x, g.height, z);
+        sim.collision
+            .ray_with(
+                at + Vec3::Y * 2.0,
+                Vec3::Y,
+                UP_PROBE,
+                Layers::FLYER,
+                HullFilter::except(Some(handle)),
+            )
+            .is_none()
+            .then_some(at)
+    };
+    posts.into_iter().find_map(|(_, i)| {
+        let post = sim.cps.get(i)?.def.pos;
+        let mut hubs: Vec<(f32, usize, Vec3)> = sim
+            .nav
+            .as_ref()
+            .map(|g| {
+                g.hubs
+                    .iter()
+                    .enumerate()
+                    .map(|(k, h)| (flat(h.pos, post), k, h.pos))
+                    .filter(|h| h.0 <= LAND_NEAR)
+                    .collect()
+            })
+            .unwrap_or_default();
+        hubs.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        hubs.into_iter()
+            .take(LAND_HUBS)
+            .find_map(|h| spot(h.2.x, h.2.z, post))
+            .or_else(|| spot(post.x, post.z, post))
+    })
+}
+
+/// The floor under a craft for the flyer endgame: how far down it is, when it
+/// is no farther than [`LAND_DROP`] and not inside a death region.
+fn land_floor(sim: &Sim, v: &Vehicle, handle: VehicleHandle) -> Option<f32> {
+    let g = sim.flyer_ground(v.pos, handle)?;
+    let at = Vec3::new(v.pos.x, g.height, v.pos.z);
+    let drop = v.pos.y - g.height;
+    (drop <= LAND_DROP && !sim.death_regions.iter().any(|r| r.contains(at))).then_some(drop)
+}
+
 /// A new point over a command post (FUN_00246718 state 4: ordinary pilots
 /// take the first draw, whoever holds the post). `None` with no posts.
 fn post_point(sim: &Sim, me: UnitHandle, salt: u32) -> Option<Vec3> {
@@ -408,9 +549,16 @@ fn attack_goal(sim: &Sim, v: &Vehicle, ai: &mut FlyerAi, seen: Option<Vec3>) -> 
         return None;
     }
     let ahead = v.pos + v.rot * Vec3::Z * reach;
-    let floor = ground(sim, ahead.x, ahead.z, sim.flight_limits.ai[0]) + ATTACK_FLOOR;
+    let [low, ceiling] = sim.flight_limits.ai;
+    let floor = ground(sim, ahead.x, ahead.z, low) + ATTACK_FLOOR;
     let band = flat * ATTACK_SLOPE;
-    let y = point.y.fmax(floor).clamp(v.pos.y - band, v.pos.y + band);
+    // Never over the ceiling (the floor still wins over it), so two craft
+    // chasing each other cannot climb together for ever.
+    let y = point
+        .y
+        .fmin(ceiling)
+        .fmax(floor)
+        .clamp(v.pos.y - band, v.pos.y + band);
     Some(Vec3::new(point.x, y, point.z))
 }
 
@@ -518,6 +666,7 @@ fn bf1_sticks(
     p: &FlyerParams,
     ai: &mut FlyerAi,
     aim: Option<Vec3>,
+    land: Option<Vec3>,
 ) -> [f32; 4] {
     let pos = v.pos;
     let forward = v.rot * Vec3::Z;
@@ -562,6 +711,12 @@ fn bf1_sticks(
             ai.goal = None;
         }
     }
+    // The flyer endgame: the point over the landing spot, and no attack runs.
+    if let Some(l) = land.filter(|_| ai.agent == FlyAgent::Travel) {
+        ai.goal = Some(l);
+        ai.run = None;
+    }
+    let aim = aim.filter(|_| land.is_none());
     if ai.goal.is_none() {
         ai.goal = ctf_goal(sim, me)
             .or_else(|| post_point(sim, me, 1))
@@ -617,6 +772,7 @@ fn bf1_sticks(
         since_state2: 0.0,
         held: [v.input.throttle, v.input.strafe],
         aim: None,
+        edge_behind: false,
     };
     let [ahead, strafe, _, _] = hover_drive::steer(&k, &body, &order, Some(goal));
     let share = speed_share(goal - pos, forward, p);
@@ -947,6 +1103,9 @@ fn bf2_plan(
     ai: &mut FlyerAi,
     target: Option<&Vehicle>,
 ) {
+    if edge::turn_back(sim, me, v, handle, ai) {
+        return;
+    }
     if let Some(t) = target.filter(|_| {
         p.follower.flyer_vs_flyer && !ai.pursuit && ai.escape <= 0.0 && ai.transport_goal.is_none()
     }) {
@@ -1165,6 +1324,11 @@ pub(super) fn drive(
     if space {
         st.target = None;
     }
+    // The flyer endgame: a bot's craft only (a human's never runs here), never
+    // a transport's or in space. A stand-in for a human lands too: its seats
+    // are a bot's (`ai::proxy`), and else it could circle for ever.
+    let landing =
+        !space && !transport && sim.unit(me).is_some_and(|u| !u.is_player && endgame(sim));
     let aim = super::gunner::aim(sim, me, st, &mut pad, Look::Steering, None);
     let mut ai = v.flyer.ai;
     let mut out = [0.0; 4];
@@ -1194,6 +1358,10 @@ pub(super) fn drive(
             ai.anchor_at = sim.tick;
         }
         FlightPhase::Landed => {
+            if landing {
+                land_out(st);
+                return (pad, nt);
+            }
             if !transport && is_transport_at_destination(sim, v, p) {
                 super::ride::request_exit(st);
                 return (pad, nt);
@@ -1218,7 +1386,24 @@ pub(super) fn drive(
                 }
             }
         }
-        FlightPhase::Landing => {}
+        // Down (or as good as down on a floor it cannot sit level on): out.
+        // A craft that has not moved for the wedge time while landing (come to
+        // rest on a slope above its landed height) lets its pilot out too.
+        FlightPhase::Landing => {
+            let floor = p.landed_height.fmax(0.0) + LAND_OUT;
+            if landing {
+                if v.pos.distance(ai.anchor) > WEDGED_MOVE {
+                    ai.anchor = v.pos;
+                    ai.anchor_at = sim.tick;
+                }
+                let settled = sim.tick >= ai.anchor_at + WEDGED_TICKS;
+                if land_floor(sim, v, m.vehicle)
+                    .is_some_and(|d| settled || d <= floor && v.vel.length() < LAND_STILL)
+                {
+                    land_out(st);
+                }
+            }
+        }
         FlightPhase::Takeoff if sim.tick >= ai.takeoff_at + TAKEOFF_GIVEUP => {
             super::ride::request_exit(st);
             return (pad, nt);
@@ -1243,6 +1428,7 @@ pub(super) fn drive(
                         && sim.flyer_region_coverage(v).1
                 } else {
                     is_transport_at_destination(sim, v, p)
+                        || (landing && land_floor(sim, v, m.vehicle).is_some())
                 };
                 let pilot = super::flyer_weapons::Pilot {
                     me,
@@ -1281,7 +1467,25 @@ pub(super) fn drive(
                 }
             }
         }
-        _ => out = bf1_sticks(sim, me, v, m.vehicle, p, &mut ai, aim),
+        _ => {
+            let spot = landing.then(|| land_spot(sim, v, m.vehicle)).flatten();
+            let over = spot.map(|s| s + Vec3::Y * LAND_APPROACH);
+            out = bf1_sticks(sim, me, v, m.vehicle, p, &mut ai, aim, over);
+            // Start down near the spot (or, with none, over any floor near
+            // enough). The toggle is the jump's press, so it is held until the
+            // phase changes and let go after.
+            takeoff = landing
+                && v.flyer.phase == FlightPhase::Flying
+                && land_floor(sim, v, m.vehicle).is_some()
+                && spot.is_none_or(|s| {
+                    Vec3::new(s.x - v.pos.x, 0.0, s.z - v.pos.z).length() <= LAND_RADIUS
+                });
+        }
+    }
+    // The landing clock starts at the press, not at the last move in flight.
+    if landing && takeoff && v.flyer.phase == FlightPhase::Flying {
+        ai.anchor = v.pos;
+        ai.anchor_at = sim.tick;
     }
     if free_fire {
         super::gunner::free_fire(sim, me, st, &mut pad);

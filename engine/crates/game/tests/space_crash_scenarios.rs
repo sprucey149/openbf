@@ -4,7 +4,7 @@
 //! Validates:
 //! - Floor, ceiling, capital hull, and craft-to-craft collisions with exact impulse and damage formulas.
 //! - Takeoff collision obstacle destruction and Falling -> Crashed instant transition on hull contact.
-//! - Camera crash detach rate (0.25) and death view hold (4.0s).
+//! - Camera crash detach rate (0.25) and the death view held until respawn.
 //! - Blackbox `FlyerRow` phase progression (Flying -> Falling -> Crashed).
 #![allow(clippy::disallowed_methods)] // f32::max/min: a harness, not the LAN sim (LAN_MULTIPLAYER.md §7)
 
@@ -16,7 +16,7 @@ use core::vehicle::{SeatKind, VehicleHandle, VehicleKind, VehicleSpec};
 use core::weapon::{DamageDesc, HealthType};
 use game::blackbox::FlyerRow;
 use game::vehicle_class::SeatSpec;
-use game::walk::{WalkSim, DEATH_VIEW_HOLD, FLYER_CRASH_DETACH_RATE};
+use game::walk::{WalkSim, FLYER_CRASH_DETACH_RATE};
 use glam::{Mat4, Quat, Vec3};
 use std::sync::Arc;
 
@@ -473,13 +473,11 @@ fn blackbox_phase_progression_camera_detach_and_death_view_hold() {
     }
     walk.step_tick(&[PadState::default()]);
 
-    // Flyer is now destroyed / crashed
-    assert_eq!(DEATH_VIEW_HOLD, 4.0);
+    // Flyer is now destroyed / crashed: the seat view is held
     assert!(
-        walk.seat_view_timer > 0.0,
-        "seat view timer is active during death hold"
+        walk.holds_seat_view(),
+        "the seat view is held after the crash"
     );
-    assert!(walk.seat_view_timer <= DEATH_VIEW_HOLD);
 
     // Death view camera is held
     let cam = walk.camera();
@@ -488,20 +486,13 @@ fn blackbox_phase_progression_camera_detach_and_death_view_hold() {
         "camera held in place or tracking crash point"
     );
 
-    // Advance 60 ticks (2.0s): death view should still be held
-    for _ in 0..60 {
+    // Past 4.0 s the view still holds where it was, as the PS2's player
+    // camera keeps its last matrix (re-vehicle-death.md §11).
+    for _ in 0..130 {
         walk.step_tick(&[PadState::default()]);
     }
-    assert!(walk.seat_view_timer > 0.0 && walk.seat_view_timer < 2.5);
-
-    // Advance 70 more ticks (~2.33s, total > 4.0s): death view timer expires
-    for _ in 0..70 {
-        walk.step_tick(&[PadState::default()]);
-    }
-    assert_eq!(
-        walk.seat_view_timer, 0.0,
-        "death view timer expires after 4.0s"
-    );
+    assert!(walk.holds_seat_view(), "the view holds past 4 s");
+    assert_eq!(walk.camera().position, cam.position);
 }
 
 #[test]

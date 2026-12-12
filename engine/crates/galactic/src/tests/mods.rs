@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use manifest::galactic::{
-    mod_site_id, Anchor, BodyKind, GalaxyLayer, Lane, LaneEras, LayerBody, LayerSite, MapRef,
-    SiteMarker, SiteRole,
+    mod_site_id, Anchor, BodyKind, GalaxyLayer, Lane, LaneEras, LayerBody, LayerEra, LayerSite,
+    MapRef, Scenario, SiteMarker, SiteRole,
 };
 
 use crate::{
@@ -23,6 +23,8 @@ fn empty_layer() -> GalaxyLayer {
         bonuses: BTreeMap::new(),
         scenario_names: BTreeMap::new(),
         known_sources: BTreeMap::new(),
+        eras: BTreeMap::new(),
+        scenarios: BTreeMap::new(),
     }
 }
 
@@ -218,7 +220,8 @@ fn unmatched_mod_maps_get_frontier_slots_then_outer_ring_with_two_lanes() {
         Anchor::Pos([x, y, z]) => {
             assert_eq!(y, 0.0);
             assert!(x.is_finite() && z.is_finite());
-            assert!(x * x + z * z > 1.0);
+            // Outside the galaxy's bodies, not near its centre.
+            assert!(x * x + z * z > 150.0 * 150.0, "ring body at ({x}, {z})");
         }
         ref other => panic!("expected outer-ring Anchor::Pos, got {other:?}"),
     }
@@ -653,6 +656,154 @@ fn baked_galaxy_takes_frontier_bodies_at_their_nearest_neighbours() {
                 dist(id) >= worst_linked,
                 "{id} is nearer star08 than a linked body ({linked:?})"
             );
+        }
+    }
+}
+
+/// An imported PC mod GC (plan 4.10): the overlay's era starts and scenario join the galaxy;
+/// a scenario that clashes, names a missing body or a side outside its era is left out.
+#[test]
+fn overlay_era_starts_and_scenarios_merge_with_one_registry() {
+    let def = synthetic_def();
+    let mut overlay = empty_layer();
+    overlay.eras.insert(
+        "old_rep".into(),
+        LayerEra {
+            sides: ["or_rep".into(), "or_sith".into()],
+            side_names: [String::new(), String::new()],
+            starts: BTreeMap::from([
+                ("or_rep".into(), vec!["hot".into()]),
+                ("or_sith".into(), vec!["end".into(), "nowhere".into()]),
+            ]),
+        },
+    );
+    let scenario = |human: &str, holds: &[&str]| Scenario {
+        era: "old_rep".into(),
+        name_key: "gc".into(),
+        human_side: human.into(),
+        holds: holds.iter().map(|h| (*h).to_owned()).collect(),
+    };
+    overlay
+        .scenarios
+        .insert("mod.kotor.gc".into(), scenario("or_sith", &["end"]));
+    overlay
+        .scenarios
+        .insert("mod.kotor.lost".into(), scenario("or_sith", &["nowhere"]));
+    overlay
+        .scenarios
+        .insert("mod.kotor.wrong".into(), scenario("imp", &["end"]));
+    overlay
+        .scenarios
+        .insert("all".into(), scenario("or_rep", &[]));
+    let mod_eras = vec![ModEraInput {
+        mod_id: "kotor".into(),
+        era_id: "old_rep".into(),
+        sides: ["or_rep".into(), "or_sith".into()],
+        side_names: ["Old Republic".into(), "Sith Empire".into()],
+    }];
+
+    let (merged, warnings) = apply_mod_content(&def, &[overlay], &[], &mod_eras, &BTreeMap::new())
+        .expect("apply_mod_content");
+    let era = &merged.eras["old_rep"];
+    assert_eq!(era.starts["or_rep"], ["hot"]);
+    assert_eq!(era.starts["or_sith"], ["end"]);
+    assert_eq!(merged.scenarios["mod.kotor.gc"].human_side, "or_sith");
+    assert_eq!(
+        merged.scenarios["all"], def.scenarios["all"],
+        "a stock id is never replaced"
+    );
+    assert!(!merged.scenarios.contains_key("mod.kotor.lost"));
+    assert!(!merged.scenarios.contains_key("mod.kotor.wrong"));
+    assert_eq!(warnings.len(), 3, "{warnings:?}");
+
+    // The imported scenario starts: the players hold Endor, each side's fleet at its start.
+    let maps = all_maps(&merged);
+    let setup = GcSetup {
+        kind: GcSetupKind::Scenario("mod.kotor.gc".into()),
+        victory: VictoryRule::TotalConquest,
+        difficulty: GcDifficulty::Normal,
+        seed: 1,
+        mods: vec![ModStamp {
+            id: "kotor".into(),
+            version: "1.0".into(),
+        }],
+        era_mod: Some("kotor".into()),
+        splitscreen: false,
+    };
+    let state = new_game(&merged, &maps, setup, "test").expect("imported scenario starts");
+    assert_eq!(state.sides[state.active_side as usize].code, "or_sith");
+    assert!(state.fleets.contains_key("hot"));
+    assert!(state.fleets.contains_key("end"));
+}
+
+#[test]
+fn baked_galaxy_rings_frontier_bodies_outside_its_bodies() {
+    let path = super::baked_galaxy_path();
+    let scene_dir = path.parent().unwrap().parent().unwrap().join("bf2_gal1");
+    if !path.exists() || !scene_dir.join("manifest.ron").exists() {
+        eprintln!("skipped: baked galaxy or bf2_gal1 not present");
+        return;
+    }
+    let def = crate::load_galaxy_def(&path).expect("baked galaxy.ron");
+    let scene = crate::scene_positions(&scene_dir).expect("bf2_gal1 positions");
+    // Five maps take the free slots; fifteen more go on the ring.
+    let mod_maps: Vec<ModMapInput> = (0..20)
+        .map(|i| ModMapInput {
+            mod_id: "ring".into(),
+            map_code: format!("m{i}"),
+            name: String::new(),
+            stock_row: None,
+            legacy_code: None,
+            sound_planets: Vec::new(),
+        })
+        .collect();
+    let (merged, _) =
+        apply_mod_content(&def, &[], &mod_maps, &[], &scene).expect("apply_mod_content");
+    // The bounds of every body at a scene entity or slot.
+    let placed: Vec<[f32; 3]> = merged
+        .bodies
+        .values()
+        .filter_map(|b| match &b.anchor {
+            Anchor::Entity(n) | Anchor::Slot(n) => scene.get(&n.to_ascii_lowercase()).copied(),
+            Anchor::Pos(_) => None,
+        })
+        .collect();
+    let (mut lo, mut hi) = ([f32::MAX; 2], [f32::MIN; 2]);
+    for p in &placed {
+        for (i, v) in [p[0], p[2]].into_iter().enumerate() {
+            lo[i] = lo[i].min(v);
+            hi[i] = hi[i].max(v);
+        }
+    }
+    let c = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+    let h = [(hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0];
+    let ring: Vec<[f32; 3]> = merged
+        .bodies
+        .values()
+        .filter_map(|b| match b.anchor {
+            Anchor::Pos(p) => Some(p),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ring.len(), 15);
+    for p in &ring {
+        // Outside the ellipse the bounds inscribe: never among the stock bodies.
+        let e = ((p[0] - c[0]) / h[0]).powi(2) + ((p[2] - c[1]) / h[1]).powi(2);
+        assert!(e > 1.0, "ring body at {p:?} is inside the galaxy");
+        let nearest = placed
+            .iter()
+            .map(|q| ((p[0] - q[0]).powi(2) + (p[2] - q[2]).powi(2)).sqrt())
+            .fold(f32::MAX, f32::min);
+        assert!(
+            nearest > 10.0,
+            "ring body at {p:?} is {nearest} from a body"
+        );
+    }
+    // No two ring bodies share a place.
+    for (i, a) in ring.iter().enumerate() {
+        for b in &ring[i + 1..] {
+            let d = ((a[0] - b[0]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            assert!(d > 10.0, "ring bodies {a:?} and {b:?} are {d} apart");
         }
     }
 }

@@ -889,6 +889,8 @@ mod call_board_tests;
 #[path = "claim_wait_tests.rs"]
 mod claim_wait_tests;
 mod get_out_tests;
+#[path = "gunner_order_tests.rs"]
+mod gunner_order_tests;
 #[path = "human_wait_tests.rs"]
 mod human_wait_tests;
 #[path = "order_scene.rs"]

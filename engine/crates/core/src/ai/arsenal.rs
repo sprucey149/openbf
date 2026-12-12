@@ -81,9 +81,9 @@ const HEAVY_NEAR: f32 = 6.0;
 /// A target faster than this is spared the grenade, m/s (`re-soldier-ai.md`
 /// 22: 144.0 = 12^2 in both games' suitability tests).
 const LOB_SPEED: f32 = 12.0;
-/// A flyer slower than this may be attacked from the ground, m/s (22: BF2's
-/// 256.0 = 16^2 beside its landed, taking-off and landing states, which the
-/// port does not have; BF1's test has no flyer at all).
+/// A weak weapon may be used on a flyer in the air only below this, m/s
+/// (22 and 24.2: BF2's 256.0 = 16^2 beside its landed, taking-off and
+/// landing states, B2:230690-230712; BF1's test has no flyer at all).
 const FLYER_SPEED: f32 = 16.0;
 /// OURS (card HVYW): a vehicle no weapon of the bot's is for is left alone
 /// only past this, m. Inside it the bot fires what it holds: thirteen
@@ -140,6 +140,25 @@ pub(super) struct VehAsk {
     /// Its speed, m/s.
     pub speed: f32,
     pub kind: VehicleKind,
+    /// In the air: not landed, taking off or landing (BF2's states 0, 1
+    /// and 3, which its weak-weapon test spares, 24.2).
+    pub flying: bool,
+}
+
+impl From<&crate::vehicle::Vehicle> for VehAsk {
+    fn from(v: &crate::vehicle::Vehicle) -> Self {
+        use crate::vehicle::flyer::FlightPhase;
+        Self {
+            max_health: v.health.max,
+            speed: v.vel.length(),
+            kind: v.kind,
+            flying: v.kind == VehicleKind::Flyer
+                && !matches!(
+                    v.flyer.phase,
+                    FlightPhase::Landed | FlightPhase::Takeoff | FlightPhase::Landing
+                ),
+        }
+    }
 }
 
 /// What the choice is asked for.
@@ -248,24 +267,24 @@ fn scored(c: &Cand, kind: u32, bf2: bool) -> Option<(f32, f32)> {
 /// with a flag that was not identified; the port's turrets are all taken)
 /// or, in BF2, a slow flyer, when its ordnance is a missile, a shell or a
 /// beam, or a grenade or sticky against a hull slower than 12 m/s - and by
-/// no other: a rifle is not fired at a tank. A flyer in the air is not
-/// attacked from the ground (4.4). Not built: the PS2's melee and remote
+/// no other: a rifle is not fired at a tank. BF2's weak weapon is used on a
+/// flyer only while it is landed, taking off or landing, or slower than
+/// 16 m/s; a weapon that is not weak is used on a flyer in any phase and at
+/// any speed, in both games (24.2, correcting 4.4). Not built: the PS2's melee and remote
 /// weapons' fixed 1000, BF1's cannon score of 1000 on a target class with a
 /// field that was not identified (22).
 pub(super) fn against_vehicle(c: &Cand, v: &VehAsk, kind: u32, bf2: bool) -> Option<f32> {
-    if v.kind == VehicleKind::Flyer && v.speed >= FLYER_SPEED {
-        return None;
-    }
     if bf2 && !c.heavy && c.class.ai_target_kind >> kind.min(31) & 1 == 0 {
         return None;
     }
     let (s, dealt) = scored(c, kind, bf2)?;
     let weak = dealt <= 0.5 * v.max_health;
+    let weak_flyer_allowed = bf2 && (!v.flying || v.speed < FLYER_SPEED);
     let by_ordnance = match c.class.ordnance.kind {
         OrdKind::Missile | OrdKind::Shell | OrdKind::Beam => true,
         OrdKind::Lobbed => v.speed < LOB_SPEED,
         OrdKind::Other => false,
-    } && (bf2 || v.kind != VehicleKind::Flyer);
+    } && (v.kind != VehicleKind::Flyer || weak_flyer_allowed);
     (!weak || by_ordnance).then_some(s)
 }
 
@@ -603,11 +622,7 @@ pub fn vehicle_bonus(sim: &Sim, u: &Unit, o: &Unit) -> f32 {
 /// usable on it at all ([`against_vehicle`]).
 pub(super) fn against_ride(sim: &Sim, u: &Unit, o: &Unit) -> Option<(bool, bool)> {
     let v = o.mount.and_then(|m| sim.vehicle(m.vehicle))?;
-    let ask = VehAsk {
-        max_health: v.health.max,
-        speed: v.vel.length(),
-        kind: v.kind,
-    };
+    let ask = VehAsk::from(v);
     let (kind, bf2) = (
         v.health.health_type as u32,
         sim.ground_rules == GroundRules::Bf2,
@@ -733,11 +748,7 @@ pub(super) fn think(sim: &Sim, tk: &Tick, st: &mut AiState, enemy: Option<&Unit>
     let cands = slots(sim, u);
     // Card HVYW: a rider's vehicle is the target, and the choice is for it.
     let ridden = e.mount.and_then(|m| sim.vehicle(m.vehicle));
-    let vehicle = ridden.map(|v| VehAsk {
-        max_health: v.health.max,
-        speed: v.vel.length(),
-        kind: v.kind,
-    });
+    let vehicle = ridden.map(VehAsk::from);
     // The crowd is counted only for a bot that holds a heavy weapon.
     let crowd = vehicle.is_none() && cands.iter().flatten().any(|c| c.heavy && !c.empty) && {
         let (own, foes) = group_counts(sim, e);

@@ -192,9 +192,14 @@ impl SceneGpu {
         lod.enabled = enabled;
     }
 
-    pub fn apply_render_options(&mut self, r: &mut Renderer, terrain_lod: bool, softness: bool) {
-        self.set_terrain_lod(terrain_lod);
-        r.set_softness(if softness { self.softness } else { None });
+    /// Apply a graphics tier's look (issue #198, `game::graphics_tier`): the
+    /// scene's distant terrain and the map's softness here, the rest in the
+    /// renderer ([`Renderer::set_look`]). Cheap when nothing changed: call
+    /// it every frame.
+    pub fn apply_look(&mut self, r: &mut Renderer, look: &render::Look) {
+        self.set_terrain_lod(look.terrain_lod);
+        r.set_softness(if look.softness { self.softness } else { None });
+        r.set_look(look);
     }
 
     /// Display-space HUD team colour (0..255) to a linear instance tint.

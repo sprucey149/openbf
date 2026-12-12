@@ -471,6 +471,12 @@ impl Sim {
                 .nodes;
             return (!nodes.is_empty()).then_some(nodes.as_slice());
         };
+        // A destroyed destroyable post spawns nobody (issue #202). Only a
+        // destroyable one: a post the campaign runtime kills keeps its
+        // native spawns as before. trace: CanTeamSpawnAt on a killed post.
+        if cp.destroyable && cp.killed {
+            return None;
+        }
         let owner = cp.owner?;
         let nodes = if owner == team {
             &cp.def.spawn_nodes
@@ -503,6 +509,7 @@ impl Sim {
             .filter(|post| {
                 self.cps
                     .get(post.post)
+                    .filter(|cp| !(cp.destroyable && cp.killed))
                     .and_then(|cp| cp.owner)
                     .is_some_and(|owner| self.spawn_allied(owner, team))
             })

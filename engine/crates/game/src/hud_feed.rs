@@ -766,6 +766,7 @@ fn build_hud(
     let common = assets_dir.join("common_bf2");
     let mut layout = layout.clone();
     ui::hud::add_leaving_line(&mut layout);
+    ui::hud::add_centre_message_line(&mut layout);
     ui::hud::add_spectate_lines(&mut layout);
     let mut hud = Hud::new(&layout, transforms);
     // A mod's own INGAME.LVL places its weapon models in the weapon rows.
@@ -847,6 +848,23 @@ impl HudView {
         }
         let font = self.art.menu_font(ui::typography::ITEM.face.role())?;
         ui::shell_ps2::row_at(font, menus, point, size)
+    }
+
+    /// The Galactic Conquest target under a window-space pointer
+    /// ([`ui::shell_ps2::galactic::gc_target_at`]), from the screens as they were last drawn.
+    pub fn gc_target_at(
+        &self,
+        menus: &ui::shell_ps2::ShellMenus,
+        anims: &ui::shell_ps2::galactic::GcAnimations,
+        point: [f32; 2],
+        size: [f32; 2],
+    ) -> Option<ui::shell_ps2::galactic::GcTarget> {
+        if menus.page != ui::shell_ps2::Page::GalacticConquest || menus.covered {
+            return None;
+        }
+        let item = self.art.menu_font(ui::typography::ITEM.face.role())?;
+        let body = self.art.menu_font(ui::typography::BODY.face.role())?;
+        ui::shell_ps2::galactic::gc_target_at(item, body, menus, anims, point, size)
     }
 
     /// Hit-test the title screen's rendered Start prompt.
@@ -1315,6 +1333,25 @@ impl HudView {
             movie,
             model,
             animation,
+            size.map(|x| x as f32),
+        ));
+    }
+
+    /// The shell page with the Galactic Conquest screen showing now, drawn with `anims`.
+    pub fn update_shell_galactic(
+        &mut self,
+        menus: &ui::shell_ps2::ShellMenus,
+        movie: bool,
+        anims: &ui::shell_ps2::galactic::GcAnimations,
+        size: [u32; 2],
+    ) {
+        let movie = movie && (self.movie.is_some() || self.movie_frame.is_some());
+        self.install_frame(ui::hud_draw::draw_shell_galactic(
+            &self.hud,
+            &self.art,
+            menus,
+            movie,
+            anims,
             size.map(|x| x as f32),
         ));
     }

@@ -1,9 +1,9 @@
 //! BF2's in-battle Game Menu, using the shell's art, fonts and button animation.
 
-use crate::hud_draw::{color, Ctx, HudArt, HudFrame, HudVertex, Screen};
+use crate::hud_draw::{color, Ctx, HudArt, HudFrame, Screen};
 use crate::hud_tree::{HAlign, Hud, FRAME_H, FRAME_W};
 use crate::input_icons::Prompt;
-use crate::menu::{self, MenuInput, MenuModel, PausePage, Row};
+use crate::menu::{self, MenuInput, MenuModel};
 use crate::scroll::{self, ScrollView, MARGIN};
 use crate::shell_feel::{flashy, Pulse};
 use crate::shell_ps2::{FlashyRow, BAR_PAD, CENTRE_X, ROW_REVEAL, UNFOCUSED_BAR};
@@ -93,40 +93,74 @@ struct Widths {
     value: f32,
 }
 
-/// Which list `m` shows: a new one starts its view afresh. The page, not
-/// its row count: a toggle that shows or hides rows on the same page keeps
-/// the view (clamped to the new length).
-fn list_id(m: &MenuModel) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    menu::list_key(m).hash(&mut h);
-    menu::menu_title(m).hash(&mut h);
-    m.class_choices.as_ref().map(|p| p.tab).hash(&mut h);
-    h.finish()
+/// One row of a value stack as it is drawn and hit.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ViewRow {
+    pub name: String,
+    /// The value at the bar's right, if the row has one.
+    pub value: Option<String>,
+    /// Left / Right step the value: its arrows are drawn and hit (unless
+    /// the row is locked).
+    pub steps: bool,
+    /// Drawn greyed; takes no step.
+    pub locked: bool,
+    /// The paragraph under the stack while the row has the cursor.
+    pub help: Option<String>,
 }
 
-/// The safe area across, in the menu screen's units.
-fn safe_x(s: &Screen, size: [f32; 2]) -> [f32; 2] {
-    let left = -s.origin[0] / s.scale[0];
-    let right = (size[0] - s.origin[0]) / s.scale[0];
+/// A value stack (the Game Menu, its settings pages, any page drawn like
+/// them) as plain data: one drawing and one hit test serve every caller.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct StackView {
+    /// Which list this is: a new one starts its view afresh. The page, not
+    /// its row count: a toggle that shows or hides rows on the same page
+    /// keeps the view (clamped to the new length).
+    pub id: u64,
+    pub title: String,
+    /// Lines over the title bar, top first (who paused, the round's result).
+    pub over_title: Vec<String>,
+    pub rows: Vec<ViewRow>,
+    pub cursor: usize,
+    /// The flashy entrance of a main page: rows wipe in and no values.
+    pub flashy: bool,
+    /// Room kept under the rows for the focused row's help, so moving the
+    /// focus never shifts the stack.
+    pub detail_room: bool,
+    /// A tab strip under the title, three per line, and the chosen tab.
+    pub tabs: Vec<String>,
+    pub tab: usize,
+    /// A popup's question between the title and its rows.
+    pub prompt: Option<String>,
+    /// The paragraph when the focused row has no help (an empty tab).
+    pub empty_note: Option<String>,
+}
+
+/// The whole window as a rect.
+fn full(size: [f32; 2]) -> Rect {
+    [0.0, 0.0, size[0], size[1]]
+}
+
+fn rect_size([x0, y0, x1, y1]: Rect) -> [f32; 2] {
+    [x1 - x0, y1 - y0]
+}
+
+/// The safe area across `rect`, in the menu screen's units.
+fn safe_x(s: &Screen, rect: Rect) -> [f32; 2] {
+    let left = (rect[0] - s.origin[0]) / s.scale[0];
+    let right = (rect[2] - s.origin[0]) / s.scale[0];
     [left + SAFE_MARGIN, right - SAFE_MARGIN]
 }
 
-/// The stack's widths for `labels`: as wide as its widest name and value
+/// The stack's widths for its rows: as wide as its widest name and value
 /// need at the role's own size, at least the original's share of the
 /// viewport, at most the safe area.
-fn measure(
-    font: &HudFont,
-    title: &str,
-    labels: &[(String, Option<String>)],
-    s: &Screen,
-    size: [f32; 2],
-) -> Widths {
+fn measure(font: &HudFont, title: &str, rows: &[ViewRow], s: &Screen, rect: Rect) -> Widths {
+    let size = rect_size(rect);
     let w = |t: &str| typography::width(font, &ITEM, t);
-    let name = labels.iter().map(|(n, _)| w(n)).fold(0.0, f32::max);
-    let value = labels
+    let name = rows.iter().map(|r| w(&r.name)).fold(0.0, f32::max);
+    let value = rows
         .iter()
-        .filter_map(|(_, v)| v.as_deref().map(w))
+        .filter_map(|r| r.value.as_deref().map(w))
         .fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))));
     let value_room = value.map_or(0.0, |v| v + 2.0 * TEXT_INSET + 2.0 * ARROW_W);
     let name_room = name + 2.0 * TEXT_INSET + ROW_H * 0.5;
@@ -137,7 +171,7 @@ fn measure(
     } else {
         name + BAR_PAD
     });
-    let [l, r] = safe_x(s, size);
+    let [l, r] = safe_x(s, rect);
     let least = (size[0] / s.scale[0] * STACK_VIEWPORT_WIDTH).min(FRAME_W);
     let bar = need.max(least).min(r - l);
     Widths {
@@ -151,7 +185,7 @@ fn measure(
 }
 
 struct Layout {
-    rows: Vec<Row>,
+    rows: usize,
     /// The list's view and how many rows its window holds.
     view: ScrollView,
     shown: usize,
@@ -167,35 +201,31 @@ impl Layout {
     /// The page's geometry with `widths` (from the last drawing when the
     /// caller has no art), following the selection into view.
     fn new(
-        m: &MenuModel,
+        v: &StackView,
         anim: &Animation,
         widths: Option<Widths>,
         s: &Screen,
         size: [f32; 2],
     ) -> Self {
-        let rows = menu::rows(m);
-        let tabs = m.class_choices.as_ref().map_or(0, |p| p.tabs.len());
+        let rows = v.rows.len();
+        let tabs = v.tabs.len();
         let tab_rows = tabs.div_ceil(3);
-        let main =
-            m.page == Some(PausePage::Main) && m.popup.is_none() && m.class_choices.is_none();
-        let prompt_room = if m.popup.is_some() { PROMPT_ROOM } else { 0.0 };
+        let main = v.flashy;
+        let prompt_room = if v.prompt.is_some() { PROMPT_ROOM } else { 0.0 };
         // Reserve the same space below every settings stack for messages, even
         // when the selected row has no message. Moving focus never shifts it.
-        let detail_room = if main || m.popup.is_some() {
-            0.0
-        } else {
-            DETAIL_ROOM
-        };
+        let detail_room = if v.detail_room { DETAIL_ROOM } else { 0.0 };
         let bottom = FOOTER_TOP - detail_room;
         let head = (1 + tab_rows) as f32 * ROW_PITCH + prompt_room;
         let gap = ROW_PITCH - ROW_H;
         let capacity = ((bottom - STACK_TOP_MIN - head + gap) / ROW_PITCH)
             .floor()
             .max(1.0) as usize;
-        let shown = rows.len().min(capacity).max(1);
+        let shown = rows.min(capacity).max(1);
         let span = head + shown as f32 * ROW_PITCH - gap;
         let top = (STACK_Y - span * 0.5).min(bottom - span).max(STACK_TOP_MIN);
-        let id = list_id(m);
+        let id = v.id;
+        let cursor = v.cursor.min(rows.saturating_sub(1));
         let mut v = anim.view.get();
         let widths = widths
             .or_else(|| v.widths.filter(|(k, _)| *k == id).map(|(_, w)| w))
@@ -210,23 +240,22 @@ impl Layout {
         // Keep the selection in view: a new list starts with it shown, a
         // key-moved one keeps a margin, a pointer-picked one only comes
         // fully in.
-        let cursor = m.cursor.min(rows.len().saturating_sub(1));
         match v.seen {
             Some((k, _)) if k != id => {
                 v.scroll = ScrollView::default();
-                v.scroll.reveal(cursor, rows.len(), shown, MARGIN);
+                v.scroll.reveal(cursor, rows, shown, MARGIN);
                 v.scroll.snap();
             }
             None => {
                 v.scroll = ScrollView::default();
-                v.scroll.reveal(cursor, rows.len(), shown, MARGIN);
+                v.scroll.reveal(cursor, rows, shown, MARGIN);
                 v.scroll.snap();
             }
             Some((_, c)) if c != cursor => {
                 let margin = if v.picked { 0 } else { MARGIN };
-                v.scroll.reveal(cursor, rows.len(), shown, margin);
+                v.scroll.reveal(cursor, rows, shown, margin);
             }
-            _ => v.scroll.clamp(rows.len(), shown),
+            _ => v.scroll.clamp(rows, shown),
         }
         v.seen = Some((id, cursor));
         v.picked = false;
@@ -263,7 +292,7 @@ impl Layout {
     }
 
     fn visible(&self) -> std::ops::Range<usize> {
-        self.view.visible(self.rows.len(), self.shown)
+        self.view.visible(self.rows, self.shown)
     }
 
     fn tab(&self, i: usize) -> Rect {
@@ -305,6 +334,15 @@ fn menu_screen(size: [f32; 2]) -> Screen {
     screen
 }
 
+/// The menu screen of the window part `rect` (a splitscreen player's
+/// quarter): [`menu_screen`] of its size, moved to its corner.
+fn menu_screen_in(rect: Rect) -> Screen {
+    let mut screen = menu_screen(rect_size(rect));
+    screen.origin[0] += rect[0];
+    screen.origin[1] += rect[1];
+    screen
+}
+
 fn scroll_arrow(ctx: &mut Ctx<'_>, s: &Screen, [_, top, right, bottom]: Rect, down: bool) {
     let center = Vec3::new(right + 12.0, (top + bottom) * 0.5, 0.0);
     let direction = if down { -1.0 } else { 1.0 };
@@ -318,20 +356,8 @@ fn scroll_arrow(ctx: &mut Ctx<'_>, s: &Screen, [_, top, right, bottom]: Rect, do
         (-5.0, 0.0),
     ];
     let tint = color(tint::HELP.0, tint::HELP.1);
-    let base = ctx.out.verts.len() as u32;
-    ctx.out.verts.extend(points.map(|(x, y)| {
-        let [x, y] = s.map(center + Vec3::new(x, direction * y, 0.0));
-        HudVertex {
-            pos: [x, y, 0.0],
-            uv: [0.5, 0.5],
-            color: tint,
-        }
-    }));
-    let first = ctx.out.indices.len() as u32;
-    ctx.out
-        .indices
-        .extend([0, 1, 6, 2, 3, 4, 2, 4, 5].map(|i| base + i));
-    ctx.out.batch("white", false, false, first);
+    let points = points.map(|(x, y)| s.map(center + Vec3::new(x, direction * y, 0.0)));
+    ctx.flat_shape(points, [0, 1, 6, 2, 3, 4, 2, 4, 5], tint);
 }
 
 fn contains([x0, y0, x1, y1]: Rect, [x, y]: [f32; 2]) -> bool {
@@ -343,8 +369,19 @@ fn reveal(age: f32, i: usize) -> f32 {
 }
 
 pub fn target(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) -> Option<Target> {
-    let s = menu_screen(size);
-    let layout = Layout::new(m, anim, None, &s, size);
+    target_in(&menu::stack_view(m), anim, point, full(size))
+}
+
+/// The pointer action under `point` on the stack `v` drawn in the window
+/// part `rect` ([`draw_stack_in`]).
+pub fn target_in(
+    v: &StackView,
+    anim: &Animation,
+    point: [f32; 2],
+    rect: [f32; 4],
+) -> Option<Target> {
+    let s = menu_screen_in(rect);
+    let layout = Layout::new(v, anim, None, &s, rect_size(rect));
     let p = [
         (point[0] - s.origin[0]) / s.scale[0],
         (point[1] - s.origin[1]) / s.scale[1],
@@ -358,7 +395,7 @@ pub fn target(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) 
         return None;
     }
     for i in layout.visible() {
-        let row = layout.rows[i];
+        let row = &v.rows[i];
         let mut rect = layout.row(i);
         if layout.main {
             let Some(wipe) = flashy(reveal(anim.age, i)).bar else {
@@ -370,7 +407,7 @@ pub fn target(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) 
         if !contains(rect, p) {
             continue;
         }
-        if menu::is_value_row(row) && menu::row_locked(m, row).is_none() {
+        if row.steps && !row.locked {
             let [left, right] = layout.arrows(rect);
             if contains(left, p) || contains(right, p) {
                 return Some(Target::Step {
@@ -423,7 +460,7 @@ pub fn pick(anim: &Animation) {
 /// now (tests and captures).
 pub fn row_in_view(m: &MenuModel, anim: &Animation, row: usize, size: [f32; 2]) -> bool {
     let s = menu_screen(size);
-    let layout = Layout::new(m, anim, None, &s, size);
+    let layout = Layout::new(&menu::stack_view(m), anim, None, &s, size);
     let [_, top, _, bottom] = layout.row(row);
     let [_, w_top, _, w_bottom] = layout.window();
     top >= w_top - 1.0e-3 && bottom <= w_bottom + 1.0e-3
@@ -432,11 +469,16 @@ pub fn row_in_view(m: &MenuModel, anim: &Animation, row: usize, size: [f32; 2]) 
 /// The wheel or a trackpad: `wheel` lines (> 0 up) scroll the list's view;
 /// the selection stays where it is.
 pub fn scroll(m: &MenuModel, anim: &Animation, wheel: f32, size: [f32; 2]) {
-    let s = menu_screen(size);
-    let layout = Layout::new(m, anim, None, &s, size);
-    let mut v = anim.view.get();
-    v.scroll.wheel(wheel, layout.rows.len(), layout.shown);
-    anim.view.set(v);
+    scroll_in(&menu::stack_view(m), anim, wheel, full(size));
+}
+
+/// [`scroll`] for the stack `v` drawn in the window part `rect`.
+pub fn scroll_in(v: &StackView, anim: &Animation, wheel: f32, rect: [f32; 4]) {
+    let s = menu_screen_in(rect);
+    let layout = Layout::new(v, anim, None, &s, rect_size(rect));
+    let mut view = anim.view.get();
+    view.scroll.wheel(wheel, layout.rows, layout.shown);
+    anim.view.set(view);
 }
 
 fn colors(selected: bool, locked: bool, pulse: f32) -> (Tint, Tint) {
@@ -475,42 +517,43 @@ pub fn draw(hud: &Hud, art: &HudArt, m: &MenuModel, anim: &Animation, size: [f32
 }
 
 pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, size: [f32; 2]) {
-    ctx.spawn_veil(size);
-    let s = menu_screen(size);
+    draw_stack_in(ctx, &menu::stack_view(m), anim, full(size));
+}
+
+/// The value stack `v` in the window part `rect` (the whole window, or a
+/// splitscreen player's quarter): its veil, title, tabs, popup question,
+/// rows, detail paragraph and help lines.
+pub(crate) fn draw_stack_in(ctx: &mut Ctx<'_>, v: &StackView, anim: &Animation, rect: Rect) {
+    let size = rect_size(rect);
+    ctx.spawn_veil_in(rect);
+    let s = menu_screen_in(rect);
     let Some(font) = ctx.face(ITEM.face) else {
         return;
     };
     // Every row of the page at the role's own size: the bar makes room for
     // the widest, so no row is ever drawn smaller.
-    let labels: Vec<_> = menu::rows(m)
-        .iter()
-        .map(|row| menu::row_text(m, *row))
-        .collect();
-    let title = menu::menu_title(m);
-    let widths = measure(font, title, &labels, &s, size);
-    let layout = Layout::new(m, anim, Some(widths), &s, size);
+    let widths = measure(font, &v.title, &v.rows, &s, rect);
+    let layout = Layout::new(v, anim, Some(widths), &s, size);
     let title_age = if layout.main { anim.age } else { 2.0 };
     let title = FlashyRow {
         rect: layout.title,
         pieces: TITLE_PIECES,
         bar: ([255.0; 3], PIECE_ALPHA),
-        text: title,
+        text: &v.title,
         style: tint::TITLE,
         font: &crate::typography::TITLE,
     };
     ctx.flashy_row(&s, &title, title_age);
 
     let pulse = anim.pulse.alpha();
-    if let Some(picker) = &m.class_choices {
-        for (i, label) in picker.tabs.iter().enumerate() {
-            let rect = layout.tab(i);
-            let (bar, tint) = colors(i == picker.tab, false, pulse);
-            ctx.bar_tinted(&s, rect, item_pieces(false), bar);
-            ctx.text_in(&s, &ITEM, label, rect, tint);
-        }
+    for (i, label) in v.tabs.iter().enumerate() {
+        let rect = layout.tab(i);
+        let (bar, tint) = colors(i == v.tab, false, pulse);
+        ctx.bar_tinted(&s, rect, item_pieces(false), bar);
+        ctx.text_in(&s, &ITEM, label, rect, tint);
     }
 
-    if let Some(prompt) = menu::popup_prompt(m) {
+    if let Some(prompt) = &v.prompt {
         let [left, _, right, bottom] = layout.title;
         let next = layout.rows_top;
         ctx.fill(
@@ -526,21 +569,19 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
             prompt,
         );
     }
+    // The lines over the title, the nearest first.
     let line_h = BODY.size + 2.0;
-    if let Some(outcome) = &m.outcome_line {
-        let [left, top, right, _] = layout.title;
-        let rect = [left, top - 3.0 - line_h, right, top - 3.0];
-        ctx.text_in(&s, &BODY, outcome, rect, tint::HELP);
-    }
-    if let Some(who) = &m.paused_by {
-        let [left, top, right, _] = layout.title;
-        let above = if m.outcome_line.is_some() {
-            line_h
-        } else {
-            0.0
-        };
-        let rect = [left, top - 3.0 - line_h - above, right, top - 3.0 - above];
-        ctx.text_in(&s, &BODY, who, rect, tint::HELP);
+    let [left, top, right, _] = layout.title;
+    let mut bottom = top - 3.0;
+    for line in v.over_title.iter().rev() {
+        ctx.text_in(
+            &s,
+            &BODY,
+            line,
+            [left, bottom - line_h, right, bottom],
+            tint::HELP,
+        );
+        bottom -= line_h;
     }
 
     // The rows, at their (eased) place, cut at the list's window.
@@ -549,12 +590,10 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
     let [_, wy1] = s.map(Vec3::new(window[2], window[3], 0.0));
     ctx.clip = Some([f32::MIN, wy0, f32::MAX, wy1]);
     for i in layout.visible() {
-        let (name, value) = &labels[i];
-        let row = layout.rows[i];
+        let row = &v.rows[i];
         let rect = layout.row(i);
-        let pieces = item_pieces(i + 1 == layout.rows.len());
-        let locked = menu::row_locked(m, row).is_some();
-        let (bar, tint) = colors(i == m.cursor, locked, pulse);
+        let pieces = item_pieces(i + 1 == layout.rows);
+        let (bar, tint) = colors(i == v.cursor, row.locked, pulse);
         if layout.main {
             ctx.flashy_row(
                 &s,
@@ -562,7 +601,7 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
                     rect,
                     pieces,
                     bar,
-                    text: name,
+                    text: &row.name,
                     style: tint,
                     font: &ITEM,
                 },
@@ -571,11 +610,11 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
             continue;
         }
         ctx.bar_tinted(&s, rect, pieces, bar);
-        let (name_box, value_box) = layout.columns(rect, value.is_some());
-        ctx.text_in(&s, &ITEM, name, name_box, tint);
-        if let Some(value) = value {
+        let (name_box, value_box) = layout.columns(rect, row.value.is_some());
+        ctx.text_in(&s, &ITEM, &row.name, name_box, tint);
+        if let Some(value) = &row.value {
             ctx.text_in(&s, &ITEM, value, value_box, tint);
-            if menu::is_value_row(row) && !locked {
+            if row.steps && !row.locked {
                 for (arrow, [x0, y0, x1, y1]) in ["<", ">"].into_iter().zip(layout.arrows(rect)) {
                     let at = ((x0 + x1) * 0.5, (y0 + y1 - ITEM.size) * 0.5);
                     ctx.text(&s, &ITEM, arrow, at, HAlign::Center, tint);
@@ -586,7 +625,6 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
     ctx.clip = None;
 
     let last = layout.rows_top + (layout.shown as f32 - 1.0) * ROW_PITCH;
-    let [left, _, right, _] = layout.title;
     if layout.view.offset() > 0.01 {
         scroll_arrow(
             ctx,
@@ -595,22 +633,17 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
             false,
         );
     }
-    if layout.view.offset() < scroll::max_offset(layout.rows.len(), layout.shown) - 0.01 {
+    if layout.view.offset() < scroll::max_offset(layout.rows, layout.shown) - 0.01 {
         scroll_arrow(ctx, &s, [left, last, right, last + ROW_H], true);
     }
-    let detail = layout
+    let detail = v
         .rows
-        .get(m.cursor)
-        .and_then(|&row| menu::row_help(m, row))
-        .or_else(|| {
-            m.class_choices
-                .as_ref()
-                .filter(|p| p.choices.is_empty())
-                .map(|_| "No supported characters in this tab.".into())
-        });
-    if let Some(detail) = detail.filter(|_| !layout.rows.is_empty()) {
+        .get(v.cursor)
+        .and_then(|row| row.help.as_deref())
+        .or(v.empty_note.as_deref());
+    if let Some(detail) = detail.filter(|_| layout.rows > 0) {
         let bottom = window[3];
-        let [l, r] = safe_x(&s, size);
+        let [l, r] = safe_x(&s, rect);
         paragraph(
             ctx,
             &s,
@@ -620,15 +653,23 @@ pub(crate) fn draw_stack(ctx: &mut Ctx<'_>, m: &MenuModel, anim: &Animation, siz
                 (right + 64.0).min(r),
                 FOOTER_TOP,
             ],
-            &detail,
+            detail,
         );
     }
 
     let help_h = size[1].min(size[0] * 0.75);
     // On a tall window the prompts stay at the real safe-area edges, using
     // the centered stack's scale.
-    ctx.help_bottom([size[0], help_h], false, Prompt::Back, "Back", size[1]);
-    ctx.help_bottom([size[0], help_h], true, Prompt::Accept, "Select", size[1]);
+    let at = [rect[0], rect[1]];
+    ctx.help_bottom_at(at, [size[0], help_h], false, Prompt::Back, "Back", size[1]);
+    ctx.help_bottom_at(
+        at,
+        [size[0], help_h],
+        true,
+        Prompt::Accept,
+        "Select",
+        size[1],
+    );
 }
 
 #[cfg(test)]
@@ -640,7 +681,7 @@ mod help_fit_tests {
     fn help_room(size: [f32; 2]) -> f32 {
         let s = menu_screen(size);
         let bar = (size[0] / s.scale[0] * STACK_VIEWPORT_WIDTH).min(FRAME_W);
-        let [l, r] = safe_x(&s, size);
+        let [l, r] = safe_x(&s, full(size));
         let x0 = (CENTRE_X - 0.5 * bar - 64.0).max(l);
         let x1 = (CENTRE_X + 0.5 * bar + 64.0).min(r);
         x1 - x0 - 2.0 * TEXT_INSET
@@ -684,6 +725,93 @@ mod help_fit_tests {
                 typography::wrap(&font, &BODY, old, help_room(size)).len() > 2,
                 "the measure sees the old wrap ({size:?})"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod stack_view_tests {
+    use super::*;
+    use crate::hud_draw::frame_identity::{art, frame_digest};
+    use crate::shell_ps2::frame_identity::pause_models;
+    use manifest::hud::HudLayout;
+
+    fn hud() -> Hud {
+        let empty = HudLayout {
+            name: "t".into(),
+            nodes: Vec::new(),
+        };
+        Hud::new(&empty, &empty)
+    }
+
+    fn settled() -> Animation {
+        let mut anim = Animation::default();
+        anim.advance(2.0);
+        anim
+    }
+
+    /// The view drawn in the whole window is the Game Menu's own frame,
+    /// vertex for vertex.
+    #[test]
+    fn draw_stack_in_the_whole_window_is_draw_stack() {
+        let (hud, art) = (hud(), art());
+        for size in [[640.0, 480.0], [1280.0, 720.0], [1280.0, 1024.0]] {
+            for m in pause_models() {
+                let mut old = Ctx {
+                    hud: &hud,
+                    art: &art,
+                    out: HudFrame::default(),
+                    clip: None,
+                };
+                draw_stack(&mut old, &m, &settled(), size);
+                let mut new = Ctx {
+                    hud: &hud,
+                    art: &art,
+                    out: HudFrame::default(),
+                    clip: None,
+                };
+                let v = menu::stack_view(&m);
+                draw_stack_in(&mut new, &v, &settled(), [0.0, 0.0, size[0], size[1]]);
+                assert!(!old.out.verts.is_empty());
+                assert_eq!(old.out.verts, new.out.verts, "{size:?}");
+                assert_eq!(frame_digest(&old.out), frame_digest(&new.out), "{size:?}");
+            }
+        }
+    }
+
+    /// In a quarter of the window the stack draws inside the quarter, and a
+    /// point hits there what the same point hits in a window of the
+    /// quarter's size.
+    #[test]
+    fn a_stack_in_a_quarter_draws_and_hits_inside_it() {
+        let (hud, art) = (hud(), art());
+        let quarter = [960.0, 540.0, 1920.0, 1080.0];
+        for m in pause_models() {
+            let v = menu::stack_view(&m);
+            let mut ctx = Ctx {
+                hud: &hud,
+                art: &art,
+                out: HudFrame::default(),
+                clip: None,
+            };
+            draw_stack_in(&mut ctx, &v, &settled(), quarter);
+            for vert in &ctx.out.verts {
+                let [x, y, _] = vert.pos;
+                assert!(x >= quarter[0] - 1.0 && x <= quarter[2] + 1.0, "{x}");
+                assert!(y >= quarter[1] - 1.0 && y <= quarter[3] + 1.0, "{y}");
+            }
+            let (alone, inside) = (settled(), settled());
+            let mut hits = 0;
+            for i in 0..40 {
+                for j in 0..30 {
+                    let p = [(i as f32 + 0.5) * 24.0, (j as f32 + 0.5) * 18.0];
+                    let at = target_in(&v, &alone, p, [0.0, 0.0, 960.0, 540.0]);
+                    let moved = [p[0] + quarter[0], p[1] + quarter[1]];
+                    assert_eq!(target_in(&v, &inside, moved, quarter), at);
+                    hits += usize::from(at.is_some());
+                }
+            }
+            assert!(hits > 0, "{}", v.title);
         }
     }
 }

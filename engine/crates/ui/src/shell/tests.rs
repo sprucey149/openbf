@@ -1600,3 +1600,36 @@ fn a_mods_modes_for_a_stock_map_join_that_maps_row() {
     assert!(row.runnable(&Mode::Con, &Side::Era(era.clone())));
     assert_eq!(row.era_overrides[&era].name.as_deref(), Some("Later Era"));
 }
+
+/// Ground CTF (card GCTF): a map's 2-flag and 1-flag modes turn runnable
+/// for the eras whose mission files exist, as the original ships them.
+#[test]
+fn ground_ctf_runs_where_its_missions_exist() {
+    let bakes = [
+        ("bf2_kas2".to_owned(), "bf2".to_owned()),
+        ("bf2_geo1".to_owned(), "bf2".to_owned()),
+        ("bf2_end1".to_owned(), "bf2".to_owned()),
+        ("bf2_fel1".to_owned(), "bf2".to_owned()),
+    ];
+    let pairs = |key: &str, mode: Mode| -> Vec<[String; 2]> {
+        let p = |a: &str, b: &str| [a.to_owned(), b.to_owned()];
+        match (key, mode) {
+            ("bf2_kas2", Mode::Ctf) => vec![p("all", "imp"), p("rep", "cis")],
+            ("bf2_geo1", Mode::Ctf) => vec![p("rep", "cis")],
+            ("bf2_end1", Mode::OneFlag) => vec![p("all", "imp")],
+            ("bf2_fel1", Mode::OneFlag) => vec![p("imp", "all"), p("rep", "cis")],
+            _ => Vec::new(),
+        }
+    };
+    let list = catalog(&text, &bakes, &pairs);
+    let map = |key: &str| list.iter().find(|m| m.key == key).unwrap().clone();
+    let (cw, gcw) = (Side::Era(Era::Cw), Side::Era(Era::Gcw));
+    assert!(map("bf2_kas2").runnable(&Mode::Ctf, &cw));
+    assert!(map("bf2_kas2").runnable(&Mode::Ctf, &gcw));
+    assert!(map("bf2_geo1").runnable(&Mode::Ctf, &cw));
+    assert!(map("bf2_end1").runnable(&Mode::OneFlag, &gcw));
+    assert!(!map("bf2_end1").runnable(&Mode::OneFlag, &cw));
+    assert!(map("bf2_fel1").runnable(&Mode::OneFlag, &cw));
+    assert!(map("bf2_fel1").runnable(&Mode::OneFlag, &gcw));
+    assert!(!map("bf2_fel1").runnable(&Mode::Ctf, &gcw));
+}

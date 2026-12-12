@@ -46,7 +46,7 @@ class MissionCorrectionTests(unittest.TestCase):
                    for key, game, planet, eras in g.MAPS
                    for era, (stem, script) in eras.items()
                    if not g.optional_script(game, script)]
-        self.assertEqual(len(entries), 74)
+        self.assertEqual(len(entries), 107)
         with patch.object(g, 'PS2_ONLY', True), patch.object(g, 'GAMEPLAY_REFERENCES', {}):
             expected = [parse_ron(g.ron(g.build(*entry))) for entry in entries]
         for platform, sources in available.items():
@@ -205,6 +205,146 @@ class MissionCorrectionTests(unittest.TestCase):
                         self.assertEqual(after, expected, (key, era))
                         checked += 1
                 self.assertEqual(checked, 28)
+
+
+
+def _console_bf2_missions():
+    """The owned PS2 BF2 mission bytecode: OPENBF_CONSOLE_LUA (a folder with
+    bf2/mission), else the generator's default."""
+    import os
+    root = os.environ.get('OPENBF_CONSOLE_LUA')
+    path = Path(root) / 'bf2' / 'mission' if root else Path(g.PS2_BF2)
+    return path if (path / 'kas2g_ctf.luac').is_file() else None
+
+
+class GroundCtfMissionTests(unittest.TestCase):
+    """Card GCTF: the ground two-flag and one-flag missions."""
+
+    def test_modes_and_space_gating(self):
+        self.assertEqual(g.mission_mode('kas2c_ctf'), 'ctf')
+        self.assertEqual(g.mission_mode('fel1c_1flag'), '1flag')
+        self.assertEqual(g.MODE_NAME['ctf'], 'CTF')
+        self.assertTrue(g.space_script('spa1g_1flag'))
+        self.assertTrue(g.space_script('spa6c_ass'))
+        self.assertFalse(g.space_script('fel1c_1flag'))
+        self.assertFalse(g.space_script('kas2g_ctf'))
+        ground = sorted(script for _, game, _, eras in g.MAPS for _, script in eras.values()
+                        if g.mission_mode(script) in ('ctf', '1flag') and not g.space_script(script))
+        self.assertEqual(len(ground), 33)
+        space = sorted(script for _, game, _, eras in g.MAPS for _, script in eras.values()
+                       if g.space_script(script))
+        self.assertEqual(space, sorted(['spa1g_ass', 'spa3c_ass', 'spa6c_ass', 'spa7c_ass', 'spa8g_ass',
+                                        'spa9g_ass', 'spa1g_1flag', 'spa3c_1flag', 'spa6c_1flag',
+                                        'spa7c_1flag', 'spa8g_1flag', 'spa9g_1flag']))
+
+    def test_per_side_targets_name_ground_ctf_scripts_inside_the_cap(self):
+        ground = {script for _, game, _, eras in g.MAPS for _, script in eras.values()
+                  if g.mission_mode(script) in ('ctf', '1flag') and not g.space_script(script)}
+        self.assertTrue(g.CTF_SIDE_TARGETS)
+        for script, (a, b) in g.CTF_SIDE_TARGETS.items():
+            self.assertIn(script, ground)
+            self.assertGreaterEqual(min(a, b), 1)
+            self.assertLessEqual(max(a, b) / (a + b), 0.6, script)
+
+    def test_goal_weights_name_ground_ctf_scripts_within_a_hundred(self):
+        ground = {script for _, game, _, eras in g.MAPS for _, script in eras.values()
+                  if g.mission_mode(script) in ('ctf', '1flag') and not g.space_script(script)}
+        self.assertTrue(g.CTF_GOAL_WEIGHTS)
+        for script, (a, b) in g.CTF_GOAL_WEIGHTS.items():
+            self.assertIn(script, ground)
+            self.assertTrue(0 <= a <= 100 and 0 <= b <= 100, script)
+
+    def _build(self, key, planet, era, script):
+        lua = _console_bf2_missions()
+        if lua is None:
+            self.skipTest('requires the owned console mission bytecode')
+        with patch.object(g, 'PS2_ONLY', True), patch.object(g, 'GAMEPLAY_REFERENCES', {}), \
+                patch.object(g, 'PS2_BF2', str(lua)):
+            m = g.build(key, 'bf2', planet, era, script, script)
+            return m, parse_ron(g.ron(m))
+
+    def test_kas2g_two_flags_match_the_census(self):
+        m, ron = self._build('bf2_kas2', 'KAS', 'gcw', 'kas2g_ctf')
+        self.assertEqual(ron['mode'], 'ctf')
+        self.assertTrue(m.ctf['two_flag'] and m.ctf['hide_cps'])
+        self.assertEqual(m.ctf['score_limit'], 5)
+        self.assertEqual([(f['name'], f['home_region'], f['capture_region']) for f in m.ctf['flags']],
+                         [('flag1', 'flag1_home', 'flag2_home'), ('flag2', 'flag2_home', 'flag1_home')])
+        self.assertEqual(m.ctf['flags'][0]['geometry'], 'com_icon_imperial_flag')
+        self.assertEqual(m.ctf['flags'][1]['carried_geometry'], 'com_icon_alliance_flag_carried')
+        self.assertEqual(m.layers, ['kas2_tdm'])
+
+    def test_fel1c_one_flag_regions_match_the_census(self):
+        m, ron = self._build('bf2_fel1', 'FEL', 'cw', 'fel1c_1flag')
+        self.assertEqual(ron['mode'], '1flag')
+        self.assertEqual((m.ctf['flag'], m.ctf['home_region']), ('flag', 'flag_home'))
+        self.assertEqual({m.ctf['capture_region_att'], m.ctf['capture_region_def']},
+                         {'flag_capture1', 'flag_capture2'})
+        self.assertNotIn('two_flag', m.ctf)
+        self.assertEqual(m.layers, ['fel1_1ctf'])
+
+    def test_locals_come_out_as_in_conquest(self):
+        for key, planet, era, script, native in (('tat2', 'tat', 'gcw', 'tat2g_ctf', 'tat_inf_jawa'),
+                                                 ('bf2_end1', 'end', 'gcw', 'end1g_1flag', 'ewk_inf_trooper'),
+                                                 ('bf2_tat3', 'tat', 'cw', 'tat3c_1flag', 'gam_inf_gamorreanguard')):
+            with self.subTest(script=script):
+                m, _ = self._build(key, planet, era, script)
+                names = [name.lower() for _, _, classes in m.local_teams for name, _, _ in classes]
+                self.assertIn(native, names)
+
+    def test_hide_cps_follows_the_script(self):
+        # mus1, tan1 and yav1 leave hideCPs out: their posts stay live, as in the original.
+        for key, planet, era, script, hidden in (('bf2_kas2', 'KAS', 'gcw', 'kas2g_ctf', True),
+                                                 ('bf2_mus1', 'MUS', 'gcw', 'mus1g_ctf', False),
+                                                 ('bf2_tan1', 'TAN', 'gcw', 'tan1g_1flag', False),
+                                                 ('bf2_yav1', 'YAV', 'cw', 'yav1c_1flag', False)):
+            with self.subTest(script=script):
+                m, _ = self._build(key, planet, era, script)
+                self.assertEqual(m.ctf['hide_cps'], hidden)
+
+    def test_dea1_compactor_timer_is_emitted(self):
+        # dea1's trash_timer: deathregion on at 7 s, for 5 s, off for 15 s (both eras); not a start death region.
+        for era, script in (('gcw', 'dea1g_1flag'), ('cw', 'dea1c_1flag')):
+            with self.subTest(script=script):
+                m, _ = self._build('bf2_dea1', 'DEA', era, script)
+                self.assertEqual(m.ctf['timed_death_regions'], [('deathregion', 7, 5, 15)])
+                self.assertIn('timed_death_regions: [("deathregion", 7, 5, 15)],', g.ron(m))
+                self.assertNotIn('deathregion', [d.lower() for d in m.death_regions])
+
+    def test_dea1_route_fixes_replay_after_the_script(self):
+        # Card GCTF build round 3: the compactor group (both eras) and Connection41 (CW) open after the script's
+        # own startup calls, which leave them blocked; other maps keep the script's list.
+        for era, script, opened in (('gcw', 'dea1g_1flag', ['compactor']),
+                                    ('cw', 'dea1c_1flag', ['compactor', 'Connection41'])):
+            with self.subTest(script=script):
+                m, _ = self._build('bf2_dea1', 'DEA', era, script)
+                last = dict(m.arc_blocks)
+                self.assertEqual(sorted(n for n, b in last.items() if not b and n in opened), sorted(opened))
+                self.assertTrue(last['Connection115'])
+                self.assertEqual(m.arc_blocks[-len(opened):], [(n, False) for n in opened])
+        self.assertEqual(set(g.CTF_ARC_FIXES), {'dea1g_1flag', 'dea1c_1flag'})
+
+    def test_ground_ctf_missions_carry_the_scripted_destroyables(self):
+        # Issue #202 packet 3 objects the CTF and 1-flag scripts share: their kill and rebuild handlers come
+        # with the mission, with no Conquest goal in front of the script's own AddAIGoal calls.
+        for key, planet, era, script, obj in (('bf2_kas2', 'KAS', 'cw', 'kas2c_ctf', 'woodl'),
+                                              ('bf2_mus1', 'MUS', 'gcw', 'mus1g_ctf', 'DingDong'),
+                                              ('bf2_dea1', 'DEA', 'gcw', 'dea1g_1flag', 'Panel-Chasm'),
+                                              ('bf2_tan1', 'TAN', 'gcw', 'tan1g_1flag', 'turbineconsole')):
+            with self.subTest(script=script):
+                m, _ = self._build(key, planet, era, script)
+                self.assertIsNotNone(m.world_events)
+                start, destroyed, _ = m.world_events
+                self.assertIn(obj.lower(), [n.lower() for n, _ in destroyed])
+                self.assertFalse([a for a in start if '"Conquest"' in a])
+        m, _ = self._build('bf2_kas2', 'KAS', 'cw', 'kas2c_ctf')
+        self.assertIn('AiGoal(2, "Destroy", 30.0, "gatepanel")', m.world_events[0])
+
+    def test_space_one_flag_keeps_the_space_path(self):
+        m, ron = self._build('bf2_spa1', 'SPA', 'gcw', 'spa1g_1flag')
+        self.assertEqual(m.layers, [])
+        self.assertNotIn('two_flag', m.ctf)
+        self.assertNotIn('layers', ron)
 
 
 if __name__ == '__main__':

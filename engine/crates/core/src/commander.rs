@@ -408,7 +408,25 @@ struct PostInfo {
     /// walks toward the dead post; the disc's stands with its order finished.
     /// replace: hold the walk for an objective whose post is dead.
     dead: bool,
+    /// Issue #202: a destroyable post whose building is down. It is in no
+    /// draw (the original unschedules it) until it is rebuilt, except as its
+    /// owner's rebuild ([`PostInfo::rebuild`]).
+    destroyed: bool,
+    /// Issue #202: a standing destroyable post (it is never captured, only
+    /// its building destroyed).
+    standing: bool,
+    /// Issue #202 (D2, OURS): the owner's destroyed post whose building is
+    /// down and can be rebuilt: a bot with a fusion cutter is sent to it
+    /// (`Defend`), where its fix upkeep (`crate::ai::fix`, `FixTarget::Post`)
+    /// rebuilds it.
+    rebuild: bool,
 }
+
+/// Issue #202 (D2, OURS): how many of the owner's cutter carriers one fallen
+/// destroyable post draws back to rebuild it. One works the building (the fix
+/// claim is one bot a target); the second takes over when he dies.
+/// PROVISIONAL; measure: bot rebuilds per round in the objective census.
+pub const REBUILDERS_PER_POST: usize = 2;
 
 /// The Conquest goal's tick for team `team`. Called by
 /// [`crate::sim::Sim::step`] phase 1, BEFORE the think loop, so the units
@@ -420,8 +438,10 @@ pub fn plan(sim: &mut Sim, team: u8) {
         plan.next_plan_tick = sim.tick + PLAN_PERIOD;
         plan.assignment.resize(sim.units.len(), None);
         plan.gens.resize(sim.units.len(), 0);
+        // A bot the round-start entrance holds is given its order from the
+        // first tick too, as in the Conquest plan below.
         for (i, unit) in sim.units.iter().enumerate() {
-            plan.assignment[i] = (unit.alive
+            plan.assignment[i] = ((unit.alive || unit.opening_entry.is_some())
                 && unit.team == team
                 && unit.controller == crate::unit::Controller::Ai
                 && unit.command.is_none())
@@ -443,7 +463,11 @@ pub fn plan(sim: &mut Sim, team: u8) {
         // D5), so it is not in the pool at all: `assignment[i]` stays `None`,
         // the squad bookkeeping below skips it, and no plan can take the order
         // off it.
-        if !u.alive
+        // A bot the round-start entrance holds is planned from where the
+        // opening wave put it, as if it stood there (`Sim::stagger_opening_ai`):
+        // the opening army's first draws are the ones the whole army would
+        // have had on the first tick, whenever each bot comes in.
+        if !(u.alive || u.opening_entry.is_some())
             || u.team != team
             || u.controller != crate::unit::Controller::Ai
             || u.command.is_some()
@@ -455,7 +479,7 @@ pub fn plan(sim: &mut Sim, team: u8) {
         let hub = sim
             .nav
             .as_ref()
-            .and_then(|g| crate::ai::start_hub(sim, g, sim.handle(i)));
+            .and_then(|g| crate::ai::start_hub_of(sim, g, u));
         units.push((i, gen, pos, hub));
     }
 
@@ -482,8 +506,20 @@ pub fn plan(sim: &mut Sim, team: u8) {
             neutral: c.owner.is_none(),
             atk: c.def.value_atk[t],
             def: c.def.value_def[t],
+            // Issue #202 (D7, OURS): an enemy's standing destroyable post is
+            // drawn to attack like any post; the bot walks to it and shoots its
+            // building (`perception::objective_stations`).
             capturable: rules == GoalRules::Bf2 || !c.ai_no_capture(team),
-            dead: rules == GoalRules::Bf2 && c.killed,
+            // A destroyed destroyable post is dead under both rule sets.
+            dead: (rules == GoalRules::Bf2 || c.destroyable) && c.killed,
+            destroyed: c.destroyable && c.killed,
+            standing: c.destroyable && !c.killed,
+            rebuild: c.destroyable
+                && c.killed
+                && c.owner == Some(team)
+                && c.station
+                    .and_then(|si| sim.stations.get(usize::from(si)))
+                    .is_some_and(|s| s.destroyed),
         });
     }
     // Unreachable from where the unit stands. No graph (or no hub for the
@@ -509,7 +545,11 @@ pub fn plan(sim: &mut Sim, team: u8) {
 
     // --- card DEFS: each own post's cap of defenders, and who is over it ---
     let radius = threat_radius(sim);
-    let alive = sim.alive_units().filter(|(_, u)| u.team == team).count();
+    let alive = sim
+        .units
+        .iter()
+        .filter(|u| u.team == team && (u.alive || u.opening_entry.is_some()))
+        .count();
     let share = defend_share(sim.aggressiveness(team));
     let mut threat: Vec<u64> = Vec::with_capacity(posts.len());
     let mut cap: Vec<usize> = Vec::with_capacity(posts.len());
@@ -547,6 +587,23 @@ pub fn plan(sim: &mut Sim, team: u8) {
         }
         held[ci] = holders.len().min(cap[ci]);
     }
+
+    // Issue #202: who can rebuild (a cutter carrier), only when a post of
+    // this team is down; and how many each fallen post already has.
+    let mut rebuilder: Vec<bool> = vec![false; sim.units.len()];
+    let mut rebuilders: Vec<usize> = vec![0; posts.len()];
+    if posts.iter().any(|p| p.rebuild) {
+        for &(i, _, _, _) in &units {
+            let u = &sim.units[i];
+            rebuilder[i] = u.mount.is_none() && crate::ai::fix::cutter(sim, u).is_some();
+        }
+    }
+    let hops = |hub: Option<u16>, p: &PostInfo| -> u16 {
+        match (hub, p.dist) {
+            (Some(h), Some(base)) if usize::from(h) < hub_count => hop_field[base + usize::from(h)],
+            _ => u16::MAX,
+        }
+    };
 
     let mut assignment: Vec<Option<Objective>> = vec![None; sim.units.len()];
     let mut gens: Vec<u32> = vec![0; sim.units.len()];
@@ -588,9 +645,18 @@ pub fn plan(sim: &mut Sim, team: u8) {
                 if tested {
                     clock = AT_POST_TESTED;
                 }
-                if p.dead {
+                let stuck = dwell >= DWELL_GIVE_UP || gave_up == Some(c);
+                if p.rebuild && rebuilder[i] && !endgame && !stuck {
+                    // Issue #202: sent back to rebuild; held until it stands.
+                    false
+                } else if p.dead {
                     true
-                } else if dwell >= DWELL_GIVE_UP || gave_up == Some(c) {
+                } else if endgame && p.standing && !p.friendly {
+                    // Issue #202: in the endgame only kills end the round;
+                    // a building that never changes hands is not worth a
+                    // squad's last minutes (its owner keeps it in domination).
+                    true
+                } else if stuck {
                     // It has stood beside the post for 10 s without arriving,
                     // or its walk there has failed twice (card MOVR).
                     exclude = Some(c);
@@ -617,7 +683,28 @@ pub fn plan(sim: &mut Sim, team: u8) {
             }
         };
 
-        let chosen = if draw {
+        // Issue #202 (D2, OURS): a cutter carrier with a fallen post of his
+        // team to rebuild, and room there, goes to rebuild it (outside the
+        // endgame, the nearest such post by hops; ties the lower index).
+        let rebuild_at = if draw && rebuilder[i] && !endgame {
+            posts
+                .iter()
+                .enumerate()
+                .filter(|&(ci, p)| {
+                    p.rebuild
+                        && reach(hub, p)
+                        && exclude != Some(ci as u32)
+                        && rebuilders[ci] < REBUILDERS_PER_POST
+                })
+                .min_by_key(|&(ci, p)| (hops(hub, p), ci))
+                .map(|(ci, _)| ci as u32)
+        } else {
+            None
+        };
+        let chosen = if let Some(c) = rebuild_at {
+            clock = 0;
+            Objective::Defend(c)
+        } else if draw {
             clock = 0;
             offered.clear();
             offered.extend(posts.iter().enumerate().map(|(ci, p)| DrawPost {
@@ -628,7 +715,11 @@ pub fn plan(sim: &mut Sim, team: u8) {
                 // Card MAIS (OURS, BF1 only): a post its bots may not
                 // capture (`AICanCaptureCP`) is not drawn to take; held, it
                 // is still defended. trace: B1:182098-182205.
-                open: reach(hub, p) && exclude != Some(ci as u32) && (p.friendly || p.capturable),
+                open: reach(hub, p)
+                    && exclude != Some(ci as u32)
+                    && !p.destroyed
+                    && !(endgame && p.standing && !p.friendly)
+                    && (p.friendly || p.capturable),
             }));
             let r = roll(i as u32, sim.tick, gen);
             let mut got = None;
@@ -666,6 +757,9 @@ pub fn plan(sim: &mut Sim, team: u8) {
                 None => Objective::Hunt,
             }
         };
+        if let Some(c) = chosen.cp().filter(|&c| posts[c as usize].rebuild) {
+            rebuilders[c as usize] += 1;
+        }
         if kept.map(Objective::cp) != Some(chosen.cp()) {
             changes += 1;
             // A new target starts a fresh dwell window, so giving up on one

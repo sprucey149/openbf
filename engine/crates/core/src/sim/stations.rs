@@ -367,6 +367,8 @@ impl Sim {
             );
         }
         self.space_station_destroyed(station, attacker);
+        // A destroyable post's building (issue #202): its post dies after it.
+        self.post_station_died(station, attacker);
     }
 
     pub fn install_station_wreck(&mut self, station: u16) {
@@ -401,6 +403,7 @@ impl Sim {
         let Some(s) = self.stations.get_mut(usize::from(station)) else {
             return;
         };
+        let was_destroyed = s.destroyed;
         s.destroyed = false;
         s.health.cur = s.health.max;
         let (class, instance, transform) = (s.class, s.instance, s.pose());
@@ -417,6 +420,9 @@ impl Sim {
                 self.collision.replace_instance(i, parts, transform);
             }
             self.collision.bind_station(i, station);
+        }
+        if was_destroyed {
+            self.post_station_rebuilt(station, None);
         }
     }
 

@@ -428,6 +428,14 @@ fn resolve_campaign_layer_handles_aliases_and_hoth() {
         r#"(name: "myg1_shields", worlds: ["myg1_shields", "myg1_cp-assault"], regions: [], instances: [])"#,
     );
     assert_eq!(resolve_campaign_layer_index(&myg, "myg1_assult"), Some(0));
+    // Death Star 1-flag CTF's sublevel against the disc's world name.
+    let dea = make_manifest(
+        r#"(name: "dea1_droids_m1", worlds: ["dea1_droids_m1", "dea1_ctf-singleflag_m3"], regions: [], instances: [])"#,
+    );
+    assert_eq!(
+        resolve_campaign_layer_index(&dea, "dea1_CTF-SingleFlag"),
+        Some(0)
+    );
 }
 
 #[test]

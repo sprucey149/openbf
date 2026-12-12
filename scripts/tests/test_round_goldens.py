@@ -1,6 +1,8 @@
 """round_goldens.py verdicts and parsing; no game executable, data or rounds."""
+import os
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -44,9 +46,22 @@ class RoundGoldens(unittest.TestCase):
         miss = rg.check_one(self.golden("space"), None, a, "/unused", {})
         self.assertEqual(miss["verdict"], "FAIL")
         self.assertIn("space inputs unset", miss["value"])
+        self.assertIn("--make-space-inputs", miss["value"])
         miss = rg.check_one(self.golden("ground"), None, a, "/unused", {})
         self.assertEqual(miss["verdict"], "FAIL")
         self.assertIn("/missing/round_to_outcome", miss["value"])
+        self.assertIn("rebake.sh", miss["value"])
+
+    def test_a_missing_binary_alone_names_no_data_recovery(self):
+        g = self.golden("ground")
+        self.assertEqual(rg.missing_text(g, [g.cmd[0]]), "missing: /missing/round_to_outcome")
+
+    def test_make_space_inputs_refuses_without_its_sources(self):
+        a = Args()
+        a.tree, a.target, a.bake = "/missing/tree", "/missing/target", None
+        with tempfile.TemporaryDirectory() as dest:
+            self.assertEqual(rg.make_space_inputs(dest, a), 1)
+            self.assertEqual(os.listdir(dest), [])
 
     def test_verdicts(self):
         g = self.golden("ground")

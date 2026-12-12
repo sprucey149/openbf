@@ -3,7 +3,7 @@
   "initial_hash": "9a0fa13d4b72eff0",
   "player_deaths": 5,
   "player_spawns": 5,
-  "sim_hash": "702742aaa5212161",
+  "sim_hash": "46fe65859b653470",
   "tick_hashes": [
    [
     30,
@@ -119,11 +119,11 @@
    ],
    [
     870,
-    "4103caae93e7ec02"
+    "e42070d590033148"
    ],
    [
     900,
-    "702742aaa5212161"
+    "46fe65859b653470"
    ]
   ]
  },
@@ -387,7 +387,7 @@
   "hash_checks": 4312,
   "map": "bf1_tat2",
   "ok": true,
-  "static_digest": "524ccf69f1e4a6ca",
+  "static_digest": "d02f558d9373b20e",
   "ticks": 1559
  }
 }

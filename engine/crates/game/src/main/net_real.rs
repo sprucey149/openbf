@@ -143,28 +143,41 @@ fn parse(args: &[String], join: bool) -> Result<Args> {
 struct Scenes(BTreeMap<String, game::assets::Scene>);
 
 impl Scenes {
+    /// The round's scene with its mission's world layers, keyed by map,
+    /// mode, armies and era (a ground CTF round loads other layers than a
+    /// Conquest round on the same map).
     fn get(
         &mut self,
         assets: &std::path::Path,
-        map: &str,
-        mode: &str,
+        missions: &std::path::Path,
+        setup: &RoundSetup,
     ) -> Result<&game::assets::Scene> {
-        if !self.0.contains_key(map) {
-            let dir = assets.join(map);
-            let (scene, load) = game::assets::load_battle_scene(&dir, mode)
-                .with_context(|| format!("load {}", dir.display()))?;
-            if let Some((path, Err(error))) = load.common {
-                bail!("common assets at {} unreadable: {error:#}", path.display());
-            }
-            self.0.insert(map.to_owned(), scene);
+        let key = format!(
+            "{}|{}|{}|{}|{}",
+            setup.map,
+            setup.mode,
+            setup.armies[0],
+            setup.armies[1],
+            setup.era.as_deref().unwrap_or("")
+        );
+        if !self.0.contains_key(&key) {
+            let scene = super::round_setup::load_round_scene(
+                assets,
+                missions,
+                &setup.map,
+                &setup.mode,
+                Some(&setup.armies),
+                setup.era.as_deref(),
+            )?;
+            self.0.insert(key.clone(), scene);
         }
-        Ok(&self.0[map])
+        Ok(&self.0[&key])
     }
 }
 
-/// One round's walk and feed, and its dev-only session stats
-/// (`session-stats` feature): a flagged peer records the round while it
-/// hash-checks against unflagged ones.
+/// One round's walk and feed, and its session stats (an automated round:
+/// with `OPENBF_SESSION_STATS=1`): a recording peer hash-checks against
+/// one that is not.
 struct Round {
     walk: game::walk::WalkSim,
     feed: game::event_feed::EventFeed,
@@ -181,7 +194,7 @@ impl Round {
                 "quit"
             };
             if let Some(p) = s.write(&self.walk, self.feed.round(), Some(&self.feed), reason) {
-                println!("session stats: wrote {}", p.display());
+                println!("{}", s.wrote_line(&p));
             }
         }
     }
@@ -189,10 +202,10 @@ impl Round {
 
 fn build(scenes: &mut Scenes, a: &Args, setup: &RoundSetup, local: u8) -> Result<Round> {
     let started = Instant::now();
-    let scene = scenes.get(&a.assets, &setup.map, &setup.mode)?;
+    let scene = scenes.get(&a.assets, &a.missions, setup)?;
     let walk = super::round_setup::build_round(scene, setup, &a.missions, &a.assets, local)?;
     let feed = game::event_feed::EventFeed::for_walk(&a.assets, &scene.manifest.source_game, &walk);
-    let stats = game::session_stats::ENABLED.then(|| {
+    let stats = game::session_stats::on_for_automation().then(|| {
         let info = game::session_stats::RoundInfo {
             map: setup.map.clone(),
             mode: setup.mode.clone(),
@@ -315,12 +328,18 @@ pub(super) fn host(args: &[String]) -> Result<()> {
     }
     let mut host_locals: BTreeMap<u8, (String, game::netplay::PlayerProfile)> = BTreeMap::new();
     let mut scenes = Scenes::default();
-    // Load the map before anyone waits on it.
-    let source_game = scenes
-        .get(&a.assets, &a.map, &a.mode)?
-        .manifest
-        .source_game
-        .clone();
+    let source_game = game::assets::map_source_game(&a.assets.join(&a.map)).unwrap_or_default();
+    // Load the map, with the round's mission layers, before anyone waits on it.
+    let first = RoundSetup::instant_action(
+        &a.map,
+        &a.mode,
+        a.teams
+            .clone()
+            .unwrap_or_else(|| super::net_soak::default_armies(&source_game)),
+        &ui::shell::SessionOptions::default(),
+        &game::profile::Profile::default(),
+    );
+    scenes.get(&a.assets, &a.missions, &first)?;
     println!(
         "hosting {} {} on UDP {} (build {}, {}); waiting for {} players or {} s",
         a.map,

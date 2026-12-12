@@ -237,7 +237,7 @@ pub fn apply_menu_action(
         | MenuAction::ToggleTerrainLod
         | MenuAction::ToggleHardShadows
         | MenuAction::ToggleSceneSoftness
-        | MenuAction::ToggleLowPowerResolution
+        | MenuAction::SetGraphicsTier(_)
         | MenuAction::SetAutoQuality(_)
         | MenuAction::SetWindowMode(_)
         | MenuAction::CycleInputIcons(_)
@@ -884,7 +884,7 @@ mod tests {
                 },
                 Row::GraphicsQuality,
                 confirm,
-                Some(MenuSound::Error),
+                Some(MenuSound::Accept),
             ),
         ] {
             let from = at(&mut m, row);

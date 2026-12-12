@@ -98,15 +98,20 @@ impl ContentManifest {
 }
 
 /// The sim build identity: the commit, plus `+<diff hash>` when the tree
-/// was dirty at build time. Peers must match it exactly.
+/// was dirty at build time, plus `+dev-post-ops` for a build whose dev post
+/// ops can change the sim (`walk/dev_posts.rs`). Peers must match it exactly.
 pub fn build_id() -> String {
     let commit = env!("OPENBF_BUILD_COMMIT");
     let diff = env!("OPENBF_BUILD_DIFF");
-    if diff.is_empty() {
+    let mut id = if diff.is_empty() {
         commit.to_owned()
     } else {
         format!("{commit}+{diff}")
+    };
+    if cfg!(feature = "dev-post-ops") {
+        id.push_str("+dev-post-ops");
     }
+    id
 }
 
 /// The OS and CPU, for diagnostics.

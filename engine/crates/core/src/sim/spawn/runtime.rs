@@ -4,7 +4,8 @@ pub mod spread;
 
 use super::{
     class_share, walker_point, Carousel, ClassRefusal, SideChoice, SpawnStage, CAROUSEL,
-    CLASS_FLOOR, CLASS_SLIDE_TICKS, OPENING_STAGGER_TICKS, PEN_CELLS, SEAT_REACH, SPAWN_LIFT,
+    CLASS_FLOOR, CLASS_SLIDE_TICKS, OPENING_NODE_REACH, OPENING_STAGGER_TICKS, PEN_CELLS,
+    SEAT_REACH, SPAWN_LIFT,
 };
 use crate::aim_assist::AssistState;
 use crate::battle::SpawnOutcome;
@@ -12,7 +13,7 @@ use crate::collision::{ray_terrain_ps2, HullFilter, Layers};
 use crate::fmath::FloatExt;
 use crate::sim::input::{buttons, PadState, ScreenPick};
 use crate::sim::state::{Event, Sim};
-use crate::unit::{Controller, SpawnPost, Unit, UnitHandle, UnitSpec};
+use crate::unit::{Controller, OpeningEntry, SpawnPost, Unit, UnitHandle, UnitSpec};
 use crate::vehicle::VehicleHandle;
 use glam::{Vec2, Vec3};
 
@@ -1020,44 +1021,166 @@ impl Sim {
 
     /// The round-start entrance (OURS, the fourth playtest's product default):
     /// every bot of teams 0 and 1 the opening wave has just put on the field
-    /// leaves it again and waits a seeded delay of 0 to
-    /// [`OPENING_STAGGER_TICKS`] ticks, one draw of the sim's LCG per bot in
-    /// unit order, then comes in through the ordinary respawn (its post drawn
-    /// by `AISpawnWeight`, its class by the class weights, the reinforcement
-    /// gate; no ticket is spent). Humans and proxies (a stand-in human) are
-    /// left where they are. The disc spawns the whole opening army on one
-    /// tick (`FUN_002e7240`); `analysis/plan/FEATURE_SET.md` names this.
-    /// Every peer runs it on the same tick with the same seed, so a LAN
-    /// round's entrance is the same everywhere. Returns how many bots wait.
+    /// leaves it again and comes back within [`OPENING_STAGGER_TICKS`],
+    /// no ticket spent. The disc spawns the whole opening army on one tick
+    /// (`FUN_002e7240`); `analysis/plan/FEATURE_SET.md` names this.
+    ///
+    /// The entrance only spreads the opening over time; it does not change
+    /// who reaches which post first:
+    /// - a bot comes back at the node the opening wave gave it, as the class
+    ///   it drew there ([`Sim::enter_at_opening_post`]), not through a fresh
+    ///   `AISpawnWeight` post draw, which spreads a team evenly over its
+    ///   posts where the wave fills them node by node (ISSUE-171: the draw
+    ///   put a third of a side on its forward post on tat2, rhn1, dea1);
+    /// - both teams enter on the same schedule: a team's k-th of n bots at
+    ///   `k * window / (n - 1)` ticks, the order a seeded shuffle per team
+    ///   (n - 1 draws of the sim's LCG, team 0 then team 1);
+    /// - the commander plans a held bot from where it stands, from the first
+    ///   tick (`commander::plan`), and it enters as the same life (its
+    ///   generation kept), so the objective it was drawn then still stands:
+    ///   the opening army's split over the posts is the one it would have had
+    ///   on the first tick. (The commander's per-unit draw hashes unit, tick
+    ///   and generation; re-drawn at each bot's own entry tick, the opening
+    ///   split changed with every entrance, ISSUE-171.)
+    ///
+    /// Humans and proxies (a stand-in human) are left where they are. Every
+    /// peer runs it on the same tick with the same seed, so a LAN round's
+    /// entrance is the same everywhere. Returns how many bots wait.
     ///
     /// measure: the opening's first contact time and the 30 s destination
     /// spread (`round_to_outcome`'s `OPENING_CENSUS`) against a playtest.
     pub fn stagger_opening_ai(&mut self) -> u32 {
-        let window = OPENING_STAGGER_TICKS as u32 + 1;
         let mut held = 0;
-        for i in 0..self.units.len() {
-            let u = &self.units[i];
-            if !u.alive
-                || u.is_player
-                || u.team >= 2
-                || u.controller != Controller::Ai
-                || u.proxy_human.is_some()
-                || u.mount.is_some()
-            {
-                continue;
+        for team in 0..2u8 {
+            let mut order: Vec<usize> = (0..self.units.len())
+                .filter(|&i| {
+                    let u = &self.units[i];
+                    u.alive
+                        && !u.is_player
+                        && u.team == team
+                        && u.controller == Controller::Ai
+                        && u.proxy_human.is_none()
+                        && u.mount.is_none()
+                })
+                .collect();
+            let n = order.len();
+            for k in (1..n).rev() {
+                let j = self.lcg.index(k as u32 + 1) as usize;
+                order.swap(k, j);
             }
-            let t = usize::from(u.team);
-            let delay = u64::from(self.lcg.index(window));
-            let u = &mut self.units[i];
-            u.alive = false;
-            u.respawn_at = Some(self.tick + delay);
-            u.spawn_slot = None;
-            u.spawn_post = None;
-            let bt = &mut self.battle.teams[t];
-            bt.alive_ai = bt.alive_ai.saturating_sub(1);
-            held += 1;
+            for (rank, &i) in order.iter().enumerate() {
+                let delay = match n {
+                    0 | 1 => 0,
+                    _ => rank as u64 * OPENING_STAGGER_TICKS / (n as u64 - 1),
+                };
+                let entry = self.opening_entry(team, self.units[i].spec.pos);
+                let u = &mut self.units[i];
+                u.alive = false;
+                u.respawn_at = Some(self.tick + delay);
+                u.spawn_slot = None;
+                u.spawn_post = None;
+                u.opening_entry = Some(entry);
+                let bt = &mut self.battle.teams[usize::from(team)];
+                bt.alive_ai = bt.alive_ai.saturating_sub(1);
+                held += 1;
+            }
         }
         held
+    }
+
+    /// Where the opening wave put a bot of `team` standing at `pos`: the
+    /// post whose spawn node is nearest (within [`OPENING_NODE_REACH`]), or
+    /// a point of a command walker its pad is about to build
+    /// ([`Sim::pad_walker_spawn_points`]); neither near, `pos` itself.
+    fn opening_entry(&self, team: u8, pos: Vec3) -> OpeningEntry {
+        let reach = OPENING_NODE_REACH * OPENING_NODE_REACH;
+        let mut best: Option<(f32, OpeningEntry)> = None;
+        let mut take = |d: f32, e: OpeningEntry| {
+            if d <= reach && best.is_none_or(|(b, _)| d < b) {
+                best = Some((d, e));
+            }
+        };
+        for (i, c) in self.cps.iter().enumerate() {
+            if c.spawnable_by(team) {
+                for &(node, _) in &c.def.spawn_nodes {
+                    take((node - pos).length_squared(), OpeningEntry::Post(i as u16));
+                }
+            }
+        }
+        for (point, _) in self.pad_walker_spawn_points(team) {
+            take((point - pos).length_squared(), OpeningEntry::Walker);
+        }
+        best.map_or(OpeningEntry::Here, |(_, e)| e)
+    }
+
+    /// An opening bot's entrance ([`Sim::stagger_opening_ai`]): where the
+    /// opening wave put it, as the class it drew there, through the
+    /// reinforcement gate (refused, it waits like any respawn). At a post's
+    /// node while its team still holds the post; at a walker's point, the
+    /// nearest point of the team's live command walkers (built on its pad
+    /// since); else at the wave's own point. Returns false when the post or
+    /// walker is gone; the bot then takes the ordinary respawn.
+    pub(in crate::sim) fn enter_at_opening_post(&mut self, i: usize) -> bool {
+        let Some(entry) = self.units[i].opening_entry else {
+            return false;
+        };
+        let team = self.units[i].team;
+        let mut spec = self.units[i].spec.clone();
+        let (post, placement) = match entry {
+            OpeningEntry::Post(p) => {
+                let held = self
+                    .cps
+                    .get(usize::from(p))
+                    .is_some_and(|c| c.spawnable_by(team));
+                (held.then_some(Some(SpawnPost::Post(p))), None)
+            }
+            OpeningEntry::Here => (Some(None), None),
+            OpeningEntry::Walker => {
+                let mut best: Option<(f32, VehicleHandle, (Vec3, f32))> = None;
+                for (h, v) in self.command_walkers(team) {
+                    for &pt in self.class_spawn_points(v.class) {
+                        let at = walker_point(v.pos, v.rot, pt);
+                        let d = (at.0 - spec.pos).length_squared();
+                        if best.is_none_or(|(b, ..)| d < b) {
+                            best = Some((d, h, at));
+                        }
+                    }
+                }
+                match best {
+                    Some((_, h, (pos, yaw))) => {
+                        spec.pos = pos;
+                        spec.yaw = yaw;
+                        (
+                            Some(Some(SpawnPost::Walker(h))),
+                            self.walker_respawn_point(h, pos),
+                        )
+                    }
+                    // The pad builds its walker later this tick: wait.
+                    None if !self.pad_walker_spawn_points(team).is_empty() => return true,
+                    None => (None, None),
+                }
+            }
+        };
+        let Some(post) = post else {
+            self.units[i].opening_entry = None;
+            return false;
+        };
+        // The alive-AI cap, as for any bot respawn: a human who changed team
+        // on the spawn screen during the entrance lowers it, and the held
+        // bots are not live, so `set_combatants` could not shed them.
+        if self.ai_at_cap(team) {
+            self.units[i].respawn_at = Some(self.tick + 5 * u64::from(crate::TICK_HZ));
+            return true;
+        }
+        if !self.admit(team, false) {
+            return true;
+        }
+        self.units[i].spawn_post = post;
+        // The same generation: it never died, and the commander planned it
+        // where it stood (`commander::plan`).
+        let gen = self.units[i].gen;
+        self.replace_unit_life(i, spec, placement, gen);
+        true
     }
 
     fn spawn_ai_with_slot_policy(
@@ -1252,8 +1375,15 @@ impl Sim {
         spec: UnitSpec,
         placement: Option<Vec3>,
     ) {
+        let gen = self.handle(i).gen + 1;
+        self.replace_unit_life(i, spec, placement, gen);
+    }
+
+    /// [`Sim::replace_respawned_unit`] with the life's generation given: an
+    /// opening bot's entrance keeps its own ([`Sim::enter_at_opening_post`]),
+    /// so the commander's draw for it on the first tick still stands.
+    fn replace_unit_life(&mut self, i: usize, spec: UnitSpec, placement: Option<Vec3>, gen: u32) {
         let old = self.handle(i);
-        let gen = old.gen + 1;
         let mut unit = spec.build(gen, &self.weapon_classes);
         self.apply_soldier_spawn_bonuses(&mut unit);
         // An AI respawn re-derives the tier's skill (D2): a difficulty change

@@ -78,6 +78,10 @@ pub struct VehicleSoundClass {
     pub death_sound: Option<String>,
     pub cockpit_sound: Option<String>,
     pub walker_steps: Option<crate::engine_sound::walker::Class>,
+    /// `VOUnitType`: what the unit voice calls this vehicle (AAT 86, AT-AT
+    /// 50, AT-TE 127; 0 for a class that names none). Read through the
+    /// class chain (finding 8 of the 2026-12-09 voice audit).
+    pub vo_unit_type: u8,
 }
 
 impl VehicleSoundClass {
@@ -89,6 +93,10 @@ impl VehicleSoundClass {
             cockpit_sound: crate::roster::sound_key(db, class, "Cockpit3rdPersonSound")
                 .or_else(|| crate::roster::sound_key(db, class, "Cockpit1stPersonSound")),
             walker_steps: None,
+            vo_unit_type: db
+                .prop(class, "VOUnitType")
+                .and_then(|v| v.trim().parse::<f32>().ok())
+                .map_or(0, |v| v.clamp(0.0, 255.0) as u8),
         }
     }
 }

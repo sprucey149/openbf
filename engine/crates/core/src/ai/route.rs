@@ -62,6 +62,11 @@ impl AiState {
     pub fn install_route_for_fixture(&mut self, route: Option<Route>) {
         self.nav.route = route;
     }
+
+    /// Whether the unit is on a graph route now (read-only, dev traces).
+    pub fn has_route(&self) -> bool {
+        self.nav.route.is_some()
+    }
 }
 
 pub(crate) fn clear(st: &mut AiState) {

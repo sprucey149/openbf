@@ -14,6 +14,11 @@ Each golden is one seeded headless round. Its whole-sim hash (`Sim::hash`) at fi
          (SWEEP_HASH_EVERY) and at the round's end. Inputs: the tree's engine/assets_baked and engine/missions
          (`--ground-assets` / `--ground-missions`).
 
+  ctf    ground CTF (card GCTF): bf2_kas2 2-flag CTF (GCW, bf2_kas2_ctf.ron) and bf2_yav1 1-flag CTF (CW,
+         bf2_yav1_1flag_cw.ron), bots only, Normal, seed 42, 9000 ticks, through the same sim-trace runner as the space
+         rows; pinned at the space rows' ticks. Inputs: the ground assets and missions (`--ground-assets` /
+         `--ground-missions`).
+
 These pin what the sweep and arena gates do not: a human-proxy round at every tier (the human-only rules) and the
 space round rules.
 
@@ -23,6 +28,8 @@ Verdicts, one row per golden:
   FAIL   a missing binary, map, mission or pin; a run that failed or printed no hash; a second run that differs
          from the first (nondeterminism); or the inputs' world fingerprint (scripts/world_fingerprint.py) differs
          from the pin's ("inputs changed: re-bless"). Missing assets FAIL; nothing is ever skipped.
+         The fingerprint covers every baked class file and every side vehicle of the map's game, not only the
+         map's own: a bake that adds a class or vehicle anywhere moves every map of that game.
 Exit: 0 all PASS, 3 some MOVED and none FAIL, 1 any FAIL. `--out DIR` keeps the logs and a results.json.
 
 Usage (from the repository root; build first: cargo build --release -p game --bin game --example round_to_outcome):
@@ -35,6 +42,19 @@ pins file needs a card that declares the move and the maintainer's approval; mov
 owner's agreement, recorded in the card. After an input change (a rebake makes every ground golden FAIL "inputs
 changed"), bless with a binary built from main, then check the branch against those pins: a branch binary would fold
 its own behaviour change into the new pins.
+
+Inputs, and recovering them after a data loss:
+  ground  the tree's shared bake, engine/assets_baked and engine/missions (scripts/rebake.sh and
+          scripts/gen_missions.py write them; scripts/README.md).
+  space   a folder of their own, named in the pins file's [inputs] (space_assets, space_missions). Missing, every
+          space row FAILs "missing: ..." and names this command. Rebuild them with
+            scripts/round_goldens.py --make-space-inputs DIR
+          which bakes bf2_spa1 PS2-only with no donors (bake map SPA/SPA1.LVL --sky-sublevel SPA/SPA_SKY.LVL yav,
+          plus its load screen) from the tree's extracted/bf2 disc extract, copies classes, common_bf2, side_bf2 and
+          core_bf2 from the shared bake, and writes `gen_missions.py --space --ps2-only` into DIR/missions. It needs
+          the bake binary (cargo build --release -p bake --bin bake; --bake PATH or <target>/release/bake) and refuses
+          a DIR that already holds inputs. The copied folders follow the shared bake, so a rebuilt folder can differ
+          from the pinned fingerprint: the rows then FAIL "inputs changed" until a main binary re-blesses them.
 
 Options: --target <cargo target dir> (default $CARGO_TARGET_DIR, else <tree>/engine/target), --tree <repo or worktree root> (default: this
 repository), --pins <file> (default <tree>/engine/artifacts/loop/round_goldens.toml), --jobs N (rounds at once,
@@ -58,6 +78,9 @@ SPACE_SEED = 42
 SPACE_TICKS = 9000
 SPACE_CHECKPOINTS = (1800, 3600, 5400, 9000)
 SPACE = (("spa1_ass", "bf2_spa1", "ass"), ("spa1_1flag", "bf2_spa1", "1flag"))
+# Card GCTF: ground CTF rounds on the space rows' runner, seed and ticks: (name, map, mode, mission file).
+GROUND_CTF = (("bf2_kas2_ctf", "bf2_kas2", "ctf", "bf2_kas2_ctf.ron"),
+              ("bf2_yav1_1flag", "bf2_yav1", "1flag", "bf2_yav1_1flag_cw.ron"))
 
 GROUND_SEED = 1
 GROUND_MAX_TICKS = 90000
@@ -85,6 +108,11 @@ def goldens(a):
         cmd = [a.game, "--sim-trace", "{trace}", str(SPACE_TICKS), "--map", os.path.join(a.space_assets or "", game_map),
                "--mode", mode, "--mission", mission, "--seed", str(SPACE_SEED), "--no-human", "--state-hashes"]
         out.append(Golden(name, "space", game_map, a.space_assets, a.space_missions, mission, cmd, {}))
+    for name, game_map, mode, file in GROUND_CTF:
+        mission = os.path.join(a.ground_missions, file)
+        cmd = [a.game, "--sim-trace", "{trace}", str(SPACE_TICKS), "--map", os.path.join(a.ground_assets, game_map),
+               "--mode", mode, "--mission", mission, "--seed", str(SPACE_SEED), "--no-human", "--state-hashes"]
+        out.append(Golden(name, "ctf", game_map, a.ground_assets, a.ground_missions, mission, cmd, {}))
     for game_map in GROUND_MAPS:
         for tier in GROUND_TIERS:
             env = dict(GROUND_ENV, SWEEP_DIFFICULTY=tier, SWEEP_ASSET_DIR=a.ground_assets,
@@ -100,18 +128,33 @@ def select(all_goldens, only):
     if not only:
         return all_goldens
     pick = [g for g in all_goldens if g.name in only or g.kind in only]
-    unknown = [o for o in only if o not in {g.name for g in all_goldens} | {"space", "ground"}]
+    unknown = [o for o in only if o not in {g.name for g in all_goldens} | {"space", "ground", "ctf"}]
     if unknown:
         raise SystemExit(f"round_goldens: unknown golden {unknown} (names: {[g.name for g in all_goldens]})")
     return pick
 
 
+# How to get each kind's inputs back; a missing-input FAIL names it.
+RECOVER = {"space": "regenerate: scripts/round_goldens.py --make-space-inputs DIR (see --help, Inputs)",
+           "ground": "the shared bake: scripts/rebake.sh and scripts/gen_missions.py (see --help, Inputs)"}
+
+
 def missing_inputs(g):
     """The paths a golden needs that are not there."""
     if not g.assets or not g.missions:
-        return [f"{g.kind} inputs unset (--{g.kind}-assets / --{g.kind}-missions)"]
+        src = "space" if g.kind == "space" else "ground"
+        return [f"{g.kind} inputs unset (--{src}-assets / --{src}-missions)"]
     need = [g.cmd[0], g.assets, g.missions, os.path.join(g.assets, g.map, "manifest.ron"), g.mission]
     return [p for p in need if not os.path.exists(p)]
+
+
+def missing_text(g, miss):
+    """A missing-input FAIL: what is missing and how to get it back (a binary is rebuilt, not regenerated)."""
+    data = [p for p in miss if p != g.cmd[0]]
+    text = "missing: " + ", ".join(miss)
+    if data:
+        text += "; " + RECOVER[g.kind]
+    return text
 
 
 def parse_space(text):
@@ -146,12 +189,12 @@ def run_once(g, workdir, tree, n):
     if os.path.exists(log + ".trace"):
         os.remove(log + ".trace")   # the per-tick trace is large and nothing reads it
     text = open(log + ".out", errors="replace").read()
-    hashes, result = parse_space(text) if g.kind == "space" else parse_ground(text, g.map)
+    hashes, result = parse_space(text) if g.kind in ("space", "ctf") else parse_ground(text, g.map)
     return hashes, result, rc, log
 
 
 def expected_keys(g):
-    if g.kind == "space":
+    if g.kind in ("space", "ctf"):
         return [str(t) for t in SPACE_CHECKPOINTS]
     return None   # a ground round ends when it ends: its checkpoints are whatever the pin holds
 
@@ -208,7 +251,7 @@ def judge(g, pin, fp, fp_err, runs, bless):
 def check_one(g, pin, a, workdir, fps):
     miss = missing_inputs(g)
     if miss:
-        return {"name": g.name, "kind": g.kind, "verdict": "FAIL", "value": "missing: " + ", ".join(miss)}
+        return {"name": g.name, "kind": g.kind, "verdict": "FAIL", "value": missing_text(g, miss)}
     fp, fp_err = fps[(g.assets, g.missions, g.map)].result()
     runs = [run_once(g, workdir, a.tree, 1)]
     if a.bless:
@@ -260,6 +303,53 @@ def load_pins(path):
         return tomllib.load(f)
 
 
+SPACE_COPIED = ("classes", "common_bf2", "side_bf2", "core_bf2")
+
+
+def make_space_inputs(dest, a):
+    """Rebuild the space goldens' inputs in DEST/assets and DEST/missions (the header's Inputs). Returns an exit code."""
+    dest = os.path.abspath(dest)
+    assets, missions = os.path.join(dest, "assets"), os.path.join(dest, "missions")
+    lvl = os.path.join(a.tree, "extracted/bf2/lvl/DATA/_LVL_PS2")
+    spa, sky, load = (os.path.join(lvl, p) for p in ("SPA/SPA1.LVL", "SPA/SPA_SKY.LVL", "LOAD/SPA.LVL"))
+    bake = a.bake or os.path.join(a.target, "release/bake")
+    problems = []
+    for path, what in ((bake, "bake binary (cargo build --release -p bake --bin bake, or --bake PATH)"),
+                       (spa, "PS2 BF2 disc extract"), (sky, "PS2 BF2 disc extract"),
+                       (os.path.join(a.tree, "extracted/bf2/lua/mission"), "PS2 BF2 mission scripts")):
+        if not os.path.exists(path):
+            problems.append(f"{path} ({what})")
+    for name in SPACE_COPIED:
+        if not os.path.isdir(os.path.join(a.ground_assets, name)):
+            problems.append(f"{os.path.join(a.ground_assets, name)} (shared bake)")
+    for path in (assets, missions):
+        if os.path.exists(path) and os.listdir(path):
+            problems.append(f"{path} already holds inputs (move it aside first)")
+    if problems:
+        print("round_goldens: cannot make the space inputs:\n  " + "\n  ".join(problems), file=sys.stderr)
+        return 1
+    os.makedirs(assets, exist_ok=True)
+    steps = [[bake, "map", spa, os.path.join(assets, "bf2_spa1"), "--sky-sublevel", sky, "yav"]]
+    if os.path.exists(load):
+        steps.append([bake, "loadscreen", load, os.path.join(assets, "bf2_spa1")])
+    steps += [["cp", "-a", os.path.join(a.ground_assets, name), assets] for name in SPACE_COPIED]
+    steps.append([sys.executable, os.path.join(a.tree, "scripts/gen_missions.py"), "--space", "--ps2-only",
+                  "--out", missions])
+    for cmd in steps:
+        print("+ " + " ".join(cmd), file=sys.stderr)
+        rc = subprocess.run(cmd, cwd=a.tree).returncode
+        if rc:
+            print(f"round_goldens: step failed (exit {rc}); {dest} is incomplete", file=sys.stderr)
+            return 1
+    for game_map, mode in ((m, md) for _, m, md in SPACE):
+        if not os.path.exists(os.path.join(missions, f"{game_map}_{mode}.ron")):
+            print(f"round_goldens: gen_missions wrote no {game_map}_{mode}.ron", file=sys.stderr)
+            return 1
+    print(f"space inputs in {dest}; check them against the pins: scripts/round_goldens.py --only space "
+          f"--space-assets {assets} --space-missions {missions}", file=sys.stderr)
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tree", default=REPO)
@@ -273,11 +363,17 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--out")
     ap.add_argument("--bless", action="store_true")
+    ap.add_argument("--make-space-inputs", metavar="DIR", help="rebuild the space inputs in DIR (see Inputs)")
+    ap.add_argument("--bake", help="bake binary for --make-space-inputs (default <target>/release/bake)")
     a = ap.parse_args(argv)
     a.tree = os.path.abspath(a.tree)
     a.target = os.path.abspath(a.target or os.environ.get("CARGO_TARGET_DIR") or os.path.join(a.tree, "engine/target"))
     a.game = os.path.join(a.target, "release/game")
     a.rto = os.path.join(a.target, "release/examples/round_to_outcome")
+    a.ground_assets = os.path.abspath(a.ground_assets or os.path.join(a.tree, "engine/assets_baked"))
+    a.ground_missions = os.path.abspath(a.ground_missions or os.path.join(a.tree, "engine/missions"))
+    if a.make_space_inputs:
+        return make_space_inputs(a.make_space_inputs, a)
     pins_path = a.pins or os.path.join(a.tree, PINS)
     pins = load_pins(pins_path)
     if pins is None and not a.bless:
@@ -288,8 +384,6 @@ def main(argv=None):
     a.space_missions = a.space_missions or os.environ.get("OPENBF_SPACE_MISSIONS") or inputs.get("space_missions") or None
     a.space_assets = a.space_assets and os.path.abspath(a.space_assets)
     a.space_missions = a.space_missions and os.path.abspath(a.space_missions)
-    a.ground_assets = os.path.abspath(a.ground_assets or os.path.join(a.tree, "engine/assets_baked"))
-    a.ground_missions = os.path.abspath(a.ground_missions or os.path.join(a.tree, "engine/missions"))
     chosen = select(goldens(a), a.only)
     pinned = (pins or {}).get("pins", {})
     workdir = a.out or tempfile.mkdtemp(prefix="round_goldens.")

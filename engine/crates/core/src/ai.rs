@@ -87,6 +87,7 @@ mod abilities;
 pub mod arcm;
 mod arsenal;
 mod avoid;
+pub mod brawler;
 mod brain;
 pub use brain::selector::StepKind;
 pub mod census;
@@ -115,7 +116,7 @@ pub mod snipe;
 mod stall;
 mod state;
 mod steer;
-mod supply;
+pub mod supply;
 pub mod tactic;
 pub mod team;
 pub(crate) mod think_memo;
@@ -150,7 +151,7 @@ pub use state::{
 pub use steer::{rotate_xz, way_ahead, Stop, StopKind};
 
 pub(crate) use ride::{called_claim_pass, claimed_seat, in_reach, vehicle_bail_allowed};
-pub(crate) use route::{hub_on_level, mover, plan_leg, start_hub};
+pub(crate) use route::{hub_on_level, mover, plan_leg, start_hub, start_hub_of};
 
 // ---------------------------------------------------------------------------
 // Card MOVR (`analysis/bot-design.md` 4.7, 5, 6.3): the foot mover's rules.
@@ -600,6 +601,9 @@ pub const BOARD_PAD_BF1: f32 = 0.5;
 pub const OTHER_FLOOR: f32 = 2.0;
 /// After a dismount or a failed claim, no new claim for this many ticks.
 pub const BOARD_BLOCK: u64 = 30 * crate::TICK_HZ as u64;
+/// A bot the flyer endgame put down on foot (`flyer_drive::endgame`) makes no
+/// claim again this life: its `block_until`, kept through the dismount.
+pub const BOARD_NEVER: u64 = u64::MAX;
 /// A driver whose route stuck run reaches this many ticks gets out and walks.
 pub const DRIVE_STUCK_BAIL: u16 = 3 * STUCK_WINDOW;
 /// The ARRIVAL radius the hover's ForwardSpeed × 0.5 gives (RE_LOG): the

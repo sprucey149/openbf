@@ -15,6 +15,39 @@ fn fielded(walk: &game::walk::WalkSim, team: u8) -> BTreeMap<&str, u32> {
     classes
 }
 
+/// Issue #202: a destroyable post's fall or rebuild this tick, with what it
+/// changed: who can spawn there, the live bleed total and the tickets.
+fn post_report(sim: &core::sim::Sim) {
+    for e in &sim.events {
+        let (what, cp) = match *e {
+            core::sim::Event::PostDestroyed { cp, .. } => ("post_destroyed", cp),
+            core::sim::Event::PostRebuilt { cp, .. } => ("post_rebuilt", cp),
+            _ => continue,
+        };
+        let Some(post) = sim.cps.get(cp as usize) else {
+            continue;
+        };
+        let live: i32 = sim
+            .cps
+            .iter()
+            .filter(|c| !c.killed)
+            .map(|c| c.def.value_bleed)
+            .sum();
+        println!(
+            "t={:.1}s {what} {} owner {:?} spawnable {} value {} live bleed total {live} tickets [{}, {}] bleed [{:.3}, {:.3}]",
+            sim.tick as f32 / TICK_HZ as f32,
+            post.def.name,
+            post.owner,
+            post.owner.is_some_and(|o| post.spawnable_by(o)),
+            post.def.value_bleed,
+            sim.battle.teams[0].tickets(),
+            sim.battle.teams[1].tickets(),
+            core::cp::bf2_bleed_rate(&sim.cps, 0),
+            core::cp::bf2_bleed_rate(&sim.cps, 1),
+        );
+    }
+}
+
 pub(super) fn run(v: &ViewerArgs, seconds: u32) -> Result<()> {
     // Timed diagnostics require an authored mode; ordinary views may use the
     // existing design-layer fallback. Check before the loader consumes a layer.
@@ -86,9 +119,10 @@ pub(super) fn run(v: &ViewerArgs, seconds: u32) -> Result<()> {
         dir.clone(),
     )
     .context("black box")?;
-    // Dev-only session stats (`session-stats` feature): the round as a
-    // played one writes it, read beside it (the feed only reads the sim).
-    let mut stats = game::session_stats::ENABLED.then(|| {
+    // Session stats with `OPENBF_SESSION_STATS=1` (an automated round):
+    // the round as a played one writes it, read beside it (the feed only
+    // reads the sim).
+    let mut stats = game::session_stats::on_for_automation().then(|| {
         let assets = v
             .map
             .parent()
@@ -115,11 +149,28 @@ pub(super) fn run(v: &ViewerArgs, seconds: u32) -> Result<()> {
     });
     let idle = [PadState::default()];
     let hz = u64::from(TICK_HZ);
+    // Issue #202: the destroyable posts' census, and with `TIMED_VOICE_LOG=1` the
+    // commander's lines each side hears (a commander per team, the map's bank for which
+    // lines have a take and how long they are; nothing is played).
+    let mut objectives = game::objective_census::ObjectiveCensus::start(&walk.sim);
+    let mut voice_log = std::env::var("TIMED_VOICE_LOG")
+        .is_ok_and(|v| v == "1")
+        .then(|| super::timed_voice::VoiceLog::new(&v.map, &setup, &walk))
+        .flatten();
     let mut most = [0usize; 2];
     let mut seen = [BTreeMap::new(), BTreeMap::new()];
+    let mut events_csv = String::from("tick,kind,a,b,value,extra\n");
     for tick in 1..=u64::from(seconds) * hz {
         walk.step_tick(&idle);
         black_box.tick(&walk, None);
+        if v.events.is_some() {
+            super::headless::append_events(&mut events_csv, tick as usize, &walk.sim.events);
+        }
+        post_report(&walk.sim);
+        objectives.observe(&walk.sim);
+        if let Some(log) = voice_log.as_mut() {
+            log.tick(&walk);
+        }
         if let Some(c) = census.as_mut() {
             c.tick(&walk);
         }
@@ -162,6 +213,17 @@ pub(super) fn run(v: &ViewerArgs, seconds: u32) -> Result<()> {
         "most distinct classes alive at once: {most:?}; outcome {:?}",
         walk.sim.outcome
     );
+    println!(
+        "sim hash {:016x} at tick {}",
+        walk.sim.hash(),
+        walk.sim.tick
+    );
+    for line in objectives.report(&walk.sim, &format!("{map} s{}", v.seed)) {
+        println!("{line}");
+    }
+    if let Some(path) = &v.events {
+        std::fs::write(path, &events_csv).with_context(|| path.display().to_string())?;
+    }
     for (team, classes) in seen.iter().enumerate() {
         println!(
             "team {team} fielded: {:?}",
@@ -178,7 +240,7 @@ pub(super) fn run(v: &ViewerArgs, seconds: u32) -> Result<()> {
             "quit"
         };
         if let Some(p) = s.write(&walk, feed.round(), Some(&feed), reason) {
-            println!("session stats: wrote {}", p.display());
+            println!("{}", s.wrote_line(&p));
         }
     }
     let snapshot = black_box.snapshot("timed_battle", Some(&walk), None);

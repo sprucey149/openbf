@@ -384,7 +384,9 @@ impl Soldier {
             // FUN_00240bf8 cases 4 / 8, B2:160614-160618), its kick added to
             // the velocity the NEXT move takes, as the jump's is.
             self.fly_ceiling(dt, env.ceiling);
-            if env.human && jump_edge && !self.choke_locked() {
+            if env.no_jet {
+                // A flag carrier starts no jet (card GCTF).
+            } else if env.human && jump_edge && !self.choke_locked() {
                 self.jet_on(c, (fwd_in, strafe_in));
             } else if !env.human && self.stance == Stance::Jump && self.lock_timer <= 0.0 {
                 if let Some(jet) = env.bot_jet.filter(|j| !j.stop) {

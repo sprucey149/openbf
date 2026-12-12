@@ -279,6 +279,11 @@ pub struct MissionDef {
     /// Absent on a mission whose script sets none.
     #[serde(default)]
     pub voice: VoiceDef,
+    /// Issue #202: the objective lines the spawn screen shows, `(faction, key)` with
+    /// the key in BF1's text table (`AddMissionObjective`, in the script's order;
+    /// `scripts/gen_missions.py` emits them for the maps with a destroyable objective).
+    #[serde(default)]
+    pub objectives: Vec<(String, String)>,
     /// The script's music setters (card AMBM,
     /// analysis/re-ambience-music.md 3.1), consumed by `crate::music`.
     #[serde(default)]
@@ -386,9 +391,11 @@ pub struct VoiceDef {
     /// No BF1 Clone Wars script calls it.
     #[serde(default)]
     pub low_reinforcements: Vec<(u8, u8, String, f32, bool)>,
-    /// `SetOutOfBoundsVoiceOver(team, line)`: said to a team's player when his
-    /// droid leaves the boundary (`Commander::leaving`); soldiers and vehicles are
-    /// card BNDY.
+    /// `SetOutOfBoundsVoiceOver(team, line)`: said to a team's local player when he
+    /// leaves the boundary on foot, in a vehicle or flying a droid (`Commander::leaving`,
+    /// card BNDY2): once an excursion, at most once in the line's `PlayInterval`. An
+    /// army the script gives no line is filled with `<faction>leaving`
+    /// (`announce::leaving_line`, OURS).
     #[serde(default)]
     pub out_of_bounds: Vec<(u8, String)>,
 }
@@ -439,6 +446,32 @@ pub struct CtfDef {
     pub hide_cps: bool,
     #[serde(default)]
     pub score_limit: Option<u32>,
+    /// Each mission team's own captures to win at the default limit
+    /// (`core::sim::DEFAULT_CTF_SCORE_LIMIT`), mission team 1 first: an
+    /// openbf per-side target within 60/40 (card GCTF). The round scales
+    /// the pair to the session's capture limit, keeping the ratio
+    /// (`core::sim::ctf::scaled_side_limits`). OURS, tuned to the measured
+    /// share. measure: the mission's 32-seed share on held-out seeds after
+    /// any sim, AI or map change; replace: a map fix measured to even the
+    /// map on its own, or drop the row.
+    #[serde(default)]
+    pub score_limit_sides: Option<(u32, u32)>,
+    /// The CTFOffense weight per mission team (team 1 first). In 2-flag
+    /// each team's CTFDefense takes the rest of 100 (`None`: the original's
+    /// 70/30); in 1-flag the rest defends the capture region the other side
+    /// carries to (`None`: the original's 100 offense). AI goal data, an
+    /// openbf map fix within the parity rules (card GCTF): OURS, tuned to
+    /// the measured share. measure: the mission's 32-seed share on held-out
+    /// seeds after any sim, AI or map change; replace: a route, spawn or
+    /// region fix measured to even the map on its own, or drop the row.
+    #[serde(default)]
+    pub goal_weights: Option<(u32, u32)>,
+    /// Death regions a script switches on and off on a timer: (region, first
+    /// switch on after s, on for s, off for s), repeating. BF2 DEA1's 1-flag
+    /// trash compactor: `deathregion` on at 7 s, for 5 s, off for 15 s
+    /// (its `trash_timer` callback; checked against the original game).
+    #[serde(default)]
+    pub timed_death_regions: Vec<(String, u32, u32, u32)>,
     #[serde(default)]
     pub two_flag: bool,
     #[serde(default)]
@@ -466,6 +499,11 @@ pub struct SpaceAssaultDef {
     /// (`re-space-assault.md` §5).
     #[serde(default)]
     pub armed_parts: bool,
+    /// Links only: the space one-flag CTF's LinkedTurrets and mainframe
+    /// callbacks, with no Space Assault objective or scoring. Set from the
+    /// mission's mode, never read from the file.
+    #[serde(skip)]
+    pub links_only: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -574,21 +612,34 @@ pub fn pick_index(missions: &[[String; 2]], armies: [&str; 2]) -> Option<(usize,
 }
 
 /// The objects a non-campaign battle of `mode` on `map` removes from the
-/// scene before it is drawn or collided with: a Hunt mission's `KillObject`
-/// list (BF2 Hoth's back shields and shield generator, Kashyyyk's flag
-/// bases). Other modes keep their scene as baked; a missing or unreadable
-/// mission removes nothing.
-pub fn scene_kills(dir: &Path, map: &str, mode: &str, era: Option<&str>) -> Vec<String> {
-    if mode != "hunt" {
-        return Vec::new();
+/// scene before it is drawn or collided with: a Hunt or ground CTF mission's
+/// start `KillObject` list (BF2 Hoth's back shields and shield generator,
+/// Kashyyyk's flag bases, Tantive IV's and Yavin's 1-flag blast doors).
+/// `armies` picks the CTF mission's era as the round setup does. Other modes
+/// keep their scene as baked; a missing or unreadable mission removes
+/// nothing.
+pub fn scene_kills(
+    dir: &Path,
+    map: &str,
+    mode: &str,
+    armies: Option<[&str; 2]>,
+    era: Option<&str>,
+) -> Vec<String> {
+    match mode {
+        "hunt" => {
+            let file = match custom_era(era) {
+                Some(era) => format!("{map}_hunt_era_{era}.ron"),
+                None => format!("{map}_hunt.ron"),
+            };
+            MissionDef::load(&dir.join(file))
+                .map(|m| m.scene_kills().to_vec())
+                .unwrap_or_default()
+        }
+        "ctf" | "1flag" => pick_for_era(dir, map, mode, armies.unwrap_or(["", ""]), era)
+            .map(|p| p.mission.scene_kills().to_vec())
+            .unwrap_or_default(),
+        _ => Vec::new(),
     }
-    let file = match custom_era(era) {
-        Some(era) => format!("{map}_hunt_era_{era}.ron"),
-        None => format!("{map}_hunt.ron"),
-    };
-    MissionDef::load(&dir.join(file))
-        .map(|m| m.scene_kills().to_vec())
-        .unwrap_or_default()
 }
 
 #[derive(Deserialize)]
@@ -934,11 +985,14 @@ impl MissionDef {
         self.ctf.is_some() || matches!(self.mode.as_str(), "ctf" | "1flag")
     }
 
-    /// What this mission removes from the scene: a Hunt's `KillObject`
-    /// targets ([`Scene::kill_objects`](crate::assets::Scene::kill_objects));
-    /// nothing for any other mode.
+    /// What this mission removes from the scene: a Hunt's or a CTF mission's
+    /// start `KillObject` targets
+    /// ([`Scene::kill_objects`](crate::assets::Scene::kill_objects)), as the
+    /// original's script deletes them before play (card GCTF: Hoth's 1-flag
+    /// back shields, Tantive IV's and Yavin's blast doors stood in the carry
+    /// routes); nothing for any other mode. Space CTF missions kill nothing.
     pub fn scene_kills(&self) -> &[String] {
-        if self.is_hunt() {
+        if matches!(self.mode.as_str(), "hunt" | "ctf" | "1flag") {
             &self.killed
         } else {
             &[]
@@ -1015,6 +1069,11 @@ impl MissionDef {
     /// own, or a campaign space round's, which gives a `Station` to every
     /// seatless armed building ([`SpaceAssaultDef::armed_parts`]).
     pub fn space_round(&self) -> Option<SpaceAssaultDef> {
+        if self.space_links_only() {
+            let mut def = self.space_assault.clone()?;
+            def.links_only = true;
+            return Some(def);
+        }
         let campaign_space =
             self.is_campaign() && (self.space_assault.is_some() || self.map.contains("_spa"));
         if self.mode != "ass" && !campaign_space {
@@ -1023,6 +1082,13 @@ impl MissionDef {
         let mut def = self.space_assault.clone().unwrap_or_default();
         def.armed_parts |= self.is_campaign();
         Some(def)
+    }
+
+    /// A space one-flag CTF whose script links its turrets to a mainframe:
+    /// the round installs the links and says their lines, nothing else of
+    /// Space Assault.
+    pub fn space_links_only(&self) -> bool {
+        self.mode == "1flag" && self.space_assault.is_some()
     }
 
     pub fn tickets(&self) -> [u32; 2] {
@@ -1187,6 +1253,37 @@ mod tests {
             assert_eq!(con.hunt_round(tier, 0), None);
         }
         assert!(con.scene_kills().is_empty());
+    }
+
+    #[test]
+    fn a_ground_ctf_mission_removes_its_start_kills_and_conquest_does_not() {
+        let text = |mode: &str| {
+            format!(
+                r#"(map: "bf2_tan1", mode: "{mode}", source_game: "bf2",
+            killed: ["blastdoor"],
+            teams: [
+            (faction: "reb", units: 16, tickets: 150),
+            (faction: "imp", units: 16, tickets: 150)],
+            ai_alive_cap: 16, spawn_delay: 10.0, spawn_interval: 0.25)"#
+            )
+        };
+        for mode in ["1flag", "ctf"] {
+            let m: MissionDef = ron::from_str(&text(mode)).unwrap();
+            assert_eq!(m.scene_kills(), ["blastdoor"], "{mode}");
+        }
+        let con: MissionDef = ron::from_str(&text("con")).unwrap();
+        assert!(con.scene_kills().is_empty());
+
+        // The loader's lookup finds the CTF mission file by mode and era.
+        let dir = std::env::temp_dir().join(format!("openbf-ctf-kills-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("bf2_tan1_1flag.ron"), text("1flag")).unwrap();
+        assert_eq!(
+            scene_kills(&dir, "bf2_tan1", "1flag", Some(["reb", "imp"]), None),
+            ["blastdoor"]
+        );
+        assert!(scene_kills(&dir, "bf2_tan1", "con", None, None).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1902,6 +1999,9 @@ mod tests {
                     capture_region_def: "flag2_cap",
                     hide_cps: true,
                     score_limit: Some(5),
+                    score_limit_sides: None,
+                    goal_weights: None,
+                    timed_death_regions: [],
                     two_flag: true,
                     flags: [
                         (

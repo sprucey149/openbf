@@ -10,15 +10,28 @@
 # A job already running when play starts keeps running (it is niced and CPU-weighted).
 #
 # Env: HEAVY_SLOTS (3), HEAVY_TIMEOUT seconds (3600), HEAVY_MEM (16G), HEAVY_LOCKS (lock dir).
-# HEAVY_WARM=1 (and no CARGO_TARGET_DIR set): build in a persistent per-slot target,
-# ~/.cache/openbf-warm/slot<N>, so a new worktree reuses compiled dependencies instead of
-# building from scratch. Not for builds whose binary is run from engine/target (the game).
+# The locks and the slots file live in the MAIN checkout's engine/artifacts/loop (found from
+# git's common dir), so every worktree draws from the same slots and the machine cap holds.
+# HEAVY_LOCKS overrides the lock dir; outside a git checkout it falls back to this tree's own.
+# HEAVY_WARM=1 (and no CARGO_TARGET_DIR set): build in a persistent target outside the tree,
+# ~/.cache/openbf-warm/<worktree>-<hash of its path>, one per worktree path. It is never
+# shared between worktrees: cargo fingerprints workspace (path) crates by relative path and
+# mtime, so a target shared across worktrees served crates compiled from another tree's
+# sources (stale builds). Trade-off: correctness over speed. A brand-new worktree path builds
+# from scratch; a worktree removed and re-added at the same path (or a branch switched in
+# place) reuses its dependencies and rebuilds what changed. Delete the folder when its
+# worktree is gone for good. Not for builds whose binary is run from engine/target (the game).
 set -euo pipefail
 
 # The whole body is read before it runs, so editing this file never breaks a job waiting in it.
 main() {
 
-    LOCKS=${HEAVY_LOCKS:-"$(cd "$(dirname "$0")/.." && pwd)/engine/artifacts/loop"}
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+# The main checkout: the parent of git's common dir (each worktree shares it).
+COMMON=$(git -C "$HERE" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+if [ -n "$COMMON" ] && [ "$(basename "$COMMON")" = .git ]; then MAIN=$(dirname "$COMMON"); else MAIN=$HERE; fi
+LOCKS=${HEAVY_LOCKS:-"$MAIN/engine/artifacts/loop"}
+mkdir -p "$LOCKS"
 SLOTS=${HEAVY_SLOTS:-3}
 # A machine-wide override: a number in $LOCKS/slots wins over HEAVY_SLOTS, so the slot
 # count can change while agents that pass HEAVY_SLOTS explicitly are already running.
@@ -54,7 +67,10 @@ while :; do
 done
 
 if [ "${HEAVY_WARM:-0}" = 1 ] && [ -z "${CARGO_TARGET_DIR:-}" ]; then
-    export CARGO_TARGET_DIR="$HOME/.cache/openbf-warm/slot${got:-1}"
+    # Keyed by the worktree the job runs in, never shared across worktrees (see header).
+    tree=$(git rev-parse --show-toplevel 2>/dev/null || echo "$HERE")
+    key=$(printf '%s' "$tree" | sha256sum | cut -c1-12)
+    export CARGO_TARGET_DIR="$HOME/.cache/openbf-warm/$(basename "$tree")-$key"
     mkdir -p "$CARGO_TARGET_DIR"
 fi
 

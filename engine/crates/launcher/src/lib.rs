@@ -6,10 +6,15 @@
 //! binaries in `openbf_data/launcher.ron`, matching the game's portable data
 //! directory convention.
 
+pub mod build_stamp;
+pub mod cache;
 pub mod config;
+pub mod detect;
 pub mod mods_worker;
 pub mod paths;
 pub mod pipeline;
 pub mod runner;
 pub mod ui;
 pub mod ui_mods;
+pub mod updater;
+pub mod visual_packs;

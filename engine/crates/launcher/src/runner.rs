@@ -7,10 +7,10 @@
 
 use crate::config::LauncherConfig;
 use crate::paths::LauncherPaths;
-use crate::pipeline::{self, ProgressSink};
+use crate::pipeline::{self, ActiveChildren, ProgressSink};
 use anyhow::{bail, Context, Result};
 use std::collections::VecDeque;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc, Mutex,
@@ -52,11 +52,20 @@ pub enum BuildOutcome {
     Failed(String),
 }
 
+/// A background job: setup or applying texture packs.
+type Job = fn(
+    &LauncherPaths,
+    &LauncherConfig,
+    Arc<AtomicBool>,
+    ActiveChildren,
+    Arc<dyn ProgressSink>,
+) -> Result<()>;
+
 /// Handle to an active or finished background build.
 pub struct BuildHandle {
     progress: Arc<Mutex<BuildProgress>>,
     cancel: Arc<AtomicBool>,
-    child: Arc<Mutex<Option<Child>>>,
+    children: ActiveChildren,
 }
 
 struct UiProgressSink {
@@ -110,16 +119,50 @@ impl BuildHandle {
         config: &LauncherConfig,
         on_update: impl Fn() + Send + Sync + 'static,
     ) -> Self {
+        Self::start_job(
+            paths,
+            config,
+            pipeline::STEP_COUNT,
+            "Setup complete",
+            pipeline::run_setup,
+            on_update,
+        )
+    }
+
+    /// Apply the enabled texture packs to the built game (archive only, no bake).
+    pub fn start_apply_packs(
+        paths: &LauncherPaths,
+        config: &LauncherConfig,
+        on_update: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
+        Self::start_job(
+            paths,
+            config,
+            crate::visual_packs::apply::APPLY_STEPS,
+            "Texture packs applied",
+            crate::visual_packs::apply::run_apply,
+            on_update,
+        )
+    }
+
+    fn start_job(
+        paths: &LauncherPaths,
+        config: &LauncherConfig,
+        step_total: u8,
+        done_label: &'static str,
+        job: Job,
+        on_update: impl Fn() + Send + Sync + 'static,
+    ) -> Self {
         let progress = Arc::new(Mutex::new(BuildProgress {
             running: true,
             step_index: 0,
-            step_total: pipeline::STEP_COUNT,
-            step_label: "Starting setup...".to_string(),
+            step_total,
+            step_label: "Starting...".to_string(),
             lines: VecDeque::with_capacity(64),
             outcome: None,
         }));
         let cancel = Arc::new(AtomicBool::new(false));
-        let child_slot: Arc<Mutex<Option<Child>>> = Arc::new(Mutex::new(None));
+        let children: ActiveChildren = Arc::new(Mutex::new(Vec::new()));
         let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(on_update);
 
         let sink: Arc<dyn ProgressSink> = Arc::new(UiProgressSink {
@@ -132,15 +175,15 @@ impl BuildHandle {
         let config_owned = config.clone();
         let wait_prog = Arc::clone(&progress);
         let wait_cancel = Arc::clone(&cancel);
-        let wait_child = Arc::clone(&child_slot);
+        let wait_children = Arc::clone(&children);
         let wait_wake = Arc::clone(&notify);
 
         std::thread::spawn(move || {
-            let result = pipeline::run_setup(
+            let result = job(
                 &paths_owned,
                 &config_owned,
                 Arc::clone(&wait_cancel),
-                wait_child,
+                wait_children,
                 sink,
             );
 
@@ -153,7 +196,7 @@ impl BuildHandle {
                 match result {
                     Ok(()) => {
                         p.step_index = p.step_total;
-                        p.step_label = "Setup complete".to_string();
+                        p.step_label = done_label.to_string();
                         p.outcome = Some(BuildOutcome::Succeeded);
                     }
                     Err(e) => {
@@ -171,7 +214,7 @@ impl BuildHandle {
         Self {
             progress,
             cancel,
-            child: child_slot,
+            children,
         }
     }
 
@@ -179,14 +222,22 @@ impl BuildHandle {
         self.progress.lock().unwrap().clone()
     }
 
-    /// Terminate the active setup step and request pipeline cancellation.
+    /// Terminate all active setup steps (including parallel workers) off the UI
+    /// thread and request cancellation (N7).
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        if let Ok(mut guard) = self.child.lock() {
-            if let Some(child) = guard.as_mut() {
-                let _ = child.kill();
-            }
-        }
+        let children = Arc::clone(&self.children);
+        std::thread::spawn(move || {
+            pipeline::kill_all_children(&children);
+        });
+    }
+
+    /// Request cancellation and kill every setup child before returning.
+    /// For the exit paths: the process may end right after this call, so a
+    /// detached killer thread would never run.
+    pub fn cancel_blocking(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        pipeline::kill_all_children(&self.children);
     }
 }
 
@@ -326,5 +377,99 @@ mod tests {
                 .and_then(|v| v.as_deref()),
             Some(std::ffi::OsStr::new("dx12"))
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_returns_promptly_and_terminates_registered_children_off_ui_thread() {
+        use std::os::unix::process::CommandExt;
+        use std::time::{Duration, Instant};
+
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "sleep 30"]).process_group(0);
+        let child = cmd.spawn().expect("spawn sleep");
+        let children: pipeline::ActiveChildren = Arc::new(Mutex::new(vec![(1, child)]));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let handle = BuildHandle {
+            progress: Arc::new(Mutex::new(BuildProgress::default())),
+            cancel: Arc::clone(&cancel),
+            children: Arc::clone(&children),
+        };
+
+        let start = Instant::now();
+        handle.cancel();
+        assert!(
+            start.elapsed() < Duration::from_millis(200),
+            "cancel() must return off the UI thread without blocking"
+        );
+        assert!(cancel.load(Ordering::SeqCst));
+
+        // Wait briefly for the background killer thread to terminate the child.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut exited = false;
+        while Instant::now() < deadline {
+            if let Ok(mut guard) = children.lock() {
+                if let Some((_, ch)) = guard.first_mut() {
+                    if ch.try_wait().ok().flatten().is_some() {
+                        exited = true;
+                        break;
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(exited, "background cancel thread must terminate child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_blocking_kills_child_and_grandchild_before_returning() {
+        use std::os::unix::process::CommandExt;
+
+        let dir = std::env::temp_dir().join(format!("openbf-cancel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pid_file = dir.join("grandchild.pid");
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg(format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()))
+            .process_group(0);
+        let child = cmd.spawn().expect("spawn sh");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !pid_file.is_file() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let gpid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let children: pipeline::ActiveChildren = Arc::new(Mutex::new(vec![(1, child)]));
+        let handle = BuildHandle {
+            progress: Arc::new(Mutex::new(BuildProgress::default())),
+            cancel: Arc::new(AtomicBool::new(false)),
+            children: Arc::clone(&children),
+        };
+
+        handle.cancel_blocking();
+
+        // No waiting: on return the signal must already be sent. Reap the
+        // direct child, then the grandchild (reparented, so only probe it).
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut reaped = None;
+        while reaped.is_none() && std::time::Instant::now() < deadline {
+            reaped = children.lock().unwrap()[0].1.try_wait().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(reaped.is_some_and(|s| !s.success()), "child must be killed");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut gone = false;
+        while std::time::Instant::now() < deadline {
+            let stat = std::fs::read_to_string(format!("/proc/{gpid}/stat")).unwrap_or_default();
+            // Gone, or a zombie waiting for init to reap it.
+            if stat.is_empty() || stat.split_whitespace().nth(2) == Some("Z") {
+                gone = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(gone, "grandchild must be signalled by cancel_blocking");
     }
 }

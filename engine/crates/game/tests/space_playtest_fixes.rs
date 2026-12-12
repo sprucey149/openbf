@@ -354,6 +354,7 @@ fn flyer_scrape_death_and_hurt_events_play_odf_sounds_and_listener_tracks_flyer_
         death_sound: Some("imp_weap_ord_exp_lg".to_owned()),
         cockpit_sound: None,
         walker_steps: None,
+        vo_unit_type: 0,
     }];
 
     // Mount player in the distant flyer and verify listener moves from hangar origin to flyer camera.
@@ -819,7 +820,12 @@ fn baked_spa1_hangar_loudspeaker_plays_inside_its_region_only() {
         walk.sim.units[index].soldier.pos = at;
         let mut lines = Vec::new();
         for _ in 0..secs * core::TICK_HZ as usize {
-            commander.loudspeakers(&walk.sim, walk.player, &triggers, &walk.teams);
+            commander.loudspeakers(
+                &walk.sim,
+                &[(walk.local_slot, walk.player)],
+                &triggers,
+                walk.rosters(),
+            );
             commander.gate_calls(&mut sl, ears);
             commander.queue.step(core::TICK_DT, |l| {
                 let length = sl.line_secs(l);

@@ -11,8 +11,8 @@
 //! four corners (the PS2's bots stand within a metre of a barrier a quarter of
 //! their time, M3), and each hub's centre with 8 points at [`HUB_RING`] of its
 //! radius. A point is kept when a soldier can stand there ([`Builder::stand`]):
-//! a floor on its storey or the open terrain, dry, on the level, in no soldier
-//! barrier, head room.
+//! a floor on its storey or the open terrain, dry, on the level, inside the
+//! map boundary (card BNDY2), in no soldier barrier, head room.
 //!
 //! Per position: the floor point, its source, the hint's facing and stances,
 //! the nearest hub on its storey, and two masks over [`DIRS`] directions
@@ -192,6 +192,12 @@ impl Builder<'_> {
     /// the level, in no soldier barrier, with head room.
     fn stand(&mut self, x: f32, z: f32, y_ref: f32) -> Option<f32> {
         let sim = self.sim;
+        // Card BNDY2, OURS: never a fighting place past the map's boundary,
+        // where the countdown would kill the bot that holds it (bf2_fel1's
+        // Hub81 ring reaches about 6 m past its edge).
+        if sim.boundary.outside(x, z) {
+            return None;
+        }
         let mut f = sim
             .ground_point_hit_under(Vec3::new(x, y_ref + 1.0, z), false)
             .filter(|&f| (f - y_ref).abs() <= STOREY);

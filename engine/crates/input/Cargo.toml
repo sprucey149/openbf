@@ -9,5 +9,6 @@ core = { path = "../core" }
 gilrs.workspace = true
 serde.workspace = true
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(target_os = "linux")'.dependencies]
+# Reading an event node's capability bits (`devices`, issue #203).
 libc = "0.2"

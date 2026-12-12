@@ -19,8 +19,13 @@
 //!   order, a commander line ahead of pending chatter and never cutting a line
 //!   off (RE §1).
 //!
-//! Not here: T6 leaving the battlefield (card BNDY — the mission's names are
-//! carried, nothing asks for them), T7 (BF1's no-post repeat of the T5 line),
+//! - T7, BF1 only: the T5 line about a team again, with no latch, on the
+//!   first frame of its no-post countdown, for Lua team 1 only
+//!   ([`Announcer::no_posts`], RE §2.3).
+//!
+//! Not here: T6 leaving the battlefield (card BNDY: the sim's countdown,
+//! `Sim::tick_boundary` / `Sim::is_leaving`; the game's `Commander::leaving`
+//! says the line),
 //! T8 (BF2's `common_objComplete`; its script condition is not read, RE §8),
 //! hero lines (card HERO). The port plays BF2's bleed on every map, so T4
 //! follows that rate on BF1 maps too. On BF2 maps the rate the manager reads
@@ -147,10 +152,6 @@ pub struct Line {
     pub take: Option<u8>,
     /// Where a 3-D line is said.
     pub at: Option<glam::Vec3>,
-    /// Card UTALK: the unit whose own sound handle holds this line (a
-    /// `LowHealthSound`, asked again only when its handle is idle:
-    /// [`VoiceQueue::holds`]); None for every other line.
-    pub speaker: Option<u32>,
 }
 
 impl Line {
@@ -161,7 +162,6 @@ impl Line {
             mode_3d: false,
             take: None,
             at: None,
-            speaker: None,
         }
     }
 }
@@ -173,8 +173,6 @@ pub struct VoiceQueue {
     /// Seconds left of the line now playing; 0 = the voice is idle.
     remaining: f32,
     pending: Vec<Line>,
-    /// The [`Line::speaker`] of the line now playing.
-    speaker: Option<u32>,
 }
 
 impl VoiceQueue {
@@ -211,35 +209,14 @@ impl VoiceQueue {
     /// and [`VOICE_GAP_SECS`]. Returns the line that started.
     pub fn step(&mut self, dt: f32, mut start: impl FnMut(&Line) -> Option<f32>) -> Option<Line> {
         self.remaining = (self.remaining - dt).fmax(0.0);
-        if self.remaining <= 0.0 {
-            self.speaker = None;
-        }
         while self.remaining <= 0.0 && !self.pending.is_empty() {
             let line = self.pending.remove(0);
             if let Some(secs) = start(&line) {
                 self.remaining = secs.fmax(0.0) + VOICE_GAP_SECS;
-                self.speaker = line.speaker;
                 return Some(line);
             }
         }
         None
-    }
-
-    /// Card UTALK: does `unit`'s own handle hold a line - one of its
-    /// [`Line::speaker`] lines waiting or playing?
-    pub fn holds(&self, unit: u32) -> bool {
-        self.speaker == Some(unit) || self.pending.iter().any(|l| l.speaker == Some(unit))
-    }
-
-    /// Card UTALK: `unit`'s handle is stopped (it died, or its health rose
-    /// past the threshold): its waiting line is dropped. One already playing
-    /// plays out - PROVISIONAL (the PS2 stops it; the port's mixer cannot
-    /// stop one queued line's voice yet).
-    pub fn release(&mut self, unit: u32) {
-        self.pending.retain(|l| l.speaker != Some(unit));
-        if self.speaker == Some(unit) {
-            self.speaker = None;
-        }
     }
 
     /// A line started outside the queue's own pick (tests; chatter that is
@@ -476,6 +453,22 @@ impl Announcer {
         }
         out
     }
+
+    /// T7, BF1 only (RE §2.3): `team` (port index) has just lost its last
+    /// post and its 20 s countdown starts. The original's team update asks
+    /// the T5 line about that team again on the countdown's first frame,
+    /// with no latch, and only for the team whose number is 1 (B1
+    /// `FUN_002ad830` 238807-238824 tests the team number is 1, then plays
+    /// `C[listener][number - 1]` through `FUN_002b1918`): Lua team 1, port
+    /// team 0. The other team's countdown says nothing.
+    pub fn no_posts(&self, team: usize) -> Option<Line> {
+        if !self.speaks() || team != 0 {
+            return None;
+        }
+        self.lines.low[self.listener][team]
+            .as_deref()
+            .map(Line::commander)
+    }
 }
 
 #[cfg(test)]
@@ -638,7 +631,6 @@ mod tests {
             mode_3d: true,
             take: None,
             at: None,
-            speaker: None,
         }
     }
 

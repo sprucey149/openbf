@@ -84,7 +84,13 @@ struct Dest {
 }
 
 pub(crate) struct BloomState {
+    /// What the chain draws: the authored bloom, its blur halved at a look
+    /// with `half_bloom` ([`BloomState::refresh`]).
     pub settings: Option<Bloom>,
+    /// The map's bloom as authored ([`Renderer::set_bloom`]).
+    authored: Option<Bloom>,
+    /// The look's half blur (`look.rs`).
+    pub half: bool,
     pub gather: Gather,
     extract: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
@@ -95,6 +101,17 @@ pub(crate) struct BloomState {
     copyable: bool,
 }
 impl BloomState {
+    /// The drawn bloom from the authored one and the look: half the blur
+    /// passes, rounded up, when `half`; exactly the authored one otherwise.
+    pub fn refresh(&mut self) {
+        self.settings = self.authored.map(|b| match self.half {
+            true => Bloom {
+                passes: b.passes.div_ceil(2),
+                ..b
+            },
+            false => b,
+        });
+    }
     pub fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -144,6 +161,8 @@ impl BloomState {
         };
         Self {
             settings: None,
+            authored: None,
+            half: false,
             gather,
             extract: pipeline("fs_extract", FORMAT, wgpu::ColorWrites::ALL),
             blur: pipeline("fs_blur", FORMAT, wgpu::ColorWrites::ALL),
@@ -187,7 +206,8 @@ impl BloomState {
 }
 impl Renderer {
     pub fn set_bloom(&mut self, settings: Option<Bloom>) {
-        self.bloom.settings = settings.and_then(Bloom::checked);
+        self.bloom.authored = settings.and_then(Bloom::checked);
+        self.bloom.refresh();
     }
     pub(crate) fn prepare_bloom(&mut self, w: u32, h: u32) -> bool {
         let b = &mut self.bloom;

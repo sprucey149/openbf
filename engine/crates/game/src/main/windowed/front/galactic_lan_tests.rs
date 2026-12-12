@@ -193,6 +193,7 @@ impl Lan {
         if self.host.lan_host_tick(&mut self.hui, &self.host_dir) == GcCommandResult::LaunchBattle {
             self.launches += 1;
         }
+        self.host.observe_voice(&self.hui);
         let env = self.host.lan_envelope(self.t);
         for g in &mut self.guests {
             // Coalesced: at most one state per 100 ms, the latest; some lost.
@@ -202,6 +203,7 @@ impl Lan {
                 if !self.rng.pct(self.drop_pct) && g.peer.on_envelope(env).is_ok() {
                     g.session.lan_receive(&g.peer, &mut g.ui);
                 }
+                g.session.observe_voice(&g.ui);
             }
             for req in g.session.take_lan_requests() {
                 self.in_flight.push((g.machine, req));
@@ -653,4 +655,57 @@ fn a_guest_seat_leaves_the_lan_game_from_its_view_menu() {
     assert!(lan.guests[0].ui.view_menus.is_empty());
     // The host keeps its campaign (the guest's leaving is the lobby's to report).
     assert!(lan.host.state.is_some());
+}
+
+/// Each machine speaks for its own side: the host's attack is its advisor's, the guest
+/// defending hears nothing of it, and each hears the result from its own side.
+#[test]
+fn each_lan_machine_hears_its_own_sides_advisor() {
+    let mut lan = Lan::new("voice", &[(1, &[(1, "Guest")])], 0);
+    lan.host_starts();
+    lan.host_press(2);
+    lan.host_press(8);
+    lan.host_confirms();
+    assert!(lan.run_until(30.0, Lan::synced));
+    let says = |v: Vec<GcVoice>| -> Vec<String> {
+        v.into_iter()
+            .filter_map(|v| match v {
+                GcVoice::Say(n) => Some(n),
+                GcVoice::Stop => None,
+            })
+            .collect()
+    };
+    lan.host.observe_voice(&lan.hui);
+    let host_start = says(lan.host.take_voice());
+    assert_eq!(host_start, vec!["mtg_rep_fleet_select"], "the host's turn");
+    let guest_start = says(lan.guests[0].session.take_voice());
+    assert!(guest_start.is_empty(), "not the guest's turn: {guest_start:?}");
+    let r = lan.host.handle_command(
+        GcUiCommand::MoveFleet {
+            to_body: "tat".into(),
+            land_site: Some("bf2.tat2".into()),
+        },
+        &mut lan.hui,
+        &lan.host_dir,
+        "Host",
+    );
+    assert_eq!(r, GcCommandResult::Stay);
+    assert!(lan.run_until(10.0, |l| l.guests[0].ui.screen == GcScreen::CardPick));
+    assert_eq!(says(lan.host.take_voice()), vec!["mtg_rep_fleet_attacking_us"]);
+    assert!(says(lan.guests[0].session.take_voice()).is_empty());
+    lan.guest_press(0, 16);
+    assert!(lan.run_until(5.0, |l| l.host.card_picked[1]));
+    lan.host_press(16);
+    assert!(lan.run_until(1.0, |l| l.guests[0].session.card_picked == [true, true]));
+    // The guest wins: the host's attack lost, the guest defended.
+    lan.host
+        .apply_battle_outcome(1, &mut lan.hui, &lan.host_dir)
+        .expect("outcome");
+    lan.host.observe_voice(&lan.hui);
+    assert!(lan.run_until(10.0, |l| l.guests[0].ui.screen == GcScreen::BattleResult));
+    assert_eq!(says(lan.host.take_voice()), vec!["mtg_rep_fleet_lost_us"]);
+    assert_eq!(
+        says(lan.guests[0].session.take_voice()),
+        vec!["mtg_cis_fleet_defended_us"]
+    );
 }

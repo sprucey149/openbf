@@ -32,6 +32,11 @@ Each seed keeps its raw output: `sweep_s<seed>.txt` (stdout — byte-identical t
             pinball windows, spacing, contact, team kills, map use - the PS2's live-RAM numbers beside the port's
             (`scripts/bot_quality.py`, `analysis/bot-quality.md`).
 
+CTF (card GCTF): `--mode ctf|1flag` plays each map's ground CTF mission (`SWEEP_MODE`), `--era cw` its CW one
+(`SWEEP_ERA`); seeds.md then adds a CTF table from the `ctf <map>:` rows: each side's wins, draws, team 0's share
+((wins + draws / 2) / rounds), the decisive rounds, captures and pickups summed over the seeds. A round the tick cap
+ends is judged on points as the time limit judges it (each side's share of its own target).
+
 Medians are LOWER medians (a value some seed produced), as the example's own footer. `--baseline <dir>` (a previous
 run's out dir, or any dir of `sweep_s<seed>.txt` [+ `.err`]) adds per-map deltas over the seeds both runs have.
 `--check <file>` (default: gates.toml's baseline_dir/sweep_main_1.txt, when seed 42 is in the run) compares seed 42's
@@ -172,6 +177,74 @@ def load_run(d, seeds=None):
             s = int(m.group(1))
             run[s] = (parse_stdout(os.path.join(d, f)), parse_stderr(os.path.join(d, f"sweep_s{s}.err")))
     return run
+
+
+CTF = re.compile(r"^\s+ctf (\S+): points (\d+)/(\d+) limits (\d+)/(\d+) result (.+?) at tick (\d+) "
+                 r"pickups (\d+)/(\d+) drops (\d+)/(\d+)(?: timeouts (\d+))?(?: stalls (\d+)/(\d+))?")
+
+
+def parse_ctf(path):
+    """{map: dict} from round_to_outcome's `ctf <map>:` result rows (card GCTF)."""
+    rows = {}
+    for line in open(path, errors="replace").read().splitlines():
+        m = CTF.match(line)
+        if not m:
+            continue
+        g = m.groups()
+        res = g[5]
+        winner = 0 if res.startswith("team 0") else 1 if res.startswith("team 1") else None
+        rows[g[0]] = dict(points=(int(g[1]), int(g[2])), limits=(int(g[3]), int(g[4])), winner=winner,
+                          by_points="by points" in res, tick=int(g[6]), pickups=(int(g[7]), int(g[8])),
+                          timeouts=int(g[11] or 0), stalls=(int(g[12] or 0), int(g[13] or 0)))
+    return rows
+
+
+# Card GCTF: a CTF row whose bots average fewer captures a round than this is not played: its share (draws
+# counted as half a win) would read as even, so it is reported 'no play', never 'in'.
+CTF_PLAY_CAPTURES = 1.0
+
+
+def ctf_band(rs):
+    """The parity verdict for a CTF row: 'no play' when the rounds average under CTF_PLAY_CAPTURES captures
+    (or none was decided and nobody captured: a draw counted as half a win would read as an even 50 %),
+    'in' for a team 0 share of 40-60 %, else 'OUT'."""
+    n = len(rs)
+    w0 = sum(r["winner"] == 0 for r in rs)
+    w1 = sum(r["winner"] == 1 for r in rs)
+    caps = sum(sum(r["points"]) for r in rs)
+    if n == 0 or (w0 + w1 == 0 and caps == 0) or caps / n < CTF_PLAY_CAPTURES:
+        return "no play"
+    share = (w0 + (n - w0 - w1) / 2) / n
+    return "in" if 0.40 <= share <= 0.60 else "OUT"
+
+
+def ctf_table(out, seeds):
+    """The CTF rows over the seeds' stdout files: per map, the win split and the play behind it."""
+    per = {}
+    for s in seeds:
+        path = os.path.join(out, f"sweep_s{s}.txt")
+        if os.path.exists(path):
+            for k, r in parse_ctf(path).items():
+                per.setdefault(k, []).append(r)
+    if not per:
+        return []
+    L = ["| map | rounds | t0 / t1 / draw | t0 share | band | decisive (by points) | limits | captures t0/t1 | "
+         "captures/round | pickups t0/t1 |",
+         "|---|---|---|---|---|---|---|---|---|---|"]
+    for k, rs in per.items():
+        n = len(rs)
+        w0 = sum(r["winner"] == 0 for r in rs)
+        w1 = sum(r["winner"] == 1 for r in rs)
+        d = n - w0 - w1
+        share = (w0 + d / 2) / n
+        dec = w0 + w1
+        dbp = sum(r["winner"] is not None and r["by_points"] for r in rs)
+        lim = sorted({r["limits"] for r in rs})
+        L.append(f"| {k} | {n} | {w0} / {w1} / {d} | {100 * share:.0f} % | {ctf_band(rs)} | {dec} ({dbp}) | "
+                 f"{', '.join(f'{a}/{b}' for a, b in lim)} | {sum(r['points'][0] for r in rs)}/{sum(r['points'][1] for r in rs)} | "
+                 f"{sum(sum(r['points']) for r in rs) / n:.1f} | "
+                 f"{sum(r['pickups'][0] for r in rs)}/{sum(r['pickups'][1] for r in rs)} |")
+    return L
 
 
 def per_map(run):
@@ -430,6 +503,9 @@ def main():
     ap.add_argument("--baseline")
     ap.add_argument("--check")
     ap.add_argument("--reuse", action="store_true")
+    ap.add_argument("--mode", default="con", choices=("con", "ctf", "1flag"),
+                    help="card GCTF: the mission mode each map plays (SWEEP_MODE)")
+    ap.add_argument("--era", default="gcw", choices=("gcw", "cw"), help="the era's mission (SWEEP_ERA)")
     ap.add_argument("--report-only", action="store_true")
     ap.add_argument("--botq", action="store_true",
                     help="bot-quality samples (card BOTM): BOT_SAMPLES=<out>/botq for the first 540 s of every round, "
@@ -446,6 +522,11 @@ def main():
         if not os.access(exe, os.X_OK):
             sys.exit(f"sweep_seeds: no {exe} — build it: cargo build --release -p game --example round_to_outcome")
         env = dict(os.environ, STUCK_CENSUS="1", SWEEP_DEATHS="1", SWEEP_THREADS=str(a.threads))
+        # Card GCTF: the mode and era pass through; the defaults leave the environment as before.
+        if a.mode != "con":
+            env["SWEEP_MODE"] = a.mode
+        if a.era != "gcw":
+            env["SWEEP_ERA"] = a.era
         if a.botq:
             env.update(BOT_SAMPLES=os.path.join(out, "botq"), BOT_SAMPLES_SECS="540")
 
@@ -521,6 +602,9 @@ def main():
         if not ok and not rc:
             rc = 2
     L += ["", "## Per map", ""] + table(stats, len(seeds), base)
+    ctf = ctf_table(out, seeds)
+    if ctf:
+        L += ["", "## CTF (card GCTF)", "", f"Mode {a.mode}, era {a.era}."] + [""] + ctf
     L += ["", "Deaths are summed over the seeds and both teams: kills = `Event::Kill`, world = `Event::EnvDeath` "
           "(region / fall / veh = a destroyed vehicle's rider / blast = an attackerless blast / stalled = recycled / "
           "suicide = confirmed Respawn / hero_exhausted = hero time drain with no credited attacker). "

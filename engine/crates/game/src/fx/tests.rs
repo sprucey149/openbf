@@ -1163,3 +1163,43 @@ fn shared_view_particles_draw_as_each_view_alone() {
         assert!(drawn > 0, "{name:?} drew nothing");
     }
 }
+
+/// Issue #202: a destroyable post's fall sets off 15 of the three blast
+/// effects inside its `KillRegion`, the same 15 for the same event.
+#[test]
+fn a_falling_post_blasts_its_kill_region() {
+    use core::region::Region;
+    let Some(lib) = bf1_common() else { return };
+    let region = Region::from_rows(
+        "box",
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [10.0, 2.0, -5.0],
+        [6.0, 3.0, 4.0],
+    )
+    .unwrap();
+    let run = |lib: Library| {
+        let mut fx = Fx::with_library(lib);
+        fx.kill_region_blasts(&region, 900, 1);
+        fx.live
+            .iter()
+            .map(|e| (e.def.name.clone().unwrap_or_default(), e.frame.pos))
+            .collect::<Vec<_>>()
+    };
+    let a = run(lib);
+    assert_eq!(a.len(), super::ingest::KILL_REGION_BLAST_COUNT);
+    for (name, pos) in &a {
+        assert!(
+            super::ingest::KILL_REGION_BLASTS
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(name)),
+            "{name}"
+        );
+        let d = (*pos - region.center).abs();
+        assert!(d.x <= 6.0 && d.y <= 3.0 && d.z <= 4.0, "{pos} outside");
+    }
+    assert!(
+        a.iter().any(|(n, _)| n != &a[0].0),
+        "one effect only: {a:?}"
+    );
+    assert_eq!(a, run(bf1_common().unwrap()));
+}

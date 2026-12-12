@@ -542,16 +542,15 @@ fn ground_pilot_left_and_right_preserve_other_seat_and_input_controls() {
                     assert!(s.enter_vehicle(pilot, v, 1));
                 }
                 step(&mut s, 0, bit);
-                let expected =
-                    if matches!(kind, VehicleKind::Hover | VehicleKind::Walker) && seat == 0 {
-                        match bit {
-                            buttons::SQUAD_FOLLOW => Some(Order::PileIn as u8),
-                            buttons::SQUAD_AT_EASE => Some(Order::GetOut as u8),
-                            _ => None,
-                        }
-                    } else {
-                        None
-                    };
+                // Seat 1 is the gun: the gunner's four orders (finding 20).
+                let ground = matches!(kind, VehicleKind::Hover | VehicleKind::Walker);
+                let expected = match (ground, seat, bit) {
+                    (true, _, buttons::SQUAD_FOLLOW) => Some(Order::PileIn as u8),
+                    (true, _, buttons::SQUAD_AT_EASE) => Some(Order::GetOut as u8),
+                    (true, 1, buttons::SQUAD_MOVE_OUT) => Some(Order::AllClear as u8),
+                    (true, 1, buttons::SQUAD_HOLD) => Some(Order::Steady as u8),
+                    _ => None,
+                };
                 assert_eq!(
                     s.events
                         .iter()

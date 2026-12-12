@@ -200,10 +200,13 @@ pub(crate) fn build(
         .iter()
         .enumerate()
         .filter_map(|(i, o)| {
+            if !view.kept(i) {
+                return None;
+            }
             let class = classes.get(o.class as usize)?;
             let at = o.matrix.w_axis.truncate();
             let d = (at - camera.position).dot(v.look);
-            let alpha = object_alpha(d, o.distance, class.bound, class.vine, near)?;
+            let alpha = object_alpha(d, view.reach(o.distance), class.bound, class.vine, near)?;
             view.may_show(at, class.bound).then_some((d, i, alpha))
         })
         .collect();

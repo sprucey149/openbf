@@ -234,8 +234,23 @@ pub struct AddonInspection {
     pub missions: Vec<InspectedMission>,
     pub stock_override_lvls: Vec<OverrideLvl>,
     pub unused_lvls: Vec<String>,
+    /// PC Galactic Conquest entry slots the mod ships (`custom_gc_<n>.lvl`, [`is_custom_gc_lvl`]),
+    /// read by the GC importer rather than placed as stock replacements.
+    pub custom_gc_lvls: Vec<PathBuf>,
+    /// Every LVL under the mod root, `(path relative to the root with '/', path)`, so the GC
+    /// importer can find the shell LVL an entry slot names.
+    pub lvl_files: Vec<(String, PathBuf)>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
+}
+
+/// Whether `rel` names a PC Galactic Conquest entry slot, `custom_gc_<n>.lvl` in any folder.
+pub fn is_custom_gc_lvl(rel: &str) -> bool {
+    let rel = rel.replace('\\', "/").to_ascii_lowercase();
+    let name = rel.rsplit('/').next().unwrap_or(&rel);
+    name.strip_prefix("custom_gc_")
+        .and_then(|n| n.strip_suffix(".lvl"))
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
 #[derive(Debug, Clone)]
@@ -1090,7 +1105,7 @@ fn inspect_game_folder(
             {
                 out.shell_icon_lvls.push(abs_path.clone());
             }
-            if claimed_custom_sides.contains(abs_path) {
+            if claimed_custom_sides.contains(abs_path) || is_custom_gc_lvl(rel_path) {
                 continue;
             }
             out.stock_override_lvls.push(OverrideLvl {
@@ -1557,6 +1572,8 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
         missions: Vec::new(),
         stock_override_lvls: Vec::new(),
         unused_lvls: Vec::new(),
+        custom_gc_lvls: Vec::new(),
+        lvl_files: Vec::new(),
         warnings: Vec::new(),
         errors: Vec::new(),
     };
@@ -1583,6 +1600,13 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
     }
 
     let facts = scan_mod_tree(mod_root, &root_canon);
+    out.lvl_files = facts.all_lvls.clone();
+    out.custom_gc_lvls = facts
+        .all_lvls
+        .iter()
+        .filter(|(rel, _)| is_custom_gc_lvl(rel))
+        .map(|(_, p)| p.clone())
+        .collect();
     for esc in &facts.escaping_symlinks {
         out.warnings.push(format!(
             "Ignored symlink pointing outside mod directory: {esc}"
@@ -2040,6 +2064,9 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
     // and alternative folders inactive.
     if lvl_pc.is_none() && !has_addme {
         for (rel_from_mod, abs_path) in &facts.all_lvls {
+            if is_custom_gc_lvl(rel_from_mod) {
+                continue;
+            }
             out.stock_override_lvls.push(OverrideLvl {
                 rel_path: rel_from_mod.clone(),
                 abs_path: abs_path.clone(),
@@ -2058,7 +2085,7 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
             let Some(c) = canon_norm(abs_path) else {
                 continue;
             };
-            if referenced_lvls_canon.contains(&c) {
+            if referenced_lvls_canon.contains(&c) || is_custom_gc_lvl(rel_from_mod) {
                 continue;
             }
             let inside_pc = abs_path.starts_with(pc);

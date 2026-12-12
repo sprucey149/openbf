@@ -125,6 +125,11 @@ pub struct MapModel {
     pub turn: f32,
     /// The picked post on the Spawn view (an index into `posts`): its ring.
     pub select: Option<usize>,
+    /// The mission hides the posts from the map (`MapHideCommandPosts`,
+    /// B2:34338, which sets each team's map post display off): the Small
+    /// and Large views draw no post icons or numbers. The Spawn view keeps
+    /// them ([`MapModel::spawn_view`]).
+    pub posts_hidden: bool,
 }
 
 /// θ of a horizontal forward (x, z): the PS2's atan2(−back.x, back.z)
@@ -178,7 +183,17 @@ impl MapModel {
             units: Vec::new(),
             view: MapView::Spawn,
             select,
+            posts_hidden: false,
             ..self
+        }
+    }
+
+    /// The post icons this view draws: none while the posts are hidden.
+    pub fn shown_posts(&self) -> &[MapIcon] {
+        if self.posts_hidden {
+            &[]
+        } else {
+            &self.posts
         }
     }
 
@@ -400,9 +415,11 @@ impl Ctx<'_> {
         let eye = map.eye;
         let heading = map.heading;
         let units = map.units.clone();
+        let hidden = map.posts_hidden;
         let mut map = map.clone().spawn_view(None);
         map.view = MapView::Large;
         map.units = units;
+        map.posts_hidden = hidden;
         let Some(i) = self
             .hud
             .roots
@@ -482,7 +499,7 @@ impl Ctx<'_> {
         }
         // A fixed post stays upright on screen; a walker's turns.
         let upright = if small { map.heading } else { -map.turn };
-        for p in &map.posts {
+        for p in map.shown_posts() {
             let Some((uv, _)) = map.place(p.pos, true) else {
                 continue;
             };
@@ -534,7 +551,7 @@ impl Ctx<'_> {
             },
         );
         if let Some(font) = self.art.fonts.get(NUMBER_FONT) {
-            for p in &map.posts {
+            for p in map.shown_posts() {
                 let (Some(n), Some((uv, d2))) = (p.number, map.place(p.pos, true)) else {
                     continue;
                 };

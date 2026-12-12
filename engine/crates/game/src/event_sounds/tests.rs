@@ -737,3 +737,53 @@ fn listener_follows_camera_and_keeps_the_scoped_body_anchor() {
     assert!(ears.pos.abs_diff_eq(origin - cam.forward() * 2.0, 1e-5));
     assert_ne!(ears.pos, cam.position - cam.forward() * 2.0);
 }
+
+/// An order line is the issuer's own: only the machine that plays the issuing
+/// slot says it (a LAN guest does not hear the host's "follow me").
+#[test]
+fn an_order_line_plays_only_for_a_local_issuing_slot() {
+    let mut walk = WalkSim::new(1, Vec3::ZERO, None);
+    walk.teams[0].faction = "rep".into();
+    walk.teams[1].faction = "cis".into();
+    // Each class names its side's lines (`SCField*Sound`), as the BF1
+    // armies' classes do.
+    for t in walk.teams.iter_mut() {
+        let side = t.faction.clone();
+        let tac = |l: &str| Some(format!("{side}_inf_com_chatter_tac_{l}"));
+        for c in &mut t.classes {
+            c.cries.squad = crate::walk::SquadLines {
+                field_move_out: tac("moveout"),
+                field_hold: tac("hold"),
+                field_follow: tac("follow"),
+                driver_get_in: tac("needgunner"),
+                driver_get_out: tac("moveout"),
+                gunner_all_clear: tac("allclear"),
+                gunner_steady: tac("stop"),
+                gunner_get_in: tac("needgunner"),
+                gunner_get_out: tac("moveout"),
+            };
+        }
+    }
+    // Slot 1 (a remote human) has a unit with a line too: only the slot's
+    // locality keeps it silent here.
+    let p = walk.player;
+    if walk.sim.players.len() < 2 {
+        walk.sim.players.resize(2, None);
+    }
+    walk.sim.players[1] = Some(p);
+    assert!(super::order_line(&walk, 1, 0).is_some());
+    let order = |walk: &mut WalkSim, slot: u8| {
+        walk.sim.events = vec![core::sim::Event::Command {
+            slot,
+            kind: 0,
+            units: 1,
+        }];
+        sounds(walk)
+            .into_iter()
+            .filter(|(n, _)| n.contains("_inf_com_chatter_tac_"))
+            .count()
+    };
+    assert!(walk.is_local_slot(0) && !walk.is_local_slot(1));
+    assert_eq!(order(&mut walk, 0), 1);
+    assert_eq!(order(&mut walk, 1), 0);
+}

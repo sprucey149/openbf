@@ -32,6 +32,7 @@ use core::fmath::FloatExt;
 pub use mixing::{attenuation, bus_table, ears_3d, mixer_pair, side};
 
 mod bf1_heroes;
+mod era_donor;
 mod hero;
 pub mod overheat;
 mod playback;
@@ -118,6 +119,19 @@ pub struct MusicTrack {
     pub takes: Vec<audio::StreamTake>,
     /// The takes' segment ids, for the log.
     pub ids: Vec<u32>,
+}
+
+/// Whether `stream` is one of the battle voice streams a mission script
+/// opens on a voice slot, in either game (`crate::announce::battle_slots`).
+pub fn voice_stream(stream: u32) -> bool {
+    static SET: std::sync::OnceLock<std::collections::HashSet<u32>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        ["bf1", "bf2"]
+            .into_iter()
+            .flat_map(|g| crate::announce::battle_slots(g).0.into_keys())
+            .collect()
+    })
+    .contains(&stream)
 }
 
 /// A level 0..1 in decibels for the mixer, floored at -60 dB.
@@ -754,6 +768,9 @@ pub struct SoundLib {
     /// (property, take) -> the time the take's own lock ends (card UCALL).
     take_ok: HashMap<(u32, usize), f32>,
     map: Bank,
+    /// (sub-level, name) records filled from a donor map's bank
+    /// (`era_donor`).
+    donor_records: std::collections::BTreeSet<(u32, u32)>,
     /// The battle's sound sub-levels by name hash, best first
     /// (`crate::foley::sublevels`): the one the mission's script loads, then
     /// the map's others. [`SoundLib::find`] takes a name's definition from
@@ -887,9 +904,26 @@ impl SoundLib {
     /// The library of a battle of `factions` on the map at `map_dir` whose
     /// mission loads the sub-levels `named` (card SNDE): those first, and
     /// an army of the other era by its own era's sub-level.
+    ///
+    /// An army whose era's sub-level the map's bank lacks (a cross-era
+    /// battle: Galactic Conquest, the era mix) gets that sub-level's voice
+    /// from a donor map of its game (`era_donor`).
     pub fn for_battle(&mut self, map_dir: &Path, factions: [&str; 2], named: &[String]) {
+        self.for_battle_with(map_dir, factions, named, &Default::default());
+    }
+
+    /// [`SoundLib::for_battle`], also taking the donor's sample-bank records
+    /// named in `wanted` (the classes' cries).
+    fn for_battle_with(
+        &mut self,
+        map_dir: &Path,
+        factions: [&str; 2],
+        named: &[String],
+        wanted: &std::collections::BTreeSet<u32>,
+    ) {
         self.levels = crate::foley::sublevels(map_dir, factions, named);
         self.foreign = crate::foley::foreign_armies(map_dir, factions, named);
+        self.import_missing_eras(map_dir, factions, wanted);
     }
 
     /// [`SoundLib::for_battle`] for `walk`'s teams and mission. Returns the BF1
@@ -900,7 +934,27 @@ impl SoundLib {
         walk: &crate::walk::WalkSim,
     ) -> Option<crate::foley::Table> {
         let f = [0, 1].map(|t| walk.teams[t].faction.as_str());
-        self.for_battle(map_dir, f, &walk.sound_levels);
+        // The cries and calls the battle's classes name: a donor era's
+        // sample-bank records are taken only for these.
+        let mut wanted = std::collections::BTreeSet::new();
+        for class in walk.teams.iter().flat_map(|t| &t.classes) {
+            let c = &class.cries;
+            let names = [
+                &c.hurt,
+                &c.death,
+                &c.acquired,
+                &c.flee,
+                &c.heard,
+                &c.follow,
+                &c.move_out,
+                &c.need_gunner,
+                &c.yes,
+                &c.low_health,
+                &c.choke,
+            ];
+            wanted.extend(names.into_iter().flatten().map(|n| fnv1a_lowercase(n)));
+        }
+        self.for_battle_with(map_dir, f, &walk.sound_levels, &wanted);
         let heroes = walk.sim.heroes.as_ref()?;
         let names = heroes
             .classes
@@ -987,6 +1041,7 @@ impl SoundLib {
             map,
             levels: crate::foley::sublevels(map_dir, ["", ""], &[]),
             foreign: Vec::new(),
+            donor_records: Default::default(),
             core,
             global_dir,
             global_files,
@@ -1126,6 +1181,7 @@ impl SoundLib {
                 .map(|d| crate::foley::sublevels(d, ["", ""], &[]))
                 .unwrap_or_default(),
             foreign: Vec::new(),
+            donor_records: Default::default(),
             core,
             global_dir,
             global_files: g.files.into_iter().collect(),
@@ -1383,21 +1439,34 @@ impl SoundLib {
 
     /// The final gain of the bus `p` plays on, including the user's slider.
     fn bus_of(&self, p: &SoundProp) -> f32 {
-        let gain = self
-            .buses
+        self.authored_bus(p) * self.user_gain(p)
+    }
+
+    /// The source game's own gain of the bus `p` plays on (no user slider):
+    /// what a voice line's queue key is made of, so the order of the lines
+    /// never depends on the player's mix.
+    pub(super) fn authored_bus(&self, p: &SoundProp) -> f32 {
+        self.buses
             .iter()
             .find(|b| b.0 == p.bus)
-            .map_or(1.0, |b| b.1);
+            .map_or(1.0, |b| b.1)
+    }
+
+    /// The user's slider over `p`: Dialogue for the voice-over and chatter
+    /// buses and for any line on a battle's voice stream (BF1 banks put unit
+    /// chatter, squad talk and the Gungans on `soundfx`, but each is speech
+    /// on `cw_vo` / `gcw_vo` / `*_tac_vo`), Effects for the rest.
+    fn user_gain(&self, p: &SoundProp) -> f32 {
         // FNV-1a names from the authored mix tables.
         const VOICEOVER: u32 = 0x3b13_aa4b;
         const CHATTER: u32 = 0x74d7_71fc;
         const SHELL_MUSIC: u32 = 0xb00a_2068;
-        let user = match p.bus {
+        match p.bus {
             VOICEOVER | CHATTER => self.dialogue_volume,
             SHELL_MUSIC => 1.0,
+            _ if p.stream.is_some_and(voice_stream) => self.dialogue_volume,
             _ => self.effects_volume,
-        };
-        gain * user
+        }
     }
 
     /// Play this tick's engine layers: a voice per (vehicle or jet soldier,
@@ -1730,6 +1799,15 @@ impl SoundLib {
         self.find_named(name).is_some()
     }
 
+    /// The `PlayInterval` (seconds) the bank authors for `name`; None for a sound the bank
+    /// lacks or one with no interval (a zero).
+    pub fn play_interval(&self, name: &str) -> Option<f32> {
+        self.find_named(name)
+            .and_then(|(p, _)| p.play_interval)
+            .map(|(interval, _)| interval)
+            .filter(|i| *i > 0.0)
+    }
+
     /// Stream id (`Stream` property) for `name`, if this sound is streamed.
     pub fn stream_id(&self, name: &str) -> Option<u32> {
         self.find_named(name).and_then(|(p, _)| p.stream)
@@ -1739,6 +1817,21 @@ impl SoundLib {
     /// sample-bank sound?
     pub fn streamed(&self, name: &str) -> bool {
         self.stream_id(name).is_some()
+    }
+
+    /// Every sound a trigger region's groups name (tests).
+    #[cfg(test)]
+    pub(crate) fn trigger_sounds(&self) -> Vec<u32> {
+        let mut out: Vec<u32> = self
+            .map
+            .triggers
+            .iter()
+            .flat_map(|t| t.groups.iter().flat_map(|g| g.sounds.iter().copied()))
+            .filter(|s| *s != 0)
+            .collect();
+        out.sort_unstable();
+        out.dedup();
+        out
     }
 
     pub fn trigger_sound(&self, region: u32, reinforcements: f32, side: usize) -> Option<u32> {

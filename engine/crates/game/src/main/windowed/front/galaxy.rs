@@ -62,7 +62,16 @@ const CAMERA_LERP_SPEED: f32 = 7.0;
 pub(super) const DEFAULT_BODY_HIT_RADIUS_PX: f32 = 28.0;
 pub(super) const DEFAULT_SITE_HIT_RADIUS_PX: f32 = 18.0;
 const OVERVIEW_BEACON_RING_PX: f32 = 18.0;
-const BODY_BEACON_RING_PX: f32 = 72.0;
+/// `[ours]` The body view's beacon ring as a share of the globe's drawn
+/// radius, so the beacons sit on the globe at any window size.
+/// measure: the GC body-view captures at 16:9, 4:3 and 21:9.
+const BODY_BEACON_RING: f32 = 0.55;
+/// `[ours]` The body view's globe disc as a share of the smaller side of the
+/// space the site list leaves free (`ui::shell_ps2::galactic::body_globe_area`).
+/// measure: the GC body-view captures at 16:9, 4:3 and 21:9.
+const BODY_GLOBE_FILL: f32 = 0.86;
+/// A body's globe radius when its model gives none (a star node).
+const FALLBACK_GLOBE_RADIUS: f32 = 3.0;
 
 /// Camera framing mode for [`GalaxyView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +154,12 @@ pub(super) struct GalaxyView {
     standin_globe: Vec<(usize, Mat4)>,
     /// `<node>_camera` poses (keyed by lowercase node stem).
     cameras: HashMap<String, Camera>,
+    /// Each globe's radius (its model's farthest vertex, scaled), keyed as
+    /// `planets`, and the stand-in globe's.
+    globe_radii: HashMap<String, f32>,
+    standin_radius: Option<f32>,
+    /// The window's pixels, which the body view frames its globe for.
+    viewport: [f32; 2],
     /// `<node>_fleet1` (side 0) and `<node>_fleet2` (side 1) transforms.
     fleet_anchors: HashMap<(String, u8), Mat4>,
     /// World positions of every named entity and `star01..star20` slot.
@@ -161,6 +176,63 @@ pub(super) struct GalaxyView {
 }
 
 /// Constructs a [`render::Camera`] positioned at `eye` looking toward `target`.
+/// The camera that frames a globe of `radius` at `centre`, seen along `dir`
+/// (the authored body camera's line of sight), so its drawn disc (off the
+/// axis, an ellipse) is centred on `area` (window pixels) and fits `fill`
+/// of it across and down.
+pub(super) fn frame_globe(
+    dir: Vec3,
+    centre: Vec3,
+    radius: f32,
+    fov_y: f32,
+    viewport: [f32; 2],
+    area: [f32; 4],
+    fill: f32,
+) -> Camera {
+    let dir = dir.normalize_or(Vec3::NEG_Z);
+    let radius = radius.max(1.0e-3);
+    let right = dir.cross(Vec3::Y).normalize_or(Vec3::X);
+    let up = right.cross(dir);
+    // Pixels per unit of tangent off the axis.
+    let focal = 0.5 * viewport[1] / (0.5 * fov_y).tan();
+    let room = [fill * (area[2] - area[0]), fill * (area[3] - area[1])];
+    let want = [(area[0] + area[2]) * 0.5, (area[1] + area[3]) * 0.5];
+    // Start on the axis at the distance that gives the disc its size there.
+    let k = (0.5 * room[0].min(room[1]) / focal).max(1.0e-3);
+    let mut d = radius * (1.0 + k * k).sqrt() / k;
+    // The aim's angle off the globe (tangents right and up): aiming right
+    // moves the globe left, aiming up moves it down.
+    let mut off = [0.0f32, 0.0];
+    let camera = |d: f32, off: [f32; 2]| {
+        let eye = centre - dir * d;
+        camera_looking_at(eye, centre + (up * off[1] - right * off[0]) * d, fov_y)
+    };
+    for _ in 0..16 {
+        let cam = camera(d, off);
+        // The disc's outline: the circle where the eye's lines graze the
+        // globe, r^2/d towards the eye, radius r sqrt(d^2 - r^2) / d.
+        let ring = centre - dir * (radius * radius / d);
+        let rho = radius * (d * d - radius * radius).max(0.0).sqrt() / d;
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for i in 0..48 {
+            let a = TAU * i as f32 / 48.0;
+            let p = ring + (right * a.cos() + up * a.sin()) * rho;
+            let Some(q) = project_world_to_screen(&cam, p, viewport) else {
+                continue;
+            };
+            b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+        }
+        if b[0] > b[2] {
+            break;
+        }
+        off[0] += (want[0] - (b[0] + b[2]) * 0.5) / focal;
+        off[1] += (want[1] - (b[1] + b[3]) * 0.5) / focal;
+        let scale = ((b[2] - b[0]) / room[0]).max((b[3] - b[1]) / room[1]);
+        d = (d * scale).max(radius * 1.05);
+    }
+    camera(d, off)
+}
+
 pub(super) fn camera_looking_at(eye: Vec3, target: Vec3, fov_y: f32) -> Camera {
     let fwd = (target - eye).normalize_or(Vec3::NEG_Z);
     Camera {
@@ -530,6 +602,34 @@ impl GalaxyView {
             });
         }
 
+        // A globe's radius: its model's farthest vertex from its origin,
+        // through the instance's scale.
+        let model_radius = |class: &str, rotation: [[f32; 3]; 3]| {
+            let mesh = scene.meshes.get(scene.resolve_model(class)?)?;
+            let far = mesh
+                .positions
+                .iter()
+                .map(|p| Vec3::from(*p).length())
+                .fold(0.0f32, f32::max);
+            let scale = rotation
+                .iter()
+                .map(|c| Vec3::from(*c).length())
+                .fold(0.0f32, f32::max);
+            (far > 0.0).then_some(far * scale.max(1.0e-3))
+        };
+        let mut globe_radii = HashMap::new();
+        let mut standin_radius = None;
+        for inst in &scene.manifest.instances {
+            let key = inst.name.to_ascii_lowercase();
+            if ALL_PLANET_GLOBES.contains(&key.as_str()) {
+                if let Some(r) = model_radius(&inst.class, inst.rotation) {
+                    globe_radii.insert(key, r);
+                }
+            } else if key == STANDIN_GLOBE_NAME.to_ascii_lowercase() {
+                standin_radius = model_radius(&inst.class, inst.rotation);
+            }
+        }
+
         let gpu = match game::viewer::upload_scene(r, &scene) {
             Ok(gpu) => gpu,
             Err(e) => {
@@ -587,6 +687,9 @@ impl GalaxyView {
             fleet_templates,
             standin_globe,
             cameras,
+            globe_radii,
+            standin_radius,
+            viewport: [1920.0, 1080.0],
             fleet_anchors,
             node_positions,
             lights,
@@ -607,6 +710,33 @@ impl GalaxyView {
 
     pub(super) fn set_camera_mode(&mut self, mode: GalaxyCameraMode) {
         self.camera_mode = mode;
+    }
+
+    /// The window's pixels, which the body view frames its globe for.
+    pub(super) fn set_viewport(&mut self, viewport: [f32; 2]) {
+        if viewport[0] > 0.0 && viewport[1] > 0.0 {
+            self.viewport = viewport;
+        }
+    }
+
+    /// A body's globe radius: its model's, the stand-in's for a body drawn
+    /// with it, else [`FALLBACK_GLOBE_RADIUS`].
+    fn globe_radius(&self, body: &Body) -> f32 {
+        let entity = match &body.anchor {
+            Anchor::Entity(name) => self.globe_radii.get(&name.to_ascii_lowercase()).copied(),
+            _ => None,
+        };
+        entity
+            .or(self.standin_radius.filter(|_| body.kind != BodyKind::Star))
+            .unwrap_or(FALLBACK_GLOBE_RADIUS)
+    }
+
+    /// A body's globe radius as the camera draws it, in a `viewport`'s pixels.
+    fn globe_radius_px(&self, body: &Body, viewport: [f32; 2]) -> f32 {
+        let d = (self.camera.position - self.body_world_pos(body)).length();
+        let r = self.globe_radius(body).min(d * 0.999);
+        let focal = 0.5 * viewport[1] / (0.5 * self.camera.fov_y).tan();
+        focal * (r / (d * d - r * r).max(1.0e-6).sqrt())
     }
 
     pub(super) fn camera(&self) -> Camera {
@@ -640,13 +770,28 @@ impl GalaxyView {
                 let Some(body) = state.galaxy.bodies.get(body_id) else {
                     return self.overview_camera;
                 };
-                if let Anchor::Entity(name) | Anchor::Slot(name) = &body.anchor {
-                    if let Some(&cam) = self.cameras.get(&name.to_ascii_lowercase()) {
-                        return cam;
-                    }
-                }
+                // The authored `<node>_camera` gives the line of sight; the
+                // globe is framed whole in the space the site list leaves.
                 let pos = self.body_world_pos(body);
-                camera_looking_at(pos + Vec3::new(0.0, 3.0, 12.0), pos, PS2_GAL_FOV_Y_RAD)
+                let authored = match &body.anchor {
+                    Anchor::Entity(name) | Anchor::Slot(name) => {
+                        self.cameras.get(&name.to_ascii_lowercase())
+                    }
+                    Anchor::Pos(_) => None,
+                };
+                let (dir, fov_y) = match authored {
+                    Some(cam) => (pos - cam.position, cam.fov_y),
+                    None => (Vec3::new(0.0, -3.0, -12.0), PS2_GAL_FOV_Y_RAD),
+                };
+                frame_globe(
+                    dir,
+                    pos,
+                    self.globe_radius(body),
+                    fov_y,
+                    self.viewport,
+                    ui::shell_ps2::galactic::body_globe_area(self.viewport),
+                    BODY_GLOBE_FILL,
+                )
             }
         }
     }
@@ -859,8 +1004,10 @@ impl GalaxyView {
     ) -> Vec<ProjectedSiteBeacon> {
         let positions = self.body_positions_map(state);
         let orbitals = self.orbital_positions_map();
-        let ring_px = match &self.camera_mode {
-            GalaxyCameraMode::Body(focused) if focused == body_id => BODY_BEACON_RING_PX,
+        let ring_px = match (&self.camera_mode, state.galaxy.bodies.get(body_id)) {
+            (GalaxyCameraMode::Body(focused), Some(body)) if focused == body_id => {
+                self.globe_radius_px(body, viewport) * BODY_BEACON_RING
+            }
             _ => OVERVIEW_BEACON_RING_PX,
         };
         project_beacons_with_positions(
@@ -875,6 +1022,8 @@ impl GalaxyView {
     }
 
     /// Project all era lanes, body markers, and (in BodyView) site beacons into the UI overlay.
+    /// `viewport` is the window's physical pixel size: the HUD pass draws and hit-tests the
+    /// overlay in physical pixels.
     pub(super) fn build_ui_overlay(
         &self,
         state: &GcState,

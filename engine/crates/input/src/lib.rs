@@ -29,15 +29,17 @@
 //! from a dead one. The pause menu still reads it UI-side; a paused player's
 //! pad reaches the sim as idle.
 //!
-//! Pads (card PADM): every `Gilrs` comes from [`open_gilrs`], which adds the
-//! project's own SDL mappings (`pads.txt`, pads the SDL_GameControllerDB
-//! lacks — the maintainer's GameSir G7 Pro first) to gilrs's bundled DB, and
+//! Pads (card PADM): every `Gilrs` comes from [`open_gilrs`], which loads the
+//! project's own SDL mappings (`pads.txt`: pads the SDL_GameControllerDB
+//! lacks or maps wrongly, the maintainer's GameSir G7 Pro first) over gilrs's
+//! bundled DB, so a `pads.txt` line replaces the DB's for its GUID, and
 //! [`log_pads`] prints how each connected pad resolved and returns an
 //! on-screen warning when the camera stick or FIRE maps to nothing.
 
 use core::sim::{buttons, PadState};
 use gilrs::Button;
 
+pub mod devices;
 mod flight;
 pub mod owners;
 
@@ -307,16 +309,65 @@ impl SprintLatch {
 /// The project's SDL mappings, one line per pad (see the file's header).
 pub const PADS_TXT: &str = include_str!("../pads.txt");
 
-/// The one way the game opens gilrs. Mapping precedence (gilrs 0.11
-/// `GilrsBuilder::build` inserts in this order, later wins per GUID):
-/// `pads.txt` < gilrs's bundled SDL_GameControllerDB < `SDL_GAMECONTROLLERCONFIG`.
-/// So `pads.txt` fills gaps in the DB; the env var still overrides anything.
+/// The one way the game opens gilrs. Mapping precedence per GUID (the
+/// vendored gilrs, issue #203): gilrs's bundled SDL_GameControllerDB <
+/// `pads.txt` < `SDL_GAMECONTROLLERCONFIG`. Upstream gilrs put the DB over
+/// `pads.txt`. A GUID with SDL 2.26's name CRC matches without it.
 /// The error is gilrs's, as text (its `Error` carries a whole dummy `Gilrs`).
 pub fn open_gilrs() -> Result<gilrs::Gilrs, String> {
+    if let Ok(env) = std::env::var("SDL_GAMECONTROLLERCONFIG") {
+        println!("SDL_GAMECONTROLLERCONFIG: {}", mapping_lines_summary(&env));
+    }
     gilrs::GilrsBuilder::new()
         .add_mappings(PADS_TXT)
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// The platform name gilrs keeps SDL lines for.
+const SDL_PLATFORM: &str = if cfg!(target_os = "windows") {
+    "Windows"
+} else if cfg!(target_os = "macos") {
+    "Mac OS X"
+} else {
+    "Linux"
+};
+
+/// What gilrs will make of these SDL mapping lines: how many it keeps and
+/// which it drops (another platform's, or no GUID), so a player's line that
+/// does nothing says why in the log.
+pub fn mapping_lines_summary(text: &str) -> String {
+    let (mut kept, mut notes) = (0, Vec::new());
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+    {
+        // As the vendored gilrs reads it (MappingDb::insert): the trimmed
+        // line's first field as it stands, and the text after the first
+        // "platform:" up to the next comma.
+        let guid = line.split(',').next().unwrap_or("");
+        let platform = line
+            .find("platform:")
+            .map(|o| &line[o + "platform:".len()..])
+            .map(|p| p.split(',').next().unwrap_or(""));
+        if guid.len() != 32 || !guid.bytes().all(|b| b.is_ascii_hexdigit()) {
+            notes.push(format!("'{guid}' is not a 32-digit GUID, skipped"));
+        } else if platform.is_some_and(|p| p != SDL_PLATFORM) {
+            notes.push(format!(
+                "{guid} is for platform {}, skipped",
+                platform.unwrap_or_default()
+            ));
+        } else {
+            kept += 1;
+        }
+    }
+    let mut out = format!("{kept} line(s) used");
+    for n in notes {
+        out.push_str("; ");
+        out.push_str(&n);
+    }
+    out
 }
 
 /// The SDL GUID string of a pad (the key of a `pads.txt` / DB line).
@@ -451,11 +502,37 @@ pub fn pad_warning_with(
         .collect();
     (!dead.is_empty()).then(|| {
         format!(
-            "controller '{name}' has no mapping for {} — camera/fire will not work; \
-             add an SDL line for GUID {guid} to crates/input/pads.txt or SDL_GAMECONTROLLERCONFIG",
+            "controller '{name}' has no mapping for {} — camera/fire will not work on it; \
+             if the pad has them, give GUID {guid} an SDL line in SDL_GAMECONTROLLERCONFIG",
             dead.join(", ")
         )
     })
+}
+
+/// The short on-screen notice for a pad whose camera stick or FIRE is
+/// unmapped ([`pad_warning_with`] gives the log's full line), or `None`.
+pub fn pad_notice(name: &str, missing: &[String], map: &Mapping) -> Option<String> {
+    pad_warning_with(name, "", missing, map)?;
+    let camera = missing
+        .iter()
+        .any(|m| matches!(m.as_str(), "RightStickX" | "RightStickY"));
+    let fire = pad_warning_with(name, "", &without_camera(missing), map).is_some();
+    let what = match (camera, fire) {
+        (true, true) => "camera stick and fire button are",
+        (true, false) => "camera stick is",
+        _ => "fire button is",
+    };
+    Some(format!(
+        "Controller '{name}': its {what} not mapped (details in the log)"
+    ))
+}
+
+fn without_camera(missing: &[String]) -> Vec<String> {
+    missing
+        .iter()
+        .filter(|m| !matches!(m.as_str(), "RightStickX" | "RightStickY"))
+        .cloned()
+        .collect()
 }
 
 /// Print one line per connected pad (name, GUID, mapping source, what did
@@ -475,8 +552,16 @@ pub fn log_pads_with(
     let mut n = 0;
     let usable = usable_ids(g);
     for (gid, pad) in g.gamepads() {
-        n += 1;
         let (name, id) = (pad.name(), guid(&pad));
+        let verdict = devices::verdict(&pad);
+        if !verdict.is_gamepad() {
+            println!(
+                "input device '{name}' guid {id} ignored, not a gamepad ({})",
+                verdict.reason().text()
+            );
+            continue;
+        }
+        n += 1;
         let missing = unresolved(&pad, map);
         println!(
             "pad {n}: '{name}' guid {id} mapping {:?} ({}); unresolved: {}",
@@ -495,19 +580,25 @@ pub fn log_pads_with(
         }
     }
     if n == 0 {
-        println!("0 pads connected — controls need one (gilrs)");
+        println!("0 pads connected (gilrs)");
     }
     active_pad_warning(g, map, active)
 }
 
-/// The on-screen warning for the pad that is read now, if any.
+/// The on-screen notice ([`pad_notice`]) for the pad the player is using:
+/// one that has sent input ([`ActivePad::id`]). A pad nobody touches, or a
+/// keyboard-and-mouse player's idle pad, shows nothing.
 pub fn active_pad_warning(
     g: &gilrs::Gilrs,
     map: &Mapping,
     active: &ActivePad<gilrs::GamepadId>,
 ) -> Option<String> {
-    let (_, pad) = active_gamepad(g, active)?;
-    pad_warning_with(pad.name(), &guid(&pad), &unresolved(&pad, map), map)
+    let id = active.id?;
+    if !usable_ids(g).contains(&id) {
+        return None;
+    }
+    let pad = g.connected_gamepad(id)?;
+    pad_notice(pad.name(), &unresolved(&pad, map), map)
 }
 
 /// How long the active pad must be idle before input on another pad takes
@@ -732,9 +823,13 @@ pub fn usable_pads<Id>(
         .collect()
 }
 
+/// [`usable_pads`] over the connected devices that are gamepads
+/// ([`devices::verdict`]): a keyboard's or remote's joystick-tagged node never
+/// takes a pad slot, a seat or the warning (issue #203).
 pub fn usable_ids(g: &gilrs::Gilrs) -> Vec<gilrs::GamepadId> {
     usable_pads(
         g.gamepads()
+            .filter(|(_, pad)| devices::verdict(pad).is_gamepad())
             .map(|(id, pad)| (id, pad_kind(&pad), hw_id(&pad))),
     )
     .into_iter()
@@ -1467,6 +1562,55 @@ mod tests {
             "{w}"
         );
         assert!(pad_warning("p", "g", &s(&["RightTrigger2"])).is_some());
+    }
+
+    /// The on-screen notice is short and names what is dead; the full line
+    /// with the GUID goes to the log only.
+    #[test]
+    fn the_on_screen_notice_is_short_and_names_what_is_dead() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let map = Mapping::ps2_default();
+        assert_eq!(pad_notice("p", &s(&["Select"]), &map), None);
+        let cam = pad_notice("p", &s(&["RightStickX"]), &map).unwrap();
+        assert!(
+            cam.contains("camera stick is") && !cam.contains("GUID"),
+            "{cam}"
+        );
+        let fire = pad_notice("p", &s(&["RightTrigger2"]), &map).unwrap();
+        assert!(fire.contains("fire button is"), "{fire}");
+        let both = pad_notice("p", &s(&["RightStickY", "RightTrigger2"]), &map).unwrap();
+        assert!(both.contains("camera stick and fire button are"), "{both}");
+    }
+
+    /// A player's mapping line that gilrs would drop says why in the log.
+    #[test]
+    fn mapping_lines_report_what_gilrs_drops() {
+        let ok = "030000008a2e00001100000011010000,X,a:b0,platform:Linux,";
+        let no_platform = "030000008a2e00001100000011010000,X,a:b0,";
+        let win = "030000008a2e00001100000011010000,X,a:b0,platform:Windows,";
+        let bad = "8a2e0011,X,a:b0,";
+        let other = if cfg!(target_os = "linux") { win } else { ok };
+        let s = mapping_lines_summary(&format!("{no_platform}\n# c\n\n{bad}\n{other}"));
+        assert!(s.starts_with("1 line(s) used"), "{s}");
+        assert!(
+            s.contains("not a 32-digit GUID") && s.contains("skipped"),
+            "{s}"
+        );
+        assert_eq!(mapping_lines_summary(no_platform), "1 line(s) used");
+        // gilrs matches the platform text exactly and does not trim the GUID
+        // field: neither of these is used.
+        let spaced = format!("030000008a2e00001100000011010000,X,a:b0, platform: {SDL_PLATFORM},");
+        assert!(
+            mapping_lines_summary(&spaced).starts_with("0 line(s) used"),
+            "{spaced}"
+        );
+        let gap = "030000008a2e00001100000011010000 ,X,a:b0,";
+        assert!(mapping_lines_summary(gap).starts_with("0 line(s) used"));
+        // Leading space on the line is fine: gilrs trims the line.
+        assert_eq!(
+            mapping_lines_summary(&format!("  {no_platform}")),
+            "1 line(s) used"
+        );
     }
 
     #[test]

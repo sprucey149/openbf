@@ -63,6 +63,12 @@ impl Sim {
             eat(b"SPACE_ASSAULT");
             space.hash_into(&mut eat);
         }
+        if !self.space_links.is_empty() {
+            eat(b"SPACE_LINKS");
+            for t in &self.space_links {
+                eat(&[u8::from(t.disabled)]);
+            }
+        }
         if let Some(heroes) = &self.heroes {
             heroes.hash_into(&mut eat);
         }
@@ -219,6 +225,16 @@ impl Sim {
         }
         if !self.ai_goals.idle() {
             self.ai_goals.hash_into(&mut eat);
+        }
+        // Issue #202: a world event's AddDeathRegion / RemoveRegion.
+        if self.death_regions_changed {
+            eat(b"DEATH_REGIONS");
+            eat(&(self.death_regions.len() as u32).to_le_bytes());
+            for r in &self.death_regions {
+                for c in r.center.to_array().into_iter().chain(r.size.to_array()) {
+                    eat(&c.to_bits().to_le_bytes());
+                }
+            }
         }
         for (team, classes) in self.class_enabled.iter().enumerate() {
             for (class, &enabled) in classes.iter().enumerate() {

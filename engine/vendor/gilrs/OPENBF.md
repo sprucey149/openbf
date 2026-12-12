@@ -26,6 +26,17 @@ Changes, marked `openbf:`:
   (`engine/crates/input/tests/uinput_pads.rs`): 40 writes a second per pad idle
   before, 0 after; 39 a second while firing before, 20 after, with the same
   motor timeline.
+- `src/mapping/mod.rs`, `src/gamepad.rs` (issue #203, mapping lines that did
+  nothing): `GilrsBuilder::build` now inserts the bundled DB under the
+  caller's `add_mappings` lines instead of over them, so a line the game
+  ships (`pads.txt`) replaces the DB's line for the same GUID;
+  `SDL_GAMECONTROLLERCONFIG` still wins over both. A line's GUID with SDL
+  2.26's name CRC in bytes 2-3 is matched without it, as SDL does (gilrs's
+  device GUIDs carry zeros there, so such lines never matched).
+  `Mapping::default` checked `BTN_WEST` twice and `BTN_EAST` never, so a
+  driver-layout device without BTN_EAST still reported East as mapped.
+  `MappingDb::insert` keeps each line trimmed, keyed by the GUID field as the
+  parser reads it, so a malformed line never displaces a good one.
 - `src/ff/mod.rs`: the `std::f32` module import dropped (a deprecation warning
   once built as a path dependency); `f32::MAX` is the same constant.
 

@@ -668,6 +668,49 @@ pub fn install_for_mission(
     install_for_battle(sim, m, map_dir, classes_dir, factions, space, loads, None)
 }
 
+/// The two sides' class files (and the map's extra mission sides) into `db`,
+/// after the map's own classes.
+fn load_side_classes(
+    db: &mut ClassDb,
+    game: &str,
+    map: &str,
+    classes_dir: &std::path::Path,
+    factions: &[String; 2],
+) -> anyhow::Result<()> {
+    let f: Vec<&str> = factions.iter().map(String::as_str).collect();
+    let extra = mission_side_files(game, map).iter().copied();
+    for file in crate::roster::class_files(game, &f)
+        .into_iter()
+        .chain(extra)
+    {
+        let p = classes_dir.join(file);
+        if pak::exists(&p) {
+            db.load(&p)?;
+        }
+    }
+    Ok(())
+}
+
+/// The class table a map's posts are read against (issue #202,
+/// [`crate::layout::MapLayout::admit_destroyable_posts`]): the map's own
+/// classes, then its sides', as the pads' install loads them.
+pub fn post_class_db(
+    m: &Manifest,
+    map_dir: &std::path::Path,
+    classes_dir: &std::path::Path,
+    factions: &[String; 2],
+) -> anyhow::Result<ClassDb> {
+    let mut db = ClassDb::default();
+    db.load_map(map_dir)?;
+    let game = m.source_game.to_ascii_lowercase();
+    let map = map_dir
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    load_side_classes(&mut db, &game, &map, classes_dir, factions)?;
+    Ok(db)
+}
+
 /// [`install_for_mission`] for a battle whose mission names its attackers
 /// (`MissionDef::attacking_team`, 1-based): with no `cp1` (Hunt) the
 /// fambaas ([`crate::fambaa`]) are the defenders'. Call it after the posts'
@@ -687,21 +730,12 @@ pub fn install_for_battle(
     db.load_map(map_dir)?;
     let game = m.source_game.to_ascii_lowercase();
     db.replay_damage_loads(classes_dir, &game, loads);
-    let f: Vec<&str> = factions.iter().map(String::as_str).collect();
     let map = map_dir
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let extra = mission_side_files(&game, &map).iter().copied();
-    for file in crate::roster::class_files(&game, &f)
-        .into_iter()
-        .chain(extra)
-    {
-        let p = classes_dir.join(file);
-        if pak::exists(&p) {
-            db.load(&p)?;
-        }
-    }
+    load_side_classes(&mut db, &game, &map, classes_dir, factions)?;
+    let f: Vec<&str> = factions.iter().map(String::as_str).collect();
     let names: Vec<String> = sim.cps.iter().map(|c| c.def.name.clone()).collect();
     let mut b = build_for_loads(
         m,
@@ -759,7 +793,9 @@ pub fn install_for_battle(
         };
         let h =
             sim.add_building_turret(t.spec.clone(), t.rot, sphere, t.instance, (t.fall.0, parts));
-        if space.is_some() && db.engine_base(class) == Some("armedbuilding") {
+        if space.is_some_and(|(def, _)| !def.links_only)
+            && db.engine_base(class) == Some("armedbuilding")
+        {
             if let Some(add) = db
                 .prop_f32(class, "AddHealth")
                 .filter(|a| a.is_finite() && *a > 0.0)

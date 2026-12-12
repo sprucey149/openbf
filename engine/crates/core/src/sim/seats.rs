@@ -342,7 +342,10 @@ impl Sim {
                 r.bail_draw = None;
                 r.bail_seen = false;
                 self.nav_stats.ai_dismounts += 1;
-                r.block_until = self.tick + crate::ai::BOARD_BLOCK;
+                // A pilot the flyer endgame put down stays on foot.
+                if r.block_until != crate::ai::BOARD_NEVER {
+                    r.block_until = self.tick + crate::ai::BOARD_BLOCK;
+                }
                 true
             } else if let Some(vh) = r.board.take() {
                 r.ordered_call = false;

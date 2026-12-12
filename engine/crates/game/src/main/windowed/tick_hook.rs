@@ -271,7 +271,7 @@ impl TickHook<'_> {
             s.tick(walk);
             if walk.sim.outcome.is_some() && !s.written() {
                 if let Some(p) = s.write(walk, feed.round(), Some(feed), "outcome") {
-                    println!("session stats: wrote {}", p.display());
+                    println!("{}", s.wrote_line(&p));
                 }
             }
         }

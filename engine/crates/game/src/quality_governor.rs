@@ -20,9 +20,11 @@
 //! - The ladder, top to bottom: the render resolution scale ([`SCALES`]: the
 //!   3D world draws into a smaller target and is scaled up; the HUD and menus
 //!   stay at the window's size, `render::world_scale`), then the graphics
-//!   tiers through a [`TierHook`] (shadows, draw distance, LOD bias,
-//!   particles, foliage; none exist yet, issues #93 and #128). Steps down go
-//!   down the ladder and steps up come back the same way.
+//!   tiers through a [`TierHook`] (`game::graphics_tier::TierLadder`: the
+//!   tier table's steps, shadows, bloom, foliage, draw distance, particles;
+//!   issue #198). The scales start at the tier's world cap
+//!   ([`Governor::set_top`]: Low draws at most 0.75). Steps down go down the
+//!   ladder and steps up come back the same way.
 //! - CPU-bound frames step nothing: when the frame's own work without the
 //!   wait for the display (the caller's `busy_ms`) is over budget too, and
 //!   the frame hardly waits for the display's image (the caller's
@@ -92,7 +94,7 @@ pub trait TierHook {
     fn apply(&mut self, down: usize);
 }
 
-/// No graphics tiers yet: the ladder is the render scale alone.
+/// No graphics tiers: the ladder is the render scale alone (tests, benches).
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NoTiers;
 
@@ -203,9 +205,12 @@ impl Note {
 /// The governor (module rules).
 #[derive(Debug, Clone)]
 pub struct Governor {
-    /// Steps down the ladder: `0..SCALES.len()` are scales, beyond that
+    /// Steps down the ladder: `0..scales.len()` are scales, beyond that
     /// tier steps at the lowest scale.
     level: usize,
+    /// The render scales, largest first: the tier's world cap, then the
+    /// [`SCALES`] below it ([`Governor::set_top`]).
+    scales: Vec<f32>,
     /// (seconds since the window began, frame ms, busy ms, wait ms),
     /// oldest first.
     samples: VecDeque<(f32, f32, Option<f32>, Option<f32>)>,
@@ -232,6 +237,7 @@ impl Default for Governor {
     fn default() -> Self {
         Self {
             level: 0,
+            scales: SCALES.to_vec(),
             samples: VecDeque::new(),
             clock: 0.0,
             warmup: WARMUP_S,
@@ -261,6 +267,24 @@ impl Governor {
         self.cpu_bound_s = 0.0;
     }
 
+    /// Start the scale ladder at `top` (the tier's world cap, at most 1):
+    /// `top`, then every [`SCALES`] step below it. A changed top keeps the
+    /// level, held to the new ladder's floor at the next frame.
+    pub fn set_top(&mut self, top: f32) {
+        let top = top.clamp(SCALES[SCALES.len() - 1], 1.0);
+        if self.scales.first() == Some(&top) {
+            return;
+        }
+        self.scales = std::iter::once(top)
+            .chain(SCALES.iter().copied().filter(|s| *s < top))
+            .collect();
+    }
+
+    /// The scale ladder in use, largest first.
+    pub fn scales(&self) -> &[f32] {
+        &self.scales
+    }
+
     /// What it did since the last call (the session log's lines, [`Note`]).
     pub fn take_notes(&mut self) -> Vec<Note> {
         std::mem::take(&mut self.notes)
@@ -274,9 +298,9 @@ impl Governor {
     /// The quality at the current level with `tier_steps` tier steps below
     /// the player's choice.
     pub fn quality(&self, tier_steps: usize) -> Quality {
-        let last = SCALES.len() - 1;
+        let last = self.scales.len() - 1;
         Quality {
-            scale: SCALES[self.level.min(last)],
+            scale: self.scales[self.level.min(last)],
             tier_down: self.level.saturating_sub(last).min(tier_steps),
             cpu_bound: self.cpu_bound,
         }
@@ -315,7 +339,7 @@ impl Governor {
     ) -> Quality {
         let dt_ms = dt_ms.clamp(0.0, SAMPLE_CAP_MS);
         let dt = dt_ms / 1000.0;
-        let floor = SCALES.len() - 1 + tier_steps;
+        let floor = self.scales.len() - 1 + tier_steps;
         // Tiers that went away (a setting change) cannot be stood on.
         self.level = self.level.min(floor);
         self.hold = (self.hold - dt).fmax(0.0);
@@ -619,6 +643,30 @@ mod tests {
         g.frame(BUDGET, None, None, BUDGET, 0);
         assert_eq!(g.level(), SCALES.len() - 1);
         assert_eq!(g.quality(0).scale, *SCALES.last().unwrap());
+    }
+
+    /// Issue #198: a tier's world cap tops the scales; the ladder below is
+    /// the usual one, and Medium's top is the old ladder.
+    #[test]
+    fn the_tier_cap_tops_the_scales() {
+        let mut g = Governor::default();
+        g.set_top(1.0);
+        assert_eq!(g.scales(), SCALES);
+        g.set_top(0.75);
+        assert_eq!(g.scales(), [0.75, 0.7, 0.6, 0.5]);
+        assert_eq!(g.quality(0).scale, 0.75);
+        run(&mut g, 2, WARMUP_S, BUDGET);
+        assert_eq!(levels(&run(&mut g, 2, 60.0, 40.0)), vec![1, 2, 3, 4, 5]);
+        assert_eq!(
+            g.quality(2),
+            Quality {
+                scale: 0.5,
+                tier_down: 2,
+                cpu_bound: false,
+            }
+        );
+        g.set_top(0.1);
+        assert_eq!(g.scales(), [0.5]);
     }
 
     #[test]

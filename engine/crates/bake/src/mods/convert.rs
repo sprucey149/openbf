@@ -581,6 +581,11 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         }
     }
 
+    // A PC mod Galactic Conquest (`custom_gc_<n>.lvl`) becomes an overlay of the openbf galaxy.
+    if !insp.custom_gc_lvls.is_empty() {
+        warnings.extend(import_gc(opts, &insp, &baked_maps, &staging));
+    }
+
     progress(opts.emit_progress, 95, "Finalizing versioned cache...");
     let meta = ModCacheMeta {
         schema_version: MOD_CACHE_SCHEMA_VERSION,
@@ -621,6 +626,73 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         maps_baked,
         missions_written,
     })
+}
+
+/// Import the mod's PC Galactic Conquest entry slots into
+/// `<staging>/`[`extensions::mods::MOD_CACHE_GC_OVERLAY`] against the baked galaxy. Returns
+/// the notes for the mod's warnings; never fails the conversion.
+fn import_gc(
+    opts: &ConvertOptions<'_>,
+    insp: &mungefs::addon::AddonInspection,
+    maps: &[ModMapSummary],
+    staging: &Path,
+) -> Vec<String> {
+    use super::gc_import::{import_custom_gcs, resolve_lvl, GcEntry, GcImportInput};
+    let galaxy = opts
+        .env
+        .stock
+        .as_ref()
+        .and_then(|s| s.read("galactic/galaxy.ron"))
+        .and_then(|b| {
+            ron::from_str::<manifest::galactic::GalaxyDef>(&String::from_utf8_lossy(&b)).ok()
+        });
+    let Some(galaxy) = galaxy else {
+        return vec![
+            "The mod's Galactic Conquest was not imported: Galactic Conquest is not baked.".into(),
+        ];
+    };
+    let mut slots = insp.custom_gc_lvls.clone();
+    slots.sort();
+    let entries: Vec<GcEntry> = slots
+        .iter()
+        .filter_map(|p| {
+            let bytes = crate::safe_names::read_lvl(p).ok()?;
+            let name = p.file_name()?.to_string_lossy().to_ascii_lowercase();
+            Some(GcEntry { name, bytes })
+        })
+        .collect();
+    let input = GcImportInput {
+        mod_id: &opts.mod_id,
+        maps,
+        galaxy: &galaxy,
+    };
+    let mut resolve = |path: &str| {
+        resolve_lvl(path, &insp.lvl_files).and_then(|p| crate::safe_names::read_lvl(p).ok())
+    };
+    let import = import_custom_gcs(&input, &entries, &mut resolve);
+    let mut notes: Vec<String> = import
+        .notes
+        .iter()
+        .map(|n| format!("Galactic Conquest: {n}"))
+        .collect();
+    if import.is_empty() {
+        return notes;
+    }
+    let path = staging.join(extensions::mods::MOD_CACHE_GC_OVERLAY);
+    let written = ron::ser::to_string_pretty(&import.layer, crate::pretty())
+        .map_err(|e| e.to_string())
+        .and_then(|text| {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            std::fs::write(&path, text).map_err(|e| e.to_string())
+        });
+    if let Err(e) = written {
+        notes.push(format!(
+            "Galactic Conquest: the imported overlay was not written ({e})"
+        ));
+    }
+    notes
 }
 
 /// Where [`stock_worlds`] may put files it has to extract; removed before

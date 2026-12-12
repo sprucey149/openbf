@@ -717,13 +717,39 @@ pub fn cries(db: &ClassDb, class: &str) -> crate::walk::Cries {
         move_out: sound_key(db, class, "AISCFieldMoveOutSound"),
         need_gunner: sound_key(db, class, "AISCDriverGetInSound"),
         yes: sound_key(db, class, "AISCResponseYesSirSound"),
+        squad: crate::walk::SquadLines {
+            field_move_out: sound_key(db, class, "SCFieldMoveOutSound"),
+            field_hold: sound_key(db, class, "SCFieldHoldSound"),
+            field_follow: sound_key(db, class, "SCFieldFollowSound"),
+            driver_get_in: sound_key(db, class, "SCDriverGetInSound"),
+            driver_get_out: sound_key(db, class, "SCDriverGetOutSound"),
+            gunner_all_clear: sound_key(db, class, "SCGunnerAllClearSound"),
+            gunner_steady: sound_key(db, class, "SCGunnerSteadySound"),
+            gunner_get_in: sound_key(db, class, "SCGunnerGetInSound"),
+            gunner_get_out: sound_key(db, class, "SCGunnerGetOutSound"),
+        },
         low_health: sound_key(db, class, "LowHealthSound"),
         choke: sound_key(db, class, "ChokeSound"),
+        damage_region: damage_region_sound(db, class),
         low_threshold: db
             .prop_f32(class, "LowHealthThreshold")
             .unwrap_or(crate::walk::LOW_HEALTH_THRESHOLD),
         vo: std::sync::Arc::new(crate::vo::class_lines(db, class)),
     }
+}
+
+/// `DamageRegionSound = "<sound> [region]"`: the sound a damage region's
+/// hit plays on the soldier (finding 24 of the 2026-12-09 voice audit). The
+/// original keeps one entry per region name and plays the entry of the
+/// region that hurts him, else the first (PC 0x00535c50); every class on
+/// the disc authors one entry with no region, so the port keeps the sound
+/// of the first. Read through the base chain.
+pub fn damage_region_sound(db: &ClassDb, class: &str) -> Option<String> {
+    let v = db
+        .prop(class, "DamageRegionSound")?
+        .trim()
+        .trim_matches('"');
+    v.split_whitespace().next().map(str::to_owned)
 }
 
 /// The model a soldier class holds at `hp_weapons`: its [`primary_weapon`]'s

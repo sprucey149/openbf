@@ -661,7 +661,8 @@ impl GilrsBuilder {
         self
     }
 
-    /// Adds SDL mappings.
+    /// Adds SDL mappings. openbf: they win over the bundled DB for a shared
+    /// GUID; `SDL_GAMECONTROLLERCONFIG` still wins over them.
     pub fn add_mappings(mut self, mappings: &str) -> Self {
         self.mappings.insert(mappings);
 
@@ -706,8 +707,10 @@ impl GilrsBuilder {
     /// Creates `Gilrs`.
     #[allow(clippy::result_large_err)]
     pub fn build(mut self) -> Result<Gilrs, Error> {
+        // openbf: the bundled DB fills only GUIDs `add_mappings` left
+        // unmapped; the environment variable still wins over both.
         if self.included_mappings {
-            self.mappings.add_included_mappings();
+            self.mappings.add_included_mappings_under();
         }
 
         if self.env_mappings {

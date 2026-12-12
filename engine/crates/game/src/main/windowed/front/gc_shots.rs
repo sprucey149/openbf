@@ -1,0 +1,461 @@
+//! Headless captures of every Galactic Conquest screen as the shared shell
+//! renderer draws it, beside the ordinary Singleplayer and Options pages.
+//! GC_SHOTS_ASSETS (a bake with bf2_gal1 and galactic/) and GC_SHOTS_OUT are
+//! mandatory; GC_SHOTS_SIZE is WxH (default 1920x1080). Never writes the bake.
+//!
+//!   scripts/heavy.sh --gpu cargo test --release -p game --bin game \
+//!     windowed::front::gc_shots -- --ignored --test-threads=1 --nocapture
+
+use std::path::{Path, PathBuf};
+
+use ui::shell_ps2::galactic::{GcAnimations, GcScreen, GcSeatAssignment, GcUiCommand};
+use ui::shell_ps2::{Page, ShellMenus};
+
+use super::galactic::{GcCommandResult, GcSession};
+use super::galaxy::{GalaxyCameraMode, GalaxyView};
+
+fn env_path(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required")))
+}
+
+fn shot_size() -> [u32; 2] {
+    std::env::var("GC_SHOTS_SIZE")
+        .ok()
+        .and_then(|s| {
+            s.split_once('x')
+                .map(|(w, h)| [w.parse().unwrap(), h.parse().unwrap()])
+        })
+        .unwrap_or([1920, 1080])
+}
+
+fn save(out: &Path, name: &str, r: &render::Renderer) {
+    let (rgba, w, h) = r.capture_rgba().unwrap();
+    let path = out.join(format!("{name}.png"));
+    std::fs::write(&path, render::encode_png(&rgba, w, h).unwrap()).unwrap();
+    println!("wrote {}", path.display());
+}
+
+/// Everything one capture needs: the renderer, the HUD view, the galaxy and the movie.
+struct Shots {
+    out: PathBuf,
+    size: [u32; 2],
+    r: render::Renderer,
+    view: game::hud_feed::HudView,
+    galaxy: GalaxyView,
+    movie: Option<game::shell_movie::ShellMovie>,
+}
+
+impl Shots {
+    /// A plain shell page (no GC screen) over its movie frame.
+    fn shell(&mut self, name: &str, menus: &ShellMenus) {
+        let movie = self.movie_frame(menus);
+        self.view.update_shell(menus, movie, self.size);
+        self.paint(&render::Camera::default(), &[]);
+        save(&self.out, name, &self.r);
+    }
+
+    /// The shell's Options page with the settings page `model` open, as the game draws it.
+    fn options(&mut self, name: &str, menus: &ShellMenus, model: &ui::menu::MenuModel) {
+        let movie = self.movie_frame(menus);
+        let mut animation = ui::pause_draw::Animation::default();
+        animation.advance(2.0);
+        self.view
+            .update_shell_options(menus, movie, model, &animation, self.size);
+        self.paint(&render::Camera::default(), &[]);
+        save(&self.out, name, &self.r);
+    }
+
+    /// The GC screen `menus` shows, settled, over the galaxy or the movie as the game picks.
+    fn gc(&mut self, name: &str, menus: &mut ShellMenus, session: &GcSession) {
+        let mut anims = GcAnimations::default();
+        anims.advance(&menus.galactic, 2.0);
+        menus.on_page = 5.0;
+        let size = self.size.map(|v| v as f32);
+        let (cam, draws) = match session.state.as_ref() {
+            Some(state) if menus.galactic.uses_galaxy_scene() => {
+                let mode = if menus.galactic.screen == GcScreen::BodyView {
+                    menus
+                        .galactic
+                        .current_body()
+                        .map(|b| GalaxyCameraMode::Body(b.id.clone()))
+                        .unwrap_or(GalaxyCameraMode::Overview)
+                } else {
+                    GalaxyCameraMode::Overview
+                };
+                self.galaxy.set_camera_mode(mode);
+                self.galaxy.set_viewport(size);
+                self.galaxy.snap_camera(state);
+                let mut frame = self.galaxy.advance_and_build(state, 1.0 / 60.0);
+                for _ in 0..30 {
+                    (self.r.time, self.r.water_time) =
+                        render::advance_clocks(self.r.time, self.r.water_time, 1.0 / 60.0);
+                    frame = self.galaxy.advance_and_build(state, 1.0 / 60.0);
+                }
+                self.r.set_point_lights(frame.lights);
+                self.r.set_particles(frame.particles);
+                menus.galactic.overlay = self.galaxy.build_ui_overlay(state, &menus.galactic, size);
+                (frame.camera, frame.draws)
+            }
+            _ => {
+                self.r.set_particles(Vec::new());
+                menus.galactic.overlay = Default::default();
+                (render::Camera::default(), Vec::new())
+            }
+        };
+        let movie = !menus.galactic.uses_galaxy_scene() && self.movie_frame(menus);
+        self.view
+            .update_shell_galactic(menus, movie, &anims, self.size);
+        self.paint(&cam, &draws);
+        save(&self.out, name, &self.r);
+    }
+
+    fn movie_frame(&mut self, menus: &ShellMenus) -> bool {
+        let name = menus.movie();
+        let Some(movie) = self.movie.as_ref().filter(|_| !name.is_empty()) else {
+            return false;
+        };
+        match movie.frame_now(name, 0, 150) {
+            Some((rgba, w, h)) => {
+                self.view.set_movie_frame(rgba, w, h);
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn paint(&mut self, cam: &render::Camera, draws: &[render::DrawCmd]) {
+        let view = &mut self.view;
+        self.r
+            .render_with_overlay(
+                cam,
+                draws,
+                [0.0, 0.0, 0.0, 1.0],
+                Some(&mut |dev, q, enc, target, size| view.paint(dev, q, enc, target, size)),
+            )
+            .unwrap();
+    }
+}
+
+fn gc_menus(text: &dyn Fn(&str, &str) -> String, seats: &[(u8, &str)]) -> ShellMenus {
+    let mut m = ShellMenus::new(text);
+    m.open_page(Page::GalacticConquest);
+    m.galactic.from_split = seats.len() > 1;
+    m.galactic.seats = seats
+        .iter()
+        .map(|&(seat, name)| GcSeatAssignment {
+            seat,
+            name: name.into(),
+            side: 0,
+            editable: true,
+        })
+        .collect();
+    m.on_page = 5.0;
+    m
+}
+
+fn command(
+    session: &mut GcSession,
+    menus: &mut ShellMenus,
+    save_dir: &Path,
+    cmd: GcUiCommand,
+) -> GcCommandResult {
+    session.handle_command(cmd, &mut menus.galactic, save_dir, "Pilot")
+}
+
+#[test]
+#[ignore = "GPU, GC_SHOTS_ASSETS bake with bf2_gal1 and GC_SHOTS_OUT"]
+fn gc_shared_renderer_shots() {
+    let assets = env_path("GC_SHOTS_ASSETS");
+    let out = env_path("GC_SHOTS_OUT");
+    std::fs::create_dir_all(&out).unwrap();
+    let size = shot_size();
+    let tmp = std::env::temp_dir().join(format!("openbf_gc_shots_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let data_dir = tmp.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    let save_dir = super::galactic::saves_dir(&data_dir, "Pilot");
+
+    let texts = game::event_feed::Texts::load(&assets, "bf2");
+    let text = |key: &str, english: &str| {
+        texts
+            .bf2_text(key)
+            .map_or_else(|| english.to_owned(), |t| t.trim_end().to_owned())
+    };
+    let mut r = render::Renderer::new_headless(size[0], size[1]).unwrap();
+    let view = game::hud_feed::HudView::for_renderer(&assets, &r).unwrap();
+    let galaxy = GalaxyView::load(&assets, &mut r).expect("bf2_gal1 loads");
+    let movie = game::shell_movie::ShellMovie::load(&assets);
+    if movie.is_none() {
+        println!("no shell movie in the bake: shell pages over black");
+    }
+    let mut s = Shots {
+        out,
+        size,
+        r,
+        view,
+        galaxy,
+        movie,
+    };
+    let mut missing: Vec<String> = Vec::new();
+
+    // The ordinary shell pages, for comparison.
+    for (name, page) in [
+        ("00_shell_singleplayer", Page::Singleplayer),
+        ("01_shell_options", Page::Options),
+    ] {
+        let mut m = ShellMenus::new(&text);
+        m.page = page;
+        m.step(ui::menu::MenuInput::default(), false, 0.0);
+        m.on_page = 5.0;
+        m.clock = 0.0;
+        s.shell(name, &m);
+    }
+    {
+        let mut m = ShellMenus::new(&text);
+        m.page = Page::Options;
+        m.on_page = 5.0;
+        let model = ui::menu::MenuModel {
+            page: Some(ui::menu::PausePage::Settings(ui::menu::SettingsPage::Game)),
+            in_shell: Some(String::new()),
+            music_volume: 0.6,
+            effects_volume: 0.8,
+            dialogue_volume: 0.8,
+            difficulty: 2,
+            fov_scale: 1.0,
+            base_fov_deg: 60.0,
+            mouse_sensitivity: 1.0,
+            pad_look_sensitivity: 1.0,
+            rumble_strength: 1.0,
+            input_icons_label: "Auto",
+            player_name: "Pilot".into(),
+            ..Default::default()
+        };
+        s.options("02_shell_options_game", &m, &model);
+    }
+
+    // Single player: scenario list, custom setup, then a stock campaign.
+    let mut session =
+        GcSession::load_from_assets_with_data_dir(&assets, &data_dir, false).expect("galaxy.ron");
+    let mut m = gc_menus(&text, &[(0, "Pilot")]);
+    session.refresh_saves(&save_dir);
+    m.galactic.set_screen(GcScreen::ScenarioSelect);
+    session.sync_ui(&mut m.galactic);
+    s.gc("10_gc_scenario_select", &mut m, &session);
+    m.galactic.set_screen(GcScreen::CustomSetup);
+    s.gc("11_gc_custom_setup", &mut m, &session);
+
+    let scenario = m.galactic.scenarios[0].id.clone();
+    command(
+        &mut session,
+        &mut m,
+        &save_dir,
+        GcUiCommand::StartScenario {
+            scenario_id: scenario,
+            difficulty: 2,
+        },
+    );
+    assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
+    s.gc("13_gc_galaxy_overview", &mut m, &session);
+
+    // The body view on the selected fleet's body (its sites beside the globe).
+    let fleet_body = m
+        .galactic
+        .selected_fleet_body
+        .clone()
+        .or_else(|| m.galactic.current_body().map(|b| b.id.clone()))
+        .unwrap();
+    command(
+        &mut session,
+        &mut m,
+        &save_dir,
+        GcUiCommand::OpenBody(fleet_body.clone()),
+    );
+    if m.galactic.screen == GcScreen::BodyView {
+        s.gc("14_gc_body_view", &mut m, &session);
+    } else {
+        missing.push(format!(
+            "BodyView (OpenBody went to {:?})",
+            m.galactic.screen
+        ));
+    }
+    command(&mut session, &mut m, &save_dir, GcUiCommand::CloseBody);
+    // A body with one site and the body with the most.
+    let one = m
+        .galactic
+        .bodies
+        .iter()
+        .find(|b| b.sites.len() == 1 && b.id != fleet_body)
+        .map(|b| b.id.clone());
+    let most = m
+        .galactic
+        .bodies
+        .iter()
+        .max_by_key(|b| b.sites.len())
+        .map(|b| b.id.clone());
+    let yavin = m
+        .galactic
+        .bodies
+        .iter()
+        .find(|b| b.name == "Yavin 4")
+        .map(|b| b.id.clone());
+    for (name, body) in [
+        ("14b_gc_body_one_site", one),
+        ("14c_gc_body_most_sites", most),
+        ("14d_gc_body_yavin4", yavin),
+    ] {
+        let Some(body) = body else {
+            missing.push(format!("{name} (no such body)"));
+            continue;
+        };
+        command(&mut session, &mut m, &save_dir, GcUiCommand::OpenBody(body));
+        if m.galactic.screen == GcScreen::BodyView {
+            s.gc(name, &mut m, &session);
+        } else {
+            missing.push(format!("{name} (OpenBody went to {:?})", m.galactic.screen));
+        }
+        command(&mut session, &mut m, &save_dir, GcUiCommand::CloseBody);
+    }
+
+    // Purchases, with a card bought so the card pick has a choice.
+    command(&mut session, &mut m, &save_dir, GcUiCommand::OpenPurchase);
+    if let Some(card) = m
+        .galactic
+        .shop_cards
+        .iter()
+        .find(|c| c.affordable && !c.owned)
+        .map(|c| c.id.clone())
+    {
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::BuyCard { card_id: card },
+        );
+    }
+    m.galactic.set_screen(GcScreen::Purchase);
+    session.sync_ui(&mut m.galactic);
+    s.gc("15_gc_purchase", &mut m, &session);
+
+    // The GC menu (with its Options row) over the galaxy.
+    m.galactic.set_screen(GcScreen::GcPause);
+    s.gc("16_gc_pause_menu", &mut m, &session);
+
+    // Saves (the GC menu's Load Game), asking about deleting the autosave.
+    m.galactic.saves_mode_save = false;
+    m.galactic.set_screen(GcScreen::Saves);
+    command(
+        &mut session,
+        &mut m,
+        &save_dir,
+        GcUiCommand::OpenSaves { save_mode: false },
+    );
+    match m.galactic.saves.first().map(|s| s.id.clone()) {
+        Some(id) => {
+            m.galactic.ask_delete(&id);
+            s.gc("17_gc_saves_delete_question", &mut m, &session);
+        }
+        None => missing.push("Saves delete question (no save listed)".into()),
+    }
+
+    // Move the fleet onto an enemy body: the card pick, then a won battle's result.
+    m.galactic.set_screen(GcScreen::GalaxyOverview);
+    session.sync_ui(&mut m.galactic);
+    let targets: Vec<(String, Option<String>)> = m
+        .galactic
+        .bodies
+        .iter()
+        .filter(|b| b.can_move_here && (b.owner_side == Some(1) || b.has_enemy_fleet))
+        .map(|b| {
+            let site = b
+                .sites
+                .iter()
+                .find(|s| s.role == "Ground" && s.can_land)
+                .or_else(|| b.sites.iter().find(|s| s.role == "Ground"))
+                .map(|s| s.id.clone());
+            (b.id.clone(), site)
+        })
+        .collect();
+    let mut picked = false;
+    for (to_body, land_site) in targets {
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::MoveFleet { to_body, land_site },
+        );
+        if m.galactic.screen == GcScreen::CardPick {
+            picked = true;
+            break;
+        }
+    }
+    if picked {
+        s.gc("18_gc_card_pick", &mut m, &session);
+        let side = m.galactic.card_pick_side;
+        let card = m.galactic.card_pick_choices.first().map(|c| c.id.clone());
+        let res = command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::PickCard {
+                side,
+                card_id: card,
+            },
+        );
+        if res == GcCommandResult::LaunchBattle {
+            let _ = session.next_battle();
+            session
+                .apply_battle_outcome(0, &mut m.galactic, &save_dir)
+                .unwrap();
+            if m.galactic.screen == GcScreen::BattleResult {
+                s.gc("19_gc_battle_result", &mut m, &session);
+            } else {
+                missing.push(format!("BattleResult (went to {:?})", m.galactic.screen));
+            }
+        } else {
+            missing.push(format!("BattleResult (PickCard gave {res:?})"));
+        }
+    } else {
+        missing.push("CardPick and BattleResult (no fleet move reached a card pick)".into());
+    }
+
+    // Splitscreen: the sides screen, then P2's view-only menu in its quarter.
+    let mut split =
+        GcSession::load_from_assets_with_data_dir(&assets, &data_dir, true).expect("galaxy.ron");
+    let seats = [(0u8, "P1"), (1, "P2"), (2, "P3"), (3, "P4")];
+    let mut sm = gc_menus(&text, &seats);
+    sm.galactic.set_screen(GcScreen::Sides);
+    split.sync_ui(&mut sm.galactic);
+    for (i, seat) in sm.galactic.seats.iter_mut().enumerate() {
+        seat.side = (i % 2) as u8;
+    }
+    s.gc("12_gc_sides", &mut sm, &split);
+    let pairs: Vec<(u8, u8)> = sm.galactic.seats.iter().map(|s| (s.seat, s.side)).collect();
+    command(
+        &mut split,
+        &mut sm,
+        &save_dir,
+        GcUiCommand::ConfirmSides(pairs),
+    );
+    if sm.galactic.screen == GcScreen::GalaxyOverview {
+        // P2's Start, through the seats' own step: its view-only menu in its quarter.
+        let press = super::galactic::GcSeatPress {
+            seat: 1,
+            pane: 1,
+            start: true,
+            ..Default::default()
+        };
+        super::galactic::step_gc_seats(&mut sm, Some(&split), &[press]);
+        assert_eq!(sm.galactic.view_menus.len(), 1, "P2's view-only menu opens");
+        s.gc("20_gc_split_view_menu_quarter", &mut sm, &split);
+    } else {
+        missing.push(format!(
+            "split view-only menu (ConfirmSides went to {:?})",
+            sm.galactic.screen
+        ));
+    }
+
+    let _ = std::fs::remove_dir_all(&tmp);
+    for m in &missing {
+        println!("not captured: {m}");
+    }
+}

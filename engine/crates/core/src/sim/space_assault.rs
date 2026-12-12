@@ -15,6 +15,10 @@ pub const SELF_KILL_POINTS: i32 = -1;
 pub const TEAM_KILL_POINTS: i32 = -2;
 pub const POST_KILL_RANGE_SQ: f32 = 400.0;
 pub const SPENT_MAX_HEALTH: f32 = 99_999_997_952.0;
+/// The original's Space Assault waits 4.0 s after a team reaches the score
+/// limit (its win and lose lines play meanwhile) before it completes the
+/// objective; the round ends that many ticks after [`Event::SpaceScoreReached`].
+pub const SPACE_END_TICKS: u64 = 4 * crate::TICK_HZ as u64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CriticalSystem {
@@ -85,6 +89,9 @@ pub struct SpaceAssault {
     pub objectives_left: Vec<u16>,
     pub lock_on: Vec<u16>,
     pub balance: super::space_balance::SpaceBalance,
+    /// The team that reached the score limit and the tick its win ends the
+    /// round ([`SPACE_END_TICKS`] after it reached it).
+    pub ending: Option<(u8, u64)>,
 }
 
 impl SpaceAssault {
@@ -101,6 +108,7 @@ impl SpaceAssault {
             objectives_left: Vec::new(),
             lock_on: Vec::new(),
             balance: super::space_balance::SpaceBalance::default(),
+            ending: None,
         }
     }
 
@@ -120,6 +128,11 @@ impl SpaceAssault {
             eat(&left.to_le_bytes());
         }
         self.balance.hash_into(eat);
+        if let Some((team, at)) = self.ending {
+            eat(b"SPACE_ENDING");
+            eat(&[team]);
+            eat(&at.to_le_bytes());
+        }
     }
 }
 
@@ -190,7 +203,18 @@ impl Sim {
         }
         sa.points[t] += points;
         let reached = !self.battle.campaign_rules && sa.points[t] >= sa.score_limit as i32;
-        if reached && self.outcome.is_none() {
+        if reached && self.outcome.is_none() && sa.ending.is_none() {
+            sa.ending = Some((team, self.tick + SPACE_END_TICKS));
+            self.events.push(Event::SpaceScoreReached { team });
+        }
+    }
+
+    /// The round ends [`SPACE_END_TICKS`] after a team reached the limit.
+    fn space_end_round(&mut self) {
+        let Some((team, at)) = self.space_assault.as_ref().and_then(|sa| sa.ending) else {
+            return;
+        };
+        if self.outcome.is_none() && self.tick >= at {
             self.outcome = Some(team);
             self.events.push(Event::TeamDefeated { team: 1 - team });
         }
@@ -485,6 +509,7 @@ impl Sim {
     }
 
     pub(super) fn tick_space_assault(&mut self, dt: f32) {
+        self.space_end_round();
         let Some(mut sa) = self.space_assault.take() else {
             return;
         };
@@ -520,7 +545,32 @@ impl Sim {
                 }
             }
         }
-        for (index, set) in sa.turrets.iter_mut().enumerate() {
+        self.tick_linked_turrets(&mut sa.turrets);
+        self.space_assault = Some(sa);
+        for group in returned {
+            self.space_shields_changed(group, true);
+        }
+    }
+
+    /// Install the linked turrets of a space round that is not a Space
+    /// Assault (the space one-flag CTF): each side's turrets go neutral while
+    /// its mainframe is destroyed and come back when it is repaired, as in
+    /// Space Assault, with the same `SpaceLinkChanged` events.
+    pub fn install_space_links(&mut self, sets: Vec<LinkedTurretSet>) {
+        self.space_links = sets;
+    }
+
+    pub(super) fn tick_space_links(&mut self) {
+        if self.space_links.is_empty() {
+            return;
+        }
+        let mut sets = std::mem::take(&mut self.space_links);
+        self.tick_linked_turrets(&mut sets);
+        self.space_links = sets;
+    }
+
+    fn tick_linked_turrets(&mut self, sets: &mut [LinkedTurretSet]) {
+        for (index, set) in sets.iter_mut().enumerate() {
             let down = set
                 .mainframe
                 .and_then(|m| self.stations.get(usize::from(m)))
@@ -550,10 +600,6 @@ impl Sim {
                     v.team = team;
                 }
             }
-        }
-        self.space_assault = Some(sa);
-        for group in returned {
-            self.space_shields_changed(group, true);
         }
     }
 }

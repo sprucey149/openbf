@@ -119,6 +119,11 @@ pub const POST_LINES: bool = true;
 /// in, 3 s held, 0.5 s out).
 const SAME_LINE_TICKS: u64 = 4 * core::TICK_HZ as u64;
 
+/// How long a centre message stays up ([`EventFeed::centre_message`]).
+/// PROVISIONAL: a message line's life on screen; measure: the original's
+/// centre message time on screen.
+const CENTRE_MESSAGE_TICKS: u64 = 4 * core::TICK_HZ as u64;
+
 /// BF2's points per event (§9: the table at 0x5fedf0, filled at run time by
 /// `ScriptCB_SetPlayerStatsPoints`, read from two HOT1 save states [M]; the
 /// events by their call sites [V]).
@@ -146,11 +151,31 @@ pub mod points {
     pub const TEAM_KILL_CARRIER: i32 = -12;
     pub const OBJECTIVE_KILL: i32 = 2;
     pub const FLAG_CAPTURE: i32 = 10;
+    /// Event 0x1a: picking up a flag (the PS2 PickUp `FUN_0035d050`,
+    /// B2:355327; +1 in RAM, §9.1). A personal score point like a kill's,
+    /// not a team point.
+    pub const FLAG_PICKUP: i32 = 1;
     /// Event 0x15: capturing a post as the unit longest in its capture
     /// region (`FUN_00357440` → `FUN_00363a30`).
     pub const CAPTURE: i32 = 5;
     /// Event 0x16: standing in the capture region when another captures it.
     pub const CAPTURE_ASSIST: i32 = 2;
+    /// Issue #202 (D3): destroying an enemy's destroyable post, a flat post
+    /// award like a capture (B1's post kill award `FUN_002a6320(..., 1)`),
+    /// to the killer only, with no damage-share weighting.
+    pub const POST_DESTROYED: i32 = CAPTURE;
+}
+
+/// The objective text key a flag event shows team `viewer` (card GCTF):
+/// in 2-flag "friend" is the flag's own team (`flag_team`), in 1-flag the
+/// team of the unit that took, dropped or captured it (`actor_team`).
+pub fn flag_message_key(two_flag: bool, flag_team: u8, actor_team: u8, viewer: u8, ev: &str) -> String {
+    let (kind, friend) = if two_flag {
+        ("flag", flag_team == viewer)
+    } else {
+        ("oneflag", actor_team == viewer)
+    };
+    format!("game.{kind}.{}.{ev}", if friend { "friend" } else { "enemy" })
 }
 
 /// The English lines the feed is built from, by BF2's own Locl hashes (§1's
@@ -199,6 +224,40 @@ const LOST: (u32, &str) = (0xae1e_c790, "%s lost the %s");
 /// OURS (issue #174): no disc line names a destroyed building.
 const FAMBAA_DESTROYED: &str = "%s destroyed %s";
 const COMMAND_POST: (u32, &str) = (0x7e64_bc51, "Command Post");
+
+/// Issue #202: each team's objective lines out of the mission's
+/// ([`crate::walk::WalkSim::objectives`]): the keys of the team's army, in order,
+/// read in BF1's table (the map's own on a BF1 map, else `common_bf1` under
+/// `assets_dir`, which BF2 Hoth borrows), the disc's text as it is, joined into one
+/// paragraph. None for a team with none, or a key the table lacks.
+fn conquest_objectives(texts: &Texts, assets_dir: &Path, walk: &crate::walk::WalkSim) -> [Option<String>; 2] {
+    if walk.objectives.is_empty() {
+        return [None, None];
+    }
+    let bf1 = (!texts.bf1_map)
+        .then(|| read_locl(&assets_dir.join("common_bf1")))
+        .flatten();
+    let text = |key: &str| -> Option<String> {
+        let t = match &bf1 {
+            Some(l) => l.text(key),
+            None => texts.map_text(key),
+        }?;
+        let t = t.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!t.is_empty()).then_some(t)
+    };
+    [0, 1].map(|team| {
+        let faction = walk.teams[team].faction.as_str();
+        let lines: Option<Vec<String>> = walk
+            .objectives
+            .iter()
+            .filter(|(f, _)| f.eq_ignore_ascii_case(faction))
+            .map(|(_, k)| text(k))
+            .collect();
+        lines
+            .filter(|l| !l.is_empty())
+            .map(|l| l.iter().map(|t| format!("{t}.")).collect::<Vec<_>>().join(" "))
+    })
+}
 
 pub(crate) fn read_locl(dir: &Path) -> Option<HudLocl> {
     let text = pak::read_to_string(dir.join("locl/english.ron")).ok()?;
@@ -441,12 +500,21 @@ const DRIVER_LABELS: [(&str, &str); 4] = [
     ("game.squadcommand.driver.left", "EVERYONE OUT"),
 ];
 
+/// A seated gunner's labels (re-squad-orders.md 2).
+const GUNNER_LABELS: [(&str, &str); 4] = [
+    ("game.squadcommand.gunner.up", "ALL CLEAR"),
+    ("game.squadcommand.gunner.down", "HOLD HER STEADY"),
+    ("game.squadcommand.gunner.right", "HOP IN"),
+    ("game.squadcommand.gunner.left", "BAIL OUT"),
+];
+
 /// The cross's arm for `Event::Command`'s `kind` byte (0 follow, 1 hold,
-/// 2 at ease, 3 move out, 4 pile in, 5 everyone out).
+/// 2 at ease, 3 move out, 4 pile in, 5 everyone out, 6 all clear, 7 hold
+/// her steady).
 pub fn order_arm(kind: u8) -> u8 {
     match kind {
         0 | 4 => hud_squad::RIGHT,
-        1 => hud_squad::DOWN,
+        1 | 7 => hud_squad::DOWN,
         2 | 5 => hud_squad::LEFT,
         _ => hud_squad::UP,
     }
@@ -457,6 +525,8 @@ pub fn order_arm(kind: u8) -> u8 {
 struct Press {
     tick: u64,
     kind: u8,
+    /// The seat it was given from (None: on foot).
+    seat: Option<core::squad::OrderSeat>,
     /// `[ours]` the units it changed so far (`Event::OrderTaken`'s `did`).
     took: u32,
 }
@@ -466,6 +536,9 @@ struct Press {
 pub struct EventFeed {
     texts: Texts,
     space_round: Option<std::sync::Arc<crate::space_assault::SpaceRound>>,
+    /// Issue #202: each team's objective lines for the spawn screen
+    /// ([`EventFeed::conquest_objective`]), resolved at the battle's start.
+    conquest_objectives: [Option<String>; 2],
     space_hud: crate::space_assault::SpaceHud,
     space_tick: u64,
     /// Per team: its name and its AI soldiers' names in the order they are
@@ -510,6 +583,8 @@ pub struct EventFeed {
     body: Option<(u64, [u8; 3])>,
     /// What was said lately, and when (the one-line rule).
     recent: Vec<(String, u64)>,
+    /// The centre message and the tick it went up ([`EventFeed::centre_message`]).
+    centre: Option<(String, u64)>,
     /// The tick whose events were already read.
     seen: Option<u64>,
     /// Per post: its owner when the last tick was read (who loses it).
@@ -530,6 +605,7 @@ pub struct EventFeed {
     /// The four order names, up / down / right / left.
     order_labels: [String; 4],
     driver_labels: [String; 4],
+    gunner_labels: [String; 4],
     order: Option<Press>,
 }
 
@@ -551,6 +627,7 @@ impl EventFeed {
         EventFeed {
             texts: self.texts.clone(),
             space_round: self.space_round.clone(),
+            conquest_objectives: self.conquest_objectives.clone(),
             space_hud: Default::default(),
             space_tick: self.space_tick,
             teams: self.teams.clone(),
@@ -568,6 +645,7 @@ impl EventFeed {
             critical: None,
             body: None,
             recent: self.recent.clone(),
+            centre: None,
             seen: self.seen,
             owners: self.owners.clone(),
             inside: self.inside.clone(),
@@ -578,6 +656,7 @@ impl EventFeed {
             credits: self.credits.clone(),
             order_labels: self.order_labels.clone(),
             driver_labels: self.driver_labels.clone(),
+            gunner_labels: self.gunner_labels.clone(),
             order: self.order,
         }
     }
@@ -594,6 +673,7 @@ impl EventFeed {
         let EventFeed {
             texts: _,
             space_round: _,
+            conquest_objectives: _,
             space_hud: _,
             space_tick: _,
             teams: _,
@@ -611,6 +691,7 @@ impl EventFeed {
             critical: _,
             body: _,
             recent: _,
+            centre: _,
             seen,
             owners,
             inside,
@@ -621,6 +702,7 @@ impl EventFeed {
             credits,
             order_labels: _,
             driver_labels: _,
+            gunner_labels: _,
             order: _,
         } = replayed;
         self.seen = seen;
@@ -655,8 +737,10 @@ impl EventFeed {
             stations: Vec::new(),
             order_labels: ORDER_LABELS.map(|l| texts.order_label(l)),
             driver_labels: DRIVER_LABELS.map(|l| texts.order_label(l)),
+            gunner_labels: GUNNER_LABELS.map(|l| texts.order_label(l)),
             texts,
             space_round: None,
+            conquest_objectives: [None, None],
             space_hud: Default::default(),
             space_tick: 0,
             out: Vec::new(),
@@ -665,6 +749,7 @@ impl EventFeed {
             critical: None,
             body: None,
             recent: Vec::new(),
+            centre: None,
             seen: None,
             owners: Vec::new(),
             inside: Vec::new(),
@@ -690,6 +775,7 @@ impl EventFeed {
             }
         }
         feed.space_round = walk.space_round.clone();
+        feed.conquest_objectives = conquest_objectives(&feed.texts, assets_dir, walk);
         feed.set_opening_medals(walk);
         let hunt = walk.sim.is_hunt();
         feed.classes = [0, 1].map(|t| {
@@ -956,6 +1042,50 @@ impl EventFeed {
         }
     }
 
+    /// The centre message up at `tick`, if any: a ground flag's reset
+    /// (`game.flag.reset`) or its 1-flag carry limit
+    /// (`game.flag.carriedtoolong`), each shown to everyone in yellow
+    /// (checked against the original game, PC 0x524d40).
+    pub fn centre_message(&self, tick: u64) -> Option<&str> {
+        self.centre
+            .as_ref()
+            .filter(|(_, at)| tick.saturating_sub(*at) < CENTRE_MESSAGE_TICKS)
+            .map(|(text, _)| text.as_str())
+    }
+
+    /// Put up the ground flag centre messages for this tick's events. A
+    /// carry limit's reset says why; space and campaign flags say nothing
+    /// here.
+    fn flag_centre_messages(&mut self, sim: &Sim) {
+        let Some(ctf) = sim.ctf.as_ref() else {
+            return;
+        };
+        let ground = |flag: u8| {
+            ctf.flags
+                .get(usize::from(flag))
+                .is_some_and(|f| f.ground.is_some())
+        };
+        let timed_out = |flag: u8| {
+            sim.events
+                .iter()
+                .any(|e| matches!(*e, Event::FlagCarryTimeout { flag: f } if f == flag))
+        };
+        for event in &sim.events {
+            let key = match *event {
+                Event::FlagCarryTimeout { flag } if ground(flag) => (
+                    "game.flag.carriedtoolong",
+                    "The flag was carried too long and has been reset",
+                ),
+                Event::FlagReset { flag } if ground(flag) && !timed_out(flag) => {
+                    ("game.flag.reset", "The flag has been reset")
+                }
+                _ => continue,
+            };
+            let text = self.screen_text(key.0, key.1).trim().to_owned();
+            self.centre = Some((text, sim.tick));
+        }
+    }
+
     /// The boundary's warning in the map's game's words (`re-boundary.md` T4).
     pub fn leaving_text(&self) -> String {
         const KEY: &str = "game.tooltips.leaving_battlefield";
@@ -1043,12 +1173,10 @@ impl EventFeed {
         let o = self.order?;
         let seconds = tick.saturating_sub(o.tick) as f32 / core::TICK_HZ as f32;
         Some(SquadCross {
-            labels: if o.kind == core::squad::Order::PileIn as u8
-                || o.kind == core::squad::Order::GetOut as u8
-            {
-                self.driver_labels.clone()
-            } else {
-                self.order_labels.clone()
+            labels: match o.seat {
+                Some(core::squad::OrderSeat::Gunner) => self.gunner_labels.clone(),
+                Some(core::squad::OrderSeat::Driver) => self.driver_labels.clone(),
+                None => self.order_labels.clone(),
             },
             arm: order_arm(o.kind),
             count: (o.took > 0).then_some(o.took),
@@ -1088,6 +1216,40 @@ impl EventFeed {
         }
     }
 
+    /// The ground CTF objective's text lines (card GCTF): a flag taken,
+    /// dropped or captured shows `game.flag.friend.<ev>` to the flag's own
+    /// team and `game.flag.enemy.<ev>` to the other in 2-flag, and
+    /// `game.oneflag.friend.<ev>` to the carrier's team and
+    /// `game.oneflag.enemy.<ev>` to the other in 1-flag (the objective
+    /// scripts' `FlagMessage` through `ShowMessageText`, checked against the
+    /// original game; its CTF missions set `multiplayerRules`). Yellow,
+    /// as every `ShowMessageText` line. Space and campaign flags say nothing
+    /// here; locals see no line.
+    fn flag_messages(&mut self, sim: &Sim, my_team: u8, tick: u64) {
+        let Some(ctf) = sim.ctf.as_ref() else {
+            return;
+        };
+        if my_team > 1 {
+            return;
+        }
+        let two = ctf.mode == core::sim::ctf::CtfMode::TwoFlag;
+        for e in &sim.events {
+            let (flag, team, ev) = match *e {
+                Event::FlagPickedUp { flag, team, .. } => (flag, team, "taken"),
+                Event::FlagDropped { flag, team, .. } => (flag, team, "dropped"),
+                Event::FlagCaptured { flag, team, .. } => (flag, team, "captured"),
+                _ => continue,
+            };
+            let Some(f) = ctf.flags.get(usize::from(flag)).filter(|f| f.ground.is_some()) else {
+                continue;
+            };
+            let key = flag_message_key(two, f.team, team, my_team, ev);
+            if let Some(text) = self.texts.bf2_text(&key).map(|t| t.trim().to_owned()) {
+                self.say(text, message_color::YELLOW, tick);
+            }
+        }
+    }
+
     pub fn space_status(
         &mut self,
         sim: &Sim,
@@ -1099,11 +1261,23 @@ impl EventFeed {
         self.space_hud.status(sim, round, my_team, dt)
     }
 
+    /// Issue #202: the objective lines a team reads on the spawn screen, where its
+    /// mission names them (the maps with a destroyable objective).
+    pub fn conquest_objective(&self, team: u8) -> Option<String> {
+        self.conquest_objectives
+            .get(usize::from(team))
+            .cloned()
+            .flatten()
+    }
+
     /// The Space Assault objective a team reads on the spawn screen, the
     /// first its script gives to `AddMissionObjective`.
     pub fn space_objective(&self, team: u8) -> Option<String> {
         let round = self.space_round.as_ref()?;
-        let key = round.team_text.get(usize::from(team))?;
+        let key = round
+            .team_text
+            .get(usize::from(team))
+            .filter(|k| !k.is_empty())?;
         self.texts.bf2_text(key).map(|t| t.trim().to_owned())
     }
 
@@ -1197,6 +1371,7 @@ impl EventFeed {
         self.credits.clear();
         self.last_flag_carriers
             .resize(sim.ctf.as_ref().map_or(0, |ctf| ctf.flags.len()), None);
+        self.flag_centre_messages(sim);
         // CTF drops a dead carrier's flag after combat on this tick.
         for event in &sim.events {
             if let Event::FlagDropped { flag, unit, .. } = *event {
@@ -1221,6 +1396,7 @@ impl EventFeed {
         self.round.tick(sim);
 
         self.space_messages(sim, my_team, tick);
+        self.flag_messages(sim, my_team, tick);
         for e in &sim.events {
             if let Event::Hit {
                 victim,
@@ -1451,6 +1627,16 @@ impl EventFeed {
                         self.say(text, relation(k.team), tick);
                     }
                 }
+                Event::FlagPickedUp { unit, .. } => {
+                    if let Some(u) = sim.units.get(unit.index as usize) {
+                        let hero = sim.hero_unit(u);
+                        self.round.score(unit, points::FLAG_PICKUP, hero);
+                        if unit == viewer {
+                            positive += points::FLAG_PICKUP as u32;
+                        }
+                        self.credits.push((unit, points::FLAG_PICKUP as u32));
+                    }
+                }
                 Event::FlagCaptured { flag, unit, .. } => {
                     let u = &sim.units[unit.index as usize];
                     let hero = sim.hero_unit(u);
@@ -1502,6 +1688,43 @@ impl EventFeed {
                         }
                     }
                 }
+                // Issue #202: a destroyable post's fall is the original's event 5
+                // with the owner's team (B1 `FUN_0029cc00`): BF1's line for it is
+                // `game.infomsg.lost` "%s LOST THE %s", the owner's team and the post
+                // (B:292058-292080). Shown on every map with the other post lines
+                // ([`POST_LINES`]); its voice line is `announce`'s. Then the post
+                // award (D3) to an enemy who brought the building down.
+                Event::PostDestroyed { cp, owner, killer } => {
+                    let Some(owner) = owner else {
+                        continue;
+                    };
+                    if POST_LINES {
+                        let text = fill(
+                            &self.texts.line(LOST),
+                            &[
+                                &self.teams[usize::from(owner.min(1))].0,
+                                &self.post_name(cp, sim),
+                            ],
+                        );
+                        self.say(text, relation(owner), tick);
+                    }
+                    let Some(killer) = killer else {
+                        continue;
+                    };
+                    let enemy = sim
+                        .units
+                        .get(killer.index as usize)
+                        .is_some_and(|k| k.team != owner && sim.hostile(k.team, owner));
+                    if enemy {
+                        let u = &sim.units[killer.index as usize];
+                        let hero = sim.hero_unit(u);
+                        self.round.score(killer, points::POST_DESTROYED, hero);
+                        if killer == viewer {
+                            positive += points::POST_DESTROYED as u32;
+                        }
+                        self.credits.push((killer, points::POST_DESTROYED as u32));
+                    }
+                }
                 Event::Neutralized { cp, by } => {
                     if POST_LINES {
                         // The team that held it when the last tick was read.
@@ -1525,9 +1748,18 @@ impl EventFeed {
                 // the local player everywhere in this binary. The press shows
                 // the cross (card SQHUD); the PS2 prints no line.
                 Event::Command { slot: 0, kind, .. } => {
+                    // The seat it came from: the field orders are given on
+                    // foot, the rest from the issuer's seat (a seated order
+                    // whose seat is gone by now shows the driver's).
+                    let seated = kind > core::squad::Order::MoveOut as u8;
+                    let seat = seated.then(|| {
+                        sim.order_seat(0)
+                            .map_or(core::squad::OrderSeat::Driver, |(_, s)| s)
+                    });
                     self.order = Some(Press {
                         tick,
                         kind,
+                        seat,
                         took: 0,
                     });
                 }

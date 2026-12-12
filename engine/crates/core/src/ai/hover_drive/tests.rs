@@ -46,6 +46,7 @@ fn the_sticks_are_the_ps2s_on_347_ticks() {
             since_state2: r[40],
             held: [r[41], r[42]],
             aim: None,
+            edge_behind: false,
         };
         let mut state = r[34] as u8;
         let mut fwd0 = v3(r, 35);
@@ -104,6 +105,7 @@ fn order(goal: Vec3) -> Order {
         since_state2: f32::MAX,
         held: [0.0; 2],
         aim: None,
+        edge_behind: false,
     }
 }
 
@@ -309,4 +311,21 @@ fn the_segment_to_a_corner_is_kept_while_the_hover_bobs() {
     }
     // ...and the stuck test's clock runs on: no nearer on any of the ticks.
     assert!(legs[3].1 > legs[1].1, "far: {:?}", legs);
+}
+
+/// Card BNDY2: with the boundary close behind, the manoeuvre skips its backing
+/// half: the tick it starts, it drives forward (state 2).
+#[test]
+fn the_unstick_manoeuvre_never_backs_toward_the_boundary() {
+    let goal = Vec3::Z * 100.0;
+    let m = level(Vec3::ZERO, Vec3::Z, Vec3::ZERO);
+    let o = Order {
+        stuck: true,
+        since_end: f32::MAX,
+        edge_behind: true,
+        ..order(goal)
+    };
+    let (mut state, mut f0) = (0, Vec3::ZERO);
+    let (s, began2, _) = sticks(&bike(false), &m, &o, &mut state, &mut f0);
+    assert_eq!((state, s[0], s[2], began2), (2, 1.0, 0.5, true));
 }

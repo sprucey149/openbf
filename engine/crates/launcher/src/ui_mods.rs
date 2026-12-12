@@ -65,6 +65,11 @@ impl LauncherApp {
     }
 
     fn queue_needed_conversions(&self) {
+        // Never write into mod_cache while it is being deleted; the rescan
+        // after the clear queues conversions again.
+        if self.clearing_cache {
+            return;
+        }
         let ordered_ids = self
             .extension_profile
             .ordered_visible(&self.mods_snapshot.folder_ids);
@@ -492,7 +497,7 @@ impl LauncherApp {
                             .wrap(),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if flat_button(ui, "Retry", Vec2::new(56.0, 22.0), true) {
+                            if flat_button(ui, "Retry", Vec2::new(56.0, 22.0), !self.clearing_cache) {
                                 self.mods_worker.retry_conversion(
                                     self.paths.bake_bin(),
                                     self.mods_env(),

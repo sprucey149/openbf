@@ -219,6 +219,12 @@ fn reach_test(sim: &Sim, u: &Unit, vh: VehicleHandle) -> Option<(f32, f32)> {
     Some((cap.center().distance_squared(v.pos), reach))
 }
 
+/// Card GCTF: how near (XZ, m) and how level (m) a driving ground CTF
+/// fetcher's vehicle must be to his flag to get out. OURS: measure: the
+/// kas2 2-flag near-flag riding share (diag 25 m / 8 m cut it 1043 -> 138).
+const CTF_FETCH_EXIT_XZ: f32 = 25.0;
+const CTF_FETCH_EXIT_Y: f32 = 8.0;
+
 /// `FUN_002e2e38` skips a vehicle moving faster than 3 m/s
 /// (`re-soldier-ai.md` §7.1).
 const NOTIFY_SPEED: f32 = 3.0;
@@ -753,7 +759,15 @@ pub(super) fn drive(
             && pilot
                 .and_then(|h| sim.unit(h))
                 .is_some_and(|u| u.controller == crate::unit::Controller::Ai && !u.is_human());
-        if pilot.is_none() || deploy {
+        // A bot gunner left in a craft the flyer endgame put down stays on
+        // foot too, so the rule still counts him (`flyer_drive::endgame`).
+        let put_down = pilot.is_none()
+            && v.kind == VehicleKind::Flyer
+            && sim.unit(me).is_some_and(|u| !u.is_player)
+            && super::flyer_drive::endgame(sim);
+        if put_down {
+            super::flyer_drive::land_out(st);
+        } else if pilot.is_none() || deploy {
             request_exit(st);
         } else {
             super::gunner::aim(sim, me, st, &mut pad, Look::Seat, None);
@@ -764,7 +778,29 @@ pub(super) fn drive(
         request_exit(st);
         return (pad, nt);
     }
-    if pickup_wait(sim, m, st, thinking) {
+    // Card GCTF: a ground CTF fetcher driving gets out beside the flag he is
+    // fetching (a flag is picked up on foot). A flag inside a base is no
+    // post or route end, so the drive's own exit never came, and a rider
+    // circled a raised flag (BF2 KAS2) without getting out.
+    // OURS: replace: the original driver's exit for a CTF fetch, once
+    // traced. measure: near-flag riding share on kas2 2-flag.
+    if let Some(f) = crate::goals::ctf_fetch_target(sim, me) {
+        if crate::nav::xz_dist(v.pos, f) <= CTF_FETCH_EXIT_XZ
+            && (v.pos.y - f.y).abs() <= CTF_FETCH_EXIT_Y
+        {
+            request_exit(st);
+            return (pad, nt);
+        }
+    }
+    // A gunner's HOLD HER STEADY (`squad::Order::Steady`) holds the AI
+    // driver: the vehicle stops where it is, its guns keep fighting (RE
+    // re-squad-orders.md 4.2: a unit in a ground vehicle holds too). Only
+    // while the human who ordered it still sits at a gun of this vehicle.
+    let held = sim.unit(me).and_then(|u| u.command).is_some_and(|c| {
+        matches!(c.kind, crate::squad::CommandKind::Hold(_))
+            && sim.order_seat(c.issuer) == Some((m.vehicle, crate::squad::OrderSeat::Gunner))
+    });
+    if held || pickup_wait(sim, m, st, thinking) {
         // Return before either driver's route/follower progress clocks run.
         let r = st.ride.get_or_insert_default();
         if v.kind == VehicleKind::Walker {

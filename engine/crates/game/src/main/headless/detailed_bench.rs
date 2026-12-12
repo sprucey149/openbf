@@ -473,11 +473,19 @@ fn render(
     // Match the windowed battle's HITCH loading phase. Otherwise the harness
     // reports first-shot uploads that production already preloads.
     frame.fx.preload(&mut r);
+    super::apply_forced_tier(
+        &mut r,
+        &mut gpu,
+        Some(&mut frame.fx),
+        v.bench_scale.is_some(),
+    );
     frame.vehicle_vis.preload(&mut r, &walk.sim);
     frame.bolts.preload(&mut r, walk);
     gpu.step_stations(&walk.sim);
     frame.vis.update(walk, core::TICK_DT);
     report["upload_ms"] = json!(ms(t));
+    report["graphics_tier"] = json!(game::graphics_tier::forced().map(|t| t.name()));
+    report["world_scale"] = json!(r.world_scale());
     report["memory_after_upload_kb"] = memory_kb();
     report["load_objects"] = made();
     report["load_objects_dropped"] = json!(render::made::dropped());
@@ -843,6 +851,11 @@ fn pipelined(
     // frame's time, its main-thread CPU and its wait for a frame in flight, the headless
     // stand-in for the acquire), held to 60 a second.
     let mut governor = game::quality_governor::Governor::default();
+    // A forced graphics tier's world cap tops the scales, as in the window
+    // (its own ladder steps are not driven here yet).
+    if let Some(tier) = game::graphics_tier::forced() {
+        governor.set_top(game::graphics_tier::table().base(tier).world_cap);
+    }
     let mut governed: Option<(f64, f64)> = None;
     let mut scale_changes = Vec::new();
     let map_label = game::quality_governor::map_label(&scene.dir, &scene.manifest.map, v.xl);

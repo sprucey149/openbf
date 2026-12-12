@@ -77,7 +77,7 @@ const CURSOR_H: f32 = 0.87;
 /// The scroll arrows: two mirrored `listbox_topbot_more` halves, x -32..2
 /// and 32..-1 from the list's centre, 16 tall (listmanager f0); `[M]` the
 /// down arrow's ink sits right under the last row (`ia_planet_list.png`).
-const ARROW: [f32; 3] = [-32.0, 0.0, 16.0];
+pub(crate) const ARROW: [f32; 3] = [-32.0, 0.0, 16.0];
 /// The window title bar: 28 tall, 4 above the window (buttonwindow f0);
 /// `[M]` as wide as the window (the frames' bar spans the window, not the
 /// script's width - 26).

@@ -1073,7 +1073,9 @@ impl winit::application::ApplicationHandler for App {
                             rc_flight_controls: self.profile.settings.flight_controls
                                 == input::FlightControls::RcMode2,
                             invert_y: self.profile.settings.invert_y,
-                            low_power_resolution: self.profile.settings.low_power_resolution,
+                            graphics_quality: game::graphics_tier::menu_quality(
+                                &self.profile.settings,
+                            ),
                             terrain_lod: self.profile.settings.terrain_lod,
                             hard_shadows: self.profile.settings.hard_shadows,
                             scene_softness: self.profile.settings.scene_softness,
@@ -1389,7 +1391,9 @@ impl winit::application::ApplicationHandler for App {
                                 rc_flight_controls: self.profile.settings.flight_controls
                                     == input::FlightControls::RcMode2,
                                 invert_y: self.profile.settings.invert_y,
-                                low_power_resolution: self.profile.settings.low_power_resolution,
+                                graphics_quality: game::graphics_tier::menu_quality(
+                                    &self.profile.settings,
+                                ),
                                 terrain_lod: self.profile.settings.terrain_lod,
                                 hard_shadows: self.profile.settings.hard_shadows,
                                 scene_softness: self.profile.settings.scene_softness,
@@ -1813,6 +1817,13 @@ impl winit::application::ApplicationHandler for App {
                                 m.script_calls.extend(calls);
                             }
                         }
+                        let my_team = walk.player_team();
+                        if let Some(events) = walk.world_events.as_mut() {
+                            for msg in events.take_messages(my_team) {
+                                let text = feed.localize_or_raw(&msg);
+                                feed.say(text, ui::hud::message_color::YELLOW, walk.sim.tick);
+                            }
+                        }
                         look = if popup_up || (split_on && !split_keyboard) {
                             self.kbm.clear_look();
                             PadState::default()
@@ -1870,14 +1881,26 @@ impl winit::application::ApplicationHandler for App {
                                 // The units' combat calls through the
                                 // bank's gates join the queue first.
                                 v.gate_calls(sl, &ears);
+                                // A sample-bank unit line that passed the
+                                // gates: a 3-D one-shot at its speaker, on
+                                // no voice slot.
+                                for line in std::mem::take(&mut v.shots) {
+                                    let (Some(take), Some(at)) = (line.take, line.at) else {
+                                        continue;
+                                    };
+                                    let at = if line.mode_3d { at } else { ears.pos };
+                                    let take = usize::from(take);
+                                    if sl.play_take(audio, &line.name, take, at, &ears).is_some() {
+                                        if let Some(bb) = self.blackbox.as_mut() {
+                                            bb.voice(tick, &line.name);
+                                        }
+                                    }
+                                }
                                 for name in v.gate_script_sounds(sl) {
                                     sl.play_voice(audio, &name);
                                 }
                                 v.frame(&walk.sim, voice_unit, dt, |line| {
-                                    if let Some(bb) = self.blackbox.as_mut() {
-                                        bb.voice(tick, &line.name);
-                                    }
-                                    match (line.take, line.at) {
+                                    let played = match (line.take, line.at) {
                                         (Some(take), Some(at)) => sl.play_take(
                                             audio,
                                             &line.name,
@@ -1886,7 +1909,14 @@ impl winit::application::ApplicationHandler for App {
                                             &ears,
                                         ),
                                         _ => sl.play_voice(audio, &line.name),
+                                    };
+                                    // The black box's row is what played, not what was asked.
+                                    if played.is_some() {
+                                        if let Some(bb) = self.blackbox.as_mut() {
+                                            bb.voice(tick, &line.name);
+                                        }
                                     }
+                                    played
                                 });
                             }
                             if let Some(bb) = self.blackbox.as_mut() {
@@ -2033,7 +2063,10 @@ impl winit::application::ApplicationHandler for App {
                     // see-through (`game::camera_collide`).
                     see = walk.camera_see_through();
                     if let Some(r) = self.renderer.as_mut() {
-                        r.set_sun_shadows(self.profile.settings.hard_shadows);
+                        r.set_look(&game::graphics_tier::look_for(
+                            &self.profile.settings,
+                            self.tiers.down,
+                        ));
                         self.vehicle_vis
                             .set_tick_share(game::render_blend::share(walk));
                         super::split::set_ctf_viewer(&mut self.vehicle_vis, walk);
@@ -2343,11 +2376,12 @@ impl winit::application::ApplicationHandler for App {
                 if let (false, Some(r), Some(gpu)) =
                     (credits_handoff, &mut self.renderer, &mut self.gpu)
                 {
-                    gpu.apply_render_options(
-                        r,
-                        self.profile.settings.terrain_lod,
-                        self.profile.settings.scene_softness,
-                    );
+                    // The graphics tier's look (issue #198), with the
+                    // governor's steps below it.
+                    let look =
+                        game::graphics_tier::look_for(&self.profile.settings, self.tiers.down);
+                    gpu.apply_look(r, &look);
+                    self.fx.tier_lod_bias = look.particle_lod_bias;
                     // The water moves on the renderer's clock (queue OC).
                     if let Err(e) = gpu.animate_water_live(r, camera.position) {
                         eprintln!("water: {e:#}");
@@ -2747,14 +2781,19 @@ impl winit::application::ApplicationHandler for App {
                     if let Some(p) = self.frame_profile.as_mut() {
                         p.lap("draws_ms");
                     }
-                    // Low Power Resolution scales the world while the HUD draws at window resolution.
-                    // Automatic quality (LAN §8b.2, `game::quality_governor`)
-                    // when on; off, Low Power Resolution's own choice. Both
-                    // move only the renderer, never the sim.
+                    // The world's render scale, the HUD at window resolution:
+                    // automatic quality (LAN §8b.2, `game::quality_governor`)
+                    // when on, from the graphics tier's world cap down, then
+                    // the tier's own steps; off, the tier's world cap (Low
+                    // Power Resolution folded into the tiers, issue #198 D5).
+                    // Both move only the renderer, never the sim.
                     let auto = self.profile.settings.auto_quality;
-                    let low_power = self.profile.settings.low_power_resolution;
                     let in_battle = self.walk.is_some();
-                    let budget = (in_battle && (auto || low_power)).then(|| {
+                    self.tiers
+                        .set_tier(game::graphics_tier::active_tier(&self.profile.settings));
+                    let cap = game::graphics_tier::look_for(&self.profile.settings, 0).world_cap;
+                    self.governor.set_top(cap);
+                    let budget = (in_battle && auto).then(|| {
                         let window = &self.window;
                         *self.dyn_res_budget_ms.get_or_insert_with(|| {
                             game::dyn_res::display_budget_ms(
@@ -2766,9 +2805,8 @@ impl winit::application::ApplicationHandler for App {
                         })
                     });
                     let scale = match budget {
-                        Some(budget) if auto => {
+                        Some(budget) => {
                             use game::quality_governor::TierHook;
-                            self.dyn_res = game::dyn_res::DynRes::default();
                             let tiers = self.tiers.steps();
                             // A joiner replaying the round is busy by design:
                             // its frames say nothing about the GPU.
@@ -2815,21 +2853,19 @@ impl winit::application::ApplicationHandler for App {
                             self.quality_note = Some(q.label());
                             q.scale
                         }
-                        Some(budget) => {
-                            self.governor = Default::default();
-                            self.governor_cpu = None;
-                            self.quality_note = None;
-                            self.dyn_res.frame(dt * 1000.0, budget)
-                        }
                         None => {
                             if !auto {
                                 self.governor = Default::default();
+                                self.tiers.down = 0;
                             }
                             self.governor_cpu = None;
                             self.quality_note = None;
-                            self.dyn_res = game::dyn_res::DynRes::default();
                             self.dyn_res_budget_ms = None;
-                            1.0
+                            if in_battle {
+                                cap
+                            } else {
+                                1.0
+                            }
                         }
                     };
                     r.set_world_scale(scale);

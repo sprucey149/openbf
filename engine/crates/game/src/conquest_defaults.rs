@@ -56,13 +56,26 @@ pub const TABLE: &[(&str, bool, Defaults)] = &[
     //   every round at this setup (95 rounds, predicted 53 % here); 20/31 on fresh seeds
     //   36001-36032 (65 %, 95 % 47-79).
     //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
-    entry("bf1_bes1", false, [20, 20], [108, 106]),
+    // OURS #171 (2026-12-10, ISSUE-171 stagger fix): was [108, 106], fitted with the opening
+    //   bots entering through the ordinary respawn. With the opening restored (they enter where
+    //   the wave put them), team 0 won 42/47 at Hard 100 % and 23/24 at Normal 40 % (seeds
+    //   42-89 / 42-65). At the 60 % cap with the idx 1 spawn weight 800
+    //   (`layout::CONQUEST_PARITY`), seeds 42-137, bots only: team 0 42/96 at Hard 100 %
+    //   (44 %, 95 % 34-54) and 41/95 at Normal 40 % (43 %, 34-53).
+    //   measure: the sides census at Normal 40 % and Hard 100 %; replace: fix the cause.
+    entry("bf1_bes1", false, [20, 20], [86, 128]),
     // OURS: 13.03 min before; measure: repeat seeds 1–3, both Good-proxy sides after sim changes.
     // OURS #171: side compensation, was [95, 95] (the map fix in `layout::CONQUEST_PARITY`).
     //   Bot-only Hard on this batch's tree: team 0 won 19/32 at the previous [76, 114] (seeds 1-32),
     //   50/96 here on fresh seeds 3001-3096 (52 %, 95 % 42-62).
     //   measure: bot-only Hard side sweep, 96 fresh seeds an entry; replace: fix the cause.
-    entry("bf1_bes1", true, [20, 20], [82, 108]),
+    // OURS #135 (2026-12-09): was [82, 108]; refitted with the CW centre
+    //   start and idx 1 spawn weight in `layout::CONQUEST_PARITY` after the
+    //   ground anti-air port. Bots only, 215 seeds (42-65, 1001-1064,
+    //   2001-2064, 3001-3064): team 0 48.6 % at Normal 40 %, 49.8 % at Hard
+    //   100 %. measure: bot-only Normal 40 % and Hard 100 % side sweeps;
+    //   replace: fix the cause.
+    entry("bf1_bes1", true, [20, 20], [80, 110]),
     // OURS #171: side compensation, was [124, 124] (post layout and routes; no single cause found).
     //   Bot-only Hard on this batch's tree: team 0 won 24/32 at the previous [124, 124] (seeds 1-32),
     //   44/96 here on fresh seeds 1001-1096 (46 %, 95 % 36-56).
@@ -93,7 +106,12 @@ pub const TABLE: &[(&str, bool, Defaults)] = &[
     //   every round at this setup (64 rounds, predicted 47 % here); 14/32 on fresh seeds
     //   36001-36032 (44 %, 95 % 28-61).
     //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
-    entry("bf1_end1", false, [24, 24], [221, 295]),
+    // OURS #202 (destroyable posts, natives on): was [221, 295]. The Empire's bunker panel is a
+    //   post it holds while it stands. Bot-only Hard: team 0 won 4/31 at [221, 295] (seeds
+    //   40001-40032, 1 unfinished); margin-shift fit, 17/30 on fresh seeds 41001-41032 here
+    //   (57 %, 95 % 39-73, 2 unfinished).
+    //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
+    entry("bf1_end1", false, [24, 24], [263, 253]),
     // OURS #171: side compensation, was [237, 237] (the map fix in `layout::CONQUEST_PARITY`).
     //   Bot-only Hard on this batch's tree: team 0 won 8/32 at the previous [284, 190] (seeds 1-32),
     //   39/95 here on fresh seeds 1001-1096 (41 %, 95 % 32-51).
@@ -102,6 +120,12 @@ pub const TABLE: &[(&str, bool, Defaults)] = &[
     //   Bot-only Hard: team 0 won 3/32 at [261, 213] (seeds 31001-31032); margin-shift fit on
     //   every round at this setup (96 rounds, predicted 52 % here); 9/32 on fresh seeds
     //   36001-36032 (28 %, 95 % 16-45). At the 60 % cap.
+    //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
+    // OURS #202 (destroyable posts, natives on): unchanged, already at the 60 % cap. The
+    //   CIS's three techno unions are posts it holds while they stand. Bot-only Hard: team 0
+    //   won 2/32 here (seeds 40001-40032; main 4/32 on the same seeds, also out). Parity rows
+    //   tried and dropped (cp0 neutral 0/32, cp0 the Republic's 0/32, Republic defend or
+    //   union-attack goals 5-6/32 at 296/178, over the cap). Open for the maintainer.
     //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
     entry("bf1_geo1", true, [24, 24], [284, 190]),
     // OURS #171: side compensation, was [232, 232] (the Empire starts on one post of five).
@@ -407,7 +431,13 @@ pub const TABLE: &[(&str, bool, Defaults)] = &[
     //   every round at this setup (94 rounds, predicted 48 % here); 14/32 on fresh seeds
     //   36001-36032 (44 %, 95 % 28-61).
     //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
-    entry("bf2_hot1", false, [32, 32], [137, 163]),
+    // OURS #202 (destroyable posts, natives on): was [137, 163]. The Alliance's shield
+    //   generator (MaxHealth 120000, never destroyed in 32 bot rounds) is a post it holds.
+    //   Bot-only Hard: team 0 won 0/32 at [137, 163] (seeds 40001-40032); 6/32 at [164, 136]
+    //   and 14/29 at [170, 130] (seeds 41001-41032), 9/32 at [170, 130] (seeds 42001-42032);
+    //   16/31 here on fresh seeds 43001-43032 (52 %, 95 % 35-68, 1 unfinished).
+    //   measure: bot-only Hard side sweep with natives; replace: fix the cause.
+    entry("bf2_hot1", false, [32, 32], [172, 128]),
     // OURS #171: side compensation, was [150, 150] (post layout and routes; no single cause found).
     //   Bot-only Hard, team 0 won 16/16 at the authored pair (seeds 1-16), 8/16 here (seeds 49-64).
     //   measure: bot-only Hard side sweep, 16 seeds a side; replace: fix the cause.
@@ -669,8 +699,24 @@ pub fn for_map(map: &str, cw: bool) -> Option<Defaults> {
 /// 32 seeds a side at each tier) toward Hard 55-70 % and Elite 40-55 % for
 /// the stand-in's side; replace: fix the map or AI cause and set it to 0.
 pub const HUMAN_SHIFT: &[(&str, bool, [[i32; 2]; 4])] = &[
-    ("bf1_bes1", false, [[0, 0], [0, 0], [6, 5], [6, -14]]),
-    ("bf1_bes1", true, [[0, 0], [0, 0], [16, -11], [18, -27]]),
+    // OURS #135 (2026-12-09): the Normal row keeps a lone Good stand-in's
+    // side inside 40-60 % at 40 % reinforcements with the centre neutral
+    // (`layout::CONQUEST_PARITY`). Seeds 42-57 at Normal 40 %: stand-in on
+    // the Empire 1/16 at 0, 6/15 at -10, 11/16 at -20 (team 0 wins); on the
+    // Republic 4/16 at 0, 8/16 at +12; on the CIS 6/16 at the cap (-32).
+    // The Hard and Elite rows predate that change. measure: the stand-in
+    // sweep at Normal 40 %, 24 seeds a side; replace: fix the map and set 0.
+    // OURS #135 (2026-12-09): GCW Hard was [6, 5] (stand-in on the Rebels
+    // 5/23, on the Empire 21/24, seeds 42-65); now the Rebels side sits at
+    // the 60 % cap and the Empire gives 5: seeds 42-65 and 1001-1032,
+    // Rebels 33/55, Empire 36/56. CW, after the CW refit in
+    // `layout::CONQUEST_PARITY` (pair [80, 110]): Normal was [12, -32]
+    // (stand-in on the Republic 22/24, on the CIS 2/24); now [0, -20],
+    // seeds 42-65 and 1001-1032: Republic 23/56, CIS 26/56. Elite was
+    // [18, -27] (Republic 15/24, CIS 7/24); now [12, -19]: Republic 32/56,
+    // CIS 22/56. The CW Hard row was re-measured and kept.
+    ("bf1_bes1", false, [[0, 0], [0, -16], [20, -5], [6, -14]]),
+    ("bf1_bes1", true, [[0, 0], [0, -20], [16, -11], [12, -19]]),
     ("bf1_bes2", false, [[0, 0], [0, 0], [9, -1], [22, -22]]),
     ("bf1_bes2", true, [[0, 0], [0, 0], [-11, 3], [4, -2]]),
     ("bf1_end1", false, [[0, 0], [0, 0], [8, 8], [-4, 12]]),

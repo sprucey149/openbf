@@ -85,9 +85,10 @@ pub use rotating::PREVIOUS;
 /// rule bug. 19 (#182 B4): the rescue's `embedded` death and `rescue` rows.
 /// 20: tracked saber cuts and blocks include the striking hand and contact spot.
 /// 21 (#174, card FAMB-3): a direct hit on the fambaa's dome is shield damage
-/// (`dome_hit`).
+/// (`dome_hit`). 22 (card BNDY): a death outside the map's boundary past its
+/// countdown (`boundary`).
 /// An older file still reads.
-pub const SCHEMA: u32 = 21;
+pub const SCHEMA: u32 = 22;
 /// Net meter rows kept (60 s at 2 Hz).
 const NET_ROWS: usize = 120;
 
@@ -454,6 +455,9 @@ pub enum Ev {
     /// the human the shooter; c a's weapon in hand; at the fambaa; `v` =
     /// [shield damage, shield left]. The fambaa's own health is untouched.
     DomeHit,
+    /// Schema 22 (card BNDY): unit a died outside the map's boundary when its
+    /// countdown ran out (no killer).
+    Boundary,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -1231,6 +1235,7 @@ impl Ring {
                         DeathCause::Stalled => Ev::Recycle,
                         DeathCause::Water | DeathCause::DamageRegion => Ev::Water,
                         DeathCause::Embedded => Ev::Embedded,
+                        DeathCause::Boundary => Ev::Boundary,
                     },
                     unit.index as i32,
                     -1,
@@ -1677,7 +1682,7 @@ impl Ring {
             ("frames", "every alive unit every 0.5 s, oldest first; keys below"),
             ("human", "the player: every 0.5 s, then every tick for the last 5 s; lx/ly/rx/ry sticks -32767..32767; buttons bits 1 fire 2 jump 4 roll/stance 8 sprint 16 zoom 32 reload 64 action 128 switch 256 secondary fire 512-4096 squad follow / hold / at ease / move out 8192 / 16384 spawn class next / prev 32768 switch secondary 65536-524288 spawn post up / down / left / right 1048576 spawn accept 2097152 spawn back 4194304 pause-menu respawn 8388608 mouse aim (aim assist off); mx/my the mouse look the tick took, 1/65536 rad (mx + turns right, my + looks up), 0 = none or a controller; edges the buttons taken as presses this tick; combo the saber combo state after it (name hash, 0 none)"),
             ("world", "every 2 s: tickets, bleed/s, alive, posts (owner -1 neutral, cap charge and cap_team its team, neutral the neutralise charge, inside the counting units per team, times CaptureTime / NeutralizeTime), vehicles (kind 0 hover 1 walker 2 flyer 3 turret; riders by seat), doors (0 shut..1 open)"),
-            ("events", "kill: a killer b victim c the killer's weapon in hand (a seat gun's or a thrown grenade's kill reads as it); death_region/fall/rider_death/blast/kill_floor/under_map/lost/recycle: a unit (right after a kill row of the same unit on the same tick: that death was credited to the killer, #173); spawn/despawn: a unit; captured/neutralized/saved: a post b team; vehicle_lost: a vehicle b killer c class; order: a slot b kind c bots; voice: text; stuck: a unit b body (a no-progress run reached 3 s); shot: the human a fired weapon c; fall_damage (schema 18): a human victim, v = damage, health after; hit: a hit b (one of them the human), c a's weapon in hand, v = damage, b's health after, the round's age (-1 = a blast; schema < 11: 0 = a blast or a first-update bolt); vehicle_hit (schema 12): a (-1 a collision) damaged vehicle or building turret b (the human a or a rider of b), c a's weapon in hand, v = damage, b's health at the tick's end (0 = destroyed); dome_hit (schema 21): the human a hit the dome of shield fambaa b, c a's weapon in hand, v = shield damage, shield left (the fambaa's health untouched); schema 18: a hit's v[3] = the shooter's damage-dealt multiplier and v[4] = the victim's damage-taken multiplier, as the sim applied them at the hit itself (War Hero 1.5, Guardian 0.5; v[0] already includes them); cheats: scope a (-1 the session, else a player slot) changed its cheats, text = the names on after the change (empty = all off), v = [set after, set before] as bits in header.cheats name order (bit 10 = class_picker)"),
+            ("events", "kill: a killer b victim c the killer's weapon in hand (a seat gun's or a thrown grenade's kill reads as it); death_region/fall/rider_death/blast/kill_floor/under_map/lost/recycle/boundary (schema 22): a unit (right after a kill row of the same unit on the same tick: that death was credited to the killer, #173); spawn/despawn: a unit; captured/neutralized/saved: a post b team; vehicle_lost: a vehicle b killer c class; order: a slot b kind c bots; voice: text; stuck: a unit b body (a no-progress run reached 3 s); shot: the human a fired weapon c; fall_damage (schema 18): a human victim, v = damage, health after; hit: a hit b (one of them the human), c a's weapon in hand, v = damage, b's health after, the round's age (-1 = a blast; schema < 11: 0 = a blast or a first-update bolt); vehicle_hit (schema 12): a (-1 a collision) damaged vehicle or building turret b (the human a or a rider of b), c a's weapon in hand, v = damage, b's health at the tick's end (0 = destroyed); dome_hit (schema 21): the human a hit the dome of shield fambaa b, c a's weapon in hand, v = shield damage, shield left (the fambaa's health untouched); schema 18: a hit's v[3] = the shooter's damage-dealt multiplier and v[4] = the victim's damage-taken multiplier, as the sim applied them at the hit itself (War Hero 1.5, Guardian 0.5; v[0] already includes them); cheats: scope a (-1 the session, else a player slot) changed its cheats, text = the names on after the change (empty = all off), v = [set after, set before] as bits in header.cheats name order (bit 10 = class_picker)"),
             ("trails", "each unit's last 10 s of positions at 4 Hz, oldest first, ending at its own tick: header.trail_tick for a unit alive then, earlier for one that died (its slot not yet respawned); gen is that life's generation"),
             ("header", "build_commit / build_dirty: the commit the BINARY was built from (the code that ran); commit / dirty: the checkout's HEAD when the battle started; build_time: the executable's mtime, s since the epoch; cheats (schema 18): every cheat on at any tick the file covers, session or any human slot (empty = a clean capture), cheats_now: each scope's cheats when it was written"),
             ("sounds", "every one-shot the mixer was handed in the last 60 s, oldest first: tick, name (names.sounds: the property), take (names.takes: the file under the baked root), gain (linear, the level by distance included), ears (what each ear got [left, right]: the gain x the bus, a 3-D sound split by the PS2's per-ear law, card MIXH), pitch (playback rate), dist (m from the listener, 0 = a 2-D line), voices (one-shots still sounding by their length + engine loops), secs (the take's length at that pitch). Not in it: the engine loops themselves and the music"),

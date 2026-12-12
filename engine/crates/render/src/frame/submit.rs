@@ -356,12 +356,15 @@ impl Renderer {
             let (lo, hi) = frustum::transformed_aabb(&d.model, m.bounds.0, m.bounds.1);
             Some((lo, hi, frustum::distance_range(lo, hi, eye)))
         };
+        // The look's draw distance (`look.rs`): fades and far-scene switches
+        // scaled, exactly as authored at 1.
+        let draw_k = self.look.draw_distance;
         // Foliage past its fade: on a forest map, most of the instances.
         let shows = |d: &DrawCmd| {
             ab.foliage_unfiltered
                 || d.fade.is_none_or(|fade| {
                     let at = glam::Vec2::new(d.model.w_axis.x - eye.x, d.model.w_axis.z - eye.z);
-                    fade.shows(at.length())
+                    crate::look::scaled_fade(fade, draw_k).shows(at.length())
                 })
         };
         let visible = |d: &DrawCmd, b: Option<WorldBox>, f: &frustum::Frustum| {
@@ -374,7 +377,10 @@ impl Renderer {
         // The far scene's switch (card LOD) drops the side of a geometry
         // not drawn from this eye, with or without culling: its model and
         // LOWD must never both draw.
-        let switched = |d: &DrawCmd| d.lod.is_none_or(|l| l.drawn(eye));
+        let switched = |d: &DrawCmd| {
+            d.lod
+                .is_none_or(|l| crate::look::scaled_switch(l, draw_k).drawn(eye))
+        };
         let mut shadow_casters = Vec::new();
         let light_frustum = self
             .sun_shadow
@@ -432,7 +438,7 @@ impl Renderer {
             sorts.push(DrawSort {
                 near: (v && ab.order == DrawOrder::Near && may_move(d, far, far_begin))
                     .then(|| sort_distance(d, near, eye)),
-                may_discard: ab.discard || crate::draw::may_discard(d, near, far, eye),
+                may_discard: ab.discard || crate::draw::may_discard_at(d, near, far, eye, draw_k),
             });
         }
         shadow_casters.sort_unstable_by_key(|&i| crate::sun_shadow::caster_key(&draws[i]));
@@ -553,9 +559,10 @@ impl Renderer {
                 cull,
                 cull_near,
                 light: draws[i].light as u32 | crate::affine::layer_bit(draws[i].layer),
-                fade: draws[i]
-                    .fade
-                    .map_or(mesh::NO_FADE, |f| [f.begin, f.end, f.near, f.opacity]),
+                fade: draws[i].fade.map_or(mesh::NO_FADE, |f| {
+                    let f = crate::look::scaled_fade(f, draw_k);
+                    [f.begin, f.end, f.near, f.opacity]
+                }),
                 lights: draw_lights[i],
                 region_top: region.map_or([0.0; 4], |r| [r[0][0], r[0][1], r[0][2], r[0][3] + 1.0]),
                 region_bottom: region.map_or([0.0; 4], |r| r[1]),
@@ -718,6 +725,8 @@ impl Renderer {
         // leaves (`leaf.rs`), which ride the same buffers and pipeline.
         let foliage = crate::grass::FoliageView {
             frustum: (!ab.foliage_unfiltered).then_some(&frustum),
+            density: self.look.foliage_density,
+            distance: draw_k,
         };
         let mut grass = crate::grass::build(
             &self.grass.classes,

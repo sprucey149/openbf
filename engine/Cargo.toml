@@ -66,6 +66,15 @@ thiserror = "2"
 [profile.release]
 debug = "line-tables-only"
 
+# Distribution profile used by public CI releases (.github/workflows/release.yml):
+# thin LTO + stripped symbols shrink shipped binaries by ~30-50% and boost runtime
+# speed without slowing down local dev or release builds.
+[profile.dist]
+inherits = "release"
+debug = false
+lto = "thin"
+strip = "symbols"
+
 [profile.dev]
 debug = "line-tables-only"
 incremental = false

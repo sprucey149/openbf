@@ -984,6 +984,9 @@ pub struct Fx {
     sky: Vec<sky::SkyEffect>,
     storm: Option<storm::Storm>,
     pub particle_lod_bias: f32,
+    /// The graphics tier's particle LOD bias, added to the map's
+    /// (`render::Look::particle_lod_bias`, issue #198). 0 at Medium.
+    pub tier_lod_bias: f32,
     /// The local player's camera shake ([`crate::camera_shake`]), fed by
     /// this tick's blasts in [`Fx::ingest`].
     pub shake: crate::camera_shake::CameraShake,
@@ -1425,7 +1428,12 @@ impl Fx {
             storm.flash(r.lighting)
         }));
         let lift = self.ride_the_water(crate::water_anim::clock(r.water_time) as f32);
-        let bias = self.particle_lod_bias;
+        // Exactly the map's bias when the tier adds none.
+        let bias = if self.tier_lod_bias == 0.0 {
+            self.particle_lod_bias
+        } else {
+            self.particle_lod_bias + self.tier_lod_bias
+        };
         if let Some(lib) = &self.library {
             let mut assets = Lookup {
                 r,

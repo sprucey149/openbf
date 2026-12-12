@@ -178,6 +178,7 @@ fn hud_model(dead: bool) -> ui::hud::HudModel {
         weapon2: None,
         gauge: Default::default(),
         leaving: None,
+        centre_message: None,
         spectate: None,
         reticle: None,
         target: None,

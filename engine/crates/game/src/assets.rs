@@ -196,6 +196,12 @@ fn parse_simple_ron_string(s: &str) -> Option<String> {
     }
 }
 
+/// The source game (`bf1`, `bf2`) of the baked map in `dir`, from its
+/// manifest's header alone.
+pub fn map_source_game(dir: &Path) -> Option<String> {
+    read_manifest_head(&dir.join("manifest.ron")).map(|h| h.source_game)
+}
+
 /// Every baked map under `assets_dir`: (map KEY = directory name, source
 /// game, directory). The key is the directory, not the world name inside the
 /// LVL — both discs ship worlds called hoth/yavin1/kas2/naboo2/geo1/end1.
@@ -513,6 +519,9 @@ pub fn resolve_campaign_layer_index(m: &Manifest, requested: &str) -> Option<usi
         "dea1_campaign" => Some("dea1_design"),
         "tan1_obj" => Some("tan1_newobjective"),
         "spa1_campaign" => Some("spa1_campaign_turrets"),
+        // Death Star 1-flag CTF asks for "dea1_CTF-SingleFlag"; the disc's
+        // world is "dea1_ctf-singleflag_m3" (card GCTF).
+        "dea1_ctf-singleflag" => Some("dea1_ctf-singleflag_m3"),
         _ => None,
     };
     m.layers.iter().position(|l| {

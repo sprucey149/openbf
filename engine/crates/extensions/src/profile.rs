@@ -26,6 +26,12 @@ pub const LAUNCHED_BY_LAUNCHER_ENV: &str = "OPENBF_LAUNCHED_BY_LAUNCHER";
 /// Set by the launcher when Instant Action lists its maps in per-source folders.
 pub const GROUP_MAPS_ENV: &str = "OPENBF_GROUP_MAPS";
 
+mod game_dir;
+pub use game_dir::{
+    log_migration, migrate_nested_data, nested_game_data_dir, resolve_game_data_dir,
+    MigrationReport, CONFLICT_TAG, MIGRATION_LOG,
+};
+
 const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 fn default_schema_version() -> u32 {
@@ -351,6 +357,15 @@ pub fn resolve_data_dir(
     cwd: Option<&Path>,
     env_override: Option<&OsStr>,
 ) -> PathBuf {
+    resolve_data_dir_for_os(exe_path, cwd, env_override, cfg!(target_os = "macos"))
+}
+
+fn resolve_data_dir_for_os(
+    exe_path: &Path,
+    cwd: Option<&Path>,
+    env_override: Option<&OsStr>,
+    is_macos: bool,
+) -> PathBuf {
     if let Some(override_dir) = env_override.filter(|s| !s.is_empty()) {
         return PathBuf::from(override_dir);
     }
@@ -363,7 +378,110 @@ pub fn resolve_data_dir(
     if let Some(root) = checkout_root.filter(|_| in_cargo_target(&exe_dir)) {
         return root.join("dist").join("openbf_data");
     }
+    // Versioned release layout (exact known shapes only: `versions/<v>`,
+    // `versions/<v>/bin`, or on macOS `versions/<v>/OpenBF.app/Contents/{MacOS,Resources/bin}`).
+    if let Some(root) = versioned_install_root(&exe_dir, is_macos) {
+        return root.join("openbf_data");
+    }
+    // macOS `.app` bundle: keep `openbf_data/` outside the bundle (beside `.app`)
+    // so dragging a new `.app` never deletes saves/mods/cache and signing stays valid.
+    if is_macos {
+        if let Some(app_parent) = macos_app_bundle_parent(&exe_dir) {
+            return app_parent.join("openbf_data");
+        }
+    }
+    // Built game inside `<root>/openbf_data/game/openbf(.exe)`: resolve `<root>/openbf_data`.
+    if exe_dir.file_name().is_some_and(|n| n == "game") {
+        if let Some(data_parent) = exe_dir.parent() {
+            if data_parent.file_name().is_some_and(|n| n == "openbf_data") {
+                return data_parent.to_path_buf();
+            }
+        }
+    }
+    // Hidden runtime directory layout (`<root>/bin/openbf-engine`): resolve `<root>/openbf_data`
+    // only when `<exe_dir>/openbf_data` is absent and `<root>` looks like an OpenBF root
+    // (carries the launcher or `openbf_data/`), so unrelated `bin/` dirs like `~/.cargo/bin`
+    // are never hijacked.
+    if exe_dir.file_name().is_some_and(|n| n == "bin") && !exe_dir.join("openbf_data").is_dir() {
+        if let Some(root) = exe_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let exe_sfx = std::env::consts::EXE_SUFFIX;
+            let has_launcher = root.join(format!("OpenBF{exe_sfx}")).is_file()
+                || root.join(format!("openbf-launcher{exe_sfx}")).is_file()
+                || root.join("openbf_data").is_dir();
+            if has_launcher {
+                return root.join("openbf_data");
+            }
+        }
+    }
     exe_dir.join("openbf_data")
+}
+
+/// A release version folder name such as `v0.2.0`.
+fn is_version_dir_name(dir: &Path) -> bool {
+    dir.file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_prefix('v'))
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// Match ONLY the known versioned release directory layouts (N4):
+/// - `<root>/versions/<ver>`
+/// - `<root>/versions/<ver>/bin`
+/// - `<root>/versions/<ver>/<Name>.app/Contents/MacOS` (macOS)
+/// - `<root>/versions/<ver>/<Name>.app/Contents/Resources/bin` (macOS)
+fn versioned_install_root(dir: &Path, is_macos: bool) -> Option<PathBuf> {
+    let ver_dir = if dir.file_name().is_some_and(|n| n == "bin") {
+        let p = dir.parent()?;
+        if is_macos && p.file_name().is_some_and(|n| n == "Resources") {
+            let contents = p.parent().filter(|c| c.file_name().is_some_and(|n| n == "Contents"))?;
+            let app = contents
+                .parent()
+                .filter(|a| a.extension().is_some_and(|e| e == "app"))?;
+            app.parent()?
+        } else {
+            p
+        }
+    } else if is_macos && dir.file_name().is_some_and(|n| n == "MacOS") {
+        let contents = dir
+            .parent()
+            .filter(|c| c.file_name().is_some_and(|n| n == "Contents"))?;
+        let app = contents
+            .parent()
+            .filter(|a| a.extension().is_some_and(|e| e == "app"))?;
+        app.parent()?
+    } else {
+        dir
+    };
+    if !is_version_dir_name(ver_dir) {
+        return None;
+    }
+    let versions_dir = ver_dir.parent()?;
+    if versions_dir.file_name().is_some_and(|n| n == "versions") {
+        return versions_dir
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+    }
+    None
+}
+
+/// If `dir` lies inside `<parent>/<Name>.app/Contents/...`, return `<parent>`.
+/// Requires a `Contents` directory inside `<Name>.app` so unrelated folders
+/// ending in `.app` on other platforms are not matched.
+fn macos_app_bundle_parent(dir: &Path) -> Option<PathBuf> {
+    for anc in dir.ancestors() {
+        if anc.file_name().is_some_and(|n| n == "Contents") {
+            if let Some(app) = anc.parent() {
+                if app.extension().is_some_and(|e| e == "app") {
+                    return app
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(Path::to_path_buf);
+                }
+            }
+        }
+    }
+    None
 }
 
 /// Discover `openbf_data/` for the running process using `current_exe`, `current_dir`, and `OPENBF_DATA_DIR`.
@@ -593,10 +711,7 @@ mod tests {
 
     #[test]
     fn launcher_runtime_config_reads_launcher_ron_fields_and_ignores_others() {
-        let dir = std::env::temp_dir().join(format!(
-            "openbf-launcher-cfg-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("openbf-launcher-cfg-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join(LAUNCHER_CONFIG_FILE);
@@ -645,5 +760,73 @@ mod tests {
         {
             assert_eq!(api.wgpu_backend(), want);
         }
+    }
+
+    #[test]
+    fn hidden_bin_and_macos_app_resolve_external_openbf_data() {
+        let dir = scratch("bin_layout");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join(format!("openbf-engine{}", std::env::consts::EXE_SUFFIX));
+
+        // Without a launcher or openbf_data in parent, `bin/` is NOT hijacked (R7).
+        assert_eq!(resolve_data_dir(&exe, None, None), bin.join("openbf_data"));
+
+        // With `OpenBF` launcher in parent, `bin/openbf-engine` resolves `<parent>/openbf_data`.
+        std::fs::write(
+            dir.join(format!("OpenBF{}", std::env::consts::EXE_SUFFIX)),
+            b"stub",
+        )
+        .unwrap();
+        assert_eq!(resolve_data_dir(&exe, None, None), dir.join("openbf_data"));
+
+        // Built game in `openbf_data/game/openbf` resolves `openbf_data/`.
+        let built = dir
+            .join("openbf_data")
+            .join("game")
+            .join(format!("openbf{}", std::env::consts::EXE_SUFFIX));
+        assert_eq!(
+            resolve_data_dir(&built, None, None),
+            dir.join("openbf_data")
+        );
+
+        // macOS `.app` bundle resolves `openbf_data/` outside the bundle (B7).
+        let mac_exe = PathBuf::from("/Applications/OpenBF/OpenBF.app/Contents/MacOS/OpenBF");
+        assert_eq!(
+            resolve_data_dir_for_os(&mac_exe, None, None, true),
+            PathBuf::from("/Applications/OpenBF/openbf_data")
+        );
+        // On non-macOS hosts, `.app` is NOT treated as a macOS bundle.
+        assert_eq!(
+            resolve_data_dir_for_os(&mac_exe, None, None, false),
+            PathBuf::from("/Applications/OpenBF/OpenBF.app/Contents/MacOS/openbf_data")
+        );
+
+        // Versioned macOS `.app` bundle inside `versions/<v>/OpenBF.app/` must resolve
+        // `<root>/openbf_data`, never `versions/<v>/openbf_data` (S3).
+        let mac_ver_exe = PathBuf::from(
+            "/Applications/OpenBF/versions/v0.2.0/OpenBF.app/Contents/MacOS/OpenBF",
+        );
+        assert_eq!(
+            resolve_data_dir_for_os(&mac_ver_exe, None, None, true),
+            PathBuf::from("/Applications/OpenBF/openbf_data")
+        );
+
+        // N4: an unrelated folder named `versions` at arbitrary depth MUST NOT be hijacked.
+        let stray_versions = PathBuf::from("/opt/versions/OpenBF/x/openbf-launcher");
+        assert_eq!(
+            resolve_data_dir(&stray_versions, None, None),
+            PathBuf::from("/opt/versions/OpenBF/x/openbf_data")
+        );
+        assert_eq!(
+            resolve_data_dir(Path::new("/opt/versions/OpenBF/openbf-launcher"), None, None),
+            PathBuf::from("/opt/versions/OpenBF/openbf_data")
+        );
+        assert_eq!(
+            resolve_data_dir(Path::new("/opt/versions/v1.2.0/openbf-launcher"), None, None),
+            PathBuf::from("/opt/openbf_data")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

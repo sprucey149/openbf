@@ -10,6 +10,26 @@ pub fn battle(root: &Path) -> Result<(WalkSim, game::assets::Scene)> {
 }
 
 pub fn battle_on(root: &Path, map: &str, mission: &str) -> Result<(WalkSim, game::assets::Scene)> {
+    battle_with(root, map, mission, false)
+}
+
+/// [`battle_on`] with the map's destroyable posts (issue #202) admitted and
+/// linked to their buildings, as the game's Conquest battle does.
+#[allow(dead_code)]
+pub fn battle_with_destroyables(
+    root: &Path,
+    map: &str,
+    mission: &str,
+) -> Result<(WalkSim, game::assets::Scene)> {
+    battle_with(root, map, mission, true)
+}
+
+fn battle_with(
+    root: &Path,
+    map: &str,
+    mission: &str,
+    destroyables: bool,
+) -> Result<(WalkSim, game::assets::Scene)> {
     let (scene, _) = game::assets::load_battle_scene(&root.join(map), "con")?;
     let mission = game::mission::MissionDef::load(
         &root
@@ -57,6 +77,15 @@ pub fn battle_on(root: &Path, map: &str, mission: &str) -> Result<(WalkSim, game
     let mut walk = WalkSim::with_teams(sim, scene.heightfield(), Vec3::ZERO, templates, nav);
     scene.install_collision(&mut walk.sim);
     let mut layout = game::layout::MapLayout::from_manifest(&scene.manifest);
+    if destroyables {
+        let db = game::vehicle_pads::post_class_db(
+            &scene.manifest,
+            &scene.dir,
+            &root.join("classes"),
+            &mission.factions(),
+        )?;
+        layout.admit_destroyable_posts(&scene.manifest, &db);
+    }
     walk.sim.death_regions = layout.apply_mission(&mission).death_regions;
     walk.setup_conquest(&layout, [0, 0], true);
     let factions = [walk.teams[0].faction.clone(), walk.teams[1].faction.clone()];
@@ -77,6 +106,11 @@ pub fn battle_on(root: &Path, map: &str, mission: &str) -> Result<(WalkSim, game
     walk.vehicle_sounds = pads.sounds;
     walk.vehicle_labels = pads.labels;
     walk.vehicle_classes = pads.classes;
+    if destroyables {
+        walk.link_destroyable_posts(&layout);
+        // The battle's commander, as the game's (its post lines by layout).
+        walk.voice = Some(game::announce::Commander::for_battle(&mission, &layout, &walk));
+    }
     walk.sim.open_spawn_screens(0, false);
     walk.sim.set_spawn_points(0, 12);
     for _ in 0..2 {

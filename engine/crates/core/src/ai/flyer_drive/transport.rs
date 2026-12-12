@@ -13,16 +13,35 @@ pub(super) const WAIT: u64 = 10 * crate::TICK_HZ as u64;
 /// replace: original spline approach and departure clearance.
 const APPROACH_CLEARANCE_RADII: f32 = 4.0;
 
-/// Use this planner where the world declares a transport follower route.
+/// Use this planner where the world declares a transport follower route, or
+/// for a command flyer (a mobile spawn post whose VehicleType is `transport`)
+/// whose own follower class names an authored route. Space Mygeeto's and
+/// Kashyyyk's Republic gunship follows the Republic fighter routes, and no
+/// `transport` route exists there to carry its riders to the enemy hangar.
+/// OURS for the command flyer: measure: an original Space Mygeeto round,
+/// watching the Republic gunship reach the CIS hangar.
 pub(crate) fn uses_authored_transport(sim: &Sim, v: &Vehicle) -> bool {
-    v.kind == VehicleKind::Flyer
+    if v.kind != VehicleKind::Flyer || !sim.round_rules().space_deathmatch() {
+        return false;
+    }
+    let Some(p) = sim
+        .flyer_params
+        .get(v.class as usize)
+        .and_then(Option::as_ref)
+        .filter(|p| p.bf2)
+    else {
+        return false;
+    };
+    let class = p.follower.class_id;
+    if class == super::TRANSPORT_CLASS {
+        return super::has_transport_paths(sim);
+    }
+    class != 0
+        && p.command_flyer
         && sim
-            .flyer_params
-            .get(v.class as usize)
-            .and_then(Option::as_ref)
-            .is_some_and(|p| p.bf2 && p.follower.class_id == super::TRANSPORT_CLASS)
-        && sim.round_rules().space_deathmatch()
-        && super::has_transport_paths(sim)
+            .flyer_paths
+            .iter()
+            .any(|path| path.classes.iter().any(|(id, _)| *id == class))
 }
 
 fn destination_regions<'a>(sim: &'a Sim, v: &Vehicle) -> impl Iterator<Item = &'a Region> {

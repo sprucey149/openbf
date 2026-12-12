@@ -78,7 +78,11 @@ impl Sim {
         (touches, inside)
     }
 
-    fn flyer_ground(&self, origin: Vec3, handle: VehicleHandle) -> Option<LandingSurface> {
+    pub(crate) fn flyer_ground(
+        &self,
+        origin: Vec3,
+        handle: VehicleHandle,
+    ) -> Option<LandingSurface> {
         let mut surface = self.heightfield.as_ref().and_then(|hf| {
             let height = hf.height_at(origin.x, origin.z);
             ((0.0..=1024.0).contains(&(origin.y - height))
@@ -110,62 +114,6 @@ impl Sim {
 
     pub(super) fn tick_flyers(&mut self, dt: f32) {
         self.fly_flyers(dt);
-        self.tick_flyer_edges(dt);
-    }
-
-    /// Is `h` counting down outside the boundary: its flown droid, or the flyer it
-    /// rides? (The HUD's line and the commander's, `re-boundary.md` 5.)
-    pub fn is_leaving(&self, h: crate::unit::UnitHandle) -> bool {
-        self.controlled_droid(h)
-            .is_some_and(|d| d.leaving.is_some())
-            || self
-                .unit(h)
-                .and_then(|u| u.mount)
-                .and_then(|m| self.vehicle(m.vehicle))
-                .is_some_and(|v| v.flyer.leaving.is_some())
-    }
-
-    /// The map's edge for a flyer (`re-boundary.md` T1, T2, T3b): one with a crew,
-    /// outside the 2-D boundary, starts the countdown (BF1 10 s, BF2 6.5 s) and
-    /// spends this update's `dt` of it, and is destroyed with its crew the update it
-    /// goes below 0; back inside clears it. BF2 counts a human's craft above or below
-    /// `MaxPlayerFlyHeight` / `MinPlayerFlyHeight` as outside too, in the flying state
-    /// only: gunships park over the ceiling on bf2_uta1, bf2_myg1 and bf2_kam1. The cheat spares a
-    /// human, as it does on foot. PROVISIONAL: the PS2 keeps a timer per crew member;
-    /// here the craft holds one. Soldiers on foot are not tested yet (card BNDY).
-    fn tick_flyer_edges(&mut self, dt: f32) {
-        let time = crate::boundary::leaving_time(self.ground_rules);
-        let mut gone = Vec::new();
-        for i in 0..self.vehicles.len() {
-            let v = &self.vehicles[i];
-            if !v.alive || v.kind != VehicleKind::Flyer || v.world_animated {
-                continue;
-            }
-            let [floor, ceiling] = self.flight_limits.player;
-            let band = v.input.human
-                && v.flyer.phase == FlightPhase::Flying
-                && self
-                    .flyer_params
-                    .get(v.class as usize)
-                    .and_then(Option::as_ref)
-                    .is_some_and(|p| p.bf2)
-                && (v.pos.y < floor || v.pos.y > ceiling);
-            let outside = !v.is_empty() && (band || self.boundary.outside(v.pos.x, v.pos.z));
-            let human = v.input.human;
-            let spared = human && self.pilot_cheats(v).invincible;
-            let handle = VehicleHandle {
-                index: i as u32,
-                gen: v.gen,
-            };
-            let left = outside.then(|| v.flyer.leaving.unwrap_or(time) - dt);
-            self.vehicles[i].flyer.leaving = left;
-            if left.is_some_and(|t| t < 0.0) && !spared {
-                gone.push(handle);
-            }
-        }
-        for h in gone {
-            self.destroy_vehicle(h, None);
-        }
     }
 
     fn fly_flyers(&mut self, dt: f32) {
@@ -882,23 +830,31 @@ mod tests {
         (sim, h)
     }
 
-    /// The whole countdown from outside: BF1 10 s, BF2 6.5 s, and its crew goes with it.
-    /// The PS2 took 300 and 196 updates (`re-boundary.md` M2).
+    /// The pilot's own countdown (`Sim::tick_boundary`).
+    fn left(sim: &Sim, h: VehicleHandle) -> Option<f32> {
+        let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
+        sim.unit(pilot).and_then(|u| u.leaving)
+    }
+
+    /// The whole countdown from outside: BF1 10 s, BF2 6.5 s; the pilot dies of it and
+    /// his craft, outside too, goes with him. The PS2 took 300 and 196 updates
+    /// (`re-boundary.md` M2).
     #[test]
     fn a_flyer_outside_the_boundary_is_destroyed_at_the_games_time() {
-        for (bf2, seconds) in [(false, 10.0), (true, 6.5)] {
+        for (bf2, updates) in [(false, 300), (true, 196)] {
             let (mut sim, h) = over_the_line(bf2);
             let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
-            let ticks = (seconds * crate::TICK_HZ as f32) as u64;
-            for t in 0..ticks - 1 {
+            for t in 1..updates {
                 sim.step(&[PadState::default()]);
-                assert!(sim.vehicle(h).is_some(), "bf2 {bf2} tick {t}");
-                assert!(sim.is_leaving(pilot), "bf2 {bf2} tick {t}");
+                assert!(sim.vehicle(h).is_some(), "bf2 {bf2} update {t}");
+                assert!(sim.is_leaving(pilot), "bf2 {bf2} update {t}");
             }
             sim.step(&[PadState::default()]);
-            sim.step(&[PadState::default()]);
             assert!(sim.vehicle(h).is_none(), "bf2 {bf2}");
-            assert!(sim.unit(pilot).is_none_or(|u| !u.alive));
+            assert!(sim.unit(pilot).is_none());
+            assert!(sim.events.iter().any(|e| matches!(e,
+                crate::sim::Event::EnvDeath { unit, cause: crate::sim::DeathCause::Boundary }
+                    if *unit == pilot)));
         }
     }
 
@@ -908,30 +864,48 @@ mod tests {
         for _ in 0..90 {
             sim.step(&[PadState::default()]);
         }
-        let left = sim.vehicle(h).unwrap().flyer.leaving.unwrap();
-        assert!(left < 4.0);
+        assert!(left(&sim, h).unwrap() < 4.0);
         sim.vehicle_mut(h).unwrap().pos.x = 0.0;
         sim.step(&[PadState::default()]);
-        assert_eq!(sim.vehicle(h).unwrap().flyer.leaving, None);
+        assert_eq!(left(&sim, h), None);
         sim.vehicle_mut(h).unwrap().pos.x = 80.0;
         sim.step(&[PadState::default()]);
-        assert!(sim.vehicle(h).unwrap().flyer.leaving.unwrap() > 6.4);
+        assert!(left(&sim, h).unwrap() > 6.4);
+    }
+
+    /// The countdown is the crew member's: a pilot who jumps out outside keeps
+    /// counting down on foot and dies on time, and the empty craft is not tested.
+    #[test]
+    fn a_flyer_jump_out_keeps_the_countdown_on_the_unit() {
+        let (mut sim, h) = over_the_line(true);
+        let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
+        for _ in 0..60 {
+            sim.step(&[PadState::default()]);
+        }
+        let before = sim.unit(pilot).unwrap().leaving.unwrap();
+        sim.unseat_unit(pilot);
+        sim.unit_mut(pilot).unwrap().soldier.pos = Vec3::new(80.0, 0.0, 0.0);
+        sim.step(&[PadState::default()]);
+        let after = sim.unit(pilot).unwrap().leaving.unwrap();
+        assert!(after < before, "{before} -> {after}: not restarted");
+        for _ in 61..195 {
+            sim.step(&[PadState::default()]);
+            assert!(sim.unit(pilot).is_some(), "tick {}", sim.tick);
+        }
+        sim.step(&[PadState::default()]);
+        assert!(sim.unit(pilot).is_none(), "on foot, on time");
+        assert!(sim.vehicle(h).is_some(), "the empty craft stays");
     }
 
     #[test]
-    fn an_empty_flyer_is_not_tested_and_the_cheat_spares_a_human() {
-        let (mut sim, h) = over_the_line(true);
-        let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
-        sim.unseat_unit(pilot);
-        sim.step(&[PadState::default()]);
-        assert_eq!(sim.vehicle(h).unwrap().flyer.leaving, None);
-
+    fn the_cheat_spares_a_human_and_his_craft() {
         let (mut sim, h) = over_the_line(true);
         sim.cheats.invincible = true;
         for _ in 0..300 {
             sim.step(&[PadState::default()]);
         }
         assert!(sim.vehicle(h).is_some());
+        assert!(left(&sim, h).is_some());
     }
 
     /// BF2's height band counts as outside for a human's craft in flight, inside the
@@ -945,9 +919,47 @@ mod tests {
             v.pos = Vec3::new(0.0, 40.0, 0.0);
             v.flyer.phase = FlightPhase::Flying;
             sim.step(&[PadState::default()]);
-            let v = sim.vehicle(h).unwrap();
-            assert_eq!(v.flyer.leaving.is_some(), counted, "bf2 {bf2}");
+            assert_eq!(left(&sim, h).is_some(), counted, "bf2 {bf2}");
         }
+    }
+
+    /// Counted only through the fly band (the pilot's body point inside the 2-D
+    /// shape), only the craft is counted outside on the PS2: the craft is destroyed
+    /// and the pilot dies with it as a vehicle death, not as a boundary one.
+    #[test]
+    fn a_fly_band_countdown_destroys_the_craft_and_its_pilot_with_it() {
+        let (mut sim, h) = over_the_line(true);
+        sim.flight_limits.player = [-200.0, 20.0];
+        let v = sim.vehicle_mut(h).unwrap();
+        v.pos = Vec3::new(0.0, 40.0, 0.0);
+        v.flyer.phase = FlightPhase::Flying;
+        let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
+        sim.step(&[PadState::default()]);
+        assert!(sim.is_leaving(pilot));
+        sim.unit_mut(pilot).unwrap().leaving = Some(0.01);
+        sim.step(&[PadState::default()]);
+        assert!(sim.vehicle(h).is_none(), "the craft goes");
+        assert!(sim.unit(pilot).is_none(), "and its pilot");
+        let cause = sim.events.iter().find_map(|e| match e {
+            crate::sim::Event::EnvDeath { unit, cause } if *unit == pilot => Some(*cause),
+            _ => None,
+        });
+        assert_eq!(cause, Some(crate::sim::DeathCause::VehicleDestroyed));
+    }
+
+    /// OURS: a world animation flies the Kamino gunships off the map; their riders
+    /// are not tested.
+    #[test]
+    fn a_rider_of_a_world_animated_craft_is_not_tested() {
+        let (mut sim, h) = over_the_line(true);
+        sim.vehicle_mut(h).unwrap().world_animated = true;
+        let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
+        for t in 0..300 {
+            sim.step(&[PadState::default()]);
+            assert_eq!(left(&sim, h), None, "tick {t}");
+        }
+        assert!(sim.vehicle(h).is_some());
+        assert!(sim.unit(pilot).is_some());
     }
 
     /// bf2_uta1's gunships park at y 83 under a 29.5 ceiling. The PS2 sets its height
@@ -961,7 +973,7 @@ mod tests {
         let pilot = sim.vehicle(h).unwrap().seats[0].occupant.unwrap();
         for t in 0..300 {
             sim.step(&[PadState::default()]);
-            assert_eq!(sim.vehicle(h).unwrap().flyer.leaving, None, "tick {t}");
+            assert_eq!(left(&sim, h), None, "tick {t}");
             assert!(!sim.is_leaving(pilot), "tick {t}");
         }
         assert_eq!(sim.vehicle(h).unwrap().flyer.phase, FlightPhase::Landed);

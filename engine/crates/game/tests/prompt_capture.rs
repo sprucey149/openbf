@@ -101,7 +101,7 @@ fn menu(icons: Icons, label: &'static str, shell: bool) -> ui::menu::MenuModel {
         pad_look_sensitivity: 1.0,
         rc_flight_controls: false,
         invert_y: false,
-        low_power_resolution: false,
+        graphics_quality: Default::default(),
         terrain_lod: false,
         hard_shadows: true,
         scene_softness: false,

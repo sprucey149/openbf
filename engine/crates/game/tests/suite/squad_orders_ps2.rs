@@ -43,8 +43,26 @@ fn scene(ring: usize, far: usize) -> Scene {
         heights: vec![0.0; 4],
     };
     let mut teams = [0, 1].map(|_| TeamTemplate::default_trooper());
-    teams[0].faction = "cis".into();
-    teams[1].faction = "rep".into();
+    // Each class names its side's lines, as the four armies' BF1 classes do
+    // (`SCField*Sound`, `AISCResponseYesSirSound`).
+    for (t, side) in teams.iter_mut().zip(["cis", "rep"]) {
+        t.faction = side.into();
+        let tac = |l: &str| Some(format!("{side}_inf_com_chatter_tac_{l}"));
+        for c in &mut t.classes {
+            c.cries.yes = Some(format!("ai_{side}_inf_com_chatter_tac_yes"));
+            c.cries.squad = game::walk::SquadLines {
+                field_move_out: tac("moveout"),
+                field_hold: tac("hold"),
+                field_follow: tac("follow"),
+                driver_get_in: tac("needgunner"),
+                driver_get_out: tac("moveout"),
+                gunner_all_clear: tac("allclear"),
+                gunner_steady: tac("stop"),
+                gunner_get_in: tac("needgunner"),
+                gunner_get_out: tac("moveout"),
+            };
+        }
+    }
     let mut walk = WalkSim::with_teams(sim, Some(hf), Vec3::ZERO, teams, None);
     let bot = |walk: &mut WalkSim, at: Vec3| {
         walk.sim

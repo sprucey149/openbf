@@ -3,7 +3,7 @@
 The application icon is the classic Battlefront II clone trooper's helmet, drawn from
 your own copy of the games when you pack. No icon artwork is kept in the repository:
 like every other picture the game shows, it exists only after `scripts/pack.py` has
-baked your copy (PC, Xbox or PS2). The only committed branding file is the Linux
+baked your copy. The only committed branding file is the Linux
 application entry's text template, `branding/linux/openbf.desktop.template`.
 
 ## How it is made

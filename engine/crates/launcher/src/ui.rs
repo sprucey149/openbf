@@ -3,11 +3,15 @@
 //! Pure UI state and rendering logic live here so the windowing/wgpu host in
 //! `main.rs` stays thin and the visual layout can be tested independently.
 
+use crate::build_stamp::{self, Freshness, RebuildReason};
+use crate::cache::{format_bytes, CacheSummary};
 use crate::config::{GraphicsApi, LauncherConfig, Platform, SourceConfig};
+use crate::detect;
 use crate::mods_worker::{ModsSnapshot, ModsWorker};
 use crate::paths::{open_folder, LauncherPaths};
 use crate::runner::{is_error_line, BuildHandle, BuildOutcome, BuildProgress};
 use crate::ui_mods::card_text;
+use crate::updater::{UpdateState, UpdateWorker, WhatsNew, CURRENT_VERSION};
 use egui::{
     Align, Align2, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Frame, Id,
     Layout, Margin, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
@@ -16,13 +20,17 @@ use extensions::profile::{ExtensionProfile, StartupErrorReport, StartupOverrides
 use extensions::registry::ExtensionRegistry;
 use extensions::ExtensionManifest;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+mod packs;
 
 pub const WINDOW_WIDTH: f32 = 740.0;
 pub const WINDOW_HEIGHT: f32 = 450.0;
 const SIDEBAR_WIDTH: f32 = 146.0;
 const TITLEBAR_HEIGHT: f32 = 32.0;
+/// How long the note about moved data files stays up.
+const MIGRATION_TOAST_SECS: u64 = 15;
 
 // Palette matching the launcher mockup.
 pub(crate) const BG_MAIN: Color32 = Color32::WHITE;
@@ -75,6 +83,7 @@ pub(crate) fn bold_font(size: f32) -> FontId {
 pub enum Page {
     Setup,
     Mods,
+    Textures,
     Options,
 }
 
@@ -94,12 +103,17 @@ pub struct LauncherApp {
     pub page: Option<Page>,
     pub game_ready: bool,
     pub built_has_bf1: bool,
+    /// Whether the built game matches the installed engine and tools.
+    pub freshness: Freshness,
+    /// Last freshness check and the file state it saw.
+    freshness_cache: Option<(build_stamp::CheckKey, Freshness)>,
     pub extension_catalog: Vec<ExtensionManifest>,
     pub extension_profile: ExtensionProfile,
     pub mods_worker: ModsWorker,
     pub mods_snapshot: ModsSnapshot,
     pub(crate) last_synced_mod_gen: u64,
     pub startup_error: Option<StartupErrorReport>,
+    pub whats_new_notice: Option<WhatsNew>,
     pub launch_force_desktop: bool,
     bf1_present: bool,
     bf2_present: bool,
@@ -109,27 +123,98 @@ pub struct LauncherApp {
     can_build: bool,
     build: Option<BuildHandle>,
     last_build: Option<BuildProgress>,
+    update_worker: UpdateWorker,
+    cache_summary: CacheSummary,
+    pending_cache_summary: Arc<Mutex<Option<CacheSummary>>>,
+    pending_cache_clear: Arc<Mutex<Option<Result<(), String>>>>,
+    pub(crate) clearing_cache: bool,
+    pending_auto_detect: Arc<Mutex<Option<detect::DetectedInstalls>>>,
+    show_cache_manager: bool,
+    pack_survey: Option<crate::visual_packs::apply::Survey>,
+    pending_pack_survey: Arc<Mutex<Option<crate::visual_packs::apply::Survey>>>,
+    surveying_packs: bool,
+    macos_unwritable: bool,
+    health_marked: bool,
     toast: Option<(String, Instant)>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl LauncherApp {
     pub fn new(paths: LauncherPaths, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        let config = LauncherConfig::load(&paths.config_path);
+        #[cfg_attr(test, allow(unused_mut))]
+        let mut config = LauncherConfig::load(&paths.config_path);
         let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(wake);
         let mods_worker = ModsWorker::new(Arc::clone(&wake));
+        let update_worker = UpdateWorker::new(Arc::clone(&wake));
+
+        let pending_cache_summary: Arc<Mutex<Option<CacheSummary>>> = Arc::new(Mutex::new(None));
+        let pending_cache_clear: Arc<Mutex<Option<Result<(), String>>>> =
+            Arc::new(Mutex::new(None));
+        let pending_auto_detect: Arc<Mutex<Option<detect::DetectedInstalls>>> =
+            Arc::new(Mutex::new(None));
+        let macos_unwritable = paths.macos_translocated_or_unwritable();
+        #[cfg(test)]
+        let migration_notice: Option<String> = None;
+        #[cfg(not(test))]
+        let migration_notice: Option<String>;
+
+        #[cfg(not(test))]
+        {
+            crate::updater::startup_cleanup_and_rollback(&paths);
+            // Older games wrote to openbf_data/game/openbf_data; move it here.
+            let moved = extensions::profile::migrate_nested_data(&paths.data_dir);
+            if !moved.is_empty() {
+                let _ = extensions::profile::log_migration(&paths.data_dir, &moved);
+                eprintln!(
+                    "launcher: moved {} item(s) from the old game data folder ({} kept aside, {} left)",
+                    moved.moved,
+                    moved.kept_aside.len(),
+                    moved.failed.len()
+                );
+            }
+            migration_notice = moved.player_notice();
+            // Zero-friction first run: run PC install auto-detection off the UI
+            // thread once so cleared sources are never refilled on restart (R17).
+            if !config.auto_detect_done && !config.bf1.has_any() && !config.bf2.has_any() {
+                let slot = Arc::clone(&pending_auto_detect);
+                let wake_cb = Arc::clone(&wake);
+                std::thread::spawn(move || {
+                    let detected = detect::detect_pc_installs();
+                    *slot.lock().unwrap() = Some(detected);
+                    wake_cb();
+                });
+            }
+            if paths.is_bundled_release()
+                && !macos_unwritable
+                && UpdateWorker::updates_configured()
+            {
+                update_worker.check_for_updates(true, paths.data_dir.clone());
+            }
+            if config.last_seen_version.is_none() {
+                config.last_seen_version = Some(CURRENT_VERSION.to_owned());
+                if paths.config_path.is_file() {
+                    let _ = config.save(&paths.config_path);
+                }
+            }
+        }
+
+        let whats_new_notice = load_pending_whats_new(&paths, &config);
+
         let mut app = Self {
             paths,
             config,
             page: None,
             game_ready: false,
             built_has_bf1: false,
+            freshness: Freshness::Unchecked,
+            freshness_cache: None,
             extension_catalog: Vec::new(),
             extension_profile: ExtensionProfile::default(),
             mods_worker,
             mods_snapshot: ModsSnapshot::default(),
             last_synced_mod_gen: 0,
             startup_error: None,
+            whats_new_notice,
             launch_force_desktop: false,
             bf1_present: false,
             bf2_present: false,
@@ -139,10 +224,25 @@ impl LauncherApp {
             can_build: false,
             build: None,
             last_build: None,
+            update_worker,
+            cache_summary: CacheSummary::default(),
+            pending_cache_summary,
+            pending_cache_clear,
+            clearing_cache: false,
+            pending_auto_detect,
+            show_cache_manager: false,
+            pack_survey: None,
+            pending_pack_survey: Arc::new(Mutex::new(None)),
+            surveying_packs: false,
+            macos_unwritable,
+            health_marked: false,
             toast: None,
             wake,
         };
         app.refresh_fs_state();
+        if let Some(note) = migration_notice {
+            app.show_toast_for(note, MIGRATION_TOAST_SECS);
+        }
         app
     }
 
@@ -152,14 +252,101 @@ impl LauncherApp {
         let built = self.paths.built_status();
         self.game_ready = built.ready;
         self.built_has_bf1 = built.has_bf1;
+        self.freshness = build_stamp::check_cached(&self.paths, &mut self.freshness_cache);
         self.bf1_present = self.config.bf1.is_present();
         self.bf2_present = self.config.bf2.is_present();
         self.can_build = self.paths.can_build();
+        self.macos_unwritable = self.paths.macos_translocated_or_unwritable();
         self.extension_catalog = self.paths.probe_bundled_extensions();
         self.extension_profile = ExtensionProfile::load(&self.paths.extensions_profile_path());
         self.startup_error = StartupErrorReport::load(&self.paths.startup_error_path());
+        self.trigger_cache_summary();
         self.save_stock_sources();
         self.trigger_mod_scan();
+    }
+
+    fn trigger_cache_summary(&self) {
+        let cache = self.paths.mod_cache();
+        let slot = Arc::clone(&self.pending_cache_summary);
+        let wake = Arc::clone(&self.wake);
+        std::thread::spawn(move || {
+            let summary = cache.summarize();
+            *slot.lock().unwrap() = Some(summary);
+            wake();
+        });
+    }
+
+    fn poll_background_tasks(&mut self) {
+        let summary = self.pending_cache_summary.lock().unwrap().take();
+        if let Some(summary) = summary {
+            self.cache_summary = summary;
+        }
+        let clear_res = self.pending_cache_clear.lock().unwrap().take();
+        if let Some(res) = clear_res {
+            self.clearing_cache = false;
+            match res {
+                Ok(()) => {
+                    self.cache_summary = CacheSummary::default();
+                    self.show_toast("Cleared converted mod cache (saves kept)");
+                    self.trigger_cache_summary();
+                    self.trigger_mod_scan();
+                }
+                Err(err) => {
+                    self.show_toast(err);
+                    // Conversions skipped during the clear resume on rescan.
+                    self.trigger_mod_scan();
+                }
+            }
+        }
+        let survey = self.pending_pack_survey.lock().unwrap().take();
+        if let Some(survey) = survey {
+            self.surveying_packs = false;
+            self.pack_survey = Some(survey);
+        }
+        let detected = self.pending_auto_detect.lock().unwrap().take();
+        if let Some(detected) = detected {
+            self.config.auto_detect_done = true;
+            let mut changed = false;
+            if !self.config.bf1.has_any() {
+                if let Some(p) = detected.bf1 {
+                    self.config.bf1.set_path(Platform::Pc, p);
+                    changed = true;
+                }
+            }
+            if !self.config.bf2.has_any() {
+                if let Some(p) = detected.bf2 {
+                    self.config.bf2.set_path(Platform::Pc, p);
+                    changed = true;
+                }
+            }
+            if changed || self.paths.config_path.is_file() {
+                self.save_config();
+            }
+        }
+    }
+
+    /// Called once after the first UI frame is presented so `.healthy` is only
+    /// written once the window and GPU renderer actually started (S1).
+    pub fn on_first_frame_presented(&mut self) {
+        if !self.health_marked {
+            self.health_marked = true;
+            crate::updater::mark_current_version_healthy(&self.paths);
+        }
+    }
+
+    pub fn is_installing_update(&self) -> bool {
+        self.update_worker.is_installing()
+    }
+
+    /// True only during the brief final promote + pointer flip (S7).
+    pub fn is_promoting_update(&self) -> bool {
+        self.update_worker.is_promoting()
+    }
+
+    pub fn cancel_update_if_downloading(&self) {
+        if self.update_worker.is_installing() && !self.update_worker.is_promoting() {
+            self.update_worker.cancel_download();
+        }
     }
 
     fn save_stock_sources(&self) {
@@ -171,6 +358,13 @@ impl LauncherApp {
     pub fn cancel_build_if_running(&self) {
         if let Some(handle) = &self.build {
             handle.cancel();
+        }
+    }
+
+    /// Exit paths: kill setup children before the process can end.
+    pub fn stop_build_for_exit(&self) {
+        if let Some(handle) = &self.build {
+            handle.cancel_blocking();
         }
     }
 
@@ -197,6 +391,13 @@ impl LauncherApp {
         self.startup_error = None;
     }
 
+    pub fn dismiss_whats_new(&mut self) {
+        self.whats_new_notice = None;
+        let _ = std::fs::remove_file(self.paths.data_dir.join("whats_new.json"));
+        self.config.last_seen_version = Some(CURRENT_VERSION.to_owned());
+        self.save_config();
+    }
+
     pub fn set_extension_enabled(&mut self, id: &str, enabled: bool) {
         self.extension_profile.set_enabled(id, enabled);
         self.save_extension_profile();
@@ -210,8 +411,13 @@ impl LauncherApp {
             .resolve(&self.extension_profile, &StartupOverrides::default())
     }
 
-    pub(crate) fn show_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(3)));
+    pub fn show_toast(&mut self, msg: impl Into<String>) {
+        self.show_toast_for(msg, 3);
+    }
+
+    /// A toast that stays `secs` seconds (long notes the player must read).
+    pub fn show_toast_for(&mut self, msg: impl Into<String>, secs: u64) {
+        self.toast = Some((msg.into(), Instant::now() + Duration::from_secs(secs)));
     }
 
     fn poll_build(&mut self) {
@@ -230,6 +436,9 @@ impl LauncherApp {
                 self.bf2_cleared = false;
             }
             self.refresh_fs_state();
+            if self.page == Some(Page::Textures) {
+                self.trigger_pack_survey();
+            }
         }
     }
 
@@ -308,7 +517,11 @@ impl LauncherApp {
         let mut actions = HostActions::default();
         self.poll_build();
         self.poll_mods(Some(ctx));
+        self.poll_background_tasks();
         let building = self.build.is_some();
+        let updating = self.update_worker.is_busy();
+        let installing_update = self.update_worker.is_installing();
+        let promoting_update = self.update_worker.is_promoting();
         let mod_block = self.play_blocking_reason();
 
         if let Some((_, until)) = &self.toast {
@@ -353,10 +566,9 @@ impl LauncherApp {
                 );
                 ui.add_space(25.0);
 
-                let play_enabled = self.game_ready && !building && mod_block.is_none();
+                let play_enabled = self.can_launch();
                 if sidebar_nav_button(ui, "Play", false, play_enabled) {
-                    self.launch_force_desktop = false;
-                    actions.launch_and_close = true;
+                    self.try_launch(false, &mut actions);
                 }
                 if sidebar_nav_button(ui, "Setup", self.page == Some(Page::Setup), true) {
                     self.page = Some(Page::Setup);
@@ -364,13 +576,19 @@ impl LauncherApp {
                 if sidebar_nav_button(ui, "Mods", self.page == Some(Page::Mods), true) {
                     self.page = Some(Page::Mods);
                 }
+                if sidebar_nav_button(ui, "Textures", self.page == Some(Page::Textures), true) {
+                    if self.page != Some(Page::Textures) {
+                        self.trigger_pack_survey();
+                    }
+                    self.page = Some(Page::Textures);
+                }
                 if sidebar_nav_button(ui, "Options", self.page == Some(Page::Options), true) {
                     self.page = Some(Page::Options);
                 }
 
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    if sidebar_nav_button(ui, "Exit", false, true) {
+                    if sidebar_nav_button(ui, "Exit", false, !promoting_update) {
                         actions.close = true;
                     }
                 });
@@ -385,9 +603,27 @@ impl LauncherApp {
                 bottom: 28,
             }))
             .show(ctx, |ui| {
+                if self.macos_unwritable {
+                    draw_notice_box(
+                        ui,
+                        Color32::from_rgb(0xfd, 0xf3, 0xf2),
+                        DOT_MISSING,
+                        TEXT_PRIMARY,
+                        "Move OpenBF.app to Applications (or a writable folder) before building or updating.",
+                    );
+                    ui.add_space(10.0);
+                }
                 if self.startup_error.is_some() {
-                    self.draw_startup_error_banner(ui, building, &mut actions);
+                    self.draw_startup_error_banner(ui, building || installing_update, &mut actions);
                     ui.add_space(14.0);
+                }
+                if self.whats_new_notice.is_some() {
+                    self.draw_whats_new_banner(ui);
+                    ui.add_space(12.0);
+                }
+                if self.freshness.needs_rebuild() && !building {
+                    self.draw_rebuild_notice(ui, installing_update);
+                    ui.add_space(10.0);
                 }
                 if let Some(reason) = &mod_block {
                     draw_notice_box(
@@ -400,16 +636,19 @@ impl LauncherApp {
                     ui.add_space(10.0);
                 }
                 match self.page {
-                    Some(Page::Setup) => self.draw_setup_page(ui, building),
+                    Some(Page::Setup) => self.draw_setup_page(ui, building, installing_update),
                     Some(Page::Mods) => self.draw_mods_page(ui),
-                    Some(Page::Options) => self.draw_options_page(ui, building),
+                    Some(Page::Textures) => self.draw_textures_page(ui, building, installing_update),
+                    Some(Page::Options) => {
+                        self.draw_options_page(ui, building, updating, installing_update)
+                    }
                     None => {}
                 }
                 self.draw_status_dots(ui);
             });
 
         // Frameless drag strip + minimize/close controls painted on top.
-        self.draw_window_chrome(ctx, &mut actions);
+        self.draw_window_chrome(ctx, promoting_update, &mut actions);
 
         if let Some((msg, _)) = &self.toast {
             draw_toast(ctx, msg);
@@ -418,7 +657,7 @@ impl LauncherApp {
         actions
     }
 
-    fn draw_setup_page(&mut self, ui: &mut egui::Ui, building: bool) {
+    fn draw_setup_page(&mut self, ui: &mut egui::Ui, building: bool, updating: bool) {
         ui.label(
             egui::RichText::new("Setup")
                 .font(bold_font(17.0))
@@ -471,13 +710,37 @@ impl LauncherApp {
                 } else {
                     "Build game"
                 };
-                if primary_button(ui, label, Vec2::new(112.0, 32.0), sources_ok && can_build) {
-                    let wake = Arc::clone(&self.wake);
-                    let with_bf1 = self.config.bf1.has_any();
-                    let handle = BuildHandle::start(&self.paths, &self.config, move || wake());
-                    self.building_with_bf1 = with_bf1;
-                    self.last_build = Some(handle.snapshot());
-                    self.build = Some(handle);
+                if primary_button(
+                    ui,
+                    label,
+                    Vec2::new(112.0, 32.0),
+                    sources_ok && can_build && !updating && !self.macos_unwritable,
+                ) {
+                    self.start_build();
+                }
+                ui.add_space(8.0);
+                if flat_button(ui, "Auto-detect", Vec2::new(98.0, 32.0), true) {
+                    let detected = detect::detect_pc_installs();
+                    let mut found_any = false;
+                    if let Some(p) = detected.bf1 {
+                        self.config.bf1.platform = Platform::Pc;
+                        self.config.bf1.set_path(Platform::Pc, p);
+                        self.bf1_cleared = false;
+                        found_any = true;
+                    }
+                    if let Some(p) = detected.bf2 {
+                        self.config.bf2.platform = Platform::Pc;
+                        self.config.bf2.set_path(Platform::Pc, p);
+                        self.bf2_cleared = false;
+                        found_any = true;
+                    }
+                    if found_any {
+                        self.save_config();
+                        self.refresh_fs_state();
+                        self.show_toast("Detected PC installation(s)");
+                    } else {
+                        self.show_toast("No Steam/GOG Battlefront installs found");
+                    }
                 }
                 if !can_build {
                     ui.add_space(10.0);
@@ -528,7 +791,7 @@ impl LauncherApp {
 
             ui.add_space(8.0);
             let status_text = match &snap.outcome {
-                Some(BuildOutcome::Succeeded) => "Setup complete — ready to play.".to_string(),
+                Some(BuildOutcome::Succeeded) => format!("{} — ready to play.", snap.step_label),
                 Some(BuildOutcome::Cancelled) => "Setup cancelled.".to_string(),
                 Some(BuildOutcome::Failed(err)) => format!("Failed: {err}"),
                 None => {
@@ -559,7 +822,98 @@ impl LauncherApp {
         }
     }
 
-    fn draw_options_page(&mut self, ui: &mut egui::Ui, building: bool) {
+    /// Start setup (Build game, Rebuild game, or the update rebuild).
+    fn start_build(&mut self) {
+        let wake = Arc::clone(&self.wake);
+        let with_bf1 = self.config.bf1.has_any();
+        let handle = BuildHandle::start(&self.paths, &self.config, move || wake());
+        self.building_with_bf1 = with_bf1;
+        self.last_build = Some(handle.snapshot());
+        self.build = Some(handle);
+    }
+
+    /// Every condition for starting the game: built, current (or relinkable),
+    /// no build, update install or cache clear running, and no mod blocking it.
+    pub(crate) fn can_launch(&self) -> bool {
+        self.game_ready
+            && self.freshness.playable()
+            && self.build.is_none()
+            && !self.update_worker.is_installing()
+            && !self.clearing_cache
+            && self.play_blocking_reason().is_none()
+    }
+
+    /// The one way to start the game: checks [`Self::can_launch`], relinks when
+    /// needed, then asks the host to launch. Returns whether it will launch.
+    pub(crate) fn try_launch(&mut self, force_desktop: bool, actions: &mut HostActions) -> bool {
+        if !self.can_launch() || !self.prepare_play() {
+            return false;
+        }
+        self.launch_force_desktop = force_desktop;
+        actions.launch_and_close = true;
+        true
+    }
+
+    /// Bring the built game up to the installed engine before Play. Returns
+    /// false (with a toast) when it cannot start.
+    pub(crate) fn prepare_play(&mut self) -> bool {
+        if self.freshness != Freshness::Relink {
+            return self.freshness.playable();
+        }
+        match build_stamp::relink(&self.paths) {
+            Ok(()) => {
+                self.freshness = Freshness::Current;
+                true
+            }
+            Err(e) => {
+                self.freshness = Freshness::Rebuild(RebuildReason::EngineNotSeparable);
+                // Keep the answer until the files change.
+                if let Some((_, cached)) = &mut self.freshness_cache {
+                    *cached = self.freshness.clone();
+                }
+                self.show_toast(format!("Update needs a rebuild: {e:#}"));
+                false
+            }
+        }
+    }
+
+    /// The one notice and button shown while an update needs a rebuild.
+    fn draw_rebuild_notice(&mut self, ui: &mut egui::Ui, updating: bool) {
+        let why = match self.freshness {
+            Freshness::Rebuild(RebuildReason::NoStamp) => {
+                "The game was built by an older launcher or its last build did not finish."
+            }
+            _ => "This update changes the game data.",
+        };
+        let bf1_ok = !self.config.bf1.has_any() || self.bf1_present;
+        let sources_ok = self.bf2_present && bf1_ok;
+        let can_start = sources_ok && self.can_build && !updating && !self.macos_unwritable;
+        let tail = if sources_ok {
+            "Rebuild it from your game files to play. Profiles and saves are kept."
+        } else {
+            "Set your Battlefront II files in Setup, then rebuild. Profiles and saves are kept."
+        };
+        draw_notice_box(
+            ui,
+            Color32::from_rgb(0xff, 0xfb, 0xeb),
+            DOT_BUILDING,
+            TEXT_PRIMARY,
+            &format!("Update needs a rebuild. {why} {tail}"),
+        );
+        ui.add_space(8.0);
+        if primary_button(ui, "Rebuild game", Vec2::new(112.0, 32.0), can_start) {
+            self.page = Some(Page::Setup);
+            self.start_build();
+        }
+    }
+
+    fn draw_options_page(
+        &mut self,
+        ui: &mut egui::Ui,
+        building: bool,
+        updating: bool,
+        installing_update: bool,
+    ) {
         ui.label(
             egui::RichText::new("Options")
                 .font(bold_font(17.0))
@@ -650,14 +1004,282 @@ impl LauncherApp {
         ui.horizontal(|ui| {
             row_label(ui, "Logs", 104.0);
             if flat_button(ui, "Open logs folder", Vec2::new(136.0, 32.0), true) {
-                if let Err(e) = open_folder(&self.paths.logs_dir) {
-                    self.show_toast(format!("{e}"));
+                let (folder, note) = logs_folder_to_open(&self.paths, cfg!(windows));
+                match open_folder(&folder) {
+                    Ok(()) => {
+                        if let Some(note) = note {
+                            self.show_toast(note);
+                        }
+                    }
+                    Err(e) => self.show_toast(format!("{e}")),
                 }
             }
         });
 
+        // GitHub Releases update row (bundled signed releases only — hidden in
+        // dev checkouts and while signing keys are not embedded).
+        if self.paths.is_bundled_release() && UpdateWorker::updates_configured() {
+            ui.add_space(21.0);
+            let update_state = self.update_worker.snapshot();
+            ui.horizontal(|ui| {
+                row_label(ui, "Updates", 104.0);
+                match &update_state {
+                    UpdateState::Available(info) => {
+                        let btn = format!("Install {}", info.tag);
+                        if primary_button(
+                            ui,
+                            &btn,
+                            Vec2::new(136.0, 32.0),
+                            !building && !updating && !self.macos_unwritable,
+                        ) {
+                            self.update_worker
+                                .install_update(self.paths.clone(), (**info).clone());
+                        }
+                    }
+                    UpdateState::Checking => {
+                        let _ = flat_button(ui, "Checking...", Vec2::new(136.0, 32.0), false);
+                    }
+                    UpdateState::Installing(_) => {
+                        let _ = flat_button(ui, "Updating...", Vec2::new(136.0, 32.0), false);
+                    }
+                    UpdateState::InstalledRestartRequired(_) => {
+                        let _ =
+                            flat_button(ui, "Restart required", Vec2::new(136.0, 32.0), false);
+                    }
+                    _ => {
+                        if flat_button(
+                            ui,
+                            "Check for updates",
+                            Vec2::new(136.0, 32.0),
+                            !building && !updating && !self.macos_unwritable,
+                        ) {
+                            self.update_worker
+                                .check_for_updates(false, self.paths.data_dir.clone());
+                        }
+                    }
+                }
+                ui.add_space(10.0);
+                let (status, color) = match &update_state {
+                    UpdateState::Idle => (format!("v{CURRENT_VERSION}"), TEXT_MUTED),
+                    UpdateState::Checking => ("Checking GitHub Releases...".to_owned(), TEXT_MUTED),
+                    UpdateState::UpToDate => (format!("Up to date (v{CURRENT_VERSION})"), DOT_READY),
+                    UpdateState::Available(info) => (
+                        match info.whats_new.headline_summary() {
+                            Some(summary) => format!("{} available — {summary}", info.tag),
+                            None => format!("{} available (current v{CURRENT_VERSION})", info.tag),
+                        },
+                        DOT_READY,
+                    ),
+                    UpdateState::Installing(msg) => (msg.clone(), DOT_BUILDING),
+                    UpdateState::InstalledRestartRequired(tag) => {
+                        (format!("Updated to {tag} — restart OpenBF"), DOT_READY)
+                    }
+                    UpdateState::Failed(err) => (err.clone(), DOT_MISSING),
+                };
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(status)
+                            .font(regular_font(12.0))
+                            .color(color),
+                    )
+                    .truncate(),
+                );
+            });
+
+            if let UpdateState::Available(info) = &update_state {
+                if !info.whats_new.is_empty() {
+                    ui.add_space(6.0);
+                    for item in info.whats_new.added.iter().take(2) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(112.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("New: {item}"))
+                                        .font(regular_font(11.5))
+                                        .color(TEXT_MUTED),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                    for item in info.whats_new.fixed.iter().take(2) {
+                        ui.horizontal(|ui| {
+                            ui.add_space(112.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("Fixed: {item}"))
+                                        .font(regular_font(11.5))
+                                        .color(TEXT_MUTED),
+                                )
+                                .truncate(),
+                            );
+                        });
+                    }
+                }
+            }
+        }
+
+        ui.add_space(21.0);
+
+        // Portable mod cache row (all data stays inside openbf_data/mod_cache/).
+        let cache_busy = building
+            || installing_update
+            || self.clearing_cache
+            || self.mods_snapshot.converting_id.is_some();
+        ui.horizontal(|ui| {
+            row_label(ui, "Mod cache", 104.0);
+            let toggle_label = if self.show_cache_manager {
+                "Hide cache"
+            } else {
+                "Manage cache"
+            };
+            if flat_button(ui, toggle_label, Vec2::new(136.0, 32.0), !cache_busy) {
+                self.show_cache_manager = !self.show_cache_manager;
+                if self.show_cache_manager {
+                    self.trigger_cache_summary();
+                }
+            }
+            ui.add_space(10.0);
+            let total_label = if self.cache_summary.total_bytes() == 0 {
+                "Empty".to_owned()
+            } else {
+                format!(
+                    "{} ({} files)",
+                    format_bytes(self.cache_summary.total_bytes()),
+                    self.cache_summary.mod_cache_files
+                )
+            };
+            ui.label(
+                egui::RichText::new(total_label)
+                    .font(regular_font(12.0))
+                    .color(TEXT_MUTED),
+            );
+        });
+
+        if self.show_cache_manager {
+            ui.add_space(10.0);
+            self.draw_cache_manager_panel(ui, cache_busy);
+        }
+
         if changed {
             self.save_config();
+        }
+    }
+
+    fn draw_cache_manager_panel(&mut self, ui: &mut egui::Ui, busy: bool) {
+        let cache = self.paths.mod_cache();
+        let width = ui.available_width();
+        Frame::new()
+            .fill(BG_SIDEBAR)
+            .stroke(Stroke::new(1.0_f32, BORDER_SIDEBAR))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width((width - 24.0).max(160.0));
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Converted mod cache (openbf_data/mod_cache)")
+                            .font(bold_font(12.0))
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        let has_data = self.cache_summary.total_bytes() > 0;
+                        let btn_label = if self.clearing_cache {
+                            "Clearing..."
+                        } else {
+                            "Clear cache"
+                        };
+                        if flat_button(ui, btn_label, Vec2::new(92.0, 24.0), !busy && has_data) {
+                            self.clearing_cache = true;
+                            let slot = Arc::clone(&self.pending_cache_clear);
+                            let wake = Arc::clone(&self.wake);
+                            std::thread::spawn(move || {
+                                let res = cache.clear().map_err(|e| format!("{e}"));
+                                *slot.lock().unwrap() = Some(res);
+                                wake();
+                            });
+                        }
+                    });
+                });
+
+                ui.add_space(4.0);
+                let msg = if self.cache_summary.mod_cache_bytes == 0 {
+                    "No converted mod files cached yet.".to_owned()
+                } else {
+                    format!(
+                        "{} across {} cached file(s). Clearing forces mods to reconvert next launch.",
+                        format_bytes(self.cache_summary.mod_cache_bytes),
+                        self.cache_summary.mod_cache_files
+                    )
+                };
+                ui.label(
+                    egui::RichText::new(msg)
+                        .font(regular_font(11.5))
+                        .color(TEXT_MUTED),
+                );
+            });
+    }
+
+    fn draw_whats_new_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(notes) = self.whats_new_notice.clone() else {
+            return;
+        };
+        let mut dismiss = false;
+        let width = ui.available_width();
+        let title_ver = if notes.version.starts_with(['v', 'V']) {
+            notes.version.clone()
+        } else {
+            format!("v{}", notes.version)
+        };
+        Frame::new()
+            .fill(Color32::from_rgb(0xf2, 0xf9, 0xf4))
+            .stroke(Stroke::new(1.0_f32, DOT_READY))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width((width - 24.0).max(160.0));
+                ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new(format!("What's New in {title_ver}"))
+                            .font(bold_font(13.5))
+                            .color(TEXT_PRIMARY),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if flat_button(ui, "Dismiss", Vec2::new(72.0, 24.0), true) {
+                            dismiss = true;
+                        }
+                    });
+                });
+                if notes.is_empty() {
+                    ui.label(
+                        egui::RichText::new(format!("OpenBF was updated to {title_ver}."))
+                            .font(regular_font(12.0))
+                            .color(TEXT_NAV),
+                    );
+                } else {
+                    for item in &notes.added {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("• New: {item}"))
+                                    .font(regular_font(12.0))
+                                    .color(TEXT_PRIMARY),
+                            )
+                            .wrap(),
+                        );
+                    }
+                    for item in &notes.fixed {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!("• Fixed: {item}"))
+                                    .font(regular_font(12.0))
+                                    .color(TEXT_NAV),
+                            )
+                            .wrap(),
+                        );
+                    }
+                }
+            });
+        if dismiss {
+            self.dismiss_whats_new();
         }
     }
 
@@ -712,12 +1334,11 @@ impl LauncherApp {
                             ui,
                             "Play in Desktop Mode",
                             Vec2::new(156.0, 28.0),
-                            self.game_ready && !building,
+                            !building && self.can_launch(),
                         )
+                        && self.try_launch(true, actions)
                     {
                         clear_error = true;
-                        self.launch_force_desktop = true;
-                        actions.launch_and_close = true;
                     }
                     if self.extension_profile.is_enabled(&report.extension_id)
                         && flat_button(
@@ -756,8 +1377,14 @@ impl LauncherApp {
         paint_status_row(ui.painter(), right_x, row2_y, "Battlefront II", bf2_state);
     }
 
-    fn draw_window_chrome(&self, ctx: &egui::Context, actions: &mut HostActions) {
+    fn draw_window_chrome(
+        &mut self,
+        ctx: &egui::Context,
+        installing_update: bool,
+        actions: &mut HostActions,
+    ) {
         let screen = ctx.viewport_rect();
+        let mut close_blocked = false;
         egui::Area::new(Id::new("window_chrome"))
             .fixed_pos(Pos2::new(SIDEBAR_WIDTH, 0.0))
             .order(Order::Foreground)
@@ -777,11 +1404,66 @@ impl LauncherApp {
                         actions.minimize = true;
                     }
                     if chrome_button(ui, ChromeIcon::Close) {
-                        actions.close = true;
+                        if installing_update {
+                            close_blocked = true;
+                        } else {
+                            actions.close = true;
+                        }
                     }
                 });
             });
+        if close_blocked {
+            self.show_toast("Wait for the update to finish before closing");
+        }
     }
+}
+
+/// The folder "Open logs folder" opens, and a note when it is not the logs
+/// folder. Session logs are written on Linux and macOS only; on Windows, or
+/// before the first session, open the data folder and say what is there.
+pub(crate) fn logs_folder_to_open(
+    paths: &LauncherPaths,
+    windows: bool,
+) -> (PathBuf, Option<String>) {
+    let has_files = |dir: &std::path::Path| {
+        std::fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some())
+    };
+    if has_files(&paths.logs_dir) {
+        return (paths.logs_dir.clone(), None);
+    }
+    let found: Vec<&str> = [
+        ("playtest", "playtest (black box)"),
+        ("session_stats", "session_stats (round stats)"),
+    ]
+    .into_iter()
+    .filter(|(dir, _)| has_files(&paths.data_dir.join(dir)))
+    .map(|(_, label)| label)
+    .collect();
+    let first = if windows {
+        "The Windows game does not write session logs yet."
+    } else {
+        "No session logs yet."
+    };
+    let rest = if found.is_empty() {
+        "Opened the data folder.".to_owned()
+    } else {
+        format!("Opened the data folder: {}.", found.join(", "))
+    };
+    (paths.data_dir.clone(), Some(format!("{first} {rest}")))
+}
+
+fn load_pending_whats_new(paths: &LauncherPaths, config: &LauncherConfig) -> Option<WhatsNew> {
+    let prev = config.last_seen_version.as_deref()?;
+    if prev == CURRENT_VERSION {
+        return None;
+    }
+    let notes = WhatsNew::load(&paths.data_dir.join("whats_new.json"))
+        .filter(|n| n.version.trim_start_matches(['v', 'V']) == CURRENT_VERSION)
+        .unwrap_or_else(|| WhatsNew {
+            version: format!("v{CURRENT_VERSION}"),
+            ..WhatsNew::default()
+        });
+    Some(notes)
 }
 
 fn paint_status_row(
@@ -1660,6 +2342,175 @@ mod tests {
     use extensions::{ExtensionOrigin, OPENBF_VR_ID};
 
     #[test]
+    fn logs_button_opens_real_logs_or_says_what_the_data_folder_holds() {
+        let dir = std::env::temp_dir().join(format!("openbf_logs_btn_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+
+        let (folder, note) = logs_folder_to_open(&paths, true);
+        assert_eq!(folder, paths.data_dir);
+        assert_eq!(
+            note.as_deref(),
+            Some("The Windows game does not write session logs yet. Opened the data folder.")
+        );
+
+        std::fs::create_dir_all(paths.data_dir.join("playtest")).unwrap();
+        std::fs::write(paths.data_dir.join("playtest").join("snap.json"), b"{}").unwrap();
+        let (_, note) = logs_folder_to_open(&paths, false);
+        assert_eq!(
+            note.as_deref(),
+            Some("No session logs yet. Opened the data folder: playtest (black box).")
+        );
+
+        std::fs::create_dir_all(&paths.logs_dir).unwrap();
+        std::fs::write(paths.logs_dir.join("openbf-1.log"), b"x").unwrap();
+        assert_eq!(
+            logs_folder_to_open(&paths, false),
+            (paths.logs_dir.clone(), None)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rebuild_notice_blocks_play_until_the_game_is_rebuilt() {
+        let dir = std::env::temp_dir().join(format!("openbf_rebuild_ui_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+        let mut app = LauncherApp::new(paths, || {});
+        app.game_ready = true;
+        app.freshness = Freshness::Rebuild(RebuildReason::DataChanged);
+        assert!(!app.prepare_play());
+        let ctx = egui::Context::default();
+        LauncherApp::configure_style(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WINDOW_WIDTH, WINDOW_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let mut texts = Vec::new();
+        let out = ctx.run(input, |ctx| {
+            let _ = app.ui(ctx);
+        });
+        for clipped in &out.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts);
+        }
+        assert!(
+            texts
+                .iter()
+                .any(|(t, _)| t.starts_with("Update needs a rebuild.")),
+            "{texts:?}"
+        );
+        app.freshness = Freshness::Current;
+        assert!(app.prepare_play());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Click the button labelled `label` (found in the last frame) and return
+    /// the host actions of the frame that saw the release.
+    /// Run frames until the first background mod scan is done. While it runs,
+    /// Play is blocked ("Scanning mods...") and the Mods page changes layout,
+    /// so a click measured before it ends can miss.
+    fn wait_for_mod_scan(app: &mut LauncherApp, ctx: &egui::Context, input: &egui::RawInput) {
+        for _ in 0..250 {
+            let _ = ctx.run(input.clone(), |ctx| {
+                let _ = app.ui(ctx);
+            });
+            if !app.mods_snapshot.scanning && app.last_synced_mod_gen > 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        panic!("timed out waiting for the background mod scan");
+    }
+
+    fn click_text(app: &mut LauncherApp, ctx: &egui::Context, label: &str) -> HostActions {
+        let base = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WINDOW_WIDTH, WINDOW_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        wait_for_mod_scan(app, ctx, &base);
+        let mut last = HostActions::default();
+        let out = ctx.run(base.clone(), |ctx| last = app.ui(ctx));
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts);
+        }
+        let pos = texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label} not drawn: {texts:?}"))
+            .1
+            .center();
+        let mut actions = HostActions::default();
+        for events in [
+            vec![egui::Event::PointerMoved(pos)],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        ] {
+            let mut input = base.clone();
+            input.events = events;
+            let _ = ctx.run(input, |ctx| {
+                let a = app.ui(ctx);
+                actions.launch_and_close |= a.launch_and_close;
+            });
+        }
+        actions
+    }
+
+    #[test]
+    fn desktop_mode_retry_obeys_the_rebuild_gate() {
+        let dir = std::env::temp_dir().join(format!("openbf_desktop_gate_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+        StartupErrorReport::new(
+            OPENBF_VR_ID,
+            "OpenBF VR",
+            "No compatible OpenXR runtime found.",
+            "",
+            true,
+        )
+        .save(&paths.startup_error_path())
+        .unwrap();
+        let mut app = LauncherApp::new(paths, || {});
+        assert!(app.startup_error.is_some());
+        app.game_ready = true;
+        let ctx = egui::Context::default();
+        LauncherApp::configure_style(&ctx);
+
+        // A stale game: the retry button must not start it.
+        app.freshness = Freshness::Rebuild(RebuildReason::DataChanged);
+        let actions = click_text(&mut app, &ctx, "Play in Desktop Mode");
+        assert!(!actions.launch_and_close);
+        assert!(app.startup_error.is_some());
+        let mut direct = HostActions::default();
+        assert!(!app.try_launch(true, &mut direct));
+        assert!(!direct.launch_and_close);
+
+        // Control: the same click launches a current game in desktop mode.
+        app.freshness = Freshness::Current;
+        let actions = click_text(&mut app, &ctx, "Play in Desktop Mode");
+        assert!(actions.launch_and_close);
+        assert!(app.launch_force_desktop);
+        assert!(app.startup_error.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn headless_ui_renders_setup_and_options_without_panic() {
         let dir =
             std::env::temp_dir().join(format!("openbf_launcher_ui_test_{}", std::process::id()));
@@ -1692,6 +2543,7 @@ mod tests {
             None,
             Some(Page::Setup),
             Some(Page::Mods),
+            Some(Page::Textures),
             Some(Page::Options),
         ] {
             app.page = page;
@@ -1771,9 +2623,7 @@ mod tests {
             ..Default::default()
         };
 
-        let _ = ctx.run(base_input.clone(), |ctx| {
-            let _ = app.ui(ctx);
-        });
+        wait_for_mod_scan(&mut app, &ctx, &base_input);
         let out = ctx.run(base_input.clone(), |ctx| {
             let _ = app.ui(ctx);
         });
@@ -1907,6 +2757,62 @@ mod tests {
         // Clearing BF2 immediately turns BF2 red as well.
         app.bf2_cleared = true;
         assert_eq!(app.bf2_dot_state(), DotState::Missing);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn whats_new_banner_appears_after_version_upgrade_and_dismisses_cleanly() {
+        let dir = std::env::temp_dir().join(format!(
+            "openbf_launcher_whats_new_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+
+        let cfg = LauncherConfig {
+            last_seen_version: Some("0.0.1".to_owned()),
+            ..LauncherConfig::default()
+        };
+        cfg.save(&paths.config_path).unwrap();
+        let notes = WhatsNew {
+            version: format!("v{CURRENT_VERSION}"),
+            added: vec!["Delta updates skip unchanged ffmpeg".to_owned()],
+            fixed: vec!["Cleaner startup banner".to_owned()],
+        };
+        notes.save(&paths.data_dir.join("whats_new.json")).unwrap();
+
+        let mut app = LauncherApp::new(paths.clone(), || {});
+        assert!(app.whats_new_notice.is_some());
+
+        let ctx = egui::Context::default();
+        LauncherApp::configure_style(&ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(
+                Pos2::ZERO,
+                Vec2::new(WINDOW_WIDTH, WINDOW_HEIGHT),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run(input, |ctx| {
+            let _ = app.ui(ctx);
+        });
+        let mut texts = Vec::new();
+        for clipped in &out.shapes {
+            collect_shape_texts(&clipped.shape, &mut texts);
+        }
+        assert!(texts
+            .iter()
+            .any(|(t, _)| t.contains(&format!("What's New in v{CURRENT_VERSION}"))));
+        assert!(texts
+            .iter()
+            .any(|(t, _)| t.contains("Delta updates skip unchanged ffmpeg")));
+
+        app.dismiss_whats_new();
+        assert!(app.whats_new_notice.is_none());
+        let reloaded = LauncherConfig::load(&paths.config_path);
+        assert_eq!(reloaded.last_seen_version.as_deref(), Some(CURRENT_VERSION));
+        assert!(!paths.data_dir.join("whats_new.json").exists());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -130,6 +130,17 @@ fn every_actual_hero_sound_has_decodable_content_or_an_exact_original_cut() {
         assert!(!track.takes.is_empty(), "{name}: no music takes");
         for take in &track.takes {
             assert!(take.frames() > 0 && take.frequency > 0);
+            // A restoring bake streams its lossless take instead of the ADPCM.
+            if take.is_restored() {
+                let signal = audio::restored_has_signal(take)
+                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                assert!(signal, "{name}: silent music take {}", take.path.display());
+                println!(
+                    "hero_music_take {}",
+                    serde_json::json!({"hero":name,"name":music,"path":take.path,"restored":true,"frames":take.frames(),"channels":take.channels,"rate":take.frequency})
+                );
+                continue;
+            }
             let mut reader = audio::TakeReader::open(take.clone()).unwrap();
             let mut decoded = 0;
             let mut nonzero = false;
@@ -393,7 +404,7 @@ fn actual_hero_events_queue_authored_spawn_and_defeat_without_inventing_an_offer
         unit: walk.player,
         class: 0,
     }];
-    commander.calls(&walk.sim, &walk.teams);
+    commander.calls(&walk.sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
     assert!(commander
         .queue
         .step(0.0, |_| panic!("no authored offer voice"))
@@ -413,7 +424,21 @@ fn actual_hero_events_queue_authored_spawn_and_defeat_without_inventing_an_offer
             walk.sim.units[walk.player.index as usize].alive = false;
         }
         walk.sim.events = vec![event];
-        commander.calls(&walk.sim, &walk.teams);
+        commander.calls(&walk.sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
+        // Said at the hero (the hero manager's position), not as a 2-D
+        // commander line: positional, through the bank's gates.
+        let at = walk.sim.units[walk.player.index as usize].soldier.pos;
+        assert!(commander.queue.pending().is_empty());
+        let gated = commander.gate_calls(&mut lib, at + Vec3::new(20.0, 0.0, 0.0));
+        assert!(
+            gated
+                .iter()
+                .any(|(a, r)| a.name.as_deref() == Some(expected.as_str())
+                    && a.pos == at
+                    && !a.own
+                    && r.as_ref().is_ok_and(|l| l.mode_3d)),
+            "{gated:?}"
+        );
         let mut played_secs = 0.0;
         let line = commander.queue.step(wait, |line| {
             let (path,gain,secs)=lib.voice_take(&line.name).expect("queued real hero take");
@@ -424,7 +449,7 @@ fn actual_hero_events_queue_authored_spawn_and_defeat_without_inventing_an_offer
             Some(secs)
         }).unwrap();
         assert_eq!(line.name, expected);
-        assert!(!line.mode_3d);
+        assert!(line.mode_3d);
         wait = played_secs + core::announcer::VOICE_GAP_SECS + 0.01;
     }
 }

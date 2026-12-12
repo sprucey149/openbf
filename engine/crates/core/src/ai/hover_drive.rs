@@ -178,7 +178,19 @@ pub struct Order {
     /// point); `None` = no aim order. OURS, PROVISIONAL: set only by
     /// `seat_fight::hover_aim`, a driver fighting an enemy vehicle.
     pub aim: Option<Vec3>,
+    /// Card BNDY2 (OURS): the point [`UNSTICK_EDGE`] behind the hull lies
+    /// outside the map's boundary, so the unstick manoeuvre skips its backing
+    /// half and drives forward at once. On bf2_fel1 a snail tank stuck at
+    /// Hub71 backed 17 m up the slope past Warning4's edge, stuck there and
+    /// its driver died of the countdown, round after round. The PS2's
+    /// manoeuvre does not read the boundary (re-hover-ai.md H8).
+    /// measure: whether the PS2's hovers back out of the battlefield.
+    pub edge_behind: bool,
 }
+
+/// Card BNDY2 (OURS): how far behind the hull the unstick manoeuvre looks for
+/// the boundary before it backs up (m): about a second of backing.
+pub const UNSTICK_EDGE: f32 = 10.0;
 
 /// FUN_002a4400: a unit vector, (1, 0, 0) for a zero input.
 fn unit(v: Vec3) -> Vec3 {
@@ -332,7 +344,7 @@ pub fn sticks(
         *fwd0 = m.fwd;
     }
     if *state == 1 {
-        if fwd0.dot(m.fwd) < 0.0 {
+        if fwd0.dot(m.fwd) < 0.0 || o.edge_behind {
             *state = 2;
             began2 = true;
         }
@@ -403,6 +415,14 @@ pub fn stuck(f: &mut HoverAi, dt: f32, pos: Vec3, node: Vec3) -> bool {
     word
 }
 
+/// Card BNDY2: is the point [`UNSTICK_EDGE`] behind a hull at `pos` facing
+/// `fwd` (on the ground plane) outside the map's boundary?
+fn edge_behind(sim: &Sim, pos: Vec3, fwd: Vec3) -> bool {
+    let flat = Vec3::new(fwd.x, 0.0, fwd.z);
+    let back = pos - unit(flat) * UNSTICK_EDGE;
+    sim.boundary.outside(back.x, back.z)
+}
+
 /// The think of a bot at a hover's pilot seat (`ride::drive` hands it
 /// here): down its route by [`sticks`], out at the post, when the progress
 /// window has failed or routeless.
@@ -438,7 +458,17 @@ pub(super) fn drive(
     // into a wall with no stuck window to notice (BF2 POL1, MEDIUM).
     let bail = st.route().is_some_and(|r| r.stuck_run >= DRIVE_STUCK_BAIL)
         || (sim.nav.is_some() && st.route().is_none());
-    let Some(node) = node.filter(|_| !at_post && !bail) else {
+    // Card GCTF: in ground CTF a driver does not get out inside a damage
+    // region that hurts soldiers while he still has a node to drive at
+    // (BF2 POL1's vehicle-only arcs run through the vacuum, rate 60: riders
+    // got out there and died). Ground CTF only, so other modes keep their
+    // drive. OURS: measure: pol1 2-flag damage-region deaths (464 -> 112).
+    let hurts = crate::goals::ground_ctf(sim)
+        && sim
+            .damage_regions
+            .iter()
+            .any(|d| d.scales[0] > 0.0 && d.region.contains(pos));
+    let Some(node) = node.filter(|_| hurts || (!at_post && !bail)) else {
         super::ride::request_exit(st);
         nt.stuck_run = st.route().map_or(0, |r| r.stuck_run);
         return (pad, nt);
@@ -502,6 +532,7 @@ pub(super) fn drive(
         since_end: secs(ai.ended_at),
         since_state2: secs(Some(ai.state2_at)),
         held: [v.input.throttle, v.input.strafe],
+        edge_behind: edge_behind(sim, pos, v.rot * Vec3::Z),
     };
     let fwd = v.rot * Vec3::Z;
     let body = Body {

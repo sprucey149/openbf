@@ -465,17 +465,6 @@ impl Sim {
         self.award_bits(u) & (1 << medal) != 0 && !self.hero_unit(u)
     }
 
-    /// The cheats of vehicle `v`'s pilot (its pilot seat's rider): the
-    /// session's when no one holds the seat, as when cheats were one set.
-    pub(super) fn pilot_cheats(&self, v: &crate::vehicle::Vehicle) -> super::state::Cheats {
-        v.seats
-            .first()
-            .filter(|s| s.kind == crate::vehicle::SeatKind::Pilot)
-            .and_then(|s| s.occupant)
-            .and_then(|o| self.units.get(o.index as usize).filter(|u| u.gen == o.gen))
-            .map_or(self.cheats, |u| self.cheats_of(u))
-    }
-
     /// Does the driver of vehicle slot `i` (its pilot seat's rider) have the
     /// effect of stat medal `medal`? The PS2 asks the vehicle's controller.
     pub(super) fn driver_medal(&self, i: usize, medal: u16) -> bool {

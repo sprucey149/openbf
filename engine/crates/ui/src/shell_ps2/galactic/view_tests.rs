@@ -1,0 +1,672 @@
+//! The GC screens' shared views, their drawing and their hit tests.
+
+use super::view::{gc_page, GcPage, SCENARIO_Y_ADD};
+use super::*;
+use crate::hud_draw::frame_identity::art;
+use crate::hud_draw::{draw_shell_galactic, HudFrame};
+use crate::hud_tree::Hud;
+use crate::shell_ps2::{Page, ShellMenus};
+use crate::typography::{BODY, ITEM};
+use manifest::hud::HudLayout;
+
+fn hud() -> Hud {
+    let empty = HudLayout {
+        name: "t".into(),
+        nodes: Vec::new(),
+    };
+    Hud::new(&empty, &empty)
+}
+
+pub(super) fn menus_on(screen: GcScreen) -> ShellMenus {
+    let mut m = ShellMenus::new(&|_k, en| en.to_owned());
+    m.open_page(Page::GalacticConquest);
+    m.galactic.set_screen(screen);
+    m.on_page = 5.0;
+    m
+}
+
+/// The screen's animations, settled.
+pub(super) fn settled(m: &ShellMenus) -> GcAnimations {
+    let mut a = GcAnimations::default();
+    a.advance(&m.galactic, 2.0);
+    a
+}
+
+/// The frame `m` draws at `size` (and the value stacks' measured widths kept
+/// for the hit tests, as a drawn frame keeps them).
+pub(super) fn frame(m: &ShellMenus, anims: &GcAnimations, size: [f32; 2]) -> HudFrame {
+    draw_shell_galactic(&hud(), &art(), m, false, anims, size)
+}
+
+pub(super) fn target(
+    m: &ShellMenus,
+    anims: &GcAnimations,
+    point: [f32; 2],
+    size: [f32; 2],
+) -> Option<GcTarget> {
+    let art = art();
+    let item = art.menu_font(ITEM.face.role()).unwrap();
+    let body = art.menu_font(BODY.face.role()).unwrap();
+    gc_target_at(item, body, m, anims, point, size)
+}
+
+/// A window point where `m` hits `want` (drawn first), scanning the window
+/// every 4 pixels: the middle of the run of points that hit it on the line
+/// where it is widest.
+pub(super) fn point_of(
+    m: &ShellMenus,
+    anims: &GcAnimations,
+    size: [f32; 2],
+    want: GcTarget,
+) -> Option<[f32; 2]> {
+    frame(m, anims, size);
+    let art = art();
+    let item = art.menu_font(ITEM.face.role()).unwrap();
+    let body = art.menu_font(BODY.face.role()).unwrap();
+    let mut best: Option<(usize, [f32; 2])> = None;
+    let mut y = 2.0;
+    while y < size[1] {
+        let mut run: Vec<f32> = Vec::new();
+        let mut x = 2.0;
+        while x < size[0] {
+            if gc_target_at(item, body, m, anims, [x, y], size) == Some(want) {
+                run.push(x);
+            }
+            x += 4.0;
+        }
+        if !run.is_empty() && best.is_none_or(|(n, _)| run.len() > n) {
+            best = Some((run.len(), [run[run.len() / 2], y]));
+        }
+        y += 4.0;
+    }
+    best.map(|(_, p)| p)
+}
+
+fn shop_item(id: &str, owned: bool, affordable: bool) -> GcShopItem {
+    GcShopItem {
+        id: id.into(),
+        name: id.into(),
+        description: format!("{id} help"),
+        cost: 100,
+        owned,
+        affordable,
+    }
+}
+
+fn values(m: &ShellMenus) -> crate::pause_draw::StackView {
+    match gc_page(&m.galactic, "Back", "Select") {
+        GcPage::Values(v) => v,
+        other => panic!("not a value stack: {other:?}"),
+    }
+}
+
+#[test]
+fn every_screen_is_a_shared_component_view() {
+    // Scenarios: a left-justified shell stack at the original's container y, the
+    // difficulty as its note, the focused scenario's briefing.
+    let m = menus_on(GcScreen::ScenarioSelect);
+    let GcPage::Scenarios { stack, briefing } = gc_page(&m.galactic, "Back", "Select") else {
+        panic!("scenarios");
+    };
+    assert!(stack.left);
+    assert!((stack.y_add - -44.8).abs() < 1.0e-3 && stack.y_add == SCENARIO_Y_ADD);
+    assert_eq!(stack.rows.len(), 6);
+    assert_eq!(stack.rows[4].label, "Custom / Versus Setup");
+    assert_eq!(stack.note.as_deref(), Some("Difficulty   <  Normal  >"));
+    assert_eq!(briefing.unwrap().0, "Republic - Clone Wars");
+
+    // Custom setup: the Options row style, values with arrows, Start a plain row.
+    let m = menus_on(GcScreen::CustomSetup);
+    let v = values(&m);
+    let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Era",
+            "Layout",
+            "Victory",
+            "Victory Limit",
+            "Difficulty",
+            "Mod Sites",
+            "Start Campaign"
+        ]
+    );
+    assert_eq!(v.rows[0].value.as_deref(), Some("Clone Wars"));
+    assert!(v.rows[..6].iter().all(|r| r.steps && !r.locked));
+    assert_eq!(v.rows[6].value, None);
+
+    // Sides on a LAN guest: the host's seat locked, its start a dimmed line.
+    let mut m = menus_on(GcScreen::Sides);
+    m.galactic.lan_guest = true;
+    m.galactic.seats = vec![
+        GcSeatAssignment {
+            seat: 0,
+            name: "Host".into(),
+            side: 0,
+            editable: false,
+        },
+        GcSeatAssignment {
+            seat: 2,
+            name: "Guest".into(),
+            side: 1,
+            editable: true,
+        },
+    ];
+    let v = values(&m);
+    assert_eq!(v.rows[1].value.as_deref(), Some("CIS"));
+    let locked: Vec<bool> = v.rows.iter().map(|r| r.locked).collect();
+    assert_eq!(locked, [true, false, true]);
+    assert_eq!(v.rows[2].name, "Waiting for the host to start");
+
+    // Purchases: the three tabs, credits over the title, owned and unaffordable
+    // rows locked, everything locked for a watcher.
+    let mut m = menus_on(GcScreen::Purchase);
+    m.galactic.shop_units = vec![
+        shop_item("a", false, true),
+        shop_item("b", true, true),
+        shop_item("c", false, false),
+    ];
+    let v = values(&m);
+    assert_eq!(v.tabs, ["Units", "Bonus Cards", "Build Fleet"]);
+    assert_eq!(v.over_title[0], "Credits: 100");
+    assert_eq!(v.rows[1].value.as_deref(), Some("Owned"));
+    let locked: Vec<bool> = v.rows.iter().map(|r| r.locked).collect();
+    assert_eq!(locked, [false, true, true]);
+    m.galactic.can_act = false;
+    m.galactic.waiting_for = Some("Ann".into());
+    let v = values(&m);
+    assert!(v.rows.iter().all(|r| r.locked));
+    assert_eq!(
+        v.over_title.last().map(String::as_str),
+        Some("Waiting for Ann")
+    );
+
+    // The GC menu: the flashy main page with Options, the status over its title.
+    let m = menus_on(GcScreen::GcPause);
+    let v = values(&m);
+    assert!(v.flashy);
+    assert_eq!(v.rows[1].name, "Options");
+    assert!(v.over_title[0].contains("Turn 1"));
+
+    // A battle result is the shared popup, one Continue button.
+    let mut m = menus_on(GcScreen::BattleResult);
+    m.galactic.battle_result = Some(GcResultSummary {
+        winner_label: "Republic".into(),
+        winner_side: 0,
+        human_won: true,
+        site_name: "Dune Sea".into(),
+        is_space_battle: false,
+        battle_credits: 50,
+        site_income: 12,
+        hold_bonus: 4,
+        fleet_status: "Enemy fleet destroyed".into(),
+        base_status: None,
+        campaign_over: false,
+    });
+    let GcPage::List(v) = gc_page(&m.galactic, "Back", "Select") else {
+        panic!("result");
+    };
+    let popup = v.popup.unwrap();
+    assert!(!v.shown);
+    assert!(popup.text.contains("Republic wins at Dune Sea"));
+    assert_eq!(popup.buttons.rows[0].label, "Continue");
+}
+
+#[test]
+fn every_screen_draws_inside_the_window() {
+    let size = [1280.0, 720.0];
+    for screen in [
+        GcScreen::ScenarioSelect,
+        GcScreen::CustomSetup,
+        GcScreen::Sides,
+        GcScreen::GalaxyOverview,
+        GcScreen::BodyView,
+        GcScreen::Purchase,
+        GcScreen::CardPick,
+        GcScreen::BattleResult,
+        GcScreen::CampaignEnd,
+        GcScreen::GcPause,
+        GcScreen::Saves,
+    ] {
+        let mut m = menus_on(screen);
+        m.galactic.bodies = super::tests::sample_bodies();
+        m.galactic.overlay.bodies = vec![GcProjectedBody {
+            id: "tat".into(),
+            name: "Tatooine".into(),
+            pos: [640.0, 360.0],
+            owner_side: Some(0),
+            held_by: None,
+            has_own_fleet: true,
+            has_enemy_fleet: true,
+            can_move_here: true,
+            is_star: false,
+        }];
+        open_view_menu(&mut m.galactic, 1, 3, "P2".into());
+        let f = frame(&m, &settled(&m), size);
+        assert!(!f.verts.is_empty(), "{screen:?}");
+        for v in &f.verts {
+            let [x, y, _] = v.pos;
+            assert!((-1.0..=size[0] + 1.0).contains(&x), "{screen:?} x {x}");
+            assert!((-60.0..=size[1] + 1.0).contains(&y), "{screen:?} y {y}");
+        }
+    }
+}
+
+/// On the galaxy screens North is Shop, so their Menu / Back prompt draws
+/// the button that really opens the menu: never the Shop glyph, in every
+/// icon set.
+#[test]
+fn the_galaxy_menu_and_shop_prompts_never_share_a_glyph() {
+    use crate::input_icons::{IconSet, Icons};
+    let size = [1280.0, 720.0];
+    for set in [
+        IconSet::KeyboardMouse,
+        IconSet::Ds2,
+        IconSet::Ds4,
+        IconSet::Ds5,
+        IconSet::XboxOriginal,
+        IconSet::XboxOne,
+    ] {
+        let icons = Icons::of(set);
+        let menu = super::draw::menu_sheet(icons);
+        let shop = super::draw::shop_prompt(set).0;
+        assert_ne!(Some(menu), shop, "{set:?}");
+        let mut art = art();
+        art.icons = icons;
+        for screen in [GcScreen::GalaxyOverview, GcScreen::BodyView] {
+            let mut m = menus_on(screen);
+            m.galactic.bodies = super::tests::sample_bodies();
+            m.galactic.can_act = true;
+            let f = draw_shell_galactic(&hud(), &art, &m, false, &settled(&m), size);
+            let sheets: Vec<&str> = f.batches.iter().map(|b| b.texture.as_str()).collect();
+            assert!(sheets.contains(&menu), "{set:?} {screen:?}: {sheets:?}");
+            if let Some(shop) = shop {
+                let n = sheets.iter().filter(|t| **t == shop).count();
+                assert_eq!(n, 1, "{set:?} {screen:?}: {sheets:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_laid_out_target_hits_itself_back() {
+    let size = [1280.0, 720.0];
+    // The scenario stack's rows and its difficulty arrows.
+    let mut m = menus_on(GcScreen::ScenarioSelect);
+    let a = settled(&m);
+    for want in [
+        GcTarget::Row(0),
+        GcTarget::Row(5),
+        GcTarget::Difficulty { right: false },
+        GcTarget::Difficulty { right: true },
+    ] {
+        let p = point_of(&m, &a, size, want).unwrap_or_else(|| panic!("{want:?}"));
+        assert_eq!(target(&m, &a, p, size), Some(want));
+    }
+    // Hover focuses, a click confirms through the step.
+    let p = press_for(&mut m.galactic, GcTarget::Row(1), true);
+    assert_eq!(m.galactic.cursor, 1);
+    assert_eq!(
+        m.step_galactic_with_extra(p.input, p.start, p.extra),
+        Some(ShellCommand::Galactic(GcUiCommand::StartScenario {
+            scenario_id: "cw_cis".into(),
+            difficulty: 2,
+        }))
+    );
+    let p = press_for(&mut m.galactic, GcTarget::Difficulty { right: true }, true);
+    m.step_galactic_with_extra(p.input, p.start, p.extra);
+    assert_eq!(m.galactic.scenario_difficulty, 3);
+
+    // The custom setup's arrows step the row's value.
+    let mut m = menus_on(GcScreen::CustomSetup);
+    let a = settled(&m);
+    for want in [
+        GcTarget::Row(6),
+        GcTarget::Step {
+            row: 4,
+            right: false,
+        },
+        GcTarget::Step {
+            row: 4,
+            right: true,
+        },
+    ] {
+        let p = point_of(&m, &a, size, want).unwrap_or_else(|| panic!("{want:?}"));
+        assert_eq!(target(&m, &a, p, size), Some(want));
+    }
+    let p = press_for(
+        &mut m.galactic,
+        GcTarget::Step {
+            row: 4,
+            right: true,
+        },
+        true,
+    );
+    m.step_galactic_with_extra(p.input, p.start, p.extra);
+    assert_eq!((m.galactic.cursor, m.galactic.custom.difficulty), (4, 3));
+
+    // The purchase tabs.
+    let mut m = menus_on(GcScreen::Purchase);
+    m.galactic.shop_units = vec![shop_item("a", false, true)];
+    let a = settled(&m);
+    let p = point_of(&m, &a, size, GcTarget::Tab(2)).expect("tab");
+    assert_eq!(target(&m, &a, p, size), Some(GcTarget::Tab(2)));
+    press_for(&mut m.galactic, GcTarget::Tab(2), true);
+    assert_eq!(m.galactic.purchase_tab, GcPurchaseTab::Fleet);
+}
+
+#[test]
+fn a_watchers_dimmed_rows_are_not_hit() {
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::CardPick);
+    m.galactic.card_pick_choices = vec![GcCardChoice {
+        id: "adrenaline".into(),
+        name: "Adrenaline".into(),
+        description: String::new(),
+        slot: 0,
+    }];
+    let a = settled(&m);
+    assert!(point_of(&m, &a, size, GcTarget::Row(0)).is_some());
+    m.galactic.can_act = false;
+    for row in 0..2 {
+        assert_eq!(point_of(&m, &a, size, GcTarget::Row(row)), None, "{row}");
+    }
+}
+
+#[test]
+fn a_view_menu_in_its_quarter_hits_only_its_live_rows() {
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::GalaxyOverview);
+    m.galactic.lan_guest = true;
+    open_view_menu(&mut m.galactic, 4, 3, "Ben".into());
+    let a = settled(&m);
+    let resume = GcTarget::ViewMenu { seat: 4, row: 0 };
+    let p = point_of(&m, &a, size, resume).expect("resume");
+    assert!(
+        p[0] > 640.0 && p[1] > 360.0,
+        "in the bottom-right quarter: {p:?}"
+    );
+    // Save Game is off; Leave Game (the guest's) is live.
+    assert_eq!(
+        point_of(&m, &a, size, GcTarget::ViewMenu { seat: 4, row: 2 }),
+        None
+    );
+    let leave = GcTarget::ViewMenu {
+        seat: 4,
+        row: GC_MENU_ROWS.len(),
+    };
+    assert!(point_of(&m, &a, size, leave).is_some());
+    assert_eq!(
+        m.point_galactic_view_menu(4, GC_MENU_ROWS.len(), true),
+        Some(ShellCommand::Galactic(GcUiCommand::QuitToShell))
+    );
+    // The menu veils its quarter: a marker under it, off any live row, is
+    // not hit; the same marker in an open quarter is. (Leave closed it.)
+    open_view_menu(&mut m.galactic, 4, 3, "Ben".into());
+    m.galactic.bodies = super::tests::sample_bodies();
+    let marker = |pos: [f32; 2]| GcProjectedBody {
+        id: "tat".into(),
+        name: "tat".into(),
+        pos,
+        owner_side: None,
+        held_by: None,
+        has_own_fleet: false,
+        has_enemy_fleet: false,
+        can_move_here: false,
+        is_star: false,
+    };
+    let quarter = crate::shell_ps2::players::regions(size)[3].1;
+    let under = [quarter[2] - 12.0, quarter[3] - 12.0];
+    m.galactic.overlay.bodies = vec![marker(under)];
+    let a = settled(&m);
+    assert_eq!(target(&m, &a, under, size), None);
+    m.galactic.overlay.bodies = vec![marker([300.0, 300.0])];
+    assert_eq!(
+        target(&m, &a, [300.0, 300.0], size),
+        Some(GcTarget::Body(0))
+    );
+}
+
+#[test]
+fn the_wheel_moves_a_long_value_stack_and_not_its_cursor() {
+    // The shared stack's wheel: a long Units tab shows its lower rows.
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::Purchase);
+    m.galactic.shop_units = (0..30)
+        .map(|i| shop_item(&format!("unit{i}"), false, true))
+        .collect();
+    let a = settled(&m);
+    frame(&m, &a, size);
+    let cursor = m.galactic.cursor;
+    assert_eq!(a.page.scroll_offset(), 0.0);
+    gc_scroll(&m, &a, -5.0, size);
+    let mut a = a;
+    a.page.advance(1.0);
+    assert!(a.page.scroll_offset() > 0.0, "the view moved");
+    assert_eq!(m.galactic.cursor, cursor);
+}
+
+#[test]
+fn markers_and_beacons_are_hit_near_their_projection() {
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::GalaxyOverview);
+    m.galactic.bodies = super::tests::sample_bodies();
+    let marker = |id: &str, pos: [f32; 2]| GcProjectedBody {
+        id: id.into(),
+        name: id.into(),
+        pos,
+        owner_side: None,
+        held_by: None,
+        has_own_fleet: false,
+        has_enemy_fleet: false,
+        can_move_here: false,
+        is_star: false,
+    };
+    m.galactic.overlay.bodies = vec![marker("tat", [300.0, 300.0]), marker("nab", [900.0, 400.0])];
+    let a = settled(&m);
+    assert_eq!(
+        target(&m, &a, [905.0, 396.0], size),
+        Some(GcTarget::Body(1))
+    );
+    assert_eq!(target(&m, &a, [600.0, 350.0], size), None);
+    // Hover highlights only; a click selects, a click on the selected body opens it.
+    press_for(&mut m.galactic, GcTarget::Body(1), false);
+    assert_eq!(
+        (m.galactic.hover_body, m.galactic.selected_body),
+        (Some(1), 0)
+    );
+    let p = press_for(&mut m.galactic, GcTarget::Body(1), true);
+    assert_eq!(
+        m.step_galactic_with_extra(p.input, p.start, p.extra),
+        Some(ShellCommand::Galactic(GcUiCommand::SelectBody(
+            "nab".into()
+        )))
+    );
+    let p = press_for(&mut m.galactic, GcTarget::Body(1), true);
+    assert_eq!(
+        m.step_galactic_with_extra(p.input, p.start, p.extra),
+        Some(ShellCommand::Galactic(GcUiCommand::OpenBody("nab".into())))
+    );
+
+    // Body view: a beacon picks its site; the action bar confirms.
+    let mut m = menus_on(GcScreen::BodyView);
+    m.galactic.bodies = super::tests::sample_bodies();
+    m.galactic.overlay.beacons = vec![GcProjectedBeacon {
+        site_id: "bf2.tat2".into(),
+        name: "Mos Eisley".into(),
+        pos: [200.0, 500.0],
+        owner_side: Some(0),
+        dormant: false,
+        out_of_play: false,
+    }];
+    let a = settled(&m);
+    assert_eq!(
+        target(&m, &a, [203.0, 498.0], size),
+        Some(GcTarget::Site(1))
+    );
+    press_for(&mut m.galactic, GcTarget::Site(1), false);
+    assert_eq!(m.galactic.selected_site, 1);
+    press_for(&mut m.galactic, GcTarget::Site(0), false);
+    let p = point_of(&m, &a, size, GcTarget::Action).expect("action bar");
+    assert_eq!(target(&m, &a, p, size), Some(GcTarget::Action));
+    let p = press_for(&mut m.galactic, GcTarget::Action, true);
+    assert_eq!(
+        m.step_galactic_with_extra(p.input, p.start, p.extra),
+        Some(ShellCommand::Galactic(GcUiCommand::AttackSite {
+            body_id: "tat".into(),
+            site_id: "bf1.tat1".into(),
+        }))
+    );
+}
+
+#[test]
+fn a_new_screen_replays_the_entrance() {
+    let mut m = menus_on(GcScreen::ScenarioSelect);
+    let mut a = settled(&m);
+    m.step_galactic_with_extra(
+        MenuInput {
+            down: true,
+            ..Default::default()
+        },
+        false,
+        GcExtraInput::default(),
+    );
+    assert_eq!(m.on_page, 5.0, "a cursor move keeps the page");
+    m.galactic.cursor = 4;
+    m.step_galactic_with_extra(
+        MenuInput {
+            confirm: true,
+            ..Default::default()
+        },
+        false,
+        GcExtraInput::default(),
+    );
+    assert_eq!(m.galactic.screen, GcScreen::CustomSetup);
+    assert_eq!(m.on_page, 0.0);
+    assert!(a.advance(&m.galactic, 0.0));
+    assert!(!a.advance(&m.galactic, 0.1));
+}
+
+use super::view;
+use crate::shell_ps2::campaign_saves::ListView;
+
+/// A body of `n` sites with the longest stock name and owner lines.
+fn body_of(n: usize) -> GcBodySummary {
+    let mut body = super::tests::sample_bodies().remove(0);
+    let site = body.sites[0].clone();
+    body.sites = (0..n)
+        .map(|i| GcSiteSummary {
+            id: format!("s{i}"),
+            name: if i == 0 { "Polis Massa (pol1)".into() } else { format!("Site {i}") },
+            source_label: "(BF2)".into(),
+            owner_label: ["Republic", "Rebels", "Dormant", "Neutral"][i % 4].into(),
+            is_base: i % 2 == 0,
+            out_of_play: i == 3,
+            victory_credits: 100,
+            defeat_credits: 50,
+            turn_income: 25,
+            ..site.clone()
+        })
+        .collect();
+    body
+}
+
+fn body_page(n: usize) -> (ListView, Option<String>, [f32; 4]) {
+    let mut m = menus_on(GcScreen::BodyView);
+    m.galactic.bodies = vec![body_of(n)];
+    m.galactic.can_act = true;
+    match gc_page(&m.galactic, "Back", "Select") {
+        GcPage::Body { list, action, bar } => (list, action, bar),
+        other => panic!("not the body view: {other:?}"),
+    }
+}
+
+/// Every site row shows its name, its owner and its credits whole, in
+/// three lines; the window is as tall as its rows (four at most, then it
+/// scrolls) with the action bar right under it, clear of the help lines.
+#[test]
+fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
+    let art = art();
+    let font = art.menu_font(BODY.face.role()).unwrap();
+    let mut last_h = 0.0;
+    for n in [1, 3, 4, 6] {
+        let (list, action, bar) = body_page(n);
+        assert_eq!(list.row_lines(), 3);
+        let room = list.text_room();
+        for row in &list.rows {
+            for line in std::iter::once(row.name.as_str()).chain(row.detail.split('\n')) {
+                let w = crate::typography::width(font, &BODY, line);
+                assert!(w <= room + 0.01, "{n}: {line:?} {w} > {room}");
+            }
+        }
+        assert_eq!(list.rows[0].name, "Polis Massa (pol1) (BF2)");
+        assert_eq!(list.rows[0].detail, "Republic | Base\n+100/50/25");
+        if n > 3 {
+            assert_eq!(list.rows[3].detail, "Captured Base\n+100/50/25");
+        }
+        let w = list.window.unwrap();
+        assert_eq!(list.shown_rows(), n.min(view::BODY_SHOWN));
+        assert!(w[3] - w[1] >= last_h, "the window grows with its rows");
+        last_h = w[3] - w[1];
+        assert!(action.is_some());
+        assert_eq!([bar[0], bar[2]], [w[0], w[2]]);
+        assert!(bar[1] > w[3] && bar[3] < crate::spawn_draw::HELP_Y - 8.0, "{n}: {bar:?}");
+    }
+    // Six sites: the window follows the selection.
+    let mut m = menus_on(GcScreen::BodyView);
+    m.galactic.bodies = vec![body_of(6)];
+    m.galactic.selected_site = 5;
+    let GcPage::Body { list, .. } = gc_page(&m.galactic, "Back", "Select") else {
+        panic!("body");
+    };
+    assert_eq!(list.first, 6 - view::BODY_SHOWN);
+}
+
+/// The globe's space is left of the site list at every aspect ratio, and
+/// wide enough for a globe.
+#[test]
+fn the_globe_area_is_clear_of_the_site_list() {
+    for size in [[1440.0, 1080.0], [1920.0, 1080.0], [2560.0, 1080.0], [1280.0, 800.0]] {
+        let a = view::body_globe_area(size);
+        let s = crate::spawn_draw::screen_at(size, crate::spawn_draw::Anchor::Centre);
+        let list_left = s.origin[0] + view::BODY_X[0] * s.scale[0];
+        assert!(a[0] >= 0.0 && a[2] < list_left, "{size:?} {a:?}");
+        assert!(a[1] > 0.0 && a[3] < size[1] * crate::spawn_draw::HELP_Y / 448.0);
+        assert!(a[2] - a[0] > 0.3 * size[1], "{size:?} {a:?}");
+    }
+}
+
+/// Beacon labels never overlap each other, a beacon or the site list,
+/// however the beacons crowd (two Temples and an Arena; a ring of six).
+#[test]
+fn beacon_labels_never_overlap() {
+    let art = art();
+    let font = art.menu_font(crate::typography::LIST.face.role()).unwrap();
+    let w = |s: &str| crate::typography::width(font, &crate::typography::LIST, s);
+    let overlap =
+        |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    let avoid = [[200.0, 30.0, 420.0, 300.0]];
+    let bounds = [0.0, 0.0, 597.0, 448.0];
+    for (count, ring) in [(3usize, 50.0f32), (3, 12.0), (6, 60.0), (1, 40.0)] {
+        let names = ["Temple (BF1)", "Arena (BF1)", "Temple (BF2)", "Docks (BF2)", "Plains (BF1)", "Theed (BF2)"];
+        let beacons: Vec<([f32; 2], f32)> = (0..count)
+            .map(|i| {
+                let a = -std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::TAU * i as f32 / count as f32;
+                ([110.0 + a.cos() * ring, 220.0 + a.sin() * ring], w(names[i]))
+            })
+            .collect();
+        let boxes = view::beacon_label_boxes(&beacons, Some(count - 1), 15.0, 5.0, &avoid, bounds);
+        assert_eq!(boxes.len(), count);
+        for (i, b) in boxes.iter().enumerate() {
+            assert!(!overlap(*b, avoid[0]), "{count}/{ring}: {i} on the list");
+            for (j, o) in boxes.iter().enumerate().filter(|(j, _)| *j != i) {
+                assert!(!overlap(*b, *o), "{count}/{ring}: {i} and {j}: {b:?} {o:?}");
+            }
+            for (j, (c, _)) in beacons.iter().enumerate() {
+                let dot = [c[0] - 5.0, c[1] - 5.0, c[0] + 5.0, c[1] + 5.0];
+                assert!(!overlap(*b, dot), "{count}/{ring}: {i} on beacon {j}");
+            }
+        }
+    }
+}

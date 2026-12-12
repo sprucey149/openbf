@@ -22,6 +22,19 @@ impl Sim {
         }
     }
 
+    /// A bot of `team` may not come in now: the team's live bots already fill
+    /// its alive-AI cap ([`Sim::ai_limit`]; BF2 `FUN_0034cea8` waits 5 s when
+    /// NumBots is reached). Every bot respawn asks this, the round-start
+    /// entrance's too (`Sim::enter_at_opening_post`).
+    pub(in crate::sim) fn ai_at_cap(&self, team: u8) -> bool {
+        let alive_ai = self
+            .units
+            .iter()
+            .filter(|o| o.alive && !o.is_player && o.team == team)
+            .count() as u32;
+        alive_ai >= self.ai_limit(team)
+    }
+
     /// A seated human reserves one combatant slot even while awaiting respawn.
     pub fn ai_limit(&self, team: u8) -> u32 {
         if team > 1 {

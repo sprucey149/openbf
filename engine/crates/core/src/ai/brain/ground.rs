@@ -148,6 +148,11 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
             nt.levers |= census::LV_DFOCUS;
             nt.acquired |= u8::from(perception::take_target(st, h, sim.tick));
         }
+        // Card GCTF (OURS): a seen melee-only enemy close by is the target
+        // (`crate::ai::brawler`).
+        if let Some(h) = crate::ai::brawler::focus(sim, u, st) {
+            nt.acquired |= u8::from(perception::take_target(st, h, sim.tick));
+        }
         // [ours] A picking unit prefers threats (`proxy::pick`).
         if let Some(h) = crate::ai::proxy::pick(sim, me, st) {
             nt.levers |= census::LV_PICK;
@@ -263,9 +268,12 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
     travel::advance(sim, me, st, pos, &mut nt);
     recover::join_arc_floor(sim, u, st);
     // ...and a grenade on the ground near by is a thing to run from.
-    let flee = hazard_flee(sim, me, u, &tier);
+    let grenade = hazard_flee(sim, me, u, &tier);
+    // Card GCTF (OURS): ...and a melee-only enemy is one to keep off and
+    // walk no closer to, shooting it (`crate::ai::brawler::keep_off`).
+    let flee = grenade.or_else(|| crate::ai::brawler::keep_off(sim, u, st));
     if thinking {
-        if flee.is_some() {
+        if grenade.is_some() {
             nt.levers |= census::LV_GRENADE_FLEE;
         } else if !sim.hazards.is_empty() && census::hazard_near(sim, me, u) {
             nt.levers |= census::LV_GRENADE_IGNORE;
@@ -313,10 +321,23 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
     let ret = recover::goal(sim, st, pos, &mut nt);
     // These urgent walks exclude each optional positioning request below.
     let no_urgent_move = ret.is_none() && flee.is_none() && boarding.is_none() && item.is_none();
+    // Card GCTF: a ground CTF carrier, escort, or fetcher at the flag keeps
+    // walking when he sees an enemy, shooting as he goes
+    // ([`crate::goals::ctf_keeps_walking`]): no ring point, no held
+    // position, no fight position, no stand.
+    // Only past the main teams' enemies: a local (team 2 and up: Tatooine's
+    // Gamorreans, the 3 that killed hundreds of fetchers walking past them
+    // on tat3) is fought as ever. OURS: measure: tat3 1-flag local kills.
+    let local_target = st
+        .target
+        .and_then(|f| f.unit())
+        .and_then(|h| sim.unit(h))
+        .is_some_and(|t| t.team >= 2);
+    let runs = crate::goals::ctf_keeps_walking(sim, me) && !local_target;
     // Card FGHT: the ring point a circling bot walks to — over the graph,
     // and straight at it on the last leg and with no route.
-    let ring =
-        ring_walk(sim, st).filter(|_| no_urgent_move && st.cmd.is_none() && frame.mend.is_none());
+    let ring = ring_walk(sim, st)
+        .filter(|_| no_urgent_move && st.cmd.is_none() && frame.mend.is_none() && !runs);
     // Card SNPR: the sniper's spot - over the graph, and straight at it on
     // the last leg and with no route.
     let spot = super::snipe::walk(st)
@@ -358,6 +379,7 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
             && ring.is_none()
             && fixing.is_none()
             && frame.mend.is_none()
+            && !runs
     });
     let cands = Cands {
         last_leg,
@@ -421,7 +443,7 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
     let holding = holding.and(st.hold);
     // A seen enemy inside [`HOLD_RANGE`]: stand and fight (a remembered one
     // never holds the bot: the design's "the unit may move toward it").
-    let hold = gun.range.is_some_and(|r| r <= HOLD_RANGE);
+    let hold = !runs && gun.range.is_some_and(|r| r <= HOLD_RANGE);
     // Card FGHT: FIGHT — a seen target inside the weapon's range + 10 m
     // (`analysis/re-soldier-ai.md` 4.2: the combat helper's attack). A
     // RIDER only as the vehicle it rides, and only by a bot whose weapon
@@ -442,8 +464,12 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
     // position of its style (`fight_position`), which lasts [`HOLD_CLOSE`]
     // past the last tick the target was in reach — the 2 s a fight lasts at
     // least, and the 2 s after which it is given up.
-    let free =
-        ret.is_none() && flee.is_none() && boarding.is_none() && item.is_none() && st.cmd.is_none();
+    let free = ret.is_none()
+        && flee.is_none()
+        && boarding.is_none()
+        && item.is_none()
+        && st.cmd.is_none()
+        && !runs;
     let after_aim = Post {
         gun,
         holding,
@@ -559,6 +585,9 @@ fn chain(sim: &Sim, me: UnitHandle, st: &mut AiState) -> (PadState, NavTick, Opt
         },
     };
     melee::steer(&mut mv, melee_goal.or(close_on));
+    // Card BNDY2 (OURS): a bot counting down outside the map's boundary
+    // walks back in, whatever it was doing.
+    recover::steer_inside(&mut mv, recover::inside_again(sim, frame.tick.u, pos));
     // The mover: the move sticks, the stance, the roll and the jump. It
     // answers whether the bot stands at its post.
     let moved = mover::run(sim, &tk, st, &mv, &mut pad, &mut nt);

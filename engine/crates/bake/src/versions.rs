@@ -16,9 +16,9 @@ pub const SCHEMA: u32 = 1;
 
 /// One entry per `REBAKE_GROUPS` group in scripts/rebake.sh, plus `extract-iso`.
 pub const GROUP_VERSIONS: &[(&str, u32)] = &[
-    ("tat1", 6),
-    ("tat2", 7),
-    ("maps", 9),
+    ("tat1", 7),
+    ("tat2", 8),
+    ("maps", 10),
     ("common", 10),
     ("side", 7),
     ("dlc", 6),

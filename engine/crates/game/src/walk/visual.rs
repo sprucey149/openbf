@@ -125,6 +125,8 @@ pub struct Cries {
     pub move_out: Option<String>,
     pub need_gunner: Option<String>,
     pub yes: Option<String>,
+    /// BF1: the human issuer's own squad-order lines (`SC*Sound`).
+    pub squad: SquadLines,
     /// Card UTALK (re-unit-chatter.md 2.8): `LowHealthSound`, asked whenever
     /// the unit's own line is over while it lives with health at or under
     /// its max x `LowHealthThreshold` (the class's; 0.3 where it sets none).
@@ -134,9 +136,56 @@ pub struct Cries {
     /// (BF2 `impmaleforcechoke`, `allfemaleforcechoke`); none for a class
     /// that names none.
     pub choke: Option<String>,
+    /// Finding 24 of the 2026-12-09 voice audit: `DamageRegionSound`
+    /// ([`crate::roster::damage_region_sound`]), the choke a soldier gives
+    /// while a damage region hurts him (`allmalechoke`, `repmalechoke`).
+    pub damage_region: Option<String>,
     /// Card UVO2: BF2's `VOSound` lines, `VOUnitType` and `VORadius`
     /// (`crate::vo`); empty on BF1 classes.
     pub vo: std::sync::Arc<crate::vo::VoLines>,
+}
+
+/// A BF1 soldier class's lines for the orders a HUMAN gives (re-squad-orders.md
+/// 2: the class's sound table, read through its base chain): the field
+/// orders on foot, the driver's and the gunner's seated ones. Every class of
+/// the four armies names its side's `<s>_inf_com_chatter_tac_*`; the
+/// smugglers, Wookiees and gar name their own; a class naming none (the
+/// female marksman) says nothing. Empty on BF2 classes, whose orders are
+/// `VOSound` events (`crate::vo::order_events`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SquadLines {
+    pub field_move_out: Option<String>,
+    pub field_hold: Option<String>,
+    pub field_follow: Option<String>,
+    pub driver_get_in: Option<String>,
+    pub driver_get_out: Option<String>,
+    pub gunner_all_clear: Option<String>,
+    pub gunner_steady: Option<String>,
+    pub gunner_get_in: Option<String>,
+    pub gunner_get_out: Option<String>,
+}
+
+impl SquadLines {
+    /// The line for `Event::Command`'s `kind` byte given from `seat`
+    /// (None: on foot). MOVE OUT and AT EASE share the move-out line; a
+    /// seated issuer's PILE IN / EVERYONE OUT read his seat's keys.
+    pub fn line(&self, kind: u8, seat: Option<core::squad::OrderSeat>) -> Option<&str> {
+        use core::squad::{Order, OrderSeat};
+        let gunner = seat == Some(OrderSeat::Gunner);
+        let l = match kind {
+            k if k == Order::Follow as u8 => &self.field_follow,
+            k if k == Order::Hold as u8 => &self.field_hold,
+            k if k == Order::AtEase as u8 || k == Order::MoveOut as u8 => &self.field_move_out,
+            k if k == Order::PileIn as u8 && gunner => &self.gunner_get_in,
+            k if k == Order::PileIn as u8 => &self.driver_get_in,
+            k if k == Order::GetOut as u8 && gunner => &self.gunner_get_out,
+            k if k == Order::GetOut as u8 => &self.driver_get_out,
+            k if k == Order::AllClear as u8 => &self.gunner_all_clear,
+            k if k == Order::Steady as u8 => &self.gunner_steady,
+            _ => return None,
+        };
+        l.as_deref()
+    }
 }
 
 impl Cries {

@@ -52,6 +52,7 @@ const BOUND: &[&str] = &[
     "DisableBarriers",
     "EnableBarriers",
     "EnableBuildingLockOn",
+    "EnableFlyerPath",
     "EnableLockOn",
     "EnableSPHeroRules",
     "EnableSPScriptedHeroes",
@@ -333,7 +334,7 @@ fn text(v: &Value) -> String {
 /// region (`FUN_00538108`); the goal keeps the region's centre and the flag
 /// its fifth argument names (`FUN_002e8ab8` +0x30, +0x20). The handle is the goal's id (the PS2's goal
 /// pointer, which `DeleteAIGoal` takes back).
-fn add_ai_goal(w: &World, sim: &mut Sim, a: &[Value]) -> Option<u32> {
+pub(crate) fn add_ai_goal(w: &World, sim: &mut Sim, a: &[Value]) -> Option<u32> {
     use core::goals::{GoalKind, GoalTarget};
     let team = bf2_team(arg(a, 0)).filter(|t| *t < 8)?.checked_sub(1)?;
     let kind = GoalKind::named(arg(a, 1).as_str()?)?;

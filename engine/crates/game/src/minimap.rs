@@ -324,7 +324,10 @@ impl MapStatic {
                 let _ = db.load(&p);
             }
         }
-        let layout = crate::layout::MapLayout::from_manifest(m);
+        let mut layout = crate::layout::MapLayout::from_manifest(m);
+        // Destroyable posts (issue #202) draw their own class's icon
+        // (`hud_dest_icon` on the Hoth generator).
+        layout.admit_destroyable_posts(m, &db);
         let numbers = post_numbers(m);
         let posts = layout
             .cps
@@ -528,8 +531,12 @@ impl MapStatic {
         // visible, clamped to the rim, including an enemy or our own mount.
         posts.extend(self.command_posts(walk).into_iter().map(|(_, icon)| icon));
         let mut units = Vec::new();
-        for station in &sim.stations {
+        for (si, station) in sim.stations.iter().enumerate() {
             if station.destroyed || !station.health.alive() {
+                continue;
+            }
+            // A destroyable post's building: the post's icon is its one icon.
+            if sim.cps.iter().any(|c| c.station == Some(si as u16)) {
                 continue;
             }
             let Some((class, post)) = self.structures.get(station.class as usize) else {
@@ -728,6 +735,7 @@ impl MapStatic {
             posts,
             units,
             markers,
+            posts_hidden: posts_hidden(walk),
             ..MapModel::default()
         }
     }
@@ -786,6 +794,19 @@ impl MapStatic {
         };
         map.spawn_view(select)
     }
+}
+
+/// Whether the battle's map hides its command posts: the mission's
+/// hideCPs (a CTF round, set by `ctf_setup::install`) or a campaign
+/// script's `MapHideCommandPosts`. The original only hides them from the
+/// map (B2:34338); they stay capturable, and the spawn map keeps them. The
+/// base objective's Complete shows them again, so a decided round does.
+pub fn posts_hidden(walk: &WalkSim) -> bool {
+    (walk.posts_hidden && walk.sim.outcome.is_none())
+        || walk
+            .campaign
+            .as_ref()
+            .is_some_and(|c| c.command_posts_hidden())
 }
 
 /// A minimap with no battle behind it, for captures and goldens: the
@@ -1056,6 +1077,44 @@ mod tests {
         );
         assert!(m.units.is_empty());
         assert_eq!(m.select, None, "no pick yet");
+    }
+
+    /// A mission that hides its posts (hideCPs) keeps them in the model
+    /// for the spawn map, but the minimap draws none; the spawn view does.
+    #[test]
+    fn hidden_posts_leave_the_minimap_but_not_the_spawn_map() {
+        let mut w = WalkSim::new(3, Vec3::ZERO, None);
+        let pos = Vec3::new(10.0, 0.0, 10.0);
+        let (capture_time, neutralize_time) = core::cp::CpDef::class_times(false);
+        w.sim.cps.push(core::cp::CommandPost::new(
+            core::cp::CpDef {
+                name: "cp1".into(),
+                pos,
+                capture: core::region::Region::sphere(pos, 8.0),
+                control: None,
+                value_bleed: 10,
+                value_atk: [100, 100],
+                value_def: [100, 100],
+                spawn_nodes: Vec::new(),
+                capture_time,
+                neutralize_time,
+            },
+            Some(0),
+        ));
+        let st = MapStatic {
+            bounds: Some(([0.0, 0.0], 300.0)),
+            soldiers: vec![ClassIcon::of(&ClassDb::default(), "x"); 2],
+            ..MapStatic::default()
+        };
+        let shown = st.model(&w);
+        assert_eq!(shown.shown_posts().len(), 1);
+        w.posts_hidden = true;
+        let hidden = st.model(&w);
+        assert!(hidden.posts_hidden);
+        assert!(hidden.shown_posts().is_empty(), "minimap: no post icons");
+        let spawn = st.spawn_model(&w, 0);
+        assert!(!spawn.posts_hidden);
+        assert_eq!(spawn.shown_posts().len(), 1, "spawn map keeps them");
     }
 
     /// A flying droid has its class's icon in its team's colour at its

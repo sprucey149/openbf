@@ -16,6 +16,9 @@
 //! | FOLLOW ME | [`ORDER_REACH`] 30 m | answers; the first [`FOLLOW_CAP`] to think follow the player |
 //! | EVERYONE OUT (ground pilot Left) | own vehicle's AI seats | leaves; suppresses own seat search for 20 s |
 //! | PILE IN (ground pilot Right) | [`ORDER_REACH`] 30 m | answers; tries to board the issued vehicle over its retained field order |
+//! | gunner: ALL CLEAR (Up) | own vehicle's AI seats | answers; MOVE OUT's release there |
+//! | gunner: HOLD HER STEADY (Down) | own vehicle's AI seats | answers; holds, so an AI driver stops (`ai::ride::drive`) |
+//! | gunner: HOP IN (Right), BAIL OUT (Left) | as PILE IN, EVERYONE OUT | as PILE IN, EVERYONE OUT |
 //!
 //! A follower walks to where the leader stood, then follows him; nearer than
 //! [`FOLLOW_NEAR`] it takes a point within +-[`STAND_HALF`] of him in his
@@ -29,8 +32,8 @@
 //! think period is 10 ticks, not the PS2's 15; the release count is in ticks
 //! so it is 10 s either way; a holder does not look around; the approach also
 //! ends [`APPROACH_BODY`] from the leader himself; beyond [`ROUTE_DIST`] a
-//! follower routes over the hub graph. Other seated orders beyond a ground
-//! pilot's Left/Right remain unbuilt, as do the AI's own on-foot orders' effect - card UTALK
+//! follower routes over the hub graph. A ground pilot's Up/Down and a
+//! passenger's orders remain unbuilt, as do the AI's own on-foot orders' effect - card UTALK
 //! speaks them (a
 //! trooper's "follow me" / "move out" order nobody on the PS2 either; a new
 //! pilot's need-gunner call, `Sim::need_gunner_call`, temporarily boards
@@ -84,16 +87,37 @@ pub enum Order {
     MoveOut = 3,
     PileIn = 4,
     GetOut = 5,
+    /// A seated gunner's Up, ALL CLEAR (RE §2, §4.4: type 0 to his own
+    /// vehicle's AI seats): MOVE OUT's release on those seats.
+    AllClear = 6,
+    /// A seated gunner's Down, HOLD HER STEADY (type 2 to his own vehicle's
+    /// AI seats): HOLD POSITION on those seats, so its AI driver stops.
+    Steady = 7,
 }
 
 impl Order {
-    /// How far from the issuer the order reaches, 3-D.
+    /// How far from the issuer the order reaches, 3-D. The gunner's
+    /// ALL CLEAR / HOLD HER STEADY reach only his own vehicle's seats.
     pub fn reach(self) -> f32 {
         match self {
-            Order::Follow | Order::Hold | Order::PileIn | Order::GetOut => ORDER_REACH,
+            Order::Follow
+            | Order::Hold
+            | Order::PileIn
+            | Order::GetOut
+            | Order::AllClear
+            | Order::Steady => ORDER_REACH,
             Order::AtEase | Order::MoveOut => RELEASE_REACH,
         }
     }
+}
+
+/// The seat a human gives seated orders from (RE §1 step 3, §2): the pilot
+/// seat (driver labels) or a vehicle's gunner seat (gunner labels), in a
+/// hover or a walker. Other seats give none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrderSeat {
+    Driver,
+    Gunner,
 }
 
 /// The human responsible for an active PILE IN goal. The exact soldier
@@ -225,20 +249,58 @@ const EDGE_ORDER: [(u32, Order); 4] = [
     (crate::sim::buttons::SQUAD_HOLD, Order::Hold),
 ];
 
+/// A seated gunner's D-pad (RE §1: the vehicle updates map Up, Down, Right,
+/// Left to types 0, 2, 4, 5), in [`EDGE_ORDER`]'s priority.
+const GUNNER_ORDER: [(u32, Order); 4] = [
+    (crate::sim::buttons::SQUAD_MOVE_OUT, Order::AllClear),
+    (crate::sim::buttons::SQUAD_AT_EASE, Order::GetOut),
+    (crate::sim::buttons::SQUAD_FOLLOW, Order::PileIn),
+    (crate::sim::buttons::SQUAD_HOLD, Order::Steady),
+];
+
+/// A ground pilot's Left and Right (EVERYONE OUT, PILE IN); his Up and Down
+/// issue nothing here.
+const DRIVER_ORDER: [(u32, Order); 2] = [
+    (crate::sim::buttons::SQUAD_AT_EASE, Order::GetOut),
+    (crate::sim::buttons::SQUAD_FOLLOW, Order::PileIn),
+];
+
 impl crate::sim::Sim {
-    /// Human ground pilot only. Capacity affects entry, never the press feedback.
-    fn ground_pilot_vehicle(&self, slot: u8) -> Option<crate::vehicle::VehicleHandle> {
+    /// The vehicle and seat player `slot` gives seated orders from: his own
+    /// pilot or gunner seat of a hover or walker, while he is its human.
+    pub fn order_seat(&self, slot: u8) -> Option<(crate::vehicle::VehicleHandle, OrderSeat)> {
         use crate::vehicle::{SeatKind, VehicleKind};
         let h = self.players.get(usize::from(slot)).copied().flatten()?;
         let u = self.unit(h)?;
         let m = u.mount?;
         let v = self.vehicle(m.vehicle)?;
-        (u.controller == (crate::unit::Controller::Player { slot })
-            && matches!(v.kind, VehicleKind::Hover | VehicleKind::Walker)
-            && v.seats
-                .get(usize::from(m.seat))
-                .is_some_and(|s| s.kind == SeatKind::Pilot && s.occupant == Some(h)))
-        .then_some(m.vehicle)
+        if u.controller != (crate::unit::Controller::Player { slot })
+            || !matches!(v.kind, VehicleKind::Hover | VehicleKind::Walker)
+        {
+            return None;
+        }
+        let s = v
+            .seats
+            .get(usize::from(m.seat))
+            .filter(|s| s.occupant == Some(h))?;
+        match s.kind {
+            SeatKind::Pilot => Some((m.vehicle, OrderSeat::Driver)),
+            SeatKind::Gunner(_) => Some((m.vehicle, OrderSeat::Gunner)),
+            SeatKind::Passenger(_) => None,
+        }
+    }
+
+    /// The seat orders `order` from `slot` go out from: the issuer's own
+    /// vehicle, and his seat there. None for an order given on foot.
+    fn order_vehicle(&self, slot: u8, order: Order) -> Option<crate::vehicle::VehicleHandle> {
+        match order {
+            Order::PileIn | Order::GetOut => self.order_seat(slot).map(|(v, _)| v),
+            Order::AllClear | Order::Steady => self
+                .order_seat(slot)
+                .filter(|&(_, s)| s == OrderSeat::Gunner)
+                .map(|(v, _)| v),
+            _ => None,
+        }
     }
 
     /// `Sim::step` phase 0b: take at most one order EDGE per player slot, in slot order, then let every unit whose
@@ -259,16 +321,15 @@ impl crate::sim::Sim {
             let Some(pad) = pads.get(slot) else { continue };
             let edge = pad.buttons & !u.soldier.prev_buttons();
             let order = if u.mount.is_some() {
-                if self.ground_pilot_vehicle(slot as u8).is_none() {
+                let table: &[(u32, Order)] = match self.order_seat(slot as u8) {
+                    Some((_, OrderSeat::Driver)) => &DRIVER_ORDER,
+                    Some((_, OrderSeat::Gunner)) => &GUNNER_ORDER,
+                    None => continue,
+                };
+                let Some(&(_, order)) = table.iter().find(|(bit, _)| edge & bit != 0) else {
                     continue;
-                }
-                if edge & crate::sim::buttons::SQUAD_AT_EASE != 0 {
-                    Order::GetOut
-                } else if edge & crate::sim::buttons::SQUAD_FOLLOW != 0 {
-                    Order::PileIn
-                } else {
-                    continue;
-                }
+                };
+                order
             } else {
                 let Some(&(_, order)) = EDGE_ORDER.iter().find(|(bit, _)| edge & bit != 0) else {
                     continue;
@@ -352,15 +413,18 @@ impl crate::sim::Sim {
         let Some(leader) = self.players.get(usize::from(slot)).copied().flatten() else {
             return 0;
         };
-        let vehicle = if matches!(order, Order::PileIn | Order::GetOut) {
-            let Some(v) = self.ground_pilot_vehicle(slot) else {
+        let vehicle = if matches!(
+            order,
+            Order::PileIn | Order::GetOut | Order::AllClear | Order::Steady
+        ) {
+            let Some(v) = self.order_vehicle(slot, order) else {
                 return 0;
             };
             Some(v)
         } else {
             None
         };
-        let mut near = if order == Order::GetOut {
+        let mut near = if matches!(order, Order::GetOut | Order::AllClear | Order::Steady) {
             // Bind to these exact AI occupants; no distance or free-gun test.
             self.vehicle(vehicle.unwrap())
                 .unwrap()
@@ -391,11 +455,15 @@ impl crate::sim::Sim {
             }
         }
         for &i in &near {
+            // HOLD HER STEADY pokes no pickup window: the hold itself stops it.
+            let pickup = (order != Order::Steady)
+                .then(|| self.pickup_receiver(i))
+                .flatten();
             self.units[i].order = Some(Pending {
                 order,
                 issuer: slot,
                 leader,
-                pickup: self.pickup_receiver(i),
+                pickup,
                 vehicle,
             });
         }
@@ -405,14 +473,14 @@ impl crate::sim::Sim {
     /// Unit `i` thinks about the order it was given (RE §3-4): it answers,
     /// then the order's own rule. True when the unit now follows or holds by
     /// this order.
-    pub(crate) fn take_order(&mut self, i: usize, p: Pending) -> bool {
-        if p.order == Order::GetOut {
+    pub(crate) fn take_order(&mut self, i: usize, mut p: Pending) -> bool {
+        if matches!(p.order, Order::GetOut | Order::AllClear | Order::Steady) {
             let u = &self.units[i];
             // Unseating cancels pending delivery for both issuer and receiver,
             // including exit/reentry on the same tick. Handles bind generations.
             if u.controller != crate::unit::Controller::Ai
                 || self.players.get(usize::from(p.issuer)).copied().flatten() != Some(p.leader)
-                || self.ground_pilot_vehicle(p.issuer) != p.vehicle
+                || self.order_vehicle(p.issuer, p.order) != p.vehicle
                 || !u.mount.is_some_and(|m| {
                     Some(m.vehicle) == p.vehicle
                         && self.vehicle(m.vehicle).is_some_and(|v| {
@@ -439,7 +507,14 @@ impl crate::sim::Sim {
                 return false;
             }
         }
-        if let Some(target) = p.pickup.filter(|_| p.order != Order::GetOut) {
+        if p.order == Order::AllClear && p.pickup.is_some() && self.pickup_receiver(i) != p.pickup {
+            // The window it was given for has gone: release only.
+            p.pickup = None;
+        }
+        if let Some(target) = p
+            .pickup
+            .filter(|_| !matches!(p.order, Order::GetOut | Order::AllClear))
+        {
             let valid_issuer = self.players.get(usize::from(p.issuer)).copied().flatten()
                 == Some(p.leader)
                 && self.unit(p.leader).is_some_and(|u| {
@@ -534,7 +609,7 @@ impl crate::sim::Sim {
                 route::clear(&mut self.units[i].ai);
                 (admitted, false)
             }
-            Order::MoveOut | Order::AtEase => {
+            Order::MoveOut | Order::AtEase | Order::AllClear => {
                 let released = has.is_some_and(|c| c.issuer == p.issuer);
                 if released {
                     self.units[i].ai.pending_board = None;
@@ -556,7 +631,7 @@ impl crate::sim::Sim {
                 }
                 (released || poked, false)
             }
-            Order::Hold => {
+            Order::Hold | Order::Steady => {
                 let at = self.units[i].soldier.pos;
                 self.put_command(i, CommandKind::Hold(at), p.issuer);
                 (true, true)

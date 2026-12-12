@@ -3,7 +3,7 @@
 //! Orchestrates the entire 6-step game build directly in Rust:
 //! 1. Verify inputs & tools (`bake`, base `game`/`openbf` binary, `ffmpeg`, Python for mission gen)
 //! 2. Extract PS2 / Xbox ISOs via `bake extract-iso` / `bake extract-xiso`
-//! 3. Extract compiled Lua via embedded `extract_lua.py`
+//! 3. Extract compiled Lua directly in Rust via `extract_lua`
 //! 4. Generate `missions/*.ron` via embedded `gen_missions.py`
 //! 5. Bake every active asset group directly via `bake` (zero Git Bash) using
 //!    `openbf-launcher --audio-restore-worker` for native Rust audio restoration
@@ -14,6 +14,7 @@
 //! fails, or is cancelled so the game folder stays minimal and clean.
 
 pub mod audio_restore;
+pub mod extract_lua;
 pub mod missions;
 pub mod rebake;
 pub mod scan;
@@ -55,9 +56,9 @@ pub trait ProgressSink: Send + Sync {
 }
 
 /// Report step `index` of [`STEP_COUNT`] and echo it as a console header.
-fn announce_step(sink: &dyn ProgressSink, index: u8, label: &str) {
-    sink.on_step(index, STEP_COUNT, label);
-    sink.on_line(&format!("== [{index}/{STEP_COUNT}] {label} =="));
+fn announce_step(sink: &dyn ProgressSink, index: u8, total: u8, label: &str) {
+    sink.on_step(index, total, label);
+    sink.on_line(&format!("== [{index}/{total}] {label} =="));
 }
 
 /// Keep a console child from flashing a window over the GUI launcher on Windows.
@@ -81,19 +82,30 @@ fn tool_responds(program: impl AsRef<OsStr>, args: &[&str]) -> bool {
     hide_console(&mut cmd).status().is_ok_and(|s| s.success())
 }
 
-/// A Python 3.10+ interpreter on `PATH` and the arguments that select it.
-fn find_python() -> Result<(PathBuf, &'static [&'static str])> {
+/// A Python 3.10+ interpreter: bundled `bin/python` / `OPENBF_PYTHON` first,
+/// then system `PATH` as a development fallback.
+fn find_python(paths: &LauncherPaths) -> Result<(PathBuf, &'static [&'static str])> {
+    const VERSION_CHECK: &str = "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)";
+    if let Some(bundled) = paths.python_bin() {
+        if tool_responds(&bundled, &["-I", "-B", "-c", VERSION_CHECK]) {
+            return Ok((bundled, &[]));
+        }
+        bail!(
+            "bundled Python at {} did not respond as Python 3.10+",
+            bundled.display()
+        );
+    }
+
     #[cfg(target_os = "windows")]
     let candidates: &[(&str, &[&str])] = &[("py", &["-3"]), ("python", &[]), ("python3", &[])];
     #[cfg(not(target_os = "windows"))]
     let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
 
-    const VERSION_CHECK: &str = "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)";
     candidates
         .iter()
         .find(|(bin, extra)| tool_responds(bin, &[*extra, &["-c", VERSION_CHECK]].concat()))
         .map(|(bin, extra)| (PathBuf::from(bin), *extra))
-        .context("Python 3.10+ not found on PATH (required for mission generation during setup)")
+        .context("Python 3.10+ not found (neither bundled in bin/python nor on PATH)")
 }
 
 fn find_ffmpeg(paths: &LauncherPaths) -> Result<PathBuf> {
@@ -124,6 +136,82 @@ fn find_ffmpeg(paths: &LauncherPaths) -> Result<PathBuf> {
     }
 }
 
+/// Shared registry of all running child processes (sequential or parallel) so
+/// cancellation or window close terminates every worker immediately with zero orphans.
+pub type ActiveChildren = Arc<Mutex<Vec<(u64, Child)>>>;
+
+/// Kill a child and its entire process tree (process group on Unix, `taskkill /T` on Windows)
+/// so grandchildren such as `ffmpeg` or `--audio-restore-worker` are never orphaned (S9).
+pub fn kill_child_tree(child: &mut Child) {
+    let pid = child.id();
+    kill_process_tree_pid(pid);
+    let _ = child.kill();
+}
+
+fn kill_process_tree_pid(pid: u32) {
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        const SIGKILL: i32 = 9;
+        if let Ok(pgid) = i32::try_from(pid) {
+            if pgid > 0 {
+                // SAFETY: sending SIGKILL to our child's own process group (-pgid)
+                // created via `CommandExt::process_group(0)`.
+                unsafe {
+                    kill(-pgid, SIGKILL);
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut tk = Command::new("taskkill");
+        tk.args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        hide_console(&mut tk);
+        let _ = tk.status();
+    }
+}
+
+/// Kill every currently registered setup child process and its descendants.
+/// Never holds the children mutex while running external tree-kill helpers (N7).
+pub fn kill_all_children(children: &ActiveChildren) {
+    let pids: Vec<u32> = match children.lock() {
+        Ok(mut guard) => {
+            let mut out = Vec::with_capacity(guard.len());
+            for (_, child) in guard.iter_mut() {
+                out.push(child.id());
+                #[cfg(unix)]
+                {
+                    kill_process_tree_pid(child.id());
+                    let _ = child.kill();
+                }
+            }
+            out
+        }
+        Err(_) => return,
+    };
+    #[cfg(target_os = "windows")]
+    {
+        for pid in pids {
+            kill_process_tree_pid(pid);
+        }
+        if let Ok(mut guard) = children.lock() {
+            for (_, child) in guard.iter_mut() {
+                let _ = child.kill();
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = pids;
+    }
+}
+
 /// Shared execution context passed through every stage of the pipeline.
 pub struct ExecCtx {
     pub bake_bin: PathBuf,
@@ -132,11 +220,34 @@ pub struct ExecCtx {
     pub python_bin: PathBuf,
     pub python_extra: &'static [&'static str],
     pub cancel: Arc<AtomicBool>,
-    pub active_child: Arc<Mutex<Option<Child>>>,
+    pub active_children: ActiveChildren,
+    next_child_id: std::sync::atomic::AtomicU64,
     pub sink: Arc<dyn ProgressSink>,
+    step_total: u8,
 }
 
 impl ExecCtx {
+    /// A context for a job that runs only the game program (no bake tools).
+    pub(crate) fn for_job(
+        cancel: Arc<AtomicBool>,
+        active_children: ActiveChildren,
+        sink: Arc<dyn ProgressSink>,
+        step_total: u8,
+    ) -> Self {
+        Self {
+            bake_bin: PathBuf::new(),
+            launcher_exe: PathBuf::new(),
+            ffmpeg_bin: PathBuf::new(),
+            python_bin: PathBuf::new(),
+            python_extra: &[],
+            cancel,
+            active_children,
+            next_child_id: std::sync::atomic::AtomicU64::new(1),
+            sink,
+            step_total,
+        }
+    }
+
     pub fn check_cancelled(&self) -> Result<()> {
         if self.cancel.load(Ordering::SeqCst) {
             bail!("setup cancelled");
@@ -145,7 +256,7 @@ impl ExecCtx {
     }
 
     pub fn step(&self, index: u8, label: &str) {
-        announce_step(self.sink.as_ref(), index, label);
+        announce_step(self.sink.as_ref(), index, self.step_total, label);
     }
 
     pub fn log(&self, line: &str) {
@@ -155,19 +266,95 @@ impl ExecCtx {
     /// Run `bake <args>`, pointing its audio restoration at this launcher
     /// and forwarding the resolved `ffmpeg` binary.
     pub fn run_bake(&self, args: &[impl AsRef<OsStr>], env: &EnvOverrides<'_>) -> Result<()> {
+        self.run_bake_with_abort(args, env, None)
+    }
+
+    fn run_bake_with_abort(
+        &self,
+        args: &[impl AsRef<OsStr>],
+        env: &EnvOverrides<'_>,
+        abort_batch: Option<&AtomicBool>,
+    ) -> Result<()> {
         let mut cmd = Command::new(&self.bake_bin);
         cmd.args(args)
             .env("OPENBF_AUDIO_RESTORE_BIN", &self.launcher_exe)
             .env("OPENBF_FFMPEG", &self.ffmpeg_bin)
             .env_remove("OPENBF_AUDIO_RESTORE_SCRIPT");
         apply_env(&mut cmd, env);
-        let desc = format!(
-            "bake {}",
-            args.first()
-                .map(|a| a.as_ref().to_string_lossy())
-                .unwrap_or_default()
-        );
-        self.run_command(cmd, &desc)
+        let sub = args
+            .first()
+            .map(|a| a.as_ref().to_string_lossy())
+            .unwrap_or_default();
+        let target = args
+            .get(2)
+            .and_then(|a| Path::new(a.as_ref()).file_name())
+            .map(|n| n.to_string_lossy());
+        let desc = match target {
+            Some(t) if !t.is_empty() => format!("bake {sub} ({t})"),
+            _ => format!("bake {sub}"),
+        };
+        self.run_command_with_abort(cmd, &desc, abort_batch)
+    }
+
+    /// Run a batch of independent `bake` job sequences concurrently (capped by
+    /// `OPENBF_BAKE_JOBS` or `1..=4` workers). Every spawned child registers in
+    /// `self.active_children` so cancel, window close, or a sibling failure kills
+    /// all workers immediately with zero orphans.
+    pub fn run_parallel_bakes(&self, job_batches: &[Vec<Vec<String>>]) -> Result<()> {
+        if job_batches.is_empty() {
+            return Ok(());
+        }
+        let env_jobs = std::env::var("OPENBF_BAKE_JOBS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&n| n >= 1);
+        let default_jobs = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(1, 4);
+        let workers = env_jobs
+            .unwrap_or(default_jobs)
+            .clamp(1, 8)
+            .min(job_batches.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let first_err: Mutex<Option<anyhow::Error>> = Mutex::new(None);
+        let abort_batch = AtomicBool::new(false);
+
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    if self.cancel.load(Ordering::SeqCst) || abort_batch.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let idx = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(steps) = job_batches.get(idx) else {
+                        break;
+                    };
+                    for args in steps {
+                        if self.cancel.load(Ordering::SeqCst)
+                            || abort_batch.load(Ordering::SeqCst)
+                        {
+                            return;
+                        }
+                        if let Err(err) = self.run_bake_with_abort(args, &[], Some(&abort_batch)) {
+                            let mut slot = first_err.lock().unwrap();
+                            if slot.is_none() {
+                                *slot = Some(err);
+                            }
+                            abort_batch.store(true, Ordering::SeqCst);
+                            kill_all_children(&self.active_children);
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+
+        self.check_cancelled()?;
+        if let Some(err) = first_err.into_inner().unwrap() {
+            return Err(err);
+        }
+        Ok(())
     }
 
     /// Run an isolated (`-I`) Python `script` with `args`.
@@ -179,7 +366,9 @@ impl ExecCtx {
     ) -> Result<()> {
         let mut cmd = Command::new(&self.python_bin);
         cmd.args(self.python_extra)
-            .arg("-I")
+            // -B: never write .pyc into the install, or per-file updates
+            // see changed files and fall back to the full download.
+            .args(["-I", "-B"])
             .arg(script)
             .args(args)
             .env("PYTHONUNBUFFERED", "1");
@@ -189,13 +378,30 @@ impl ExecCtx {
     }
 
     /// Run `cmd` to completion, streaming its output to the sink and killing
-    /// it when setup is cancelled.
-    pub fn run_command(&self, mut cmd: Command, label: &str) -> Result<()> {
+    /// its entire process tree when setup is cancelled or a parallel batch aborts.
+    pub fn run_command(&self, cmd: Command, label: &str) -> Result<()> {
+        self.run_command_with_abort(cmd, label, None)
+    }
+
+    fn run_command_with_abort(
+        &self,
+        mut cmd: Command,
+        label: &str,
+        abort_batch: Option<&AtomicBool>,
+    ) -> Result<()> {
         self.check_cancelled()?;
+        if abort_batch.is_some_and(|a| a.load(Ordering::SeqCst)) {
+            bail!("{label} aborted");
+        }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         hide_console(&mut cmd);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
 
         let mut child = cmd
             .spawn()
@@ -204,23 +410,26 @@ impl ExecCtx {
             child.stdout.take().map(|out| self.stream(out)),
             child.stderr.take().map(|err| self.stream(err)),
         ];
-        *self.active_child.lock().unwrap() = Some(child);
+        let id = self.next_child_id.fetch_add(1, Ordering::Relaxed);
+        self.active_children.lock().unwrap().push((id, child));
 
         let status = loop {
-            let mut slot = self.active_child.lock().unwrap();
-            let Some(c) = slot.as_mut() else {
+            let mut guard = self.active_children.lock().unwrap();
+            let Some(pos) = guard.iter().position(|(cid, _)| *cid == id) else {
                 break None;
             };
-            if self.cancel.load(Ordering::SeqCst) {
-                let _ = c.kill();
+            if self.cancel.load(Ordering::SeqCst)
+                || abort_batch.is_some_and(|a| a.load(Ordering::SeqCst))
+            {
+                kill_child_tree(&mut guard[pos].1);
             }
-            match c.try_wait() {
+            match guard[pos].1.try_wait() {
                 Ok(None) => {
-                    drop(slot);
+                    drop(guard);
                     std::thread::sleep(Duration::from_millis(60));
                 }
                 done => {
-                    *slot = None;
+                    guard.swap_remove(pos);
                     break done.transpose();
                 }
             }
@@ -231,6 +440,9 @@ impl ExecCtx {
         }
 
         self.check_cancelled()?;
+        if abort_batch.is_some_and(|a| a.load(Ordering::SeqCst)) {
+            bail!("{label} aborted");
+        }
         match status {
             Some(Ok(st)) if st.success() => Ok(()),
             Some(Ok(st)) => bail!("{label} failed ({st})"),
@@ -262,12 +474,12 @@ fn apply_env(cmd: &mut Command, env: &EnvOverrides<'_>) {
 }
 
 /// RAII guard that always removes the staging temp directory when setup ends.
-struct TempWorkspace {
-    dir: PathBuf,
+pub(crate) struct TempWorkspace {
+    pub(crate) dir: PathBuf,
 }
 
 impl TempWorkspace {
-    fn create(data_dir: &Path) -> Result<Self> {
+    pub(crate) fn create(data_dir: &Path) -> Result<Self> {
         let dir = data_dir.join(format!(".setup_tmp_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
@@ -286,11 +498,16 @@ pub fn run_setup(
     paths: &LauncherPaths,
     config: &LauncherConfig,
     cancel: Arc<AtomicBool>,
-    active_child: Arc<Mutex<Option<Child>>>,
+    active_children: ActiveChildren,
     sink: Arc<dyn ProgressSink>,
 ) -> Result<()> {
     let started = Instant::now();
-    announce_step(sink.as_ref(), 1, "verifying tools and game sources");
+    announce_step(
+        sink.as_ref(),
+        1,
+        STEP_COUNT,
+        "verifying tools and game sources",
+    );
 
     let plan = BuildPlan::from_config(config)?;
     let bake_bin = paths
@@ -302,7 +519,7 @@ pub fn run_setup(
     let launcher_exe = std::env::current_exe().context("locating launcher executable")?;
 
     let ffmpeg_bin = find_ffmpeg(paths)?;
-    let (python_bin, python_extra) = find_python()?;
+    let (python_bin, python_extra) = find_python(paths)?;
 
     let ctx = ExecCtx {
         bake_bin,
@@ -311,8 +528,10 @@ pub fn run_setup(
         python_bin,
         python_extra,
         cancel,
-        active_child,
+        active_children,
+        next_child_id: std::sync::atomic::AtomicU64::new(1),
         sink,
+        step_total: STEP_COUNT,
     };
 
     let describe = |game: GameId, primary: &GameSource| {
@@ -390,19 +609,37 @@ pub fn run_setup(
     ctx.step(5, "baking game assets");
     rebake::run_all_bake_groups(&ctx, &plan, &trees, &embedded)?;
 
-    // Step 6: pack into split openbf.exe (~20 MB) + openbf.pak.
+    // Step 6: pack into split openbf.exe (~20 MB) + openbf.pak, with any
+    // enabled texture packs. No packs adds nothing to the archive.
     ctx.step(6, "packing game archive");
+    let log = |line: &str| ctx.log(line);
+    let extras =
+        crate::visual_packs::apply::for_setup(paths, config, &trees.out_dir, &temp.dir, &log);
+    let mut mounts = vec![
+        ("assets_baked".to_owned(), trees.out_dir.clone()),
+        ("missions".to_owned(), missions_dir.clone()),
+    ];
+    mounts.extend(extras.mounts);
     pack_split_game(
         &ctx,
         &base_game_bin,
         &paths.game_out,
-        &trees.out_dir,
-        &missions_dir,
+        &mounts,
+        extras.replacements.as_deref(),
         &temp.dir,
     )?;
 
     // Drop temp workspace explicitly so cleanup errors (if any) happen before "Setup complete".
     drop(temp);
+
+    // Record what built it, so an update can tell the game is stale.
+    match crate::build_stamp::write(&paths.game_out, &base_game_bin, &ctx.bake_bin) {
+        Ok(_) => {}
+        Err(e) if paths.is_bundled_release() => {
+            return Err(e).context("writing the build stamp");
+        }
+        Err(e) => ctx.log(&format!("build stamp not written: {e:#}")),
+    }
 
     let elapsed = started.elapsed().as_secs();
     ctx.log(&format!(
@@ -450,12 +687,14 @@ fn prepare_source_tree(
     Ok(ci_path(&dest, lvl_dir))
 }
 
-fn pack_split_game(
+/// Write `out_exe` and `openbf.pak` from `mounts` (`<name>=<dir>`), with an
+/// optional `--replacements` list, and swap them in.
+pub(crate) fn pack_split_game(
     ctx: &ExecCtx,
     base_game_bin: &Path,
     out_exe: &Path,
-    baked_dir: &Path,
-    missions_dir: &Path,
+    mounts: &[(String, PathBuf)],
+    replacements: Option<&Path>,
     temp_root: &Path,
 ) -> Result<()> {
     ctx.check_cancelled()?;
@@ -488,20 +727,39 @@ fn pack_split_game(
         "--pak",
         new_pak,
         "--split-at",
-        "0",
-        mount_arg("assets_baked", baked_dir),
-        mount_arg("missions", missions_dir),
+        "0"
     ]);
+    if let Some(list) = replacements {
+        cmd.arg("--replacements").arg(list);
+    }
+    cmd.args(mounts.iter().map(|(name, dir)| mount_arg(name, dir)));
     if let Err(e) = ctx.run_command(cmd, "game --write-pack") {
         remove_staged();
         return Err(e);
     }
 
+    if let Err(e) = swap_in_split_game(out_exe, &new_exe, &new_pak, &pak_out) {
+        remove_staged();
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Install the staged `new_exe` and `new_pak` over the built game.
+fn swap_in_split_game(
+    out_exe: &Path,
+    new_exe: &Path,
+    new_pak: &Path,
+    pak_out: &Path,
+) -> Result<()> {
+    // The old game is about to change: drop its stamp first, so a build that
+    // stops between the two swaps reads as needing a rebuild (crate::build_stamp).
+    crate::build_stamp::clear(out_exe)?;
     // Swap pak first, then exe, so a split build never pairs a new exe with an old pak.
     if new_pak.exists() {
-        replace_file(&new_pak, &pak_out)?;
+        replace_file(new_pak, pak_out)?;
     }
-    replace_file(&new_exe, out_exe)
+    replace_file(new_exe, out_exe)
 }
 
 /// `<name>=<dir>` for `--write-pack`.
@@ -512,7 +770,7 @@ fn mount_arg(name: &str, dir: &Path) -> OsString {
     arg
 }
 
-fn replace_file(src: &Path, dst: &Path) -> Result<()> {
+pub(crate) fn replace_file(src: &Path, dst: &Path) -> Result<()> {
     #[cfg(target_os = "windows")]
     if dst.exists() {
         let backup = dst.with_extension("old");
@@ -543,5 +801,98 @@ fn cleanup_stale_temps(data_dir: &Path) {
         {
             let _ = std::fs::remove_dir_all(&p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NullSink;
+    impl ProgressSink for NullSink {
+        fn on_step(&self, _index: u8, _total: u8, _label: &str) {}
+        fn on_line(&self, _line: &str) {}
+    }
+
+    fn test_ctx(cancel: Arc<AtomicBool>) -> ExecCtx {
+        ExecCtx {
+            bake_bin: PathBuf::from("bake"),
+            launcher_exe: PathBuf::from("openbf-launcher"),
+            ffmpeg_bin: PathBuf::from("ffmpeg"),
+            python_bin: PathBuf::from("python3"),
+            python_extra: &[],
+            cancel,
+            active_children: Arc::new(Mutex::new(Vec::new())),
+            next_child_id: std::sync::atomic::AtomicU64::new(1),
+            sink: Arc::new(NullSink),
+            step_total: STEP_COUNT,
+        }
+    }
+
+    #[test]
+    fn swap_drops_the_stamp_before_touching_the_game() {
+        let dir = std::env::temp_dir().join(format!("openbf_swap_stamp_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let out_exe = dir.join(format!("openbf{EXE_SUFFIX}"));
+        let pak_out = dir.join(pak::PAK_NAME);
+        let new_exe = dir.join(format!("openbf.new{EXE_SUFFIX}"));
+        let new_pak = dir.join(format!("{}.new", pak::PAK_NAME));
+        std::fs::write(&out_exe, b"old exe").unwrap();
+        std::fs::write(&pak_out, b"old pak").unwrap();
+        crate::build_stamp::BuildStamp {
+            schema: crate::build_stamp::SCHEMA,
+            launcher_version: "0".into(),
+            engine_sha256: "e".into(),
+            data_key: "k".into(),
+            bake_formats: "{}".into(),
+        }
+        .save(&out_exe)
+        .unwrap();
+        // The pak swaps in; the exe swap then fails (its staged file is missing).
+        std::fs::write(&new_pak, b"new pak").unwrap();
+        assert!(swap_in_split_game(&out_exe, &new_exe, &new_pak, &pak_out).is_err());
+        assert_eq!(std::fs::read(&pak_out).unwrap(), b"new pak");
+        assert_eq!(std::fs::read(&out_exe).unwrap(), b"old exe");
+        // New pak with the old exe: the stamp must already be gone.
+        assert_eq!(crate::build_stamp::BuildStamp::load(&out_exe), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn abort_batch_prevents_running_command() {
+        let ctx = test_ctx(Arc::new(AtomicBool::new(false)));
+        let abort = AtomicBool::new(true);
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let err = ctx
+            .run_command_with_abort(cmd, "aborted-step", Some(&abort))
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("aborted"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_kills_grandchild_process_group_without_hanging_stdout() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ctx = test_ctx(Arc::clone(&cancel));
+        let cancel_bg = Arc::clone(&cancel);
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(120));
+            cancel_bg.store(true, Ordering::SeqCst);
+        });
+
+        let start = Instant::now();
+        let mut cmd = Command::new("sh");
+        // Spawn a grandchild `sleep 30` that inherits stdout; without process-group
+        // kill, streams.join() would block for 30s!
+        cmd.args(["-c", "sleep 30 & wait"]);
+        let res = ctx.run_command(cmd, "grandchild-test");
+        assert!(res.is_err(), "cancelled command must fail");
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "process-group kill must terminate grandchild promptly, took {:?}",
+            start.elapsed()
+        );
     }
 }

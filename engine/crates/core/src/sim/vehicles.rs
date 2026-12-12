@@ -414,10 +414,15 @@ impl Sim {
         let Some(m) = unit.mount.take() else {
             return;
         };
-        if unit
-            .order
-            .is_some_and(|p| p.pickup.is_some() || p.order == crate::squad::Order::GetOut)
-        {
+        if unit.order.is_some_and(|p| {
+            p.pickup.is_some()
+                || matches!(
+                    p.order,
+                    crate::squad::Order::GetOut
+                        | crate::squad::Order::AllClear
+                        | crate::squad::Order::Steady
+                )
+        }) {
             unit.order = None;
         }
         unit.ai.charge_until = 0;
