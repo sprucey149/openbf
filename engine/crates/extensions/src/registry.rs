@@ -334,7 +334,12 @@ mod tests {
 
     #[test]
     fn cli_overrides_enable_vr_and_force_desktop_recovers() {
-        let reg = ExtensionRegistry::new([bundled_vr_manifest(true)]);
+        // This tests override resolution, not platform support: macOS marks the
+        // bundled VR extension unsupported, so mark it supported here.
+        let mut vr = bundled_vr_manifest(true);
+        vr.supported = true;
+        vr.unsupported_reason = None;
+        let reg = ExtensionRegistry::new([vr]);
         let mut profile = ExtensionProfile::default();
 
         // --vr enables VR even when disabled in profile.
