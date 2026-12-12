@@ -518,7 +518,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$MINISIGN_SECRET_KEY" ]; then
-            echo "::error::MINISIGN_SECRET_KEY is empty. It must be an environment secret of the 'release' environment (required reviewer: the maintainer; deployments limited to v* tags), not a repository secret. No unsigned releases."
+            echo "::error::MINISIGN_SECRET_KEY is empty. It must be an environment secret of the 'release' environment (deployments limited to v* tags), not a repository secret. No unsigned releases."
             exit 1
           fi
           sudo apt-get update
@@ -528,7 +528,7 @@ jobs:
           trap 'rm -f "$KEY_PATH"' EXIT
           printf '%s\n' "$MINISIGN_SECRET_KEY" > "$KEY_PATH"
           # The key is stored without a password (minisign -G -W) as a secret of the
-          # 'release' environment, which needs the maintainer's approval and v* tags.
+          # 'release' environment, which only v* tag runs can use.
           minisign -S -s "$KEY_PATH" -m SHA256SUMS.txt \
             -t "timestamp:$(date -u +%s)	file:SHA256SUMS.txt	tag:${RELEASE_TAG}"
           cat SHA256SUMS.txt.minisig
@@ -555,12 +555,15 @@ jobs:
           esac
           echo "signature verified with the release key; trusted comment: $TRUSTED"
 
-      - name: Publish draft GitHub Release
+      # Published straight away: every build, smoke check and the signature check
+      # above must pass first, so the maintainer need not wait to promote a draft.
+      - name: Publish GitHub Release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
           name: OpenBF ${{ github.ref_name }}
-          draft: true
+          draft: false
+          make_latest: true
           generate_release_notes: false
           body_path: docs/release-notes/${{ github.ref_name }}.md
           files: |

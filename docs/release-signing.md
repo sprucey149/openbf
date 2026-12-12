@@ -35,9 +35,9 @@ release workflow (`.github/workflows/release.yml`) and the launcher updater
 
 Release tags must strictly match `vMAJOR.MINOR.PATCH` (for example `v0.2.0`,
 no `-rc` suffix) and must equal `v` + the workspace version in
-`engine/Cargo.toml` on a commit reachable from `main`. Releases are promoted
-using the exact same built artifacts (draft -> latest) rather than rebuilding
-release candidates. The launcher installs each update to `versions/<tag>/` and
+`engine/Cargo.toml` on a commit reachable from `main`. Pushing the tag is the
+release: when every build, smoke check and signature check passes, the
+workflow publishes it as the latest release with no further step. The launcher installs each update to `versions/<tag>/` and
 only treats valid version names as version folders; the release workflow
 refuses any other tag and requires curated notes at
 `docs/release-notes/<tag>.md` (never auto-generated notes).
@@ -120,10 +120,11 @@ secret of that environment, holding a password-less minisign secret key
 repository secret is readable by any workflow run, so it must stay deleted.
 The environment's settings are:
 
-- Required reviewer: the maintainer. The job waits for approval before it
-  starts and before the secret is readable.
 - Deployment branches and tags: selected tags matching `v*` only. Do not use
   "protected branches only", which blocks tag runs.
+- No required reviewer, so a tag publishes without anyone waiting on it.
+  Adding the maintainer as a required reviewer would hold each release until
+  approved, before the secret is readable.
 
 If the secret is empty, the workflow fails closed rather than publishing an
 unsigned release.
@@ -137,9 +138,12 @@ Two checks stop a release whose launcher could never update:
   `minisign -V` against the first embedded key (the release key) and checks
   the trusted comment binds `tag:<TAG>`. If the secret holds any other key,
   the job fails before anything is uploaded. Only the signing step can read
-  the secret, and nothing derived from it is printed. The job publishes a
-**draft** GitHub Release (`draft: true`) using curated
-`docs/release-notes/<tag>.md` for maintainer verification before promotion.
+  the secret, and nothing derived from it is printed.
+
+The job then publishes the GitHub Release directly as the latest release
+(`draft: false`, `make_latest: true`) with the curated
+`docs/release-notes/<tag>.md` as its notes. Launchers see it at once, so tag
+only a commit that is ready to ship.
 
 The matching public key and a spare for rotation are in
 `EMBEDDED_SIGNING_PUBKEYS`:

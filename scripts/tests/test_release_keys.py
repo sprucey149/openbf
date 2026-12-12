@@ -114,7 +114,7 @@ class TestReleaseWorkflowKeyChecks(unittest.TestCase):
         publish = text.split("\n  publish:", 1)[1]
         sign_at = publish.index("- name: Sign SHA256SUMS.txt")
         verify_at = publish.index("- name: Verify the signature with the launcher's release key")
-        upload_at = publish.index("- name: Publish draft GitHub Release")
+        upload_at = publish.index("- name: Publish GitHub Release")
         self.assertLess(sign_at, verify_at)
         self.assertLess(verify_at, upload_at)
         # Only the sign step sees the secret.
