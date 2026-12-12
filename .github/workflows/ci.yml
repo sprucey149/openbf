@@ -94,7 +94,9 @@ jobs:
         include:
           - os: windows-latest
             platform_id: windows-x64
-            game_flags: ""
+            # The OpenXR static loader forces the shared C runtime, which cannot link
+            # with +crt-static. VR on Windows waits for a dynamic-loader build.
+            game_flags: "--no-default-features"
             rustflags: "-C target-feature=+crt-static"
           - os: macos-latest
             platform_id: macos-arm64

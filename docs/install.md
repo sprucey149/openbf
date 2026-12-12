@@ -84,7 +84,7 @@ To check the download first, see [Verify a download](release-signing.md#verify-a
 
 Your data goes in an `openbf_data` folder beside `OpenBF.app`
 (`/Applications/openbf_data` when the app is in Applications).
-The macOS build has no VR.
+The macOS and Windows builds have no VR in this release.
 
 ## Set up the game
 
