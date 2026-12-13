@@ -1690,7 +1690,8 @@ pub fn draw_shell_options(
         out: HudFrame::default(),
         clip: None,
     };
-    ctx.shell_page(menus, movie, size);
+    let _ = menus;
+    ctx.shell_backdrop(movie, size);
     crate::pause_draw::draw_stack(&mut ctx, model, animation, size);
     ctx.out
 }
@@ -1752,7 +1753,8 @@ pub fn draw_shell_profiles(
         out: HudFrame::default(),
         clip: None,
     };
-    ctx.shell_page(menus, movie, size);
+    let _ = menus;
+    ctx.shell_backdrop(movie, size);
     crate::shell_ps2::profiles::draw(&mut ctx, profiles, size);
     ctx.out
 }
@@ -1808,9 +1810,11 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
         clip: None,
     };
     if let Some((menus, movie)) = &hud.shell {
-        ctx.shell_page(menus, *movie, size);
         if let Some(ia) = &hud.instant {
+            ctx.shell_backdrop(*movie, size);
             ctx.instant_page(ia, menus.pulse.alpha(), size);
+        } else {
+            ctx.shell_page(menus, *movie, size);
         }
         return ctx.out;
     }

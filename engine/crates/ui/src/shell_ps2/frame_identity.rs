@@ -186,9 +186,15 @@ pub(crate) fn shell_models() -> Vec<ShellMenus> {
 
 pub(crate) fn shell_digest(size: [f32; 2]) -> u64 {
     let art = art();
-    let font = art.menu_font(ITEM.face.role()).unwrap();
+    let item = art.menu_font(ITEM.face.role()).unwrap();
+    let body = art.menu_font(BODY.face.role()).unwrap();
     let mut h = Fnv::new();
     for m in shell_models() {
+        let font = if m.yesno_popup().is_some() {
+            body
+        } else {
+            item
+        };
         h.word(shell_frame(&art, &m, size) as u32);
         for p in grid(size) {
             h.s(&format!("{:?}", super::row_at(font, &m, p, size)));
@@ -258,27 +264,31 @@ pub(crate) fn saves_digest(size: [f32; 2]) -> u64 {
 
 /// The digests before the shared views, per [`SIZES`] entry: Game Menu,
 /// shell stacks, save list. The graphics tier rows (#198) changed the Game
-/// Menu column: only the Graphics settings page's frames differ.
+/// Menu column; moving `AskTraining` and `CampaignMenu`'s quit confirmation
+/// onto PS2 `Popup_YesNo` (`campaign_saves::popup_layout`) and applying PS2
+/// `ShowHideVerticalButtons` flipped rounded top caps to untitled multi-row
+/// popups updated the shell stacks and save list columns (Game Menu column
+/// unchanged).
 const PINS: [[u64; 3]; 4] = [
     [
         0xd15f_ef28_4f55_dd30,
-        0xb4e0_d239_e9f1_5395,
-        0x7717_053c_a0bb_0d9b,
+        0x7e7e_53d0_8345_6fa1,
+        0x30b7_28b2_ec7c_1195,
     ],
     [
         0x019f_f6b1_6ea9_6d67,
-        0x7ebd_753a_812b_4adf,
-        0x5779_9dc2_2b3d_c8b2,
+        0xe9dd_5da2_80c4_76cf,
+        0x19c7_7a9c_0c0c_41f1,
     ],
     [
         0xd459_2b2a_5125_b43e,
-        0x7587_4b23_1ff4_1566,
-        0xcb6c_3c35_aa9c_78b1,
+        0xf9e5_c810_ebf5_86fc,
+        0x467a_0136_9fe2_14be,
     ],
     [
         0x4f59_ab0d_ade6_bbdb,
-        0x612b_0891_9638_242a,
-        0xd459_3c4e_c0e5_9673,
+        0x8d81_c92c_ef76_a6d5,
+        0x9009_106c_f782_213a,
     ],
 ];
 

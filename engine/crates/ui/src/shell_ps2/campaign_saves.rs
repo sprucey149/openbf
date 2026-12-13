@@ -1170,7 +1170,8 @@ impl Ctx<'_> {
             let stack = &popup.buttons;
             let n = stack.rows.len();
             for (k, (row, r)) in stack.rows.iter().zip(&p.buttons).enumerate() {
-                let row = Ctx::flashy_row_from_stack(row, *r, k, n, stack.focus, pulse, &BODY);
+                let row =
+                    Ctx::flashy_row_from_stack(row, *r, k, n, false, stack.focus, pulse, &BODY);
                 self.flashy_row(&centre, &row, on_page - ROW_REVEAL * (k + 1) as f32);
             }
         }

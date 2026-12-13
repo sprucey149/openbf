@@ -391,10 +391,13 @@ impl Picker {
                 }
             }
             Page::Difficulty(_) => {
+                // Same ROW_PITCH cadence from the title bar at y = 122.0 as every
+                // other BF2 button stack (`ifs_difficulty` uses AddVerticalButtons,
+                // uniform 4-unit gButtonGutter between title and every row).
                 for (i, label) in DIFFICULTIES.iter().enumerate() {
-                    let [x0, y0, x1, y1] = row(i);
+                    let y = 122.0 + (i + 1) as f32 * ROW_PITCH;
                     push(
-                        [x0, y0 + 62.0, x1, y1 + 62.0],
+                        [104.0, y, 408.0, y + ROW_H],
                         Target::Difficulty(i),
                         (*label).into(),
                     );
@@ -552,14 +555,14 @@ fn draw_body(ctx: &mut Ctx<'_>, picker: &Picker, s: &Screen, icons: Icons) {
             tint::UNSELECTED
         };
         if (focused || !name) && !matches!(target, Target::Key(_)) {
-            ctx.bar_tinted(
+            let round_top = matches!(target, Target::No);
+            let round_bot = matches!(target, Target::Create | Target::Difficulty(3) | Target::Yes);
+            ctx.bar_tinted_flipped(
                 &s,
                 rect,
-                item_pieces(matches!(
-                    target,
-                    Target::Create | Target::Difficulty(3) | Target::Yes
-                )),
+                item_pieces(round_top || round_bot),
                 ([255.0; 3], if focused { 0.9 } else { 0.65 }),
+                round_top,
             );
         } else if focused {
             ctx.bordered(&s, rect);
@@ -707,5 +710,21 @@ mod tests {
         pick.resume_name("Ann".into());
         pick.type_name("a", 10);
         assert!(matches!(&pick.page, Page::Name { text, .. } if text == "Anna"));
+    }
+
+    /// `Page::Difficulty` uses the same uniform `ROW_PITCH - ROW_H` gutter
+    /// between its title bar and Easy as between every pair of difficulty bars.
+    #[test]
+    fn difficulty_rows_keep_uniform_gutter_from_title_bar() {
+        let mut pick = Picker::new(Vec::new(), None);
+        pick.page = Page::Difficulty("Player 1".into());
+        let rows = pick.layout();
+        assert_eq!(rows.len(), DIFFICULTIES.len());
+        let title_bottom = 122.0 + ROW_H;
+        let expected_gap = ROW_PITCH - ROW_H;
+        assert!((rows[0].0[1] - title_bottom - expected_gap).abs() < 1e-4);
+        for w in rows.windows(2) {
+            assert!((w[1].0[1] - w[0].0[3] - expected_gap).abs() < 1e-4);
+        }
     }
 }
