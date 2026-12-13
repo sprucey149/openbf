@@ -4,13 +4,13 @@
 //! (`Ctx::segment`, `ring`, `dot`) in the HUD's own tints and map colours.
 
 use super::chrome::{
-    gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
+    gc_team_rgb, seal_sheet, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
     UNAFFORDABLE_TINT,
 };
 use super::view::{
-    self, beacon_label_boxes, card_pick_slot_rect, purchase_unit_rect, site_list_name,
-    waiting_line, GcPage, CARD_PICK_SKIP_BAR, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
-    SCENARIO_BRIEFING,
+    self, beacon_label_boxes, card_pick_slot_rect, purchase_unit_rect, sides_seat_rect,
+    site_list_name, waiting_line, GcPage, CARD_PICK_SKIP_BAR, END_RETURN_BAR, PURCHASE_FLEET_BAR,
+    PURCHASE_UNIT_PAGE, RESULT_CONTINUE_BAR, SCENARIO_BRIEFING, SIDES_COL_X, SIDES_CONFIRM_BAR,
 };
 use super::{GcPurchaseTab, GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
@@ -19,7 +19,7 @@ use crate::input_icons::{pad_sheet, IconSet, Icons, PadButton, Prompt};
 use crate::pause_draw::{draw_stack_in, Animation};
 use crate::shell_ps2::{players, ShellMenus, StackRow, ROW_REVEAL};
 use crate::spawn_draw::{screen_at, Anchor};
-use crate::typography::{tint, Tint, LIST};
+use crate::typography::{tint, Tint, BODY, ITEM, LIST, TITLE};
 
 /// The GC screens' animations: the value stack's (entrance, pulse, list
 /// view) and one per seat quarter for the view-only menus.
@@ -140,6 +140,9 @@ impl Ctx<'_> {
             }
             GcPage::Purchase => self.purchase_page(gc, size, m.on_page, pulse, &m.back),
             GcPage::CardPick => self.card_pick_page(gc, size, m.on_page, pulse),
+            GcPage::Sides => self.sides_page(gc, size, m.on_page, pulse, &m.back),
+            GcPage::BattleResult => self.battle_result_page(gc, size, m.on_page, pulse),
+            GcPage::CampaignEnd => self.campaign_end_page(gc, size, m.on_page, pulse),
         }
         self.gc_view_menus(gc, anims, size);
     }
@@ -689,6 +692,368 @@ impl Ctx<'_> {
                     } else {
                         "Pick Bonus".into()
                     },
+                }),
+                None,
+            ],
+        };
+        self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// Two-column faction selection (`ifs_freeform_sides`, main pc 74-220):
+    /// dark backdrop veil, BF2 letterbox chrome, Team 1 / Team 2 columns with
+    /// 64x64 low-alpha faction seals, player seats placed in their chosen side's
+    /// column, and centered Confirm Sides bar.
+    fn sides_page(
+        &mut self,
+        gc: &GcUiState,
+        size: [f32; 2],
+        on_page: f32,
+        pulse: f32,
+        back: &str,
+    ) {
+        let px = pixel_screen(size);
+        let full_w = (size[0] / px.scale[0]).max(512.0);
+        self.fill(
+            usize::MAX,
+            &px,
+            [0.0, 0.0, full_w, 448.0],
+            color([0.0, 0.0, 0.0], 0.72),
+        );
+        let centre = screen_at(size, Anchor::Centre);
+        let icons = self.art.icons;
+
+        // Two faction columns (`team1` left, `team2` right) with 64x64 low-alpha seals.
+        for side in 0..2usize {
+            let [x0, x1] = SIDES_COL_X[side];
+            let cx = (x0 + x1) * 0.5;
+            self.bordered(&centre, [x0, 62.0, x1, 336.0]);
+            let rgb = gc_team_rgb(Some(side as u8));
+            let code = gc
+                .side_codes
+                .get(side)
+                .map(String::as_str)
+                .filter(|c| !c.is_empty())
+                .unwrap_or(if side == 0 { "rep" } else { "cis" });
+            if let Some(seal) = seal_sheet(code) {
+                self.sheet_tinted(
+                    &centre,
+                    [cx - 32.0, 74.0, cx + 32.0, 138.0],
+                    [0.0, 0.0, 1.0, 1.0],
+                    seal,
+                    (rgb, 0.28),
+                );
+            }
+            let side_label = self.ellipsized(&ITEM, &gc.side_names[side], x1 - x0 - 24.0);
+            self.text(
+                &centre,
+                &ITEM,
+                &side_label,
+                (cx, 98.0),
+                HAlign::Center,
+                (rgb, 0.95),
+            );
+        }
+
+        // Player seats positioned inside their chosen side's column.
+        for (i, seat) in gc.seats.iter().enumerate() {
+            let rect = sides_seat_rect(i, seat.side);
+            let focused = gc.cursor == i;
+            if focused {
+                self.cursor_box(&centre, rect);
+            }
+            let label = if seat.editable {
+                format!("<  {}  >", seat.name)
+            } else {
+                seat.name.clone()
+            };
+            let fitted = self.ellipsized(&BODY, &label, rect[2] - rect[0] - 8.0);
+            let style = if !seat.editable {
+                tint::UNSELECTED
+            } else if focused {
+                tint::TITLE
+            } else {
+                tint::BODY
+            };
+            self.text(
+                &centre,
+                &BODY,
+                &fitted,
+                ((rect[0] + rect[2]) * 0.5, rect[1] + 8.0),
+                HAlign::Center,
+                style,
+            );
+        }
+
+        let confirm_focused = gc.cursor >= gc.seats.len();
+        let confirm_row = StackRow {
+            id: crate::shell_ps2::RowId::Galactic(gc.seats.len() as u8),
+            label: if gc.lan_guest {
+                "Waiting for Host".into()
+            } else {
+                "Confirm Sides".into()
+            },
+            enabled: !gc.lan_guest,
+        };
+        let confirm_bar = Ctx::flashy_row_from_stack(
+            &confirm_row,
+            SIDES_CONFIRM_BAR,
+            0,
+            1,
+            if confirm_focused { 0 } else { 1 },
+            pulse,
+            &ITEM,
+        );
+        self.flashy_row(&centre, &confirm_bar, on_page - ROW_REVEAL);
+
+        let chrome = GcChrome {
+            title: "Choose Sides".into(),
+            left_tab: None,
+            right_tab: None,
+            show_player_strip: false,
+            player_strip_override: None,
+            info_box: None,
+            left_prompts: [
+                Some(GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Back)),
+                    label: back.to_owned(),
+                }),
+                None,
+            ],
+            right_prompts: [
+                (!gc.lan_guest).then(|| GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Accept)),
+                    label: "Select".into(),
+                }),
+                None,
+            ],
+        };
+        self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// Battle results screen (`ifs_freeform_result`, main pc 38-250) over the
+    /// Zoom 2 battle planet: BF2 letterbox chrome + two stacked `border_3_pieces`
+    /// panels showing credit breakdown (left unselected, right gold) and fleet/base
+    /// campaign status.
+    fn battle_result_page(&mut self, gc: &GcUiState, size: [f32; 2], on_page: f32, pulse: f32) {
+        let centre = screen_at(size, Anchor::Centre);
+        let icons = self.art.icons;
+
+        let top_box = [86.0, 82.0, 426.0, 196.0];
+        let bot_box = [86.0, 214.0, 426.0, 326.0];
+        self.bordered(&centre, top_box);
+        self.bordered(&centre, bot_box);
+
+        if let Some(r) = &gc.battle_result {
+            let win_rgb = gc_team_rgb(Some(r.winner_side));
+            let header = self.ellipsized(
+                &ITEM,
+                &format!("{} wins at {}", r.winner_label, r.site_name),
+                top_box[2] - top_box[0] - 24.0,
+            );
+            self.text(
+                &centre,
+                &ITEM,
+                &header,
+                (256.0, top_box[1] + 10.0),
+                HAlign::Center,
+                (win_rgb, 0.95),
+            );
+            let rows = [
+                ("Battle Credits", format!("+{}", r.battle_credits)),
+                ("Site Income", format!("+{}", r.site_income)),
+                ("Hold Bonus", format!("+{}", r.hold_bonus)),
+            ];
+            for (k, (label, val)) in rows.iter().enumerate() {
+                let y = top_box[1] + 38.0 + (k as f32) * 22.0;
+                self.text(
+                    &centre,
+                    &BODY,
+                    label,
+                    (top_box[0] + 18.0, y),
+                    HAlign::Left,
+                    tint::UNSELECTED,
+                );
+                self.text(
+                    &centre,
+                    &BODY,
+                    val,
+                    (top_box[2] - 18.0, y),
+                    HAlign::Right,
+                    tint::TITLE,
+                );
+            }
+
+            // Bottom panel: fleet & base campaign status (`enemy_result` slot).
+            self.text(
+                &centre,
+                &ITEM,
+                if r.is_space_battle {
+                    "Space Battle Outcome"
+                } else {
+                    "Planetary Outcome"
+                },
+                (256.0, bot_box[1] + 10.0),
+                HAlign::Center,
+                tint::TITLE,
+            );
+            let fleet_line = self.ellipsized(&BODY, &r.fleet_status, bot_box[2] - bot_box[0] - 32.0);
+            self.text(
+                &centre,
+                &BODY,
+                &fleet_line,
+                (256.0, bot_box[1] + 42.0),
+                HAlign::Center,
+                tint::BODY,
+            );
+            if let Some(base) = &r.base_status {
+                let base_line = self.ellipsized(&BODY, base, bot_box[2] - bot_box[0] - 32.0);
+                self.text(
+                    &centre,
+                    &BODY,
+                    &base_line,
+                    (256.0, bot_box[1] + 68.0),
+                    HAlign::Center,
+                    tint::SELECTED,
+                );
+            }
+        }
+
+        let cont_row = StackRow {
+            id: crate::shell_ps2::RowId::Galactic(0),
+            label: "Continue".into(),
+            enabled: true,
+        };
+        let cont_bar = Ctx::flashy_row_from_stack(
+            &cont_row,
+            RESULT_CONTINUE_BAR,
+            0,
+            1,
+            0,
+            pulse,
+            &ITEM,
+        );
+        self.flashy_row(&centre, &cont_bar, on_page - ROW_REVEAL);
+
+        let chrome = GcChrome {
+            title: "Battle Results".into(),
+            left_tab: None,
+            right_tab: None,
+            show_player_strip: false,
+            player_strip_override: None,
+            info_box: None,
+            left_prompts: [None, None],
+            right_prompts: [
+                Some(GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Accept)),
+                    label: "Continue".into(),
+                }),
+                None,
+            ],
+        };
+        self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// End-of-campaign victory screen (`ifs_freeform_end`, main pc 8-42 & f0 pc 18-65):
+    /// team-tinted `ig_victory_defeat` 256x64 banner (when BF1 sheet is baked) over
+    /// large faction victory title, bordered campaign stats/log summary, and Return button.
+    fn campaign_end_page(&mut self, gc: &GcUiState, size: [f32; 2], on_page: f32, pulse: f32) {
+        let centre = screen_at(size, Anchor::Centre);
+        let icons = self.art.icons;
+        let winner_side = gc.campaign_end.as_ref().map(|e| e.winner_side);
+        let team_rgb = gc_team_rgb(winner_side);
+
+        if !self.art.no_bf1_victory_sheet {
+            self.sheet_tinted(
+                &centre,
+                [128.0, 68.0, 384.0, 132.0],
+                [0.0, 0.0, 1.0, 0.5],
+                "common_bf1/ig_victory_defeat",
+                (team_rgb, 1.0),
+            );
+        } else {
+            self.text(
+                &centre,
+                &TITLE,
+                "VICTORY",
+                (256.0, 86.0),
+                HAlign::Center,
+                (team_rgb, 1.0),
+            );
+        }
+
+        let heading = gc
+            .campaign_end
+            .as_ref()
+            .map(|e| format!("{} Victory!", e.winner_label))
+            .unwrap_or_else(|| "Galactic Conquest Complete".into());
+        self.text(
+            &centre,
+            &TITLE,
+            &heading,
+            (256.0, 144.0),
+            HAlign::Center,
+            tint::TITLE,
+        );
+
+        let summary_box = [36.0, 184.0, 476.0, 330.0];
+        self.bordered(&centre, summary_box);
+        if let Some(e) = &gc.campaign_end {
+            let max_w = summary_box[2] - summary_box[0] - 28.0;
+            let reason = self.ellipsized(&BODY, &e.victory_reason, max_w);
+            self.text(
+                &centre,
+                &BODY,
+                &reason,
+                (256.0, summary_box[1] + 12.0),
+                HAlign::Center,
+                tint::BODY,
+            );
+            let stats = format!(
+                "Turns: {}  |  Battles: {} ({} won)",
+                e.turns_played, e.battles_fought, e.battles_won
+            );
+            self.text(
+                &centre,
+                &LIST,
+                &stats,
+                (256.0, summary_box[1] + 36.0),
+                HAlign::Center,
+                tint::TITLE,
+            );
+            let skip = e.battle_log.len().saturating_sub(4);
+            for (k, entry) in e.battle_log.iter().skip(skip).enumerate() {
+                let line = self.ellipsized(&LIST, entry, max_w);
+                self.text(
+                    &centre,
+                    &LIST,
+                    &line,
+                    (summary_box[0] + 16.0, summary_box[1] + 62.0 + (k as f32) * 18.0),
+                    HAlign::Left,
+                    tint::UNSELECTED,
+                );
+            }
+        }
+
+        let ret_row = StackRow {
+            id: crate::shell_ps2::RowId::Galactic(0),
+            label: "Return to Menu".into(),
+            enabled: true,
+        };
+        let ret_bar = Ctx::flashy_row_from_stack(&ret_row, END_RETURN_BAR, 0, 1, 0, pulse, &ITEM);
+        self.flashy_row(&centre, &ret_bar, on_page - ROW_REVEAL);
+
+        let chrome = GcChrome {
+            title: String::new(),
+            left_tab: None,
+            right_tab: None,
+            show_player_strip: false,
+            player_strip_override: None,
+            info_box: None,
+            left_prompts: [None, None],
+            right_prompts: [
+                Some(GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Accept)),
+                    label: "Continue".into(),
                 }),
                 None,
             ],

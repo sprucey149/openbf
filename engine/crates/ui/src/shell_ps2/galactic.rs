@@ -71,6 +71,12 @@ impl GcVictoryType {
         let idx = Self::ALL.iter().position(|&v| v == self).unwrap_or(0) as isize;
         Self::ALL[(idx + delta).rem_euclid(Self::ALL.len() as isize) as usize]
     }
+
+    /// Whether this victory mode shows a numeric limit row (`ifs_freeform_customsetup`
+    /// `listtags_val`: only Turn Limit and Credits Limit).
+    pub fn has_limit(self) -> bool {
+        matches!(self, Self::TurnLimit | Self::CreditsLimit)
+    }
 }
 
 /// Purchase screen tab.
@@ -945,17 +951,26 @@ fn step_custom_setup(
     gc: &mut GcUiState,
     input: MenuInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    const ROWS: usize = 7;
+    // PS2 `ifs_freeform_customsetup` (main pc 0-15): Era, Layout, Victory,
+    // conditional Victory Limit (Turn/Credits only), plus openbf's `[ours]`
+    // Mod Sites toggle and Start Campaign (no Difficulty row; uses Options).
+    let has_limit = gc.custom.victory_type.has_limit();
+    let mod_row = if has_limit { 4 } else { 3 };
+    let start_row = mod_row + 1;
+    let rows = start_row + 1;
+    if gc.cursor >= rows {
+        gc.cursor = start_row;
+    }
     if input.back {
         gc.set_screen(GcScreen::ScenarioSelect);
         return (None, false, Some(MenuSound::Exit));
     }
     if input.up {
-        gc.cursor = wrap_step(gc.cursor, ROWS, -1);
+        gc.cursor = wrap_step(gc.cursor, rows, -1);
         return (None, false, Some(MenuSound::Select));
     }
     if input.down {
-        gc.cursor = wrap_step(gc.cursor, ROWS, 1);
+        gc.cursor = wrap_step(gc.cursor, rows, 1);
         return (None, false, Some(MenuSound::Select));
     }
     let delta: isize = if input.left {
@@ -966,59 +981,51 @@ fn step_custom_setup(
         0
     };
     if delta != 0 {
-        match gc.cursor {
-            0 => {
-                let len = gc.custom.eras.len().max(1);
-                gc.custom.era_index = wrap_step(gc.custom.era_index, len, delta);
-            }
-            1 => gc.custom.random_layout = !gc.custom.random_layout,
-            2 => gc.custom.victory_type = gc.custom.victory_type.step(delta),
-            3 => {
-                let step = match gc.custom.victory_type {
-                    GcVictoryType::CreditsLimit => 100i32,
-                    _ => 5i32,
-                };
-                let min_v = match gc.custom.victory_type {
-                    GcVictoryType::CreditsLimit => 200,
-                    _ => 5,
-                };
-                let next = (gc.custom.victory_limit as i32 + step * delta as i32).max(min_v);
-                gc.custom.victory_limit = next as u32;
-            }
-            4 => {
-                let next = (gc.custom.difficulty as isize + delta).clamp(1, 4);
-                gc.custom.difficulty = next as u8;
-            }
-            5 => gc.custom.mod_sites = !gc.custom.mod_sites,
-            _ => {}
+        if gc.cursor == 0 {
+            let len = gc.custom.eras.len().max(1);
+            gc.custom.era_index = wrap_step(gc.custom.era_index, len, delta);
+        } else if gc.cursor == 1 {
+            gc.custom.random_layout = !gc.custom.random_layout;
+        } else if gc.cursor == 2 {
+            gc.custom.victory_type = gc.custom.victory_type.step(delta);
+        } else if has_limit && gc.cursor == 3 {
+            let step = match gc.custom.victory_type {
+                GcVictoryType::CreditsLimit => 100i32,
+                _ => 5i32,
+            };
+            let min_v = match gc.custom.victory_type {
+                GcVictoryType::CreditsLimit => 200,
+                _ => 5,
+            };
+            let next = (gc.custom.victory_limit as i32 + step * delta as i32).max(min_v);
+            gc.custom.victory_limit = next as u32;
+        } else if gc.cursor == mod_row {
+            gc.custom.mod_sites = !gc.custom.mod_sites;
         }
         return (None, false, Some(MenuSound::Select));
     }
     if !input.confirm {
         return (None, false, None);
     }
-    match gc.cursor {
-        1 => {
-            gc.custom.random_layout = !gc.custom.random_layout;
-            (None, false, Some(MenuSound::Select))
+    if gc.cursor == 1 {
+        gc.custom.random_layout = !gc.custom.random_layout;
+        (None, false, Some(MenuSound::Select))
+    } else if gc.cursor == mod_row {
+        gc.custom.mod_sites = !gc.custom.mod_sites;
+        (None, false, Some(MenuSound::Select))
+    } else if gc.cursor == start_row {
+        if gc.from_split || gc.custom.versus {
+            gc.set_screen(GcScreen::Sides);
+            (None, false, Some(MenuSound::Accept))
+        } else {
+            (
+                Some(GcUiCommand::StartCustom(gc.custom.clone())),
+                false,
+                Some(MenuSound::Accept),
+            )
         }
-        5 => {
-            gc.custom.mod_sites = !gc.custom.mod_sites;
-            (None, false, Some(MenuSound::Select))
-        }
-        6 => {
-            if gc.from_split || gc.custom.versus {
-                gc.set_screen(GcScreen::Sides);
-                (None, false, Some(MenuSound::Accept))
-            } else {
-                (
-                    Some(GcUiCommand::StartCustom(gc.custom.clone())),
-                    false,
-                    Some(MenuSound::Accept),
-                )
-            }
-        }
-        _ => (None, false, None),
+    } else {
+        (None, false, None)
     }
 }
 

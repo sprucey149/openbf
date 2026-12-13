@@ -815,13 +815,13 @@ impl GalaxyView {
     }
 
     /// Choose the PS2 camera mode for the current GC UI screen:
-    /// - `BodyView` / `CardPick` -> Zoom 2 (`<planet>_camera`)
+    /// - `BodyView` / `CardPick` / `BattleResult` -> Zoom 2 (`<planet>_camera`)
     /// - `GalaxyOverview` -> Zoom 1 tracking selected body (or Zoom 0 if zoomed out)
     /// - Other galaxy-backdrop screens -> Zoom 0 overview
     pub(super) fn mode_for_ui(gc: &ui::shell_ps2::galactic::GcUiState) -> GalaxyCameraMode {
         use ui::shell_ps2::galactic::GcScreen;
         match gc.screen {
-            GcScreen::BodyView | GcScreen::CardPick => gc
+            GcScreen::BodyView | GcScreen::CardPick | GcScreen::BattleResult => gc
                 .current_body()
                 .map(|b| GalaxyCameraMode::Body(b.id.clone()))
                 .unwrap_or(GalaxyCameraMode::Overview),

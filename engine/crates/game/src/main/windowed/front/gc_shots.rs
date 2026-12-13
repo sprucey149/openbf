@@ -416,6 +416,22 @@ fn gc_shared_renderer_shots() {
             } else {
                 missing.push(format!("BattleResult (went to {:?})", m.galactic.screen));
             }
+            // Campaign Victory / End screen (`ifs_freeform_end`).
+            m.galactic.campaign_end = Some(ui::shell_ps2::galactic::GcEndSummary {
+                winner_label: "Rebels".into(),
+                winner_side: 0,
+                victory_reason: "Total Conquest achieved across the galaxy.".into(),
+                turns_played: 12,
+                battles_fought: 8,
+                battles_won: 7,
+                battle_log: vec![
+                    "Turn 1: Rebels captured Yavin 4 (Temple)".into(),
+                    "Turn 6: Rebels destroyed Imperial fleet at Mustafar".into(),
+                    "Turn 12: Rebels secured Coruscant".into(),
+                ],
+            });
+            m.galactic.set_screen(GcScreen::CampaignEnd);
+            s.gc("19b_gc_campaign_end", &mut m, &session);
         } else {
             missing.push(format!("BattleResult (PickCard gave {res:?})"));
         }

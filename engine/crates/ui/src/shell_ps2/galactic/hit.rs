@@ -6,8 +6,9 @@
 use super::chrome::{shoulder_tab_hit, title_tab_hit};
 use super::draw::{pixel_screen, GcAnimations, BEACON_R, PLANET_R};
 use super::view::{
-    self, card_pick_slot_rect, purchase_card_slot_rect, purchase_unit_rect, GcPage,
-    CARD_PICK_SKIP_BAR, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
+    self, card_pick_slot_rect, purchase_card_slot_rect, purchase_unit_rect, sides_seat_rect,
+    GcPage, CARD_PICK_SKIP_BAR, END_RETURN_BAR, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
+    RESULT_CONTINUE_BAR, SIDES_CONFIRM_BAR,
 };
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
@@ -277,6 +278,26 @@ pub fn gc_target_at(
                 return Some(GcTarget::Row(count));
             }
             None
+        }
+        GcPage::Sides => {
+            let c = centre_units(point, size);
+            for (i, seat) in gc.seats.iter().enumerate() {
+                if seat.editable && inside(sides_seat_rect(i, seat.side), c) {
+                    return Some(GcTarget::Row(i));
+                }
+            }
+            if !gc.lan_guest && inside(SIDES_CONFIRM_BAR, c) {
+                return Some(GcTarget::Row(gc.seats.len()));
+            }
+            None
+        }
+        GcPage::BattleResult => {
+            let c = centre_units(point, size);
+            inside(RESULT_CONTINUE_BAR, c).then_some(GcTarget::Popup(0))
+        }
+        GcPage::CampaignEnd => {
+            let c = centre_units(point, size);
+            inside(END_RETURN_BAR, c).then_some(GcTarget::Popup(0))
         }
     }
 }

@@ -115,89 +115,42 @@ fn every_screen_is_a_shared_component_view() {
     assert_eq!(stack.note.as_deref(), Some("Difficulty   <  Normal  >"));
     assert_eq!(briefing.unwrap().0, "Republic - Clone Wars");
 
-    // Custom setup: the Options row style, values with arrows, Start a plain row.
-    let m = menus_on(GcScreen::CustomSetup);
+    // Custom setup: PS2 `ifs_freeform_customsetup` rows (no Difficulty row;
+    // Victory Limit shown only for Turn/Credits Limit).
+    let mut m = menus_on(GcScreen::CustomSetup);
+    let v = values(&m);
+    let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names, ["Era", "Layout", "Victory", "Mod Sites", "Start Campaign"]);
+    assert_eq!(v.rows[0].value.as_deref(), Some("Clone Wars"));
+    assert!(v.rows[..4].iter().all(|r| r.steps && !r.locked));
+    assert_eq!(v.rows[4].value, None);
+    m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
     let v = values(&m);
     let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(
         names,
-        [
-            "Era",
-            "Layout",
-            "Victory",
-            "Victory Limit",
-            "Difficulty",
-            "Mod Sites",
-            "Start Campaign"
-        ]
+        ["Era", "Layout", "Victory", "Victory Limit", "Mod Sites", "Start Campaign"]
     );
-    assert_eq!(v.rows[0].value.as_deref(), Some("Clone Wars"));
-    assert!(v.rows[..6].iter().all(|r| r.steps && !r.locked));
-    assert_eq!(v.rows[6].value, None);
 
-    // Sides on a LAN guest: the host's seat locked, its start a dimmed line.
-    let mut m = menus_on(GcScreen::Sides);
-    m.galactic.lan_guest = true;
-    m.galactic.seats = vec![
-        GcSeatAssignment {
-            seat: 0,
-            name: "Host".into(),
-            side: 0,
-            editable: false,
-        },
-        GcSeatAssignment {
-            seat: 2,
-            name: "Guest".into(),
-            side: 1,
-            editable: true,
-        },
-    ];
-    let v = values(&m);
-    assert_eq!(v.rows[1].value.as_deref(), Some("CIS"));
-    let locked: Vec<bool> = v.rows.iter().map(|r| r.locked).collect();
-    assert_eq!(locked, [true, false, true]);
-    assert_eq!(v.rows[2].name, "Waiting for the host to start");
-
-    // Purchases and Card Pick: custom BF2 letterboxed GC chrome pages.
-    let mut m = menus_on(GcScreen::Purchase);
-    m.galactic.shop_units = vec![
-        shop_item("a", false, true),
-        shop_item("b", true, true),
-        shop_item("c", false, false),
-    ];
+    // Sides, Purchases, CardPick, BattleResult, CampaignEnd: dedicated BF2 chrome pages.
+    let m = menus_on(GcScreen::Sides);
+    assert_eq!(gc_page(&m.galactic, "Back", "Select"), GcPage::Sides);
+    let m = menus_on(GcScreen::Purchase);
     assert_eq!(gc_page(&m.galactic, "Back", "Select"), GcPage::Purchase);
     let m = menus_on(GcScreen::CardPick);
     assert_eq!(gc_page(&m.galactic, "Back", "Select"), GcPage::CardPick);
+    let m = menus_on(GcScreen::BattleResult);
+    assert_eq!(gc_page(&m.galactic, "Back", "Select"), GcPage::BattleResult);
+    let m = menus_on(GcScreen::CampaignEnd);
+    assert_eq!(gc_page(&m.galactic, "Back", "Select"), GcPage::CampaignEnd);
 
-    // The GC menu: the flashy main page with Options, the status over its title.
+    // The GC pause menu (`ifs_freeform_menu`): flashy stack titled "Paused", no status header.
     let m = menus_on(GcScreen::GcPause);
     let v = values(&m);
     assert!(v.flashy);
+    assert_eq!(v.title, "Paused");
     assert_eq!(v.rows[1].name, "Options");
-    assert!(v.over_title[0].contains("Turn 1"));
-
-    // A battle result is the shared popup, one Continue button.
-    let mut m = menus_on(GcScreen::BattleResult);
-    m.galactic.battle_result = Some(GcResultSummary {
-        winner_label: "Republic".into(),
-        winner_side: 0,
-        human_won: true,
-        site_name: "Dune Sea".into(),
-        is_space_battle: false,
-        battle_credits: 50,
-        site_income: 12,
-        hold_bonus: 4,
-        fleet_status: "Enemy fleet destroyed".into(),
-        base_status: None,
-        campaign_over: false,
-    });
-    let GcPage::List(v) = gc_page(&m.galactic, "Back", "Select") else {
-        panic!("result");
-    };
-    let popup = v.popup.unwrap();
-    assert!(!v.shown);
-    assert!(popup.text.contains("Republic wins at Dune Sea"));
-    assert_eq!(popup.buttons.rows[0].label, "Continue");
+    assert!(v.over_title.is_empty());
 }
 
 #[test]
@@ -306,17 +259,17 @@ fn a_laid_out_target_hits_itself_back() {
     m.step_galactic_with_extra(p.input, p.start, p.extra);
     assert_eq!(m.galactic.scenario_difficulty, 3);
 
-    // The custom setup's arrows step the row's value.
+    // The custom setup's arrows step the row's value (Victory -> TurnLimit).
     let mut m = menus_on(GcScreen::CustomSetup);
     let a = settled(&m);
     for want in [
-        GcTarget::Row(6),
+        GcTarget::Row(4),
         GcTarget::Step {
-            row: 4,
+            row: 2,
             right: false,
         },
         GcTarget::Step {
-            row: 4,
+            row: 2,
             right: true,
         },
     ] {
@@ -326,13 +279,40 @@ fn a_laid_out_target_hits_itself_back() {
     let p = press_for(
         &mut m.galactic,
         GcTarget::Step {
-            row: 4,
+            row: 2,
             right: true,
         },
         true,
     );
     m.step_galactic_with_extra(p.input, p.start, p.extra);
-    assert_eq!((m.galactic.cursor, m.galactic.custom.difficulty), (4, 3));
+    assert_eq!(
+        (m.galactic.cursor, m.galactic.custom.victory_type),
+        (2, GcVictoryType::TurnLimit)
+    );
+
+    // Sides two-column layout: guest hits only its own seat, host hits Confirm Sides.
+    let mut m = menus_on(GcScreen::Sides);
+    m.galactic.lan_guest = true;
+    m.galactic.seats = vec![
+        GcSeatAssignment {
+            seat: 0,
+            name: "Host".into(),
+            side: 0,
+            editable: false,
+        },
+        GcSeatAssignment {
+            seat: 2,
+            name: "Guest".into(),
+            side: 1,
+            editable: true,
+        },
+    ];
+    let a = settled(&m);
+    assert_eq!(point_of(&m, &a, size, GcTarget::Row(0)), None);
+    assert!(point_of(&m, &a, size, GcTarget::Row(1)).is_some());
+    assert_eq!(point_of(&m, &a, size, GcTarget::Row(2)), None);
+    m.galactic.lan_guest = false;
+    assert!(point_of(&m, &a, size, GcTarget::Row(2)).is_some());
 
     // The purchase tabs.
     let mut m = menus_on(GcScreen::Purchase);
@@ -419,26 +399,36 @@ fn a_view_menu_in_its_quarter_hits_only_its_live_rows() {
 
 #[test]
 fn the_wheel_moves_a_long_value_stack_and_not_its_cursor() {
-    // The shared stack's wheel: a long Sides value stack shows its lower rows.
+    // The shared stack's wheel: a long value stack scrolls without moving its cursor.
     let size = [1280.0, 720.0];
-    let mut m = menus_on(GcScreen::Sides);
-    m.galactic.seats = (0..30)
-        .map(|i| GcSeatAssignment {
-            seat: i as u8,
-            name: format!("Player {i}"),
-            side: (i % 2) as u8,
-            editable: true,
-        })
-        .collect();
-    let a = settled(&m);
-    frame(&m, &a, size);
-    let cursor = m.galactic.cursor;
-    assert_eq!(a.page.scroll_offset(), 0.0);
-    gc_scroll(&m, &a, -5.0, size);
-    let mut a = a;
-    a.page.advance(1.0);
-    assert!(a.page.scroll_offset() > 0.0, "the view moved");
-    assert_eq!(m.galactic.cursor, cursor);
+    let v = crate::pause_draw::StackView {
+        id: 0x6763_9999,
+        title: "Scroll Test".into(),
+        rows: (0..30)
+            .map(|i| crate::pause_draw::ViewRow {
+                name: format!("Row {i}"),
+                ..Default::default()
+            })
+            .collect(),
+        cursor: 0,
+        detail_room: true,
+        ..Default::default()
+    };
+    let mut a = crate::pause_draw::Animation::default();
+    a.advance(2.0);
+    let mut ctx_frame = crate::hud_draw::draw_shell_galactic(
+        &hud(),
+        &art(),
+        &menus_on(GcScreen::CustomSetup),
+        false,
+        &GcAnimations::default(),
+        size,
+    );
+    let _ = &mut ctx_frame;
+    assert_eq!(a.scroll_offset(), 0.0);
+    crate::pause_draw::scroll_in(&v, &a, -5.0, [0.0, 0.0, size[0], size[1]]);
+    a.advance(1.0);
+    assert!(a.scroll_offset() > 0.0, "the view moved");
 }
 
 #[test]

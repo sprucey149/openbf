@@ -9,7 +9,7 @@ use super::{
 };
 use crate::pause_draw::{StackView, ViewRow};
 use crate::shell_ps2::campaign_saves::{
-    list_first, list_first_in, list_window_h, ListPopup, ListRow, ListView, OK_LARGE, YESNO,
+    list_first, list_first_in, list_window_h, ListPopup, ListRow, ListView, YESNO,
 };
 use crate::shell_ps2::{RowId, Stack, StackRow};
 use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
@@ -136,6 +136,25 @@ pub(crate) fn card_pick_slot_rect(index: usize, count: usize) -> [f32; 4] {
 /// "Skip Bonus" (`No Card`) bar centered right above `INFO_WINDOW` on `CardPick`.
 pub(crate) const CARD_PICK_SKIP_BAR: [f32; 4] = [146.0, 288.0, 366.0, 288.0 + ROW_H];
 
+/// Two faction column spans on `GcScreen::Sides` (`ifs_freeform_sides`).
+pub(crate) const SIDES_COL_X: [[f32; 2]; 2] = [[30.0, 246.0], [266.0, 482.0]];
+
+/// Seat row box inside its chosen faction column on `GcScreen::Sides`.
+pub(crate) fn sides_seat_rect(index: usize, side: u8) -> [f32; 4] {
+    let [x0, x1] = SIDES_COL_X[usize::from(side % 2)];
+    let y0 = 152.0 + (index as f32) * 38.0;
+    [x0 + 14.0, y0, x1 - 14.0, y0 + 30.0]
+}
+
+/// "Confirm Sides" flashy bar centered above the bottom letterbox on `GcScreen::Sides`.
+pub(crate) const SIDES_CONFIRM_BAR: [f32; 4] = [136.0, 348.0, 376.0, 348.0 + ROW_H];
+
+/// "Continue" flashy bar on `GcScreen::BattleResult` (`ifs_freeform_result`).
+pub(crate) const RESULT_CONTINUE_BAR: [f32; 4] = [156.0, 348.0, 356.0, 348.0 + ROW_H];
+
+/// "Return to Menu" flashy bar on `GcScreen::CampaignEnd` (`ifs_freeform_end`).
+pub(crate) const END_RETURN_BAR: [f32; 4] = [136.0, 348.0, 376.0, 348.0 + ROW_H];
+
 /// One GC screen as the shared component that draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GcPage {
@@ -145,9 +164,9 @@ pub(crate) enum GcPage {
         stack: Stack,
         briefing: Option<(String, String)>,
     },
-    /// A value stack: the setup, sides, and GC menu.
+    /// A value stack: Custom Setup and GC Pause menu.
     Values(StackView),
-    /// A list window or a popup: the saves, the battle result, the end.
+    /// A list window or a popup: Saves.
     List(ListView),
     /// The galaxy overview: BF2 letterboxed GC chrome, markers and lanes (`draw`).
     Galaxy,
@@ -161,6 +180,12 @@ pub(crate) enum GcPage {
     Purchase,
     /// Pre-battle bonus card selection (`ifs_freeform_battle_card`).
     CardPick,
+    /// Two-column faction selection (`ifs_freeform_sides`).
+    Sides,
+    /// Stacked credit breakdown panels over Zoom 2 battle planet (`ifs_freeform_result`).
+    BattleResult,
+    /// Team-tinted victory/defeat banner & campaign summary (`ifs_freeform_end`).
+    CampaignEnd,
 }
 
 /// A stable id per screen (and purchase tab) for the value stacks' views.
@@ -222,13 +247,13 @@ pub(crate) fn gc_page(gc: &GcUiState, back: &str, select: &str) -> GcPage {
     match gc.screen {
         GcScreen::ScenarioSelect => scenarios(gc),
         GcScreen::CustomSetup => GcPage::Values(custom_setup(gc)),
-        GcScreen::Sides => GcPage::Values(sides(gc)),
+        GcScreen::Sides => GcPage::Sides,
         GcScreen::GalaxyOverview => GcPage::Galaxy,
         GcScreen::BodyView => body_view(gc, back, select),
         GcScreen::Purchase => GcPage::Purchase,
         GcScreen::CardPick => GcPage::CardPick,
-        GcScreen::BattleResult => GcPage::List(popup_only(result_text(gc), "Continue")),
-        GcScreen::CampaignEnd => GcPage::List(popup_only(end_text(gc), "Return to Menu")),
+        GcScreen::BattleResult => GcPage::BattleResult,
+        GcScreen::CampaignEnd => GcPage::CampaignEnd,
         GcScreen::GcPause => GcPage::Values(gc_menu(gc)),
         GcScreen::Saves => GcPage::List(saves(gc, back)),
     }
@@ -264,6 +289,10 @@ fn scenarios(gc: &GcUiState) -> GcPage {
     }
 }
 
+/// Custom setup rows matching PS2 `ifs_freeform_customsetup` (main pc 0-15):
+/// Era, Layout, Victory, conditional Victory Limit (Turn/Credits only), plus
+/// openbf's `[ours]` Mod Sites toggle and Start Campaign (no Difficulty row;
+/// uses profile Options).
 fn custom_setup(gc: &GcUiState) -> StackView {
     let c = &gc.custom;
     let on_off = |on: bool| if on { "On" } else { "Off" };
@@ -271,12 +300,14 @@ fn custom_setup(gc: &GcUiState) -> StackView {
         value_row("Era", c.era_name()),
         value_row("Layout", if c.random_layout { "Random" } else { "Fixed" }),
         value_row("Victory", c.victory_type.label()),
-        value_row("Victory Limit", c.victory_limit.to_string()),
-        value_row("Difficulty", difficulty_label(c.difficulty)),
-        value_row("Mod Sites", on_off(c.mod_sites)),
-        row("Start Campaign"),
     ];
-    rows[5].help = Some("Battle sites added by installed mods join the galaxy.".into());
+    if c.victory_type.has_limit() {
+        rows.push(value_row("Victory Limit", c.victory_limit.to_string()));
+    }
+    let mut mod_row = value_row("Mod Sites", on_off(c.mod_sites));
+    mod_row.help = Some("Battle sites added by installed mods join the galaxy.".into());
+    rows.push(mod_row);
+    rows.push(row("Start Campaign"));
     StackView {
         id: stack_id(GcScreen::CustomSetup, 0),
         title: "Custom Galactic Conquest".into(),
@@ -287,40 +318,13 @@ fn custom_setup(gc: &GcUiState) -> StackView {
     }
 }
 
-fn sides(gc: &GcUiState) -> StackView {
-    let mut rows: Vec<ViewRow> = gc
-        .seats
-        .iter()
-        .map(|s| ViewRow {
-            locked: !s.editable,
-            ..value_row(&s.name, gc.side_names[usize::from(s.side % 2)].clone())
-        })
-        .collect();
-    rows.push(if gc.lan_guest {
-        ViewRow {
-            locked: true,
-            ..row("Waiting for the host to start")
-        }
-    } else {
-        row("Confirm Sides")
-    });
-    StackView {
-        id: stack_id(GcScreen::Sides, 0),
-        title: "Choose Sides".into(),
-        rows,
-        cursor: gc.cursor,
-        detail_room: true,
-        ..Default::default()
-    }
-}
-
+/// GC pause menu matching PS2 `ifs_freeform_menu` (main pc 0-42): centered
+/// vertical flashy stack titled "Paused" with no invented status header.
 fn gc_menu(gc: &GcUiState) -> StackView {
     StackView {
         id: stack_id(GcScreen::GcPause, 0),
-        title: "Galactic Conquest Menu".into(),
-        over_title: std::iter::once(campaign_status(gc))
-            .chain(gc.status_message.clone())
-            .collect(),
+        title: "Paused".into(),
+        over_title: gc.status_message.clone().into_iter().collect(),
         rows: GC_MENU_ROWS.iter().map(|r| row(*r)).collect(),
         cursor: gc.cursor,
         flashy: true,
@@ -350,28 +354,6 @@ pub(crate) fn view_menu_view(gc: &GcUiState, menu: &GcViewMenu) -> StackView {
     }
 }
 
-/// A screen that is only a popup over the scene: its text and one button.
-fn popup_only(text: String, button: &str) -> ListView {
-    ListView {
-        title: String::new(),
-        rows: Vec::new(),
-        selected: 0,
-        first: 0,
-        empty: None,
-        shown: false,
-        popup: Some(ListPopup {
-            text,
-            buttons: popup_buttons(&[button], 0),
-            spec: &OK_LARGE,
-        }),
-        message: None,
-        back: None,
-        accept: String::new(),
-        delete: None,
-        window: None,
-    }
-}
-
 /// A popup's buttons as the shared popup takes them, `focus` focused.
 fn popup_buttons(labels: &[&str], focus: usize) -> Stack {
     Stack {
@@ -390,42 +372,6 @@ fn popup_buttons(labels: &[&str], focus: usize) -> Stack {
         y_add: -32.0,
         note: None,
     }
-}
-
-fn result_text(gc: &GcUiState) -> String {
-    let Some(r) = &gc.battle_result else {
-        return "Battle Results".into();
-    };
-    let mut lines = vec![
-        "Battle Results".to_owned(),
-        format!("{} wins at {}", r.winner_label, r.site_name),
-        format!("Battle Credits: +{}", r.battle_credits),
-        format!("Site Income: +{}", r.site_income),
-        format!("Hold Bonus: +{}", r.hold_bonus),
-        r.fleet_status.clone(),
-    ];
-    lines.extend(r.base_status.clone());
-    lines.join("\n")
-}
-
-/// The end popup's log lines at most (the popup grows with its text).
-const END_LOG_LINES: usize = 5;
-
-fn end_text(gc: &GcUiState) -> String {
-    let Some(e) = &gc.campaign_end else {
-        return "Galactic Conquest Complete".into();
-    };
-    let mut lines = vec![
-        format!("{} Victory!", e.winner_label),
-        e.victory_reason.clone(),
-        format!(
-            "Turns: {}  |  Battles: {} ({} won)",
-            e.turns_played, e.battles_fought, e.battles_won
-        ),
-    ];
-    let skip = e.battle_log.len().saturating_sub(END_LOG_LINES);
-    lines.extend(e.battle_log.iter().skip(skip).cloned());
-    lines.join("\n")
 }
 
 fn saves(gc: &GcUiState, back: &str) -> ListView {
