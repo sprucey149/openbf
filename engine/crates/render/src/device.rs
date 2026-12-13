@@ -78,15 +78,39 @@ impl Renderer {
     /// caller keeps ownership of theirs for event handling.
     pub fn new_windowed(window: Arc<winit::window::Window>) -> Result<Self, RenderError> {
         let turn = GpuTurn::take();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: backends(),
-            ..Default::default()
-        });
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|e| RenderError::Surface(e.to_string()))?;
-        let (adapter, device, queue) = request_device(&instance, Some(&surface))?;
-        Self::finish_windowed(window, surface, adapter, device, queue, false, turn)
+        let candidates = backend_order(wgpu::Backends::from_env(), cfg!(target_os = "windows"));
+        let mut last_err = None;
+        for (i, backends) in candidates.iter().copied().enumerate() {
+            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                backends,
+                ..Default::default()
+            });
+            let attempt = instance
+                .create_surface(window.clone())
+                .map_err(|e| RenderError::Surface(e.to_string()))
+                .and_then(|surface| {
+                    let (adapter, device, queue) =
+                        request_device(&instance, Some(&surface), backends)?;
+                    Ok((surface, adapter, device, queue))
+                });
+            match attempt {
+                Ok((surface, adapter, device, queue)) => {
+                    return Self::finish_windowed(
+                        window, surface, adapter, device, queue, false, turn,
+                    );
+                }
+                Err(err) => {
+                    if i + 1 < candidates.len() {
+                        eprintln!(
+                            "display: {backends:?} unavailable ({err}), trying {:?}",
+                            candidates[i + 1]
+                        );
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| RenderError::Adapter("no graphics backends".into())))
     }
 
     /// Use a graphics device selected by an external compositor. The desktop
@@ -219,11 +243,33 @@ impl Renderer {
             )));
         }
         let turn = GpuTurn::take();
-        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-            backends: backends(),
-            ..Default::default()
-        });
-        let (adapter, device, queue) = request_device(&instance, None)?;
+        let candidates = backend_order(wgpu::Backends::from_env(), cfg!(target_os = "windows"));
+        let mut last_err = None;
+        let mut chosen = None;
+        for (i, backends) in candidates.iter().copied().enumerate() {
+            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+                backends,
+                ..Default::default()
+            });
+            match request_device(&instance, None, backends) {
+                Ok(parts) => {
+                    chosen = Some(parts);
+                    break;
+                }
+                Err(err) => {
+                    if i + 1 < candidates.len() {
+                        eprintln!(
+                            "display: {backends:?} unavailable ({err}), trying {:?}",
+                            candidates[i + 1]
+                        );
+                    }
+                    last_err = Some(err);
+                }
+            }
+        }
+        let (adapter, device, queue) = chosen.ok_or_else(|| {
+            last_err.unwrap_or_else(|| RenderError::Adapter("no graphics backends".into()))
+        })?;
         let limit = device.limits().max_texture_dimension_2d;
         if width > limit || height > limit {
             return Err(RenderError::BadTexture(format!(
@@ -411,9 +457,10 @@ impl Renderer {
 fn request_device(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
+    backends: wgpu::Backends,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), RenderError> {
     let adapter = match std::env::var("OPENBF_ADAPTER") {
-        Ok(want) if !want.is_empty() => pick_adapter(instance, &want)?,
+        Ok(want) if !want.is_empty() => pick_adapter(instance, &want, backends)?,
         _ => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             // Prefer the discrete NVIDIA adapter over the Intel iGPU.
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -439,11 +486,19 @@ fn request_device(
     Ok((adapter, device, queue))
 }
 
-/// The graphics APIs to try: `WGPU_BACKEND` (`vulkan`, `dx12`, `metal`,
-/// `gl`) when set, so a display problem can be tried on another API, else
-/// the primary ones.
-fn backends() -> wgpu::Backends {
-    wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY)
+/// The graphics APIs to try in order: `WGPU_BACKEND` (`vulkan`, `dx12`,
+/// `metal`, `gl`) when set, else DirectX 12 then Vulkan on Windows (avoiding
+/// Intel Iris Xe Vulkan menu flicker while still falling back to Vulkan when
+/// no DX12 adapter starts; VR brings its own Vulkan device via
+/// [`Renderer::new_windowed_with_device`]), and `PRIMARY` elsewhere.
+fn backend_order(env: Option<wgpu::Backends>, windows: bool) -> Vec<wgpu::Backends> {
+    if let Some(explicit) = env {
+        vec![explicit]
+    } else if windows {
+        vec![wgpu::Backends::DX12, wgpu::Backends::VULKAN]
+    } else {
+        vec![wgpu::Backends::PRIMARY]
+    }
 }
 
 /// The window's present mode, from what the surface offers (`available`).
@@ -524,9 +579,13 @@ pub(crate) fn suboptimal_rebuild_size(
 /// Select an adapter by `OPENBF_ADAPTER` (see `request_device`). Errors list
 /// what was available, because a silent fallback to the wrong GPU would make
 /// every number printed afterwards a lie.
-fn pick_adapter(instance: &wgpu::Instance, want: &str) -> Result<wgpu::Adapter, RenderError> {
+fn pick_adapter(
+    instance: &wgpu::Instance,
+    want: &str,
+    backends: wgpu::Backends,
+) -> Result<wgpu::Adapter, RenderError> {
     use wgpu::DeviceType;
-    let all = instance.enumerate_adapters(backends());
+    let all = instance.enumerate_adapters(backends);
     let want_lc = want.to_ascii_lowercase();
     let hit = all.iter().find(|a| {
         let info = a.get_info();
@@ -676,6 +735,23 @@ mod tests {
         assert_eq!(suboptimal_rebuild_size(true, new, old), Some(new));
         assert_eq!(suboptimal_rebuild_size(false, new, old), None);
         assert_eq!(suboptimal_rebuild_size(true, (0, 0), old), None);
+    }
+
+    #[test]
+    fn windows_auto_prefers_dx12_with_vulkan_fallback_and_honours_env() {
+        assert_eq!(
+            backend_order(None, true),
+            vec![wgpu::Backends::DX12, wgpu::Backends::VULKAN]
+        );
+        assert_eq!(backend_order(None, false), vec![wgpu::Backends::PRIMARY]);
+        assert_eq!(
+            backend_order(Some(wgpu::Backends::VULKAN), true),
+            vec![wgpu::Backends::VULKAN]
+        );
+        assert_eq!(
+            backend_order(Some(wgpu::Backends::DX12), false),
+            vec![wgpu::Backends::DX12]
+        );
     }
 
     #[test]
