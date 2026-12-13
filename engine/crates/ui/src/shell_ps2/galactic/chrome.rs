@@ -61,12 +61,17 @@ pub(crate) fn seal_sheet(side_code: &str) -> Option<&'static str> {
     }
 }
 
+/// PS2 `ifs_freeform_purchase_tech` `UpdateAction` (main.f6 pc 60-74):
+/// unaffordable item caption/subcaption tint `(165, 60, 60)`.
+pub(crate) const UNAFFORDABLE_TINT: Tint = ([165.0, 60.0, 60.0], 1.0);
+
 /// Bottom `NewButtonWindow` info box content (`ifs_freeform_main` main.f40
 /// pc 164-271: caption left, subcaption right, body lines beneath).
 pub(crate) struct GcInfoBox {
     pub caption: String,
     pub caption_tint: Option<Tint>,
     pub subcaption: String,
+    pub subcaption_tint: Option<Tint>,
     pub lines: Vec<(String, Tint)>,
 }
 
@@ -89,11 +94,39 @@ pub(crate) struct GcChrome {
     pub left_tab: Option<GcTab>,
     pub right_tab: Option<GcTab>,
     pub show_player_strip: bool,
+    /// Optional override for the player strip: `(side, label, optional_credits)`.
+    pub player_strip_override: Option<(u8, String, Option<u32>)>,
     pub info_box: Option<GcInfoBox>,
     /// Bottom-left corner prompts: `[lower (y=-15), upper (y=-34)]`.
     pub left_prompts: [Option<GcPrompt>; 2],
     /// Bottom-right corner prompts: `[lower (y=-15), upper (y=-34)]`.
     pub right_prompts: [Option<GcPrompt>; 2],
+}
+
+/// Hit-test the `L1` (`Some(false)`) and `R1` (`Some(true)`) shoulder tab regions
+/// in the top letterbox band (`gc_shoulder_tab` geometry).
+pub(crate) fn shoulder_tab_hit(size: [f32; 2], point: [f32; 2]) -> Option<bool> {
+    let left = screen_at(size, Anchor::Left);
+    let right = screen_at(size, Anchor::Right);
+    let lx = (point[0] - left.origin[0]) / left.scale[0];
+    let ly = (point[1] - left.origin[1]) / left.scale[1];
+    if (4.0..=36.0).contains(&ly) && (SAFE_X[0]..=SAFE_X[0] + 175.0).contains(&lx) {
+        return Some(false);
+    }
+    let rx = (point[0] - right.origin[0]) / right.scale[0];
+    let ry = (point[1] - right.origin[1]) / right.scale[1];
+    if (4.0..=36.0).contains(&ry) && (SAFE_X[1] - 175.0..=SAFE_X[1]).contains(&rx) {
+        return Some(true);
+    }
+    None
+}
+
+/// Hit-test the centered top title tab (`[166..346, 4..36]` in centred shell units).
+pub(crate) fn title_tab_hit(size: [f32; 2], point: [f32; 2]) -> bool {
+    let centre = screen_at(size, Anchor::Centre);
+    let cx = (point[0] - centre.origin[0]) / centre.scale[0];
+    let cy = (point[1] - centre.origin[1]) / centre.scale[1];
+    (4.0..=36.0).contains(&cy) && (166.0..=346.0).contains(&cx)
 }
 
 impl Ctx<'_> {
@@ -124,7 +157,7 @@ impl Ctx<'_> {
         // Top center title tab (`bf2_buttons_top*`, gold `gTitleTextColor`);
         // hidden when `chrome.title` is empty (e.g. `ifs_freeform_focus` main.f0 pc 15-18).
         if !chrome.title.is_empty() {
-            let title_w = (self.text_width(&ITEM, &chrome.title) + 46.0).clamp(132.0, 250.0);
+            let title_w = (self.text_width(&ITEM, &chrome.title) + 34.0).clamp(116.0, 184.0);
             let title_rect = [256.0 - title_w * 0.5, 6.0, 256.0 + title_w * 0.5, 34.0];
             self.bar(&centre, title_rect, TITLE_PIECES);
             self.text(
@@ -149,8 +182,18 @@ impl Ctx<'_> {
         // Player info strip below top letterbox (`ifs_freeform_main` main.f40 pc 51-112):
         // right-aligned faction/commander name | 32x32 faction seal | left-aligned credits.
         if chrome.show_player_strip {
-            let team_rgb = gc_team_rgb(Some(gc.active_side));
-            if let Some(seal) = seal_sheet(&gc.active_side_code) {
+            let (side, label, credits_opt) = match &chrome.player_strip_override {
+                Some((side, label, cr)) => (*side, label.clone(), *cr),
+                None => (gc.active_side, side_with_commander(gc), Some(gc.credits)),
+            };
+            let team_rgb = gc_team_rgb(Some(side));
+            let side_code = gc
+                .side_codes
+                .get(usize::from(side))
+                .map(String::as_str)
+                .filter(|c| !c.is_empty())
+                .unwrap_or(gc.active_side_code.as_str());
+            if let Some(seal) = seal_sheet(side_code) {
                 self.sheet_tinted(
                     &centre,
                     [240.0, 42.0, 272.0, 74.0],
@@ -159,7 +202,7 @@ impl Ctx<'_> {
                     (team_rgb, 0.72),
                 );
             }
-            let name = self.ellipsized(&ITEM, &side_with_commander(gc), 200.0);
+            let name = self.ellipsized(&ITEM, &label, 210.0);
             self.text(
                 &centre,
                 &ITEM,
@@ -168,15 +211,17 @@ impl Ctx<'_> {
                 HAlign::Right,
                 (team_rgb, 0.90),
             );
-            let credits = format!("{} Credits", gc.credits);
-            self.text(
-                &centre,
-                &ITEM,
-                &credits,
-                (280.0, 50.0),
-                HAlign::Left,
-                tint::TITLE,
-            );
+            if let Some(cr) = credits_opt {
+                let credits = format!("{cr} Credits");
+                self.text(
+                    &centre,
+                    &ITEM,
+                    &credits,
+                    (280.0, 50.0),
+                    HAlign::Left,
+                    tint::TITLE,
+                );
+            }
         }
 
         // Bottom `NewButtonWindow` info box (`border_3_pieces`).
@@ -202,14 +247,42 @@ impl Ctx<'_> {
                     &sub,
                     (inner_r, INFO_WINDOW[1] + 7.0),
                     HAlign::Right,
-                    tint::UNSELECTED,
+                    info.subcaption_tint.unwrap_or(tint::UNSELECTED),
                 );
             }
-            let mut y = INFO_WINDOW[1] + 25.0;
-            for (line, style) in info.lines.iter().take(3) {
-                let fitted = self.ellipsized(&BODY, line, inner_r - inner_l);
-                self.text(&centre, &BODY, &fitted, (inner_l, y), HAlign::Left, *style);
-                y += BODY.line + 1.0;
+            let mut y = INFO_WINDOW[1] + 24.0;
+            let max_w = inner_r - inner_l;
+            let mut drawn = 0usize;
+            'lines: for (line, style) in &info.lines {
+                let mut cur = String::new();
+                for word in line.split_whitespace() {
+                    let cand = if cur.is_empty() {
+                        word.to_owned()
+                    } else {
+                        format!("{cur} {word}")
+                    };
+                    if !cur.is_empty() && self.text_width(&BODY, &cand) > max_w {
+                        let fitted = self.ellipsized(&BODY, &cur, max_w);
+                        self.text(&centre, &BODY, &fitted, (inner_l, y), HAlign::Left, *style);
+                        y += BODY.line;
+                        drawn += 1;
+                        if drawn >= 3 {
+                            break 'lines;
+                        }
+                        cur = word.to_owned();
+                    } else {
+                        cur = cand;
+                    }
+                }
+                if !cur.is_empty() {
+                    let fitted = self.ellipsized(&BODY, &cur, max_w);
+                    self.text(&centre, &BODY, &fitted, (inner_l, y), HAlign::Left, *style);
+                    y += BODY.line;
+                    drawn += 1;
+                    if drawn >= 3 {
+                        break 'lines;
+                    }
+                }
             }
         }
 
@@ -234,7 +307,7 @@ impl Ctx<'_> {
             IconSet::KeyboardMouse => format!("[{}] {}", tab.kb_key, tab.label),
             _ => tab.label.clone(),
         };
-        let bar_w = (self.text_width(&LIST, &label) + 34.0).clamp(92.0, 148.0);
+        let bar_w = (self.text_width(&LIST, &label) + 24.0).clamp(84.0, 120.0);
         let y0 = 8.0;
         let y1 = 31.0;
         if on_right {

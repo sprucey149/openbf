@@ -4,8 +4,8 @@
 //! are the one source of both the drawing (`draw`) and the hit test (`hit`).
 
 use super::{
-    difficulty_label, gc_view_menu_reason, gc_view_menu_rows, GcPurchaseTab, GcScreen, GcUiState,
-    GcViewMenu, GC_MENU_ROWS,
+    difficulty_label, gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcViewMenu,
+    GC_MENU_ROWS,
 };
 use crate::pause_draw::{StackView, ViewRow};
 use crate::shell_ps2::campaign_saves::{
@@ -99,6 +99,43 @@ fn site_owner_line(site: &super::GcSiteSummary) -> String {
     }
 }
 
+/// Number of unit cards shown per page on `GcPurchaseTab::Units` (2 columns x 4 rows).
+pub(crate) const PURCHASE_UNIT_PAGE: usize = 8;
+
+/// Unit showcase card box for `slot` (`0..8`) in 448-unit centred shell space.
+pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
+    let col = (slot % 2) as f32;
+    let row = (slot / 2) as f32;
+    let x0 = 26.0 + col * 232.0;
+    let y0 = 88.0 + row * 54.0;
+    [x0, y0, x0 + 228.0, y0 + 48.0]
+}
+
+/// Clickable stage box for the 3D bonus card carousel at relative offset `delta`
+/// (`-1` left neighbor, `0` focused center card, `+1` right neighbor).
+pub(crate) fn purchase_card_slot_rect(delta: isize) -> [f32; 4] {
+    match delta {
+        -1 => [92.0, 146.0, 192.0, 274.0],
+        0 => [196.0, 134.0, 316.0, 284.0],
+        _ => [320.0, 146.0, 420.0, 274.0],
+    }
+}
+
+/// Build Fleet centered action bar right above `INFO_WINDOW`.
+pub(crate) const PURCHASE_FLEET_BAR: [f32; 4] = [106.0, 288.0, 406.0, 288.0 + ROW_H];
+
+/// Clickable 3D held-card box on `GcScreen::CardPick` (`ifs_freeform_battle_card`:
+/// side-by-side cards at `spacing = 6.5, z = -25`).
+pub(crate) fn card_pick_slot_rect(index: usize, count: usize) -> [f32; 4] {
+    let w = 104.0;
+    let step = 116.0;
+    let cx = 256.0 + (index as f32 - (count.saturating_sub(1) as f32) * 0.5) * step;
+    [cx - w * 0.5, 114.0, cx + w * 0.5, 274.0]
+}
+
+/// "Skip Bonus" (`No Card`) bar centered right above `INFO_WINDOW` on `CardPick`.
+pub(crate) const CARD_PICK_SKIP_BAR: [f32; 4] = [146.0, 288.0, 366.0, 288.0 + ROW_H];
+
 /// One GC screen as the shared component that draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GcPage {
@@ -108,19 +145,22 @@ pub(crate) enum GcPage {
         stack: Stack,
         briefing: Option<(String, String)>,
     },
-    /// A value stack: the setup, sides, purchases, card pick and GC menu.
+    /// A value stack: the setup, sides, and GC menu.
     Values(StackView),
     /// A list window or a popup: the saves, the battle result, the end.
     List(ListView),
-    /// The galaxy overview: the HUD bar, markers and lanes (`draw`).
+    /// The galaxy overview: BF2 letterboxed GC chrome, markers and lanes (`draw`).
     Galaxy,
-    /// The body view: its sites in a list window beside the globe and the
-    /// action bar `bar` under it (`None`: no action).
+    /// The body view: PS2 `ifs_freeform_focus` chrome + optional multi-site list.
     Body {
         list: ListView,
         action: Option<String>,
         bar: [f32; 4],
     },
+    /// Purchases (`ifs_freeform_purchase_unit`, `ifs_freeform_purchase_tech`, Build Fleet).
+    Purchase,
+    /// Pre-battle bonus card selection (`ifs_freeform_battle_card`).
+    CardPick,
 }
 
 /// A stable id per screen (and purchase tab) for the value stacks' views.
@@ -185,8 +225,8 @@ pub(crate) fn gc_page(gc: &GcUiState, back: &str, select: &str) -> GcPage {
         GcScreen::Sides => GcPage::Values(sides(gc)),
         GcScreen::GalaxyOverview => GcPage::Galaxy,
         GcScreen::BodyView => body_view(gc, back, select),
-        GcScreen::Purchase => GcPage::Values(purchase(gc)),
-        GcScreen::CardPick => GcPage::Values(card_pick(gc)),
+        GcScreen::Purchase => GcPage::Purchase,
+        GcScreen::CardPick => GcPage::CardPick,
         GcScreen::BattleResult => GcPage::List(popup_only(result_text(gc), "Continue")),
         GcScreen::CampaignEnd => GcPage::List(popup_only(end_text(gc), "Return to Menu")),
         GcScreen::GcPause => GcPage::Values(gc_menu(gc)),
@@ -267,98 +307,6 @@ fn sides(gc: &GcUiState) -> StackView {
     StackView {
         id: stack_id(GcScreen::Sides, 0),
         title: "Choose Sides".into(),
-        rows,
-        cursor: gc.cursor,
-        detail_room: true,
-        ..Default::default()
-    }
-}
-
-fn purchase(gc: &GcUiState) -> StackView {
-    let tab = GcPurchaseTab::ALL
-        .iter()
-        .position(|t| *t == gc.purchase_tab)
-        .unwrap_or(0);
-    let mut over_title = vec![format!("Credits: {}", gc.credits)];
-    let rows = match gc.purchase_tab {
-        GcPurchaseTab::Units => gc
-            .shop_units
-            .iter()
-            .map(|item| ViewRow {
-                name: item.name.clone(),
-                value: Some(if item.owned {
-                    "Owned".into()
-                } else {
-                    format!("{} cr", item.cost)
-                }),
-                steps: false,
-                locked: item.owned || !item.affordable || !gc.can_act,
-                help: Some(item.description.clone()).filter(|d| !d.is_empty()),
-            })
-            .collect(),
-        GcPurchaseTab::Cards => {
-            let slots: Vec<&str> = gc
-                .held_cards
-                .iter()
-                .map(|s| s.as_deref().unwrap_or("Empty"))
-                .collect();
-            over_title.push(format!("Card Slots: {}", slots.join(" | ")));
-            gc.shop_cards
-                .iter()
-                .map(|item| ViewRow {
-                    name: item.name.clone(),
-                    value: Some(format!("{} cr", item.cost)),
-                    steps: false,
-                    locked: !item.affordable || !gc.has_free_card_slot() || !gc.can_act,
-                    help: Some(item.description.clone()).filter(|d| !d.is_empty()),
-                })
-                .collect()
-        }
-        GcPurchaseTab::Fleet => vec![ViewRow {
-            name: "Build Fleet".into(),
-            value: Some(format!("{} cr", gc.fleet_cost)),
-            steps: false,
-            locked: !gc.can_act || !gc.can_build_fleet_here || gc.credits < gc.fleet_cost,
-            help: Some("A new fleet at the selected planet.".into()),
-        }],
-    };
-    over_title.extend(waiting_line(gc));
-    StackView {
-        id: stack_id(GcScreen::Purchase, tab),
-        title: "Purchases".into(),
-        over_title,
-        rows,
-        cursor: gc.cursor,
-        detail_room: true,
-        tabs: GcPurchaseTab::ALL
-            .iter()
-            .map(|t| t.label().to_owned())
-            .collect(),
-        tab,
-        empty_note: Some("Nothing to buy here.".into()),
-        ..Default::default()
-    }
-}
-
-fn card_pick(gc: &GcUiState) -> StackView {
-    let mut rows: Vec<ViewRow> = gc
-        .card_pick_choices
-        .iter()
-        .map(|c| ViewRow {
-            name: c.name.clone(),
-            locked: !gc.can_act,
-            help: Some(c.description.clone()).filter(|d| !d.is_empty()),
-            ..Default::default()
-        })
-        .collect();
-    rows.push(ViewRow {
-        locked: !gc.can_act,
-        ..row("No Card")
-    });
-    StackView {
-        id: stack_id(GcScreen::CardPick, 0),
-        title: format!("Select Bonus Card ({})", gc.card_pick_role_label),
-        over_title: waiting_line(gc).into_iter().collect(),
         rows,
         cursor: gc.cursor,
         detail_room: true,

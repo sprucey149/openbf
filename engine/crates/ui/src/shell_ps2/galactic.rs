@@ -878,7 +878,7 @@ pub fn step_state(
         GcScreen::Sides => step_sides(gc, input),
         GcScreen::GalaxyOverview => step_galaxy_overview(gc, input, start, extra),
         GcScreen::BodyView => step_body_view(gc, input, start, extra),
-        GcScreen::Purchase => step_purchase(gc, input),
+        GcScreen::Purchase => step_purchase(gc, input, extra),
         GcScreen::CardPick => step_card_pick(gc, input),
         GcScreen::BattleResult => step_battle_result(gc, input, start),
         GcScreen::CampaignEnd => step_campaign_end(input, start),
@@ -1293,14 +1293,15 @@ fn execute_body_action(
 fn step_purchase(
     gc: &mut GcUiState,
     input: MenuInput,
+    extra: GcExtraInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
     if input.back {
         let to = gc.return_screen;
         gc.screen = to;
         return (None, false, Some(MenuSound::Exit));
     }
-    if input.left || input.right {
-        let delta = if input.left { -1 } else { 1 };
+    if input.left || input.right || extra.prev_fleet || extra.next_fleet {
+        let delta = if input.left || extra.prev_fleet { -1 } else { 1 };
         gc.purchase_tab = gc.purchase_tab.step(delta);
         gc.cursor = 0;
         return (None, false, Some(MenuSound::Select));
@@ -1376,11 +1377,11 @@ fn step_card_pick(
     input: MenuInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
     let count = gc.card_pick_row_count();
-    if input.up {
+    if input.up || input.left {
         gc.cursor = wrap_step(gc.cursor, count, -1);
         return (None, false, Some(MenuSound::Select));
     }
-    if input.down {
+    if input.down || input.right {
         gc.cursor = wrap_step(gc.cursor, count, 1);
         return (None, false, Some(MenuSound::Select));
     }

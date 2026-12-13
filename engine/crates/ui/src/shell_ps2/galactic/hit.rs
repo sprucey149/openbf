@@ -3,8 +3,12 @@
 //! (the cursor, the site, the highlighted marker) and a click confirms, so the
 //! mouse goes through the same `step_*` code as the pad and the keyboard.
 
+use super::chrome::{shoulder_tab_hit, title_tab_hit};
 use super::draw::{pixel_screen, GcAnimations, BEACON_R, PLANET_R};
-use super::view::{self, GcPage};
+use super::view::{
+    self, card_pick_slot_rect, purchase_card_slot_rect, purchase_unit_rect, GcPage,
+    CARD_PICK_SKIP_BAR, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
+};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
@@ -205,6 +209,74 @@ pub fn gc_target_at(
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .and_then(|(_, b)| site_ids.iter().position(|id| *id == b.site_id))
                 .map(GcTarget::Site)
+        }
+        GcPage::Purchase => {
+            let tab_idx = GcPurchaseTab::ALL
+                .iter()
+                .position(|t| *t == gc.purchase_tab)
+                .unwrap_or(0);
+            if let Some(is_right) = shoulder_tab_hit(size, point) {
+                let n = GcPurchaseTab::ALL.len();
+                let next = if is_right {
+                    (tab_idx + 1) % n
+                } else {
+                    (tab_idx + n - 1) % n
+                };
+                return Some(GcTarget::Tab(next));
+            }
+            if title_tab_hit(size, point) {
+                return Some(GcTarget::Tab(tab_idx));
+            }
+            let c = centre_units(point, size);
+            match gc.purchase_tab {
+                GcPurchaseTab::Units => {
+                    let page_start = (gc.cursor / PURCHASE_UNIT_PAGE) * PURCHASE_UNIT_PAGE;
+                    let page_end = (page_start + PURCHASE_UNIT_PAGE).min(gc.shop_units.len());
+                    for (slot, i) in (page_start..page_end).enumerate() {
+                        if inside(purchase_unit_rect(slot), c) {
+                            let item = &gc.shop_units[i];
+                            let locked = item.owned || !item.affordable || !gc.can_act;
+                            return (!locked).then_some(GcTarget::Row(i));
+                        }
+                    }
+                    None
+                }
+                GcPurchaseTab::Cards => {
+                    let n = gc.shop_cards.len();
+                    if n == 0 {
+                        return None;
+                    }
+                    for delta in [0isize, -1, 1] {
+                        if inside(purchase_card_slot_rect(delta), c) {
+                            let idx = (gc.cursor as isize + delta).rem_euclid(n as isize) as usize;
+                            let item = &gc.shop_cards[idx];
+                            let locked = !item.affordable || !gc.has_free_card_slot() || !gc.can_act;
+                            return (!locked).then_some(GcTarget::Row(idx));
+                        }
+                    }
+                    None
+                }
+                GcPurchaseTab::Fleet => {
+                    let locked = !gc.can_act || !gc.can_build_fleet_here || gc.credits < gc.fleet_cost;
+                    (!locked && inside(PURCHASE_FLEET_BAR, c)).then_some(GcTarget::Row(0))
+                }
+            }
+        }
+        GcPage::CardPick => {
+            if !gc.can_act {
+                return None;
+            }
+            let c = centre_units(point, size);
+            let count = gc.card_pick_choices.len();
+            for i in 0..count {
+                if inside(card_pick_slot_rect(i, count), c) {
+                    return Some(GcTarget::Row(i));
+                }
+            }
+            if inside(CARD_PICK_SKIP_BAR, c) {
+                return Some(GcTarget::Row(count));
+            }
+            None
         }
     }
 }

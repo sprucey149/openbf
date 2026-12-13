@@ -764,26 +764,37 @@ fn unaffordable_buys_are_asked_for_so_the_advisor_can_refuse_them() {
         ..Default::default()
     };
     let confirm = key(|i| i.confirm = true);
+    let none = GcExtraInput::default();
     assert_eq!(
-        step_purchase(&mut gc, confirm),
+        step_purchase(&mut gc, confirm, none),
         (Some(GcUiCommand::BuyUnit { unit_id: "sniper".into() }), false, None)
     );
     gc.cursor = 1;
-    assert_eq!(step_purchase(&mut gc, confirm).0, None, "owned");
+    assert_eq!(step_purchase(&mut gc, confirm, none).0, None, "owned");
     gc.purchase_tab = GcPurchaseTab::Cards;
     gc.cursor = 0;
     assert_eq!(
-        step_purchase(&mut gc, confirm).0,
+        step_purchase(&mut gc, confirm, none).0,
         Some(GcUiCommand::BuyCard { card_id: "adrenaline".into() })
     );
     gc.held_cards = [Some("a".into()), Some("b".into()), Some("c".into())];
-    assert_eq!(step_purchase(&mut gc, confirm).0, None, "no free slot");
+    assert_eq!(step_purchase(&mut gc, confirm, none).0, None, "no free slot");
     gc.purchase_tab = GcPurchaseTab::Fleet;
     gc.can_build_fleet_here = true;
     gc.credits = 0;
     gc.fleet_cost = 100;
     assert!(matches!(
-        step_purchase(&mut gc, confirm).0,
+        step_purchase(&mut gc, confirm, none).0,
         Some(GcUiCommand::BuildFleet { .. })
     ));
+    // PS2 L1/R1 shoulder buttons cycle Purchase tabs.
+    step_purchase(
+        &mut gc,
+        MenuInput::default(),
+        GcExtraInput {
+            next_fleet: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(gc.purchase_tab, GcPurchaseTab::Units);
 }

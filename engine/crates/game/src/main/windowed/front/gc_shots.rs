@@ -75,6 +75,8 @@ impl Shots {
             Some(state) if menus.galactic.uses_galaxy_scene() => {
                 let mode = GalaxyView::mode_for_ui(&menus.galactic);
                 self.galaxy.set_camera_mode(mode);
+                self.galaxy
+                    .set_showcase(GalaxyView::showcase_for_ui(&menus.galactic, state));
                 self.galaxy.set_viewport(size);
                 self.galaxy.snap_camera(state);
                 let mut frame = self.galaxy.advance_and_build(state, 1.0 / 60.0);
@@ -329,8 +331,15 @@ fn gc_shared_renderer_shots() {
         );
     }
     m.galactic.set_screen(GcScreen::Purchase);
+    m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Units;
     session.sync_ui(&mut m.galactic);
     s.gc("15_gc_purchase", &mut m, &session);
+    m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Cards;
+    m.galactic.cursor = 0;
+    s.gc("15b_gc_purchase_cards", &mut m, &session);
+    m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Fleet;
+    m.galactic.cursor = 0;
+    s.gc("15c_gc_purchase_fleet", &mut m, &session);
 
     // The GC menu (with its Options row) over the galaxy.
     m.galactic.set_screen(GcScreen::GcPause);
