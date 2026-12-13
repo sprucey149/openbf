@@ -160,7 +160,8 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
         Some(ShellCommand::OpenGalacticConquest)
     );
 
-    // 1. ScenarioSelect: move down to CIS scenario, bump difficulty to Hard, confirm.
+    // 1. ScenarioSelect: move down to CIS scenario (second in PS2 ifs.meta.Configs.1..4 order),
+    // confirm; left/right do not invent a difficulty stepper on this screen.
     m.step(key(|i| i.down = true), false, 0.1);
     m.step(key(|i| i.right = true), false, 0.1);
     let cmd = m.step(key(|i| i.confirm = true), false, 0.1);
@@ -168,7 +169,7 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
         cmd,
         Some(ShellCommand::Galactic(GcUiCommand::StartScenario {
             scenario_id: "cw_cis".into(),
-            difficulty: 3,
+            difficulty: 2,
         }))
     );
 

@@ -102,18 +102,28 @@ fn values(m: &ShellMenus) -> crate::pause_draw::StackView {
 
 #[test]
 fn every_screen_is_a_shared_component_view() {
-    // Scenarios: a left-justified shell stack at the original's container y, the
-    // difficulty as its note, the focused scenario's briefing.
+    // Scenarios: a left-justified shell stack at PS2 `ifs_sp_campaign`
+    // ScreenRelativeY 0.5, in `ifs.meta.Configs.1..4` order, with no briefing
+    // box and no difficulty note.
     let m = menus_on(GcScreen::ScenarioSelect);
-    let GcPage::Scenarios { stack, briefing } = gc_page(&m.galactic, "Back", "Select") else {
+    let GcPage::Scenarios(stack) = gc_page(&m.galactic, "Back", "Select") else {
         panic!("scenarios");
     };
     assert!(stack.left);
     assert!((stack.y_add - -44.8).abs() < 1.0e-3 && stack.y_add == SCENARIO_Y_ADD);
-    assert_eq!(stack.rows.len(), 6);
-    assert_eq!(stack.rows[4].label, "Custom / Versus Setup");
-    assert_eq!(stack.note.as_deref(), Some("Difficulty   <  Normal  >"));
-    assert_eq!(briefing.unwrap().0, "Republic - Clone Wars");
+    let labels: Vec<&str> = stack.rows.iter().map(|r| r.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        [
+            "Rebels - Galactic Civil War",
+            "CIS - Clone Wars",
+            "Republic - Clone Wars",
+            "Empire - Galactic Civil War",
+            "Custom / Versus Setup",
+            "Load",
+        ]
+    );
+    assert_eq!(stack.note, None);
 
     // Custom setup: the Options row style, values with arrows, Start a plain row.
     let m = menus_on(GcScreen::CustomSetup);
@@ -291,17 +301,22 @@ fn the_galaxy_menu_and_shop_prompts_never_share_a_glyph() {
 #[test]
 fn a_laid_out_target_hits_itself_back() {
     let size = [1280.0, 720.0];
-    // The scenario stack's rows and its difficulty arrows.
+    // The scenario stack's rows hit back cleanly across 4:3, 3:2, 16:10, 16:9,
+    // and 21:9 viewports (no briefing box or difficulty line).
     let mut m = menus_on(GcScreen::ScenarioSelect);
     let a = settled(&m);
-    for want in [
-        GcTarget::Row(0),
-        GcTarget::Row(5),
-        GcTarget::Difficulty { right: false },
-        GcTarget::Difficulty { right: true },
+    for aspect in [
+        [1024.0, 768.0],
+        [2880.0, 1920.0],
+        [1920.0, 1200.0],
+        [1920.0, 1080.0],
+        [2560.0, 1080.0],
     ] {
-        let p = point_of(&m, &a, size, want).unwrap_or_else(|| panic!("{want:?}"));
-        assert_eq!(target(&m, &a, p, size), Some(want));
+        for want in [GcTarget::Row(0), GcTarget::Row(5)] {
+            let p = point_of(&m, &a, aspect, want)
+                .unwrap_or_else(|| panic!("{want:?} at {aspect:?}"));
+            assert_eq!(target(&m, &a, p, aspect), Some(want));
+        }
     }
     // Hover focuses, a click confirms through the step.
     let p = press_for(&mut m.galactic, GcTarget::Row(1), true);
@@ -313,9 +328,6 @@ fn a_laid_out_target_hits_itself_back() {
             difficulty: 2,
         }))
     );
-    let p = press_for(&mut m.galactic, GcTarget::Difficulty { right: true }, true);
-    m.step_galactic_with_extra(p.input, p.start, p.extra);
-    assert_eq!(m.galactic.scenario_difficulty, 3);
 
     // The custom setup's arrows step the row's value.
     let mut m = menus_on(GcScreen::CustomSetup);

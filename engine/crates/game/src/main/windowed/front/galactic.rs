@@ -1262,34 +1262,48 @@ impl GcSession {
 
     /// Populate all display fields of `ui` from the current `GcSession` state.
     pub(in super::super) fn sync_ui(&self, ui: &mut GcUiState) {
-        // Scenarios list (keep stock order when available, append any extras).
+        // Scenarios list in PS2 `ifs_sp_campaign` (`ifs.meta.Configs.1..4`,
+        // main pc 23-48) order: Rebels GCW, CIS CW, Republic CW, Empire GCW,
+        // then any extra/mod scenarios in deterministic key order.
+        const PS2_SCENARIO_ORDER: &[&str] = &[
+            "all", "gcw_all", "cis", "cw_cis", "rep", "cw_rep", "imp", "gcw_imp",
+        ];
         let mut scenarios = Vec::new();
         let stock = ui::shell_ps2::galactic::stock_scenarios();
-        for s in &stock {
-            if self.def.scenarios.contains_key(&s.id) {
+        let push_scenario = |scenarios: &mut Vec<GcScenarioOption>, id: &str| {
+            let Some(scen) = self.def.scenarios.get(id) else {
+                return;
+            };
+            if scenarios.iter().any(|s| s.id == id) {
+                return;
+            }
+            if let Some(s) = stock.iter().find(|s| s.id == id) {
                 scenarios.push(s.clone());
+                return;
             }
+            // A mod era shows the name its mod gives it.
+            let era_name = self
+                .era_display_names
+                .get(&scen.era)
+                .cloned()
+                .unwrap_or_else(|| era_display_name(&scen.era));
+            scenarios.push(GcScenarioOption {
+                id: id.to_owned(),
+                label: format!("{} - {}", side_display_name(&scen.human_side), era_name),
+                era: era_name.clone(),
+                human_side: side_display_name(&scen.human_side),
+                description: format!(
+                    "Command {} in {}.",
+                    side_display_name(&scen.human_side),
+                    era_name
+                ),
+            });
+        };
+        for &id in PS2_SCENARIO_ORDER {
+            push_scenario(&mut scenarios, id);
         }
-        for (id, scen) in &self.def.scenarios {
-            if !scenarios.iter().any(|s| &s.id == id) {
-                // A mod era shows the name its mod gives it.
-                let era_name = self
-                    .era_display_names
-                    .get(&scen.era)
-                    .cloned()
-                    .unwrap_or_else(|| era_display_name(&scen.era));
-                scenarios.push(GcScenarioOption {
-                    id: id.clone(),
-                    label: format!("{} - {}", side_display_name(&scen.human_side), era_name),
-                    era: era_name.clone(),
-                    human_side: side_display_name(&scen.human_side),
-                    description: format!(
-                        "Command {} in {}.",
-                        side_display_name(&scen.human_side),
-                        era_name
-                    ),
-                });
-            }
+        for id in self.def.scenarios.keys() {
+            push_scenario(&mut scenarios, id);
         }
         if !scenarios.is_empty() {
             ui.scenarios = scenarios;

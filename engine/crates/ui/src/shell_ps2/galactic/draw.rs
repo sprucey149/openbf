@@ -5,7 +5,6 @@
 
 use super::view::{
     self, beacon_label_boxes, side_with_commander, site_list_name, waiting_line, GcPage,
-    SCENARIO_BRIEFING,
 };
 use super::{GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
@@ -101,10 +100,7 @@ impl Ctx<'_> {
         let centre = screen_at(size, Anchor::Centre);
         let pulse = m.pulse.alpha();
         match view::gc_page(gc, &m.back, &m.select) {
-            GcPage::Scenarios { stack, briefing } => {
-                if let Some((title, text)) = briefing {
-                    self.briefing(&centre, SCENARIO_BRIEFING, &title, &text, tint::BODY, 2);
-                }
+            GcPage::Scenarios(stack) => {
                 let help = [Some(m.back.as_str()), Some(m.select.as_str())];
                 self.stack_page(&stack, m.on_page, pulse, size, help);
             }
