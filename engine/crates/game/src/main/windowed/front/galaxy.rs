@@ -844,7 +844,10 @@ impl GalaxyView {
                     self.globe_radius(body),
                     fov_y,
                     self.viewport,
-                    ui::shell_ps2::galactic::body_globe_area(self.viewport),
+                    ui::shell_ps2::galactic::body_globe_area_for(
+                        self.viewport,
+                        body.sites.len() > 1,
+                    ),
                     BODY_GLOBE_FILL,
                 )
             }

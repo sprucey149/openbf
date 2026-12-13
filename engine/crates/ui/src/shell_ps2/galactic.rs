@@ -1762,7 +1762,7 @@ mod hit;
 mod view;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
-pub use view::body_globe_area;
+pub use view::{body_globe_area, body_globe_area_for};
 
 #[cfg(test)]
 mod tests;

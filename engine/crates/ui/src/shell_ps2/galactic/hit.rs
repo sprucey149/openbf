@@ -182,7 +182,7 @@ pub fn gc_target_at(
                     GcTarget::Action
                 });
             }
-            if list.window.is_some_and(|w| inside(w, c)) {
+            if list.shown && list.window.is_some_and(|w| inside(w, c)) {
                 return match list_target_at(body, &list, point, size)? {
                     ListTarget::Row(i) => Some(GcTarget::Site(i)),
                     ListTarget::More { down } => Some(GcTarget::More { down }),

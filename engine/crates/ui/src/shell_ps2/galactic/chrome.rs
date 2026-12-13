@@ -65,6 +65,7 @@ pub(crate) fn seal_sheet(side_code: &str) -> Option<&'static str> {
 /// pc 164-271: caption left, subcaption right, body lines beneath).
 pub(crate) struct GcInfoBox {
     pub caption: String,
+    pub caption_tint: Option<Tint>,
     pub subcaption: String,
     pub lines: Vec<(String, Tint)>,
 }
@@ -120,18 +121,21 @@ impl Ctx<'_> {
         let left = screen_at(size, Anchor::Left);
         let right = screen_at(size, Anchor::Right);
 
-        // Top center title tab (`bf2_buttons_top*`, gold `gTitleTextColor`).
-        let title_w = (self.text_width(&ITEM, &chrome.title) + 46.0).clamp(132.0, 250.0);
-        let title_rect = [256.0 - title_w * 0.5, 6.0, 256.0 + title_w * 0.5, 34.0];
-        self.bar(&centre, title_rect, TITLE_PIECES);
-        self.text(
-            &centre,
-            &ITEM,
-            &chrome.title,
-            (256.0, 12.0),
-            HAlign::Center,
-            tint::TITLE,
-        );
+        // Top center title tab (`bf2_buttons_top*`, gold `gTitleTextColor`);
+        // hidden when `chrome.title` is empty (e.g. `ifs_freeform_focus` main.f0 pc 15-18).
+        if !chrome.title.is_empty() {
+            let title_w = (self.text_width(&ITEM, &chrome.title) + 46.0).clamp(132.0, 250.0);
+            let title_rect = [256.0 - title_w * 0.5, 6.0, 256.0 + title_w * 0.5, 34.0];
+            self.bar(&centre, title_rect, TITLE_PIECES);
+            self.text(
+                &centre,
+                &ITEM,
+                &chrome.title,
+                (256.0, 12.0),
+                HAlign::Center,
+                tint::TITLE,
+            );
+        }
 
         // Top-left (`L1`) and top-right (`R1`) shoulder tabs.
         let icon_set = self.art.icons.set;
@@ -188,7 +192,7 @@ impl Ctx<'_> {
                 &cap,
                 (inner_l, INFO_WINDOW[1] + 7.0),
                 HAlign::Left,
-                tint::TITLE,
+                info.caption_tint.unwrap_or(tint::TITLE),
             );
             if !info.subcaption.is_empty() {
                 let sub = self.ellipsized(&LIST, &info.subcaption, (inner_r - inner_l) * 0.54);

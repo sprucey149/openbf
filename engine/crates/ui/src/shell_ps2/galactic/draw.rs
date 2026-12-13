@@ -3,7 +3,9 @@
 //! list window and its popups, the help lines and the HUD primitives
 //! (`Ctx::segment`, `ring`, `dot`) in the HUD's own tints and map colours.
 
-use super::chrome::{gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab};
+use super::chrome::{
+    gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
+};
 use super::view::{
     self, beacon_label_boxes, site_list_name, waiting_line, GcPage, SCENARIO_BRIEFING,
 };
@@ -13,8 +15,8 @@ use crate::hud_tree::HAlign;
 use crate::input_icons::{pad_sheet, IconSet, Icons, PadButton, Prompt};
 use crate::pause_draw::{draw_stack_in, Animation};
 use crate::shell_ps2::{players, ShellMenus, StackRow, ROW_REVEAL};
-use crate::spawn_draw::{screen_at, Anchor, HELP_DROP, HELP_Y, ICON};
-use crate::typography::{tint, Tint, BODY, HELP, LIST};
+use crate::spawn_draw::{screen_at, Anchor};
+use crate::typography::{tint, Tint, LIST};
 
 /// The GC screens' animations: the value stack's (entrance, pulse, list
 /// view) and one per seat quarter for the view-only menus.
@@ -103,23 +105,16 @@ impl Ctx<'_> {
             }
             GcPage::List(v) => self.list_page(&v, m.on_page, pulse, size),
             GcPage::Galaxy => self.galaxy_overview(gc, size),
-            GcPage::Body {
-                mut list,
-                action,
-                bar,
-            } => {
-                // The list, its title bar and the action bar, which no
-                // beacon label may cover.
-                let mut avoid = list.window.unwrap_or_default();
-                avoid[1] -= 32.0;
-                avoid[3] = bar[3];
-                self.body_beacons(gc, size, avoid);
-                // The list window's Back would draw the shell's Back (North),
-                // which is Shop here: draw it with the button that backs out.
-                let back = list.back.take();
-                self.list_page(&list, m.on_page, pulse, size);
-                if let Some(back) = back.filter(|_| list.shown) {
-                    self.gc_menu_help(size, &back);
+            GcPage::Body { list, action, bar } => {
+                // Multi-site bodies (openbf BF1+BF2/mod extension) show beacons
+                // and a compact right-side site list; single-site bodies match
+                // PS2 `ifs_freeform_focus` with an unobstructed globe.
+                if list.shown {
+                    let mut avoid = list.window.unwrap_or_default();
+                    avoid[1] -= 32.0;
+                    avoid[3] = bar[3];
+                    self.body_beacons(gc, size, avoid);
+                    self.list_window(&centre, &list);
                 }
                 if let Some(label) = action {
                     let row = StackRow {
@@ -138,12 +133,7 @@ impl Ctx<'_> {
                     );
                     self.flashy_row(&centre, &bar, m.on_page - ROW_REVEAL);
                 }
-                if let Some(line) = waiting_line(gc) {
-                    let at = (256.0, 4.0 + HELP.size);
-                    self.text(&centre, &BODY, &line, at, HAlign::Center, tint::OBJECTIVE);
-                }
-                let icons = self.art.icons.set;
-                self.prompt_row(&centre, &[shop_prompt(icons)]);
+                self.body_focus_chrome(gc, size, &m.back, &m.select);
             }
         }
         self.gc_view_menus(gc, anims, size);
@@ -217,6 +207,7 @@ impl Ctx<'_> {
             }
             GcInfoBox {
                 caption: body.name.clone(),
+                caption_tint: None,
                 subcaption,
                 lines,
             }
@@ -257,6 +248,112 @@ impl Ctx<'_> {
                     label: "Select".into(),
                 }),
                 end_turn,
+            ],
+        };
+        self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// Body focus HUD chrome matching PS2 `ifs_freeform_focus` (`main.f0`):
+    /// letterbox bands, hidden top title/player/shoulder tabs, team-tinted
+    /// planet caption in the bottom `INFO_WINDOW`, and four corner prompts.
+    fn body_focus_chrome(&mut self, gc: &GcUiState, size: [f32; 2], back: &str, select: &str) {
+        let icons = self.art.icons;
+        let info_box = gc.current_body().map(|body| {
+            let subcaption = if body.hold_bonus > 0 {
+                format!("{}  |  Hold +{}", body.owner_label, body.hold_bonus)
+            } else {
+                body.owner_label.clone()
+            };
+            let mut lines: Vec<(String, Tint)> = Vec::new();
+            if let Some(site) = body
+                .sites
+                .get(gc.selected_site)
+                .or_else(|| body.sites.first())
+            {
+                let site_line = if site.out_of_play {
+                    format!("{}  |  Captured Base", site_list_name(site))
+                } else if site.is_base && !site.dormant {
+                    format!(
+                        "{}  |  Base  |  +{}/{}/{} cr",
+                        site_list_name(site),
+                        site.victory_credits,
+                        site.defeat_credits,
+                        site.turn_income
+                    )
+                } else if site.owner_label != body.owner_label {
+                    format!(
+                        "{}  |  {}  |  +{}/{}/{} cr",
+                        site_list_name(site),
+                        site.owner_label,
+                        site.victory_credits,
+                        site.defeat_credits,
+                        site.turn_income
+                    )
+                } else {
+                    format!(
+                        "{}  |  +{}/{}/{} cr",
+                        site_list_name(site),
+                        site.victory_credits,
+                        site.defeat_credits,
+                        site.turn_income
+                    )
+                };
+                lines.push((site_line, tint::BODY));
+            } else {
+                lines.push((
+                    format!("{}  |  Deep-space hyperspace junction", body.kind),
+                    tint::BODY,
+                ));
+            }
+            if let Some(line) = waiting_line(gc) {
+                lines.push((line, tint::OBJECTIVE));
+            } else if let Some(note) = &gc.status_message {
+                lines.push((note.clone(), tint::WARNING));
+            } else if body.has_own_fleet && body.has_enemy_fleet {
+                lines.push(("Contested orbit: opposing fleets present".into(), tint::SELECTED));
+            } else if body.has_own_fleet {
+                lines.push((
+                    format!("{} fleet in orbit", gc.active_side_name),
+                    tint::UNSELECTED,
+                ));
+            } else if body.can_build_fleet {
+                lines.push((
+                    format!("Controlled planet  |  Build Fleet ({} Credits)", gc.fleet_cost),
+                    tint::UNSELECTED,
+                ));
+            }
+            // PS2 `ifs_freeform_focus` main.f0 pc 40-54: planet caption in team color.
+            let caption_tint = body.owner_side.map(|side| (gc_team_rgb(Some(side)), 0.92));
+            GcInfoBox {
+                caption: body.name.clone(),
+                caption_tint,
+                subcaption,
+                lines,
+            }
+        });
+        let (shop_sheet, shop_label) = shop_prompt(icons.set);
+        let chrome = GcChrome {
+            title: String::new(),
+            left_tab: None,
+            right_tab: None,
+            show_player_strip: false,
+            info_box,
+            left_prompts: [
+                Some(GcPrompt {
+                    sheet: Some(menu_sheet(icons)),
+                    label: back.to_owned(),
+                }),
+                Some(GcPrompt {
+                    sheet: shop_sheet,
+                    label: shop_label,
+                }),
+            ],
+            right_prompts: [
+                Some(GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Accept)),
+                    label: select.to_owned(),
+                }),
+                None,
             ],
         };
         self.gc_chrome(gc, size, &chrome);
@@ -438,7 +535,12 @@ impl Ctx<'_> {
             units(&s, [c.origin[0] + x * c.scale[0], c.origin[1] + y * c.scale[1]])
         };
         let [a0, a1] = [to_units(avoid[0], avoid[1]), to_units(avoid[2], avoid[3])];
-        let bounds = [0.0, 0.0, size[0] / s.scale[0], size[1] / s.scale[1]];
+        let bounds = [
+            4.0,
+            LETTERBOX_TOP + 4.0,
+            size[0] / s.scale[0] - 4.0,
+            INFO_WINDOW[1] - 4.0,
+        ];
         let first = gc
             .overlay
             .beacons
@@ -479,42 +581,9 @@ impl Ctx<'_> {
         }
     }
 
-    /// The galaxy screens' left help line: `text` beside the button that
-    /// backs out of them ([`menu_sheet`]).
-    fn gc_menu_help(&mut self, size: [f32; 2], text: &str) {
-        let icon = menu_sheet(self.art.icons);
-        self.help_icon_on(&screen_at(size, Anchor::Left), false, icon, text);
-    }
-
-    /// A row of help prompts (an icon and its label each) centred on the help
-    /// lines' baseline, between the Back and Accept lines.
-    fn prompt_row(&mut self, s: &Screen, items: &[(Option<&str>, String)]) {
-        const SPACE: f32 = 14.0;
-        let widths: Vec<f32> = items
-            .iter()
-            .map(|(icon, label)| {
-                let icon_w = if icon.is_some() { ICON[0] + 4.0 } else { 0.0 };
-                icon_w + self.text_width(&HELP, label)
-            })
-            .collect();
-        let total = widths.iter().sum::<f32>() + SPACE * items.len().saturating_sub(1) as f32;
-        let mut x = 256.0 - total * 0.5;
-        let top = HELP_Y - ICON[1] * 0.5;
-        for ((icon, label), w) in items.iter().zip(&widths) {
-            let mut tx = x;
-            if let Some(icon) = icon {
-                let rect = [x, top, x + ICON[0], top + ICON[1]];
-                self.sheet(s, rect, [0.0, 0.0, 1.0, 1.0], icon, 1.0);
-                tx += ICON[0] + 4.0;
-            }
-            let at = (tx, HELP_Y - HELP.size * 0.5 + HELP_DROP);
-            self.text(s, &HELP, label, at, HAlign::Left, tint::HELP);
-            x += w + SPACE;
-        }
-    }
 }
 
-// `INFO_BOX` removed — galaxy overview now uses `chrome::INFO_WINDOW`.
+// `INFO_BOX` removed — galaxy overview and body focus now use `chrome::INFO_WINDOW`.
 
 /// The sheet of the button that opens the menu on the galaxy overview and
 /// backs out of the body view: pad East (Circle / B), since North is their

@@ -1195,7 +1195,7 @@ impl Ctx<'_> {
     /// The list window: its title bar, a row per visible row, the cursor
     /// on the selected one, the scroll arrows, the empty line when there
     /// are no rows, the note under it.
-    fn list_window(&mut self, c: &Screen, v: &ListView) {
+    pub(crate) fn list_window(&mut self, c: &Screen, v: &ListView) {
         let g = ListGeometry::of(v);
         self.window_box(c, g.window, Some(&v.title));
         if let Some(none) = &v.empty {
