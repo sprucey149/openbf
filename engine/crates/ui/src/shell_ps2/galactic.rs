@@ -396,6 +396,9 @@ pub struct GcProjectedLane {
     pub a: [f32; 2],
     pub b: [f32; 2],
     pub highlighted: bool,
+    /// True for the active move-target lane between the selected fleet and target planet
+    /// (`ifs_freeform_main` `DrawLanes` main.f23 pc 33-48: full alpha + scrolling pulse).
+    pub is_target_lane: bool,
 }
 
 /// Screen-space projected planet/station/star marker on the galaxy overview.
@@ -404,12 +407,29 @@ pub struct GcProjectedBody {
     pub id: String,
     pub name: String,
     pub pos: [f32; 2],
+    /// Pixels per world unit at this body's camera distance (0 when unprojected).
+    pub scale_px: f32,
     pub owner_side: Option<u8>,
     pub held_by: Option<u8>,
     pub has_own_fleet: bool,
     pub has_enemy_fleet: bool,
     pub can_move_here: bool,
     pub is_star: bool,
+}
+
+/// Screen-space projected fleet billboard (`ifs_freeform_main` `DrawFleetIcons` main.f28).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GcProjectedFleet {
+    pub body_id: String,
+    pub side: u8,
+    pub pos: [f32; 2],
+    /// Projected billboard size in physical pixels (`16.0` world units).
+    pub size_px: f32,
+    /// Texture sheet names in `common_bf2/shell/textures/` (e.g. `all_fleet_normal_icon`).
+    pub icon: String,
+    pub stroke: String,
+    /// Pulses when on the selected planet or belonging to the active moving fleet.
+    pub pulsing: bool,
 }
 
 /// Screen-space projected site beacon around a focused planet globe.
@@ -429,7 +449,10 @@ pub struct GcProjectedBeacon {
 pub struct GcViewportOverlay {
     pub lanes: Vec<GcProjectedLane>,
     pub bodies: Vec<GcProjectedBody>,
+    pub fleets: Vec<GcProjectedFleet>,
     pub beacons: Vec<GcProjectedBeacon>,
+    /// Elapsed animation clock in seconds (drives cursor/fleet pulse and lane scroll).
+    pub clock: f32,
 }
 
 /// One seat's view-only GC menu (section 4.13): a seat that may not act opens it with Start
@@ -494,11 +517,17 @@ pub struct GcUiState {
     pub secondary_cursor: usize,
     pub active_side: u8,
     pub active_side_name: String,
+    /// Faction code (`"rep"`, `"cis"`, `"all"`, `"imp"`) for `seal_<side>` art.
+    pub active_side_code: String,
     /// Splitscreen: the seat commanding the active side ("P2" or its profile name), shown
     /// beside the side's name on the overview (section 4.9). `None` alone.
     pub commander: Option<String>,
     pub era_name: String,
     pub side_names: [String; 2],
+    pub side_codes: [String; 2],
+    /// When true, the galaxy camera zooms out to PS2 Zoom 0 `(0, 200, 480)` instead
+    /// of the default Zoom 1 planet-tracking view `(0, 100, 150)`.
+    pub galaxy_zoom_out: bool,
     pub credits: u32,
     pub turn: u32,
     pub victory_goal: String,
@@ -562,9 +591,12 @@ impl Default for GcUiState {
             secondary_cursor: 0,
             active_side: 0,
             active_side_name: "Republic".into(),
+            active_side_code: "rep".into(),
             commander: None,
             era_name: "Clone Wars".into(),
             side_names: ["Republic".into(), "CIS".into()],
+            side_codes: ["rep".into(), "cis".into()],
+            galaxy_zoom_out: false,
             credits: 100,
             turn: 1,
             victory_goal: "Total Conquest".into(),
@@ -1724,6 +1756,7 @@ impl ShellMenus {
     }
 }
 
+mod chrome;
 mod draw;
 mod hit;
 mod view;

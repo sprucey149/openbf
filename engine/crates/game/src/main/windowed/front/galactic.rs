@@ -1333,9 +1333,16 @@ impl GcSession {
             side_label(&state.galaxy.era.sides[1]),
         ];
 
+        let side_codes = [
+            state.galaxy.era.sides[0].to_ascii_lowercase(),
+            state.galaxy.era.sides[1].to_ascii_lowercase(),
+        ];
+
         ui.active_side = active;
         ui.side_names = side_names.clone();
+        ui.side_codes = side_codes.clone();
         ui.active_side_name = side_names[active as usize].clone();
+        ui.active_side_code = side_codes[active as usize].clone();
         ui.commander = self
             .splitscreen
             .then(|| side_commander(state, active))

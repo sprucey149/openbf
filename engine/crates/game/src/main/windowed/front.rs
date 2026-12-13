@@ -1573,18 +1573,7 @@ impl App {
                     front.galaxy_view.as_mut(),
                     self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
                 ) {
-                    let mode = if front.menus.galactic.screen
-                        == ui::shell_ps2::galactic::GcScreen::BodyView
-                    {
-                        front
-                            .menus
-                            .galactic
-                            .current_body()
-                            .map(|b| galaxy::GalaxyCameraMode::Body(b.id.clone()))
-                            .unwrap_or(galaxy::GalaxyCameraMode::Overview)
-                    } else {
-                        galaxy::GalaxyCameraMode::Overview
-                    };
+                    let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);

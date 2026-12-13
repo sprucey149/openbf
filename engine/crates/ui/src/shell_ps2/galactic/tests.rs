@@ -665,6 +665,7 @@ fn overview_arrows_follow_lanes_by_screen_direction() {
         id: id.into(),
         name: id.into(),
         pos,
+        scale_px: 1.0,
         owner_side: None,
         held_by: None,
         has_own_fleet: false,

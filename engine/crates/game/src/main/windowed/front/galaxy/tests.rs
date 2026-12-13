@@ -644,3 +644,55 @@ fn the_body_camera_frames_the_globe_in_the_free_area() {
         }
     }
 }
+
+#[test]
+fn zoom1_tracks_selected_planet_and_mode_for_ui_maps_zoom_toggle() {
+    let (_, anchors, _) = sample_state();
+    let tat = anchors["tat"];
+    let mut z1 = camera_looking_at(tat + ZOOM1_OFFSET, tat, PS2_GAL_FOV_Y_RAD);
+    z1.pitch += ZOOM1_PITCH_ADD;
+    let expected_z1 = tat + Vec3::new(0.0, 100.0, 150.0);
+    assert!(
+        (z1.position - expected_z1).length() < 0.01,
+        "Zoom 1 camera should offset (0, 100, 150) from selected planet: got {:?}",
+        z1.position
+    );
+    assert!(
+        z1.pitch < 0.0,
+        "Zoom 1 camera should pitch downward onto the galaxy plane: got {}",
+        z1.pitch
+    );
+
+    let mut gc = ui::shell_ps2::galactic::GcUiState {
+        screen: ui::shell_ps2::galactic::GcScreen::GalaxyOverview,
+        bodies: vec![ui::shell_ps2::galactic::GcBodySummary {
+            id: "tat".into(),
+            name: "Tatooine".into(),
+            kind: "Planet".into(),
+            owner_side: Some(0),
+            owner_label: "Rebels".into(),
+            held_by: Some(0),
+            hold_bonus: 500,
+            has_own_fleet: true,
+            has_enemy_fleet: false,
+            can_move_here: false,
+            can_build_fleet: false,
+            neighbors: Vec::new(),
+            sites: Vec::new(),
+        }],
+        selected_body: 0,
+        galaxy_zoom_out: false,
+        ..Default::default()
+    };
+    assert_eq!(
+        GalaxyView::mode_for_ui(&gc),
+        GalaxyCameraMode::Zoom1("tat".into())
+    );
+    gc.galaxy_zoom_out = true;
+    assert_eq!(GalaxyView::mode_for_ui(&gc), GalaxyCameraMode::Overview);
+    gc.screen = ui::shell_ps2::galactic::GcScreen::BodyView;
+    assert_eq!(
+        GalaxyView::mode_for_ui(&gc),
+        GalaxyCameraMode::Body("tat".into())
+    );
+}

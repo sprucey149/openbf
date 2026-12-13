@@ -79,7 +79,7 @@ pub const SHELL_TEXTURES: [&str; 8] = [
 ];
 /// Optional Galactic Conquest shell textures extracted from `SHELL.LVL` when
 /// present. Missing entries are left out without failing the bake.
-pub const GC_SHELL_TEXTURES: [&str; 13] = [
+pub const GC_SHELL_TEXTURES: [&str; 21] = [
     "rep_fleet_normal_icon",
     "rep_fleet_normal_stroke",
     "cis_fleet_normal_icon",
@@ -93,6 +93,14 @@ pub const GC_SHELL_TEXTURES: [&str; 13] = [
     "seal_all",
     "seal_imp",
     "lock_icon",
+    "lane_selected",
+    "lane_unselected",
+    "planetgraphic_halo",
+    "planetgraphic_cursor",
+    "star_flare",
+    "iface_bgmeta_space",
+    "com_starport_icon",
+    "com_starport_stroke",
 ];
 /// The music the start screen sets (`ifs_start` main.f2, §2).
 pub const MUSIC: &str = "shell_soundtrack";
@@ -1245,7 +1253,7 @@ mod tests {
         assert!(textures.is_empty());
 
         // Verify expected GC shell texture names are listed without duplicating SHELL_TEXTURES.
-        assert_eq!(GC_SHELL_TEXTURES.len(), 13);
+        assert_eq!(GC_SHELL_TEXTURES.len(), 21);
         for name in GC_SHELL_TEXTURES {
             assert!(!SHELL_TEXTURES.contains(&name), "duplicate {name}");
         }
