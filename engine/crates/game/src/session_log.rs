@@ -16,9 +16,9 @@
 //! thread has caught up. [`finish`] puts the streams back and waits a moment
 //! for the copy to drain; the player exits call it.
 //!
-//! Unix (Linux, macOS) only for now. Windows builds keep their console, and
-//! `start` returns `None` there. follow-up (measure: a Windows report that
-//! needs it): the same tee through `SetStdHandle`.
+//! Supported on Unix (Linux, macOS) via `dup2` pipes and on Windows via
+//! `SetStdHandle` pipes (including detached launcher sessions where there is
+//! no console and stdout/stderr start redirected to `NUL`).
 //!
 //! `OPENBF_LOG=0` turns it off. Nothing here reaches the simulation.
 
@@ -42,7 +42,7 @@ static FILE: Mutex<Option<Shared>> = Mutex::new(None);
 /// The open log's path, for the on-screen notices.
 static PATH: OnceLock<PathBuf> = OnceLock::new();
 static HOOK: Once = Once::new();
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 static TEE: Mutex<Option<imp::Tee>> = Mutex::new(None);
 
 /// Where the session logs go: `openbf_data/logs` beside the game.
@@ -74,12 +74,12 @@ pub fn path() -> Option<&'static Path> {
 /// [`start`] in `dir`: prune the old logs, open the new one, tee both
 /// streams into it and install the panic hook.
 pub fn start_in(dir: &Path) -> std::io::Result<PathBuf> {
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = dir;
-        Err(std::io::Error::other("this platform keeps its console"))
+        Err(std::io::Error::other("unsupported platform"))
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let mut tee = TEE.lock().unwrap_or_else(|e| e.into_inner());
         if tee.is_some() {
@@ -123,7 +123,7 @@ pub fn start_in(dir: &Path) -> std::io::Result<PathBuf> {
 pub fn finish() {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let tee = TEE.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(tee) = tee {
@@ -364,6 +364,181 @@ mod imp {
     }
 }
 
+#[cfg(windows)]
+mod imp {
+    use super::Shared;
+    use std::ffi::c_void;
+    use std::io::{Read, Write};
+    use std::os::windows::io::{FromRawHandle, RawHandle};
+    use std::ptr;
+    use std::sync::mpsc;
+    use std::time::{Duration, Instant};
+
+    type Handle = *mut c_void;
+    type Bool = i32;
+
+    const STD_OUTPUT_HANDLE: u32 = (-11i32) as u32;
+    const STD_ERROR_HANDLE: u32 = (-12i32) as u32;
+    const DUPLICATE_SAME_ACCESS: u32 = 0x0000_0002;
+    const INVALID_HANDLE: Handle = (-1isize) as Handle;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreatePipe(
+            read_pipe: *mut Handle,
+            write_pipe: *mut Handle,
+            pipe_attributes: *const c_void,
+            size: u32,
+        ) -> Bool;
+        fn GetStdHandle(std_handle: u32) -> Handle;
+        fn SetStdHandle(std_handle: u32, handle: Handle) -> Bool;
+        fn GetCurrentProcess() -> Handle;
+        fn DuplicateHandle(
+            source_process: Handle,
+            source_handle: Handle,
+            target_process: Handle,
+            target_handle: *mut Handle,
+            desired_access: u32,
+            inherit_handle: Bool,
+            options: u32,
+        ) -> Bool;
+        fn CloseHandle(object: Handle) -> Bool;
+    }
+
+    struct SendHandle(Handle);
+    // SAFETY: Win32 kernel handles are process-global values, not thread-affine.
+    unsafe impl Send for SendHandle {}
+
+    /// One standard stream's redirect: the original handle to put back and the
+    /// pipe's write end to close on [`Tee::finish`] so the reader sees EOF.
+    struct Stream {
+        std_id: u32,
+        saved: SendHandle,
+        writer: SendHandle,
+        done: mpsc::Receiver<()>,
+    }
+
+    pub(super) struct Tee(Vec<Stream>);
+
+    impl Tee {
+        pub(super) fn start(file: &Shared) -> std::io::Result<Self> {
+            let mut streams = Vec::new();
+            for (std_id, label) in [(STD_OUTPUT_HANDLE, "1"), (STD_ERROR_HANDLE, "2")] {
+                match Stream::start(std_id, label, file.clone()) {
+                    Ok(s) => streams.push(s),
+                    Err(e) => {
+                        Self(streams).finish(Duration::ZERO);
+                        return Err(e);
+                    }
+                }
+            }
+            Ok(Self(streams))
+        }
+
+        /// Restore each standard handle and close our pipe write end so the
+        /// tee thread drains and exits cleanly.
+        pub(super) fn finish(self, wait: Duration) {
+            let _ = std::io::stdout().flush();
+            let _ = std::io::stderr().flush();
+            for s in &self.0 {
+                // SAFETY: `s.saved` was fetched from `GetStdHandle` and `s.writer`
+                // is owned by this `Stream` until closed here.
+                unsafe {
+                    SetStdHandle(s.std_id, s.saved.0);
+                    CloseHandle(s.writer.0);
+                }
+            }
+            let until = Instant::now() + wait;
+            for s in self.0 {
+                let left = until.saturating_duration_since(Instant::now());
+                let _ = s.done.recv_timeout(left);
+            }
+        }
+    }
+
+    impl Stream {
+        fn start(std_id: u32, label: &str, file: Shared) -> std::io::Result<Self> {
+            let mut read_h: Handle = ptr::null_mut();
+            let mut write_h: Handle = ptr::null_mut();
+            // SAFETY: Win32 handle calls; handles are either transferred to a
+            // `File` / `Stream` or closed on every error path. Passing NULL for
+            // `pipe_attributes` makes the pipe non-inheritable.
+            unsafe {
+                if CreatePipe(&mut read_h, &mut write_h, ptr::null(), 0) == 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let saved = GetStdHandle(std_id);
+                let mut echo_h: Handle = ptr::null_mut();
+                let cur = GetCurrentProcess();
+                let echo = if !saved.is_null()
+                    && saved != INVALID_HANDLE
+                    && DuplicateHandle(
+                        cur,
+                        saved,
+                        cur,
+                        &mut echo_h,
+                        0,
+                        0,
+                        DUPLICATE_SAME_ACCESS,
+                    ) != 0
+                {
+                    Some(std::fs::File::from_raw_handle(echo_h as RawHandle))
+                } else {
+                    None
+                };
+                if SetStdHandle(std_id, write_h) == 0 {
+                    let e = std::io::Error::last_os_error();
+                    CloseHandle(read_h);
+                    CloseHandle(write_h);
+                    drop(echo);
+                    return Err(e);
+                }
+                let reader = std::fs::File::from_raw_handle(read_h as RawHandle);
+                let (tx, done) = mpsc::channel();
+                std::thread::Builder::new()
+                    .name(format!("log-tee-{label}"))
+                    .spawn(move || copy(reader, echo, &file, tx))
+                    .inspect_err(|_e| {
+                        SetStdHandle(std_id, saved);
+                        CloseHandle(write_h);
+                    })?;
+                Ok(Self {
+                    std_id,
+                    saved: SendHandle(saved),
+                    writer: SendHandle(write_h),
+                    done,
+                })
+            }
+        }
+    }
+
+    /// Everything the pipe receives, to the original handle (if attached) and
+    /// the log file, until the write handle closes.
+    fn copy(
+        mut reader: std::fs::File,
+        mut echo: Option<std::fs::File>,
+        file: &Shared,
+        done: mpsc::Sender<()>,
+    ) {
+        let mut buf = [0u8; 8192];
+        loop {
+            let n = match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            };
+            if let Some(ref mut out) = echo {
+                let _ = out.write_all(&buf[..n]);
+            }
+            let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = f.write_all(&buf[..n]);
+        }
+        let _ = file.lock().unwrap_or_else(|e| e.into_inner()).flush();
+        let _ = done.send(());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,9 +582,9 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The tee catches a raw write to the stream (as a C library's would
-    /// be), keeps the terminal copy, and a panic's hook text, then lets go.
-    #[cfg(unix)]
+    /// The tee catches writes to both standard streams, keeps the terminal
+    /// copy, and records a panic's hook text, then lets go cleanly.
+    #[cfg(any(unix, windows))]
     #[test]
     fn the_tee_writes_both_streams_and_a_panic_to_the_file() {
         let dir = std::env::temp_dir().join(format!("openbf-log-tee-{}", std::process::id()));
