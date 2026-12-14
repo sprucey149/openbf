@@ -891,3 +891,40 @@ fn fleet_icons_sit_by_their_node() {
     assert!(a.x > star17.x && b.x < star17.x);
     assert_eq!(a.z, b.z);
 }
+
+/// The Bonus screen darkens the scene behind its cards; Card Pick does not.
+#[test]
+fn only_the_bonus_screen_darkens_the_scene() {
+    use super::showcase::{dim_for_cards, CARD_BACKDROP};
+    use render::{ParticleDraw, ParticleShape};
+    let glow = || {
+        vec![ParticleDraw {
+            shape: ParticleShape::Cloud {
+                pos: Vec3::ZERO,
+                half: 1.0,
+                angle: 0.0,
+                gain: 1.0,
+            },
+            key: Vec3::ZERO,
+            color: [200, 200, 200, 255],
+            texture: None,
+            additive: true,
+        }]
+    };
+    let bonus = GalaxyShowcase::PurchaseCards {
+        cards: vec![],
+        selected: 0,
+        held: [None, None, None],
+    };
+    let mut p = glow();
+    dim_for_cards(&bonus, &mut [], &mut p);
+    let c = (200.0 * CARD_BACKDROP) as u8;
+    assert_eq!(p[0].color, [c, c, c, 255]);
+    let pick = GalaxyShowcase::BattleCardPick {
+        cards: vec![],
+        selected: 0,
+    };
+    let mut p = glow();
+    dim_for_cards(&pick, &mut [], &mut p);
+    assert_eq!(p[0].color, [200, 200, 200, 255]);
+}

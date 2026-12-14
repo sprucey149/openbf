@@ -58,6 +58,15 @@ pub(super) const CARD_HALF_FALLBACK: [f32; 2] = [2.902, 3.140_007];
 /// BF2 material bit 0x40: the segment adds to the frame (GS ALPHA 0x48).
 const BF2_ADDITIVE: u32 = 0x40;
 
+/// The glass plate every card has (gal_shell_test, flags 0x10004).
+const CARD_PLATE_FLAG: u32 = 0x10000;
+
+/// `[ours]` How strongly the glass plate draws. At full strength its face
+/// reads about 5 times brighter over the backdrop than on the PS2 (frame 06:
+/// face about 18 over a backdrop of 6, edge about 140). measure: trace the
+/// plate's vertex alpha and the shell pass's blend.
+const CARD_PLATE_ALPHA: f32 = 0.35;
+
 /// Draw a card template's 0x40 segments additively. The card models carry
 /// flags 0x44 over the plate's 0x10004, and BF2 picks the additive path from
 /// bit 0x40 (`FUN_0058ed70`, analysis/re-ctf.md 5). As plain blends they draw
@@ -77,6 +86,40 @@ pub(super) fn mark_additive(scene: &game::assets::Scene, class: &str, draws: &mu
     for (d, sub) in base.iter_mut().zip(&mesh.submeshes) {
         if d.layer == render::DrawLayer::Blend && sub.4 & BF2_ADDITIVE != 0 {
             d.additive = true;
+        }
+        if sub.4 & CARD_PLATE_FLAG != 0 {
+            d.color[3] *= CARD_PLATE_ALPHA;
+        }
+    }
+}
+
+/// How much of the scene shows behind the bonus cards. The PS2 draws a
+/// black shell_cube behind them (`ifs_freeform_purchase_tech` main.f30 pc
+/// 6-42; its other ports lay a 75% black screen there), so the glass cards
+/// read against the dark and not the bright galaxy core.
+/// `[ours]` 0.03 (linear) leaves the galaxy faint, as on PS2 frame 06.
+/// measure: the backdrop against more PS2 card frames.
+pub(super) const CARD_BACKDROP: f32 = 0.03;
+
+/// Scale the scene drawn so far by `CARD_BACKDROP` on the Bonus screen, as
+/// a black layer over it would.
+pub(super) fn dim_for_cards(
+    showcase: &GalaxyShowcase,
+    draws: &mut [DrawCmd],
+    particles: &mut [render::ParticleDraw],
+) {
+    // Card Pick has none: PS2 frame 13 shows the planet fully lit.
+    if !matches!(showcase, GalaxyShowcase::PurchaseCards { .. }) {
+        return;
+    }
+    for d in draws {
+        for c in &mut d.color[..3] {
+            *c *= CARD_BACKDROP;
+        }
+    }
+    for p in particles {
+        for c in &mut p.color[..3] {
+            *c = (f32::from(*c) * CARD_BACKDROP) as u8;
         }
     }
 }

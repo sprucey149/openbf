@@ -1122,8 +1122,8 @@ impl GalaxyView {
         for &(idx, base_model) in entries {
             let mut cmd = self.gpu.draws[idx];
             cmd.model = xform * base_model;
-            if let Some(color) = tint {
-                cmd.color = color;
+            if let Some(t) = tint {
+                cmd.color = std::array::from_fn(|i| cmd.color[i] * t[i]);
             }
             cmd.cull = None;
             cmd.lod = None;
@@ -1241,7 +1241,8 @@ impl GalaxyView {
             }
         }
 
-        // The camera-space cards or ship over the scene.
+        // The camera-space cards or ship over the scene, dimmed behind cards.
+        let scene_draws = draws.len();
         let showcase_lights = self.push_showcase(&mut draws);
 
         let mut lights = match &self.camera_mode {
@@ -1289,7 +1290,7 @@ impl GalaxyView {
             lights = combined;
         }
 
-        let particles = self
+        let mut particles: Vec<ParticleDraw> = self
             .galaxy
             .as_ref()
             .map(|gal| {
@@ -1303,6 +1304,7 @@ impl GalaxyView {
                     .collect()
             })
             .unwrap_or_default();
+        showcase::dim_for_cards(&self.showcase, &mut draws[..scene_draws], &mut particles);
 
         GalaxyFrame {
             camera: self.camera,
