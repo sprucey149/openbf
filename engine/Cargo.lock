@@ -359,7 +359,7 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "cpal",
@@ -376,7 +376,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
 name = "bake"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "audio",
@@ -707,7 +707,7 @@ checksum = "c2459377285ad874054d797f3ccebf984978aa39129f6eafde5cdc8315b612f8"
 
 [[package]]
 name = "core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glam",
  "libm",
@@ -1232,7 +1232,7 @@ checksum = "af9673d8203fcb076b19dfd17e38b3d4ae9f44959416ea532ce72415a6020365"
 
 [[package]]
 name = "extensions"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "core",
@@ -1427,7 +1427,7 @@ dependencies = [
 
 [[package]]
 name = "galactic"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "manifest",
@@ -1440,7 +1440,7 @@ dependencies = [
 
 [[package]]
 name = "game"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "audio",
@@ -1967,7 +1967,7 @@ dependencies = [
 
 [[package]]
 name = "input"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "core",
  "gilrs",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "launcher"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2286,7 +2286,7 @@ dependencies = [
 
 [[package]]
 name = "manifest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ron",
  "serde",
@@ -2385,7 +2385,7 @@ dependencies = [
 
 [[package]]
 name = "mungefs"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "extensions",
  "flate2",
@@ -2493,7 +2493,7 @@ dependencies = [
 
 [[package]]
 name = "net"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "core",
  "serde",
@@ -2932,7 +2932,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openbf_vr"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "ash",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "pak"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
  "zstd",
@@ -3421,7 +3421,7 @@ checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
 name = "render"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -4406,7 +4406,7 @@ dependencies = [
 
 [[package]]
 name = "ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "egui",
  "egui-wgpu",
