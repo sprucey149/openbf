@@ -1736,7 +1736,7 @@ impl App {
                 }
                 session.refresh_saves(&save_dir);
                 front.menus.galactic.scenario_difficulty =
-                    game::shell_ia::ia_level(self.profile.settings.difficulty) as u8;
+                    galactic::gc_tier_from_profile(self.profile.settings.difficulty);
                 front
                     .menus
                     .galactic
