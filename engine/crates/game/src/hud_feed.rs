@@ -962,6 +962,11 @@ impl HudView {
             no_bf1_victory_sheet: !pak::is_file(
                 assets_dir.join("common_bf1/textures/ig_victory_defeat.ktx2"),
             ),
+            gc_sheets: ui::shell_ps2::galactic::GC_FIXED_SHEETS
+                .iter()
+                .filter(|n| crate::shell_movie::shell_sheet_exists(assets_dir, n))
+                .map(|n| (*n).to_owned())
+                .collect(),
             ..Default::default()
         };
         let mut distance_pages = HashMap::new();

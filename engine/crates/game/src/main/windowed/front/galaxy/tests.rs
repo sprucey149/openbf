@@ -649,8 +649,21 @@ fn the_body_camera_frames_the_globe_in_the_free_area() {
 fn zoom1_tracks_selected_planet_and_mode_for_ui_maps_zoom_toggle() {
     let (_, anchors, _) = sample_state();
     let tat = anchors["tat"];
-    let mut z1 = camera_looking_at(tat + ZOOM1_OFFSET, tat, PS2_GAL_FOV_Y_RAD);
-    z1.pitch += ZOOM1_PITCH_ADD;
+    // The camera target_camera builds for Zoom 1, and the overview's.
+    let z1 = zoom_camera(tat, ZOOM1_OFFSET, ZOOM1_PITCH_ADD);
+    let z0 = zoom_camera(OVERVIEW_TARGET, ZOOM0_OFFSET, ZOOM0_PITCH_ADD);
+    assert!((z0.position - (OVERVIEW_TARGET + Vec3::new(0.0, 200.0, 480.0))).length() < 0.01);
+    // Each looks down its offset's slope plus the extra pitch.
+    assert!(
+        (z0.pitch - (-(200.0f32).atan2(480.0) - 0.05)).abs() < 1e-4,
+        "{}",
+        z0.pitch
+    );
+    assert!(
+        (z1.pitch - (-(100.0f32).atan2(150.0) - 0.025)).abs() < 1e-4,
+        "{}",
+        z1.pitch
+    );
     let expected_z1 = tat + Vec3::new(0.0, 100.0, 150.0);
     assert!(
         (z1.position - expected_z1).length() < 0.01,
@@ -695,4 +708,85 @@ fn zoom1_tracks_selected_planet_and_mode_for_ui_maps_zoom_toggle() {
         GalaxyView::mode_for_ui(&gc),
         GalaxyCameraMode::Body("tat".into())
     );
+}
+
+/// The fleet markers: none without fleets, none behind the camera, one per
+/// side present otherwise, sized by distance; the moving side's fleets
+/// pulse, the picked one brightens, and its target gets a ghost stroke. A
+/// sheet the bake lacks comes back empty.
+#[test]
+fn fleet_markers_cull_behind_the_camera_and_pulse_only_the_mover() {
+    let (mut state, anchors, _) = sample_state();
+    let vp = [1280.0, 720.0];
+    let anchor = |body: &Body, side: u8| {
+        let id = state_body_id(body);
+        let x = if side == 0 { -5.0 } else { 5.0 };
+        Mat4::from_translation(anchors[id.as_str()] + Vec3::new(x, 0.0, 0.0))
+    };
+    let all = |name: &str| name.to_owned();
+    let cam = zoom_camera(anchors["nab"], ZOOM1_OFFSET, ZOOM1_PITCH_ADD);
+
+    let mut empty = state.clone();
+    empty.fleets.clear();
+    assert!(fleet_markers(&empty, &cam, vp, anchor, all, None, None).is_empty());
+
+    state.set_fleet("nab", 1, true);
+    let m = fleet_markers(&state, &cam, vp, anchor, all, Some("nab"), None);
+    assert_eq!(m.len(), 2, "{m:?}");
+    let mine = m.iter().find(|f| f.side == 0).unwrap();
+    let theirs = m.iter().find(|f| f.side == 1).unwrap();
+    assert!(
+        mine.pulsing && mine.picked && !theirs.pulsing && !theirs.picked,
+        "{m:?}"
+    );
+    // A picked fleet's target gets the mover's stroke alone.
+    let m = fleet_markers(&state, &cam, vp, anchor, all, Some("nab"), Some("tat"));
+    let ghost = m.iter().find(|f| f.ghost).expect("a ghost at the target");
+    assert!(ghost.body_id == "tat" && ghost.side == 0 && ghost.icon.is_empty());
+    assert!(!ghost.stroke.is_empty() && ghost.pulsing);
+    let dist = (cam.position - (anchors["nab"] + Vec3::new(-5.0, 0.0, 0.0))).length();
+    let focal = 0.5 * vp[1] / (0.5 * cam.fov_y).tan();
+    assert!((mine.size_px - focal * FLEET_BILLBOARD_WORLD / dist).abs() < 1e-3);
+
+    // A camera looking away from every fleet draws none.
+    let mut away = cam;
+    away.yaw += PI;
+    assert!(fleet_markers(&state, &away, vp, anchor, all, None, None).is_empty());
+
+    // An older bake without the fleet sheets: empty names, the UI's pip.
+    let none = |_: &str| String::new();
+    let m = fleet_markers(&state, &cam, vp, anchor, none, None, None);
+    assert!(m.iter().all(|f| f.icon.is_empty() && f.stroke.is_empty()));
+}
+
+fn state_body_id(body: &Body) -> String {
+    match &body.anchor {
+        Anchor::Entity(n) | Anchor::Slot(n) => n.clone(),
+        Anchor::Pos(_) => String::new(),
+    }
+}
+
+/// Every GC sheet the screens draw by fixed name is one the bake extracts.
+#[test]
+fn the_fixed_gc_sheets_are_baked() {
+    for name in ui::shell_ps2::galactic::GC_FIXED_SHEETS {
+        assert!(bake::shell::GC_SHELL_TEXTURES.contains(&name), "{name}");
+    }
+}
+
+/// The planet screen's globe framing counts the sites its list shows: a
+/// space site never makes a planet a multi-site one.
+#[test]
+fn a_space_site_does_not_count_toward_the_site_list() {
+    let (state, _, _) = sample_state();
+    let nab = &state.galaxy.bodies["nab"];
+    assert_eq!(listed_sites(nab), 1);
+    let mut with_space = nab.clone();
+    let mut space = nab.sites.values().next().unwrap().clone();
+    space.role = SiteRole::Space;
+    with_space.sites.insert("bf2.spa1".into(), space);
+    assert_eq!(with_space.sites.len(), 2);
+    assert_eq!(listed_sites(&with_space), 1, "one ground + one space is single-site");
+    // Tatooine: two ground sites and an orbital one, all listed.
+    assert_eq!(listed_sites(&state.galaxy.bodies["tat"]), 3);
 }

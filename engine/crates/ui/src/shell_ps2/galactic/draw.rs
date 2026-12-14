@@ -12,7 +12,7 @@ use super::view::{
     site_list_name, waiting_line, GcPage, CARD_PICK_SKIP_BAR, END_RETURN_BAR, PURCHASE_FLEET_BAR,
     PURCHASE_UNIT_PAGE, RESULT_CONTINUE_BAR, SCENARIO_BRIEFING, SIDES_COL_X, SIDES_CONFIRM_BAR,
 };
-use super::{GcPurchaseTab, GcScreen, GcUiState};
+use super::{GcProjectedBody, GcPurchaseTab, GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
 use crate::hud_tree::HAlign;
 use crate::input_icons::{pad_sheet, IconSet, Icons, PadButton, Prompt};
@@ -72,6 +72,26 @@ pub(crate) fn pixel_screen(size: [f32; 2]) -> Screen {
     Screen {
         origin: [0.0, 0.0],
         scale: [k, k],
+    }
+}
+
+/// Shell units per world unit at a projected body (1 when unprojected).
+fn px_per_world(body: &GcProjectedBody, s: &Screen) -> f32 {
+    if body.scale_px > 0.0 {
+        body.scale_px / s.scale[0]
+    } else {
+        1.0
+    }
+}
+
+/// The radius of a body's drawn marker in shell units: a star's core, a
+/// planet's ownership ring. The pointer picks within it (`hit.rs`).
+pub(crate) fn marker_ring_r(body: &GcProjectedBody, s: &Screen) -> f32 {
+    let k = px_per_world(body, s);
+    if body.is_star {
+        (1.6 * k).clamp(STAR_R, 4.5)
+    } else {
+        (5.2 * k).clamp(PLANET_R + 1.0, 14.0)
     }
 }
 
@@ -144,6 +164,7 @@ impl Ctx<'_> {
             GcPage::BattleResult => self.battle_result_page(gc, size, m.on_page, pulse),
             GcPage::CampaignEnd => self.campaign_end_page(gc, size, m.on_page, pulse),
         }
+
         self.gc_view_menus(gc, anims, size);
     }
 
@@ -158,187 +179,94 @@ impl Ctx<'_> {
         }
     }
 
-    /// The galaxy map (`ifs_freeform_fleet` + `ifs_freeform_main`): world-space
-    /// lanes, planet halos/flares/cursor, fleet icon+stroke billboards, and BF2's
-    /// letterboxed common GC chrome with faction seal, credits, bottom info box,
-    /// L1/R1 shoulder tabs, and four corner prompts.
+    /// The galaxy map, the PS2's Move screen (`ifs_freeform_fleet` over
+    /// `ifs_freeform_main`'s common chrome): the projected markers, then the
+    /// chrome with the Bonus / Units tabs, the player strip, the selected
+    /// planet's info window and the corner prompts.
     fn galaxy_overview(&mut self, gc: &GcUiState, size: [f32; 2]) {
         self.galaxy_markers(gc, size);
-
         let icons = self.art.icons;
-        let selected_fleet_here = gc
-            .current_body()
-            .is_some_and(|b| gc.selected_fleet_body.as_deref() == Some(b.id.as_str()));
-        let title = if gc.selected_fleet_body.is_some()
-            && gc.current_body().is_some_and(|b| b.can_move_here)
-        {
-            "Move Fleet".to_owned()
-        } else {
-            "Fleet".to_owned()
+        let tab = |label: &str, pad, key| GcTab {
+            label: label.into(),
+            pad,
+            kb_key: key,
         };
-
-        let info_box = gc.current_body().map(|body| {
-            let subcaption = format!("{}  |  Turn {}", body.owner_label, gc.turn);
-            let mut lines: Vec<(String, Tint)> = Vec::new();
-            let detail = if body.sites.is_empty() {
-                format!("{}  |  Hyperspace junction", body.kind)
-            } else {
-                let names: Vec<&str> = body.sites.iter().map(|s| s.name.as_str()).collect();
-                format!("{}  |  {}", body.kind, names.join(", "))
-            };
-            lines.push((detail, tint::BODY));
-            if body.can_move_here {
-                lines.push((
-                    format!("Fleet can move to {} (Select to move)", body.name),
-                    tint::SELECTED,
-                ));
-            } else if selected_fleet_here {
-                lines.push((
-                    format!(
-                        "{} fleet stationed here ({} total)",
-                        gc.active_side_name, gc.fleet_count
-                    ),
-                    tint::UNSELECTED,
-                ));
-            } else if body.can_build_fleet {
-                lines.push((
-                    format!("Build Fleet available ({} Credits)", gc.fleet_cost),
-                    tint::UNSELECTED,
-                ));
-            } else {
-                lines.push((format!("Victory: {}", gc.victory_goal), tint::UNSELECTED));
-            }
-            if let Some(line) = waiting_line(gc) {
-                lines.push((line, tint::OBJECTIVE));
-            } else if let Some(note) = &gc.status_message {
-                lines.push((note.clone(), tint::WARNING));
-            }
-            GcInfoBox {
-                caption: body.name.clone(),
-                caption_tint: None,
-                subcaption,
-                subcaption_tint: None,
-                lines,
-            }
-        });
-
-        let (shop_sheet, shop_label) = shop_prompt(icons.set);
-        let end_turn = gc.can_act.then(|| GcPrompt {
-            sheet: Some(icons.sheet(Prompt::Done)),
-            label: "End Turn".into(),
-        });
+        // The tabs show only when their screens can open (main.f9 pc 102-131).
+        let (left_tab, right_tab) = if gc.can_act {
+            (
+                Some(tab("Bonus", PadButton::L1, "PgUp")),
+                Some(tab("Units", PadButton::R1, "PgDn")),
+            )
+        } else {
+            (None, None)
+        };
+        // Accept opens the planet; `[ours]` Back opens the menu (the PS2's
+        // is Start, its Back only drops a picked fleet). Misc ends the turn:
+        // the PS2's "Skip" (`ifs.freeform.skip`).
         let chrome = GcChrome {
-            title,
-            left_tab: Some(GcTab {
-                label: "Prev Fleet".into(),
-                pad: PadButton::L1,
-                kb_key: "Q",
-            }),
-            right_tab: Some(GcTab {
-                label: "Next Fleet".into(),
-                pad: PadButton::R1,
-                kb_key: "E",
-            }),
+            title: "Move".into(),
+            left_tab,
+            right_tab,
             show_player_strip: true,
             player_strip_override: None,
-            info_box,
+            info_box: galaxy_info_box(gc),
             left_prompts: [
                 Some(GcPrompt {
                     sheet: Some(menu_sheet(icons)),
                     label: "Menu".into(),
                 }),
-                Some(GcPrompt {
-                    sheet: shop_sheet,
-                    label: shop_label,
-                }),
+                None,
             ],
             right_prompts: [
-                Some(GcPrompt {
+                gc.current_body().map(|_| GcPrompt {
                     sheet: Some(icons.sheet(Prompt::Accept)),
                     label: "Select".into(),
                 }),
-                end_turn,
+                gc.can_act.then(|| GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Done)),
+                    label: "Skip".into(),
+                }),
             ],
         };
         self.gc_chrome(gc, size, &chrome);
     }
 
-    /// Body focus HUD chrome matching PS2 `ifs_freeform_focus` (`main.f0`):
-    /// letterbox bands, hidden top title/player/shoulder tabs, team-tinted
-    /// planet caption in the bottom `INFO_WINDOW`, and four corner prompts.
+    /// The planet screen's chrome (`ifs_freeform_focus` main.f0): the bars
+    /// and the info window only, no title, tabs or player strip; the caption
+    /// is the planet's name in its team colour at alpha 0.6, and a planet
+    /// with no team entry (a junction) gets no window.
+    ///
+    /// `[ours]` The PS2's info text is the planet's description; this shows
+    /// the selected site's line instead (the site list and the action bar
+    /// are openbf's: a planet can hold several maps), and the prompts for
+    /// them. trace: `ifs.freeform.planetdesc.<planet>` text from the bake.
     fn body_focus_chrome(&mut self, gc: &GcUiState, size: [f32; 2], back: &str, select: &str) {
         let icons = self.art.icons;
-        let info_box = gc.current_body().map(|body| {
-            let subcaption = if body.hold_bonus > 0 {
-                format!("{}  |  Hold +{}", body.owner_label, body.hold_bonus)
-            } else {
-                body.owner_label.clone()
-            };
+        let info_box = gc.current_body().filter(|b| !b.sites.is_empty()).map(|body| {
             let mut lines: Vec<(String, Tint)> = Vec::new();
-            if let Some(site) = body
-                .sites
-                .get(gc.selected_site)
-                .or_else(|| body.sites.first())
-            {
-                let site_line = if site.out_of_play {
-                    format!("{}  |  Captured Base", site_list_name(site))
-                } else if site.is_base && !site.dormant {
-                    format!(
-                        "{}  |  Base  |  +{}/{}/{} cr",
-                        site_list_name(site),
-                        site.victory_credits,
-                        site.defeat_credits,
-                        site.turn_income
-                    )
-                } else if site.owner_label != body.owner_label {
-                    format!(
-                        "{}  |  {}  |  +{}/{}/{} cr",
-                        site_list_name(site),
-                        site.owner_label,
-                        site.victory_credits,
-                        site.defeat_credits,
-                        site.turn_income
-                    )
+            if let Some(site) = body.sites.get(gc.selected_site).or_else(|| body.sites.first()) {
+                let credits = format!(
+                    "+{}/{}/{} Credits",
+                    site.victory_credits, site.defeat_credits, site.turn_income
+                );
+                let owner = if site.out_of_play {
+                    "Captured Base".to_owned()
                 } else {
-                    format!(
-                        "{}  |  +{}/{}/{} cr",
-                        site_list_name(site),
-                        site.victory_credits,
-                        site.defeat_credits,
-                        site.turn_income
-                    )
+                    site.owner_label.clone()
                 };
-                lines.push((site_line, tint::BODY));
-            } else {
-                lines.push((
-                    format!("{}  |  Deep-space hyperspace junction", body.kind),
-                    tint::BODY,
-                ));
+                let line = format!("{}  |  {}  |  {}", site_list_name(site), owner, credits);
+                lines.push((line, tint::UNSELECTED));
             }
             if let Some(line) = waiting_line(gc) {
                 lines.push((line, tint::OBJECTIVE));
             } else if let Some(note) = &gc.status_message {
                 lines.push((note.clone(), tint::WARNING));
-            } else if body.has_own_fleet && body.has_enemy_fleet {
-                lines.push(("Contested orbit: opposing fleets present".into(), tint::SELECTED));
-            } else if body.has_own_fleet {
-                lines.push((
-                    format!("{} fleet in orbit", gc.active_side_name),
-                    tint::UNSELECTED,
-                ));
-            } else if body.can_build_fleet {
-                lines.push((
-                    format!("Controlled planet  |  Build Fleet ({} Credits)", gc.fleet_cost),
-                    tint::UNSELECTED,
-                ));
             }
-            // PS2 `ifs_freeform_focus` main.f0 pc 40-54: planet caption in team color.
-            let caption_tint = body.owner_side.map(|side| (gc_team_rgb(Some(side)), 0.92));
             GcInfoBox {
                 caption: body.name.clone(),
-                caption_tint,
-                subcaption,
-                subcaption_tint: None,
+                caption_tint: (gc_team_rgb(body.owner_side), 0.6),
+                subcaption: String::new(),
+                subcaption_tint: tint::UNSELECTED,
                 lines,
             }
         });
@@ -461,9 +389,9 @@ impl Ctx<'_> {
                 let info = gc.shop_units.get(gc.cursor).map(|item| {
                     let unaffordable = !item.owned && (!item.affordable || !gc.can_act);
                     let tint_cap = if unaffordable {
-                        Some(UNAFFORDABLE_TINT)
+                        UNAFFORDABLE_TINT
                     } else {
-                        None
+                        tint::TITLE
                     };
                     let subcaption = if item.owned {
                         "Owned".to_owned()
@@ -495,9 +423,9 @@ impl Ctx<'_> {
                 let info = gc.shop_cards.get(gc.cursor).map(|item| {
                     let cant_buy = !item.affordable || !gc.has_free_card_slot() || !gc.can_act;
                     let tint_cap = if cant_buy {
-                        Some(UNAFFORDABLE_TINT)
+                        UNAFFORDABLE_TINT
                     } else {
-                        None
+                        tint::TITLE
                     };
                     let mut lines = Vec::new();
                     if !item.description.is_empty() {
@@ -539,7 +467,7 @@ impl Ctx<'_> {
                     &crate::typography::ITEM,
                 );
                 self.flashy_row(&centre, &bar, on_page - ROW_REVEAL);
-                let tint_cap = (!can_build).then_some(UNAFFORDABLE_TINT);
+                let tint_cap = if can_build { tint::TITLE } else { UNAFFORDABLE_TINT };
                 let planet = gc
                     .current_body()
                     .map(|b| b.name.as_str())
@@ -657,9 +585,9 @@ impl Ctx<'_> {
             }
             Some(GcInfoBox {
                 caption: choice.name.clone(),
-                caption_tint: None,
+                caption_tint: tint::TITLE,
                 subcaption: format!("Slot {}", choice.slot + 1),
-                subcaption_tint: None,
+                subcaption_tint: tint::TITLE,
                 lines,
             })
         } else {
@@ -669,9 +597,9 @@ impl Ctx<'_> {
             }
             Some(GcInfoBox {
                 caption: "Skip Bonus".into(),
-                caption_tint: None,
+                caption_tint: tint::TITLE,
                 subcaption: "No Card".into(),
-                subcaption_tint: None,
+                subcaption_tint: tint::TITLE,
                 lines,
             })
         };
@@ -1061,149 +989,155 @@ impl Ctx<'_> {
         self.gc_chrome(gc, size, &chrome);
     }
 
-    /// World-projected hyperlanes, planet halos/flares/pulsing cursor, and
-    /// fleet icon/stroke billboards (`ifs_freeform_main` `DrawLanes` f23,
-    /// `DrawPlanetIcons` f24, `DrawFleetIcons` f28).
+    /// A particle the map draws at a projected point (`DrawParticleAt`):
+    /// the sheet, `diameter` shell units across, added to the frame; a bake
+    /// without the sheet gets a plain dot.
+    fn gc_particle(&mut self, s: &Screen, c: [f32; 2], diameter: f32, sheet: &str, rgba: [f32; 4]) {
+        let r = diameter * 0.5;
+        if self.art.gc_sheets.contains(sheet) {
+            let quad = crate::hud_draw::Quad {
+                rect: [c[0] - r, c[1] - r, c[0] + r, c[1] + r],
+                uv: [0.0, 0.0, 1.0, 1.0],
+                color: rgba,
+                texture: sheet,
+                additive: true,
+                shadow: false,
+                boxed: false,
+            };
+            self.quad(usize::MAX, &glam::Mat4::IDENTITY, s, &quad);
+        } else {
+            self.dot(s, c, r * 0.5, rgba);
+        }
+    }
+
+    /// The map's markers in `ifs_freeform_main`'s order: the lanes
+    /// (`DrawLanes` main.f23), the planet icons (`DrawPlanetIcons` f24) and
+    /// the fleets (`DrawFleetIcons` f28). The PS2 sizes its particles in
+    /// world units at the planet; they are scaled here by the planet's
+    /// projection (a 16-unit fleet icon is about 84 shell units across at
+    /// Zoom 1 on a PS2 capture).
     fn galaxy_markers(&mut self, gc: &GcUiState, size: [f32; 2]) {
         let o = &gc.overlay;
         let s = pixel_screen(size);
         let t = o.clock;
 
-        // 1. Hyperlanes (`DrawLanes`, main.f23): alpha 32/255 normal, 200/255
-        //    connected to selected planet, 255/255 + scrolling pulse on active target lane.
+        // Every lane once, white `lane_selected`: alpha 32, 200 when it
+        // touches the selected planet, 255 from a picked fleet to a target,
+        // its texture repeated 8 times and scrolling 2 a second toward the
+        // target (main.f23).
         for lane in &o.lanes {
-            let a = units(&s, lane.a);
-            let b = units(&s, lane.b);
+            let (a, b) = (units(&s, lane.a), units(&s, lane.b));
+            let white = [255.0; 3];
             if lane.is_target_lane {
-                self.segment(&s, a, b, 1.8, color([255.0, 255.0, 255.0], 0.95));
-                // Scrolling directional pulses at 2.0 * time (`DrawLanes` pc 33-48).
+                // `[ours]` The texture's dashes drawn as segments, half of
+                // each repeat lit. measure: the lane_selected sheet's pattern.
+                let toward_b = gc.current_body().is_some_and(|t| t.id == lane.b_id);
                 let phase = (t * 2.0).fract();
-                let dx = b[0] - a[0];
-                let dy = b[1] - a[1];
-                for k in 0..4 {
-                    let u0 = ((k as f32 * 0.25 + phase * 0.25) % 1.0).clamp(0.0, 0.92);
-                    let u1 = (u0 + 0.08).min(1.0);
-                    self.segment(
-                        &s,
-                        [a[0] + dx * u0, a[1] + dy * u0],
-                        [a[0] + dx * u1, a[1] + dy * u1],
-                        2.6,
-                        color(tint::TITLE.0, 0.95),
-                    );
+                let phase = if toward_b { phase } else { 1.0 - phase };
+                let d = [b[0] - a[0], b[1] - a[1]];
+                for k in 0..8 {
+                    let u0 = (k as f32 + phase) / 8.0;
+                    let (u0, u1) = (u0.min(1.0), (u0 + 0.5 / 8.0).min(1.0));
+                    let p = |u: f32| [a[0] + d[0] * u, a[1] + d[1] * u];
+                    self.segment(&s, p(u0), p(u1), 2.0, color(white, 1.0));
                 }
-            } else if lane.highlighted {
-                self.segment(&s, a, b, 1.35, color([224.0, 238.0, 255.0], 200.0 / 255.0));
             } else {
-                self.segment(&s, a, b, 0.9, color([200.0, 220.0, 255.0], 48.0 / 255.0));
+                let alpha = if lane.highlighted { 200.0 } else { 32.0 };
+                self.segment(&s, a, b, 1.6, color(white, alpha / 255.0));
             }
         }
 
-        // 2. Planet halos, star flares, pulsing selection cursor (`DrawPlanetIcons`, main.f24).
+        // Planet icons (main.f24): an owned planet's wide halo (75, alpha
+        // 20) and its flare (16 in the team colour at 128, 8 white); an
+        // unowned one's small dot (3, alpha 192); the selected planet's
+        // cursor, 4 + 14f across at alpha 224 (1 - f^2), f the second's part.
         let selected = gc.current_body().map(|b| b.id.as_str());
         let hovered = gc
             .hover_body
             .and_then(|i| gc.bodies.get(i))
             .map(|b| b.id.as_str());
-        let cursor_phase = t.fract();
+        let f = t.fract();
         for body in &o.bodies {
             let c = units(&s, body.pos);
-            let px_per_world = if body.scale_px > 0.0 {
-                body.scale_px / s.scale[0]
-            } else {
-                1.0
-            };
-            let is_selected = selected == Some(body.id.as_str());
-            let is_hovered = hovered == Some(body.id.as_str());
+            let k = px_per_world(body, &s);
             let team = body.held_by.or(body.owner_side);
             let rgb = side_rgb(team);
-
-            if body.is_star {
-                let r = (1.6 * px_per_world).clamp(STAR_R, 4.5);
-                self.dot(&s, c, r * 1.6, color([255.0, 255.0, 255.0], 0.22));
-                self.dot(&s, c, r * 0.75, color([255.0, 255.0, 255.0], 192.0 / 255.0));
-                if body.can_move_here {
-                    self.ring(&s, c, r + 3.5, 1.0, rgba((tint::SELECTED.0, 0.95)));
-                }
+            if team.is_some() {
+                self.gc_particle(
+                    &s,
+                    c,
+                    75.0 * k,
+                    "planetgraphic_halo",
+                    color(rgb, 20.0 / 255.0),
+                );
+                self.gc_particle(&s, c, 16.0 * k, "star_flare", color(rgb, 128.0 / 255.0));
+                self.gc_particle(&s, c, 8.0 * k, "star_flare", color([255.0; 3], 1.0));
             } else {
-                // Soft translucent outer halo (`planetgraphic_halo`, alpha 20/255)
-                // plus colored inner flare (`star_flare`, alpha 128/255) and crisp
-                // ring showing faction ownership clearly over the 3D globe.
-                let halo_r = (14.0 * px_per_world).clamp(9.0, 34.0);
-                let ring_r = (5.2 * px_per_world).clamp(PLANET_R + 1.0, 14.0);
-                if team.is_some() {
-                    self.dot(&s, c, halo_r, color(rgb, 24.0 / 255.0));
-                    self.dot(&s, c, halo_r * 0.55, color(rgb, 42.0 / 255.0));
-                    self.ring(&s, c, ring_r, 1.25, color(rgb, 0.88));
-                    self.dot(&s, c, (1.8 * px_per_world).clamp(1.6, 3.2), color([255.0; 3], 0.85));
-                } else {
-                    self.ring(&s, c, ring_r, 0.9, color([220.0, 228.0, 240.0], 0.55));
-                }
-                if body.can_move_here {
-                    self.ring(&s, c, ring_r + 3.5, 1.15, rgba((tint::SELECTED.0, 0.95)));
-                }
+                self.gc_particle(
+                    &s,
+                    c,
+                    3.0 * k,
+                    "planetgraphic_halo",
+                    color(rgb, 192.0 / 255.0),
+                );
+                // `[ours]` A dot that stays visible however far the planet
+                // is. measure: an unowned planet on a PS2 Zoom 0 capture.
+                self.dot(&s, c, STAR_R, color([255.0; 3], 0.75));
             }
-
+            let is_selected = selected == Some(body.id.as_str());
             if is_selected {
-                // Expanding pulsing cursor ring (`DrawPlanetIcons` f24 pc 44-65:
-                // size = 4 + 14 * t, alpha = 224 * (1 - t^2)).
-                let pulse_r = ((4.0 + 14.0 * cursor_phase) * px_per_world).clamp(6.0, 34.0);
-                let pulse_a = (224.0 / 255.0) * (1.0 - cursor_phase * cursor_phase);
-                let cursor_rgb = if team.is_some() { rgb } else { tint::TITLE.0 };
-                self.ring(&s, c, pulse_r, 1.4, color(cursor_rgb, pulse_a));
-                let steady_r = (6.8 * px_per_world).clamp(PLANET_R + 4.0, 17.5);
-                self.ring(&s, c, steady_r, 1.2, rgba((tint::TITLE.0, 0.95)));
-            } else if is_hovered {
-                let hover_r = (6.5 * px_per_world).clamp(PLANET_R + 3.5, 16.0);
-                self.ring(&s, c, hover_r, 0.9, rgba(tint::TITLE));
+                let cursor = color(rgb, 224.0 / 255.0 * (1.0 - f * f));
+                self.gc_particle(&s, c, (4.0 + 14.0 * f) * k, "planetgraphic_cursor", cursor);
+            } else if hovered == Some(body.id.as_str()) {
+                // `[ours]` The pointer's hover ring (the PS2 has no pointer).
+                self.ring(&s, c, marker_ring_r(body, &s), 0.9, rgba(tint::TITLE));
             }
-
-            // Fallback fleet pips only when `GalaxyView` didn't provide projected fleet sheets.
-            if o.fleets.is_empty() {
-                let mover = gc.active_side;
-                let r = if body.is_star { STAR_R } else { PLANET_R };
-                let pip = |dx: f32| [c[0] + dx, c[1] - r - 1.0];
-                if body.has_own_fleet {
-                    self.dot(&s, pip(-r - 2.5), 1.8, rgba((side_rgb(Some(mover)), 1.0)));
-                }
-                if body.has_enemy_fleet {
-                    self.dot(
-                        &s,
-                        pip(r + 2.5),
-                        1.8,
-                        rgba((side_rgb(Some(1 - mover.min(1))), 1.0)),
-                    );
-                }
+            if body.can_move_here {
+                // `[ours]` A ring on each planet a picked fleet can reach.
+                // trace: the PS2 marks only the chosen target (its ghost).
+                self.ring(
+                    &s,
+                    c,
+                    marker_ring_r(body, &s) + 2.0,
+                    1.0,
+                    rgba((tint::SELECTED.0, 0.95)),
+                );
             }
-
-            if !body.is_star || is_selected || is_hovered {
-                let label_y = c[1] + (6.8 * px_per_world).clamp(PLANET_R + 4.0, 19.0);
+            // `[ours]` Planet names on the map. trace: the PS2 names only the
+            // selected planet, in the info window.
+            if !body.is_star || is_selected {
+                let label_y = c[1] + marker_ring_r(body, &s) + 3.0;
                 let style = if is_selected { tint::TITLE } else { tint::HELP };
                 self.text(&s, &LIST, &body.name, (c[0], label_y), HAlign::Center, style);
             }
         }
 
-        // 3. Fleet icon + stroke billboards (`DrawFleetIcons`, main.f28):
-        //    real baked `*_fleet_normal_stroke` (team-colored, pulsing on active fleet)
-        //    + `*_fleet_normal_icon` (white) at each 3D fleet's projected anchor.
-        let pulse_wave = 0.6 + 0.4 * (std::f32::consts::TAU * t).sin();
+        // Fleets (main.f28): the stroke in the team colour, then the icon
+        // in white, 16 across. The moving side's fleets pulse their stroke,
+        // 0.6 + 0.4 sin(2 pi t), and the picked fleet also brightens by
+        // 255 (1 - p) (`ifs_freeform_fleet` main.f21 pc 138).
+        let p = 0.6 + 0.4 * (std::f32::consts::TAU * t).sin();
         for fleet in &o.fleets {
             let c = units(&s, fleet.pos);
-            let half = ((fleet.size_px / s.scale[0]) * 0.5).clamp(8.5, 22.0);
+            let half = fleet.size_px / s.scale[0] * 0.5;
             let rect = [c[0] - half, c[1] - half, c[0] + half, c[1] + half];
-            let full = [0.0, 0.0, 1.0, 1.0];
             let mut rgb = side_rgb(Some(fleet.side));
             if fleet.pulsing {
-                let lift = (1.0 - pulse_wave) * 255.0;
-                rgb = [
-                    (rgb[0] * pulse_wave + lift).min(255.0),
-                    (rgb[1] * pulse_wave + lift).min(255.0),
-                    (rgb[2] * pulse_wave + lift).min(255.0),
-                ];
+                rgb = rgb.map(|v| v * p);
             }
+            if fleet.picked {
+                rgb = rgb.map(|v| (v + 255.0 * (1.0 - p)).min(255.0));
+            }
+            if fleet.stroke.is_empty() && fleet.icon.is_empty() {
+                // A bake without the fleet sheets: a pip in the side's colour.
+                self.dot(&s, c, 2.4, rgba((rgb, 1.0)));
+                continue;
+            }
+            let full = [0.0, 0.0, 1.0, 1.0];
             if !fleet.stroke.is_empty() {
                 self.sheet_tinted(&s, rect, full, &fleet.stroke, (rgb, 1.0));
             }
-            if !fleet.icon.is_empty() {
+            if !fleet.icon.is_empty() && !fleet.ghost {
                 self.sheet_tinted(&s, rect, full, &fleet.icon, ([255.0; 3], 1.0));
             }
         }
@@ -1286,6 +1220,68 @@ impl Ctx<'_> {
 }
 
 // `INFO_BOX` removed — galaxy overview and body focus now use `chrome::INFO_WINDOW`.
+
+/// The info window for the selected planet (`ifs_freeform_main`
+/// `UpdatePlanetInfo` main.f10, `ifs_freeform_fleet` main.f8):
+/// - a planet with no team entry (a hyperspace junction): no window;
+/// - an own planet with no fleet where one can be built: "Fleet over <name>",
+///   the fleet's price, and the fleet line, yellow when affordable, red when
+///   not;
+/// - else the planet's name in its team's colour and, when owned, its
+///   bonus line.
+///
+/// `[ours]` A LAN watcher's waiting line or a status note follows.
+fn galaxy_info_box(gc: &GcUiState) -> Option<GcInfoBox> {
+    let body = gc.current_body()?;
+    if body.sites.is_empty() {
+        return None;
+    }
+    let mut lines: Vec<(String, Tint)> = Vec::new();
+    let info = |lines: &mut Vec<(String, Tint)>, text: String| {
+        lines.push((text, tint::UNSELECTED));
+    };
+    let building = body.can_build_fleet && !body.has_own_fleet && gc.selected_fleet_body.is_none();
+    let (caption, caption_tint, subcaption, subcaption_tint) = if building {
+        let price = if gc.credits >= gc.fleet_cost {
+            tint::TITLE
+        } else {
+            ([165.0, 60.0, 60.0], 0.8)
+        };
+        info(
+            &mut lines,
+            "Fleets can be built and used to invade or fortify planets and engage enemy \
+             fleets in space."
+                .into(),
+        );
+        (
+            format!("Fleet over {}", body.name),
+            price,
+            format!("{} Credits", gc.fleet_cost),
+            price,
+        )
+    } else {
+        if body.owner_side.is_some() && body.hold_bonus > 0 {
+            info(
+                &mut lines,
+                format!("Planetary Bonus: {} Credits", body.hold_bonus),
+            );
+        }
+        let team = (gc_team_rgb(body.owner_side), 0.8);
+        (body.name.clone(), team, String::new(), tint::UNSELECTED)
+    };
+    if let Some(line) = waiting_line(gc) {
+        lines.push((line, tint::OBJECTIVE));
+    } else if let Some(note) = &gc.status_message {
+        lines.push((note.clone(), tint::WARNING));
+    }
+    Some(GcInfoBox {
+        caption,
+        caption_tint,
+        subcaption,
+        subcaption_tint,
+        lines,
+    })
+}
 
 /// The sheet of the button that opens the menu on the galaxy overview and
 /// backs out of the body view: pad East (Circle / B), since North is their
