@@ -204,7 +204,7 @@ be rebuilt and need not be kept.
 | macOS: "Move OpenBF.app to Applications" | Move it with Finder, then open it again. |
 | VR fails to start | Press **Play in Desktop Mode**, or turn off OpenBF VR in **Mods**. See [vr.md](vr.md). |
 | A texture pack shows a problem | Switch it off on the **Textures** page, or see [visual-packs.md](visual-packs.md). |
-| The game crashes or hangs | Open an [issue](https://github.com/sprucey149/openbf/issues) with the newest log from `openbf_data/logs/` (**Options > Open logs folder**; Linux and macOS, Windows does not write a game log file yet). |
+| The game crashes or hangs | Open an [issue](https://github.com/sprucey149/openbf/issues) with the newest log from `openbf_data/logs/` (**Options > Open logs folder** on Windows, Linux, and macOS). |
 
 To report a gameplay bug, press **F9** in the game right after it happens.
 That saves `openbf_data/playtest/last.json`. Attach it to the issue.

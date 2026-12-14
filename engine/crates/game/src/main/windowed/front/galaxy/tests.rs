@@ -790,3 +790,82 @@ fn a_space_site_does_not_count_toward_the_site_list() {
     // Tatooine: two ground sites and an orbital one, all listed.
     assert_eq!(listed_sites(&state.galaxy.bodies["tat"]), 3);
 }
+
+#[test]
+fn the_bonus_arc_and_card_rows_sit_at_the_ps2_places() {
+    use super::showcase::{bonus_arc, card_pick_row, held_slot};
+    // The selected card on the radius-29 arc in front, its neighbours on
+    // radius 25 at 0.25 rad steps, nearest first; cos <= 0 is culled.
+    let arc = bonus_arc(20, 2);
+    assert_eq!(arc[0].index, 2);
+    assert!((arc[0].pos - Vec3::new(0.0, -2.0, -26.0)).length() < 1e-4);
+    let next = arc.iter().find(|p| p.index == 3).unwrap();
+    let want = Vec3::new(25.0 * 0.25f32.sin(), -2.0, -55.0 + 25.0 * 0.25f32.cos());
+    assert!((next.pos - want).length() < 1e-4);
+    assert!(arc
+        .iter()
+        .all(|p| (p.index as f32 - 2.0).abs() * 0.25 < FRAC_PI_2));
+    assert_eq!(
+        arc.len(),
+        9,
+        "cards 0..=8: 2 behind, 6 ahead before cos turns <= 0"
+    );
+    // Held slots: x -8.625 / -2.875 / 2.875, y 4.5, z -35.
+    assert_eq!(held_slot(0), Vec3::new(-8.625, 4.5, -35.0));
+    assert_eq!(held_slot(2), Vec3::new(2.875, 4.5, -35.0));
+    // Card Pick: x = (i - n / 2) * 6 with the script's 1-based i, z -25,
+    // and the selected card does not move.
+    let xs = |n, sel| {
+        card_pick_row(n, sel)
+            .iter()
+            .map(|p| p.pos.x)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(xs(1, 0), [3.0]);
+    assert_eq!(xs(3, 0), [-3.0, 3.0, 9.0]);
+    assert_eq!(xs(3, 2), xs(3, 0));
+    let row = card_pick_row(3, 1);
+    assert!(row.iter().all(|p| p.pos.y == 0.0 && p.pos.z == -25.0));
+    let shades: Vec<f32> = row.iter().map(|p| p.shade).collect();
+    assert_eq!(shades, [0.5, 1.0, 0.5]);
+}
+
+#[test]
+fn a_cards_pointer_box_is_the_box_it_draws_in() {
+    use super::showcase::{bonus_arc, card_model, card_pick_row, card_rect, CARD_HALF_FALLBACK};
+    let half = CARD_HALF_FALLBACK;
+    let camera = Camera {
+        position: Vec3::new(30.0, 12.0, -40.0),
+        yaw: 0.7,
+        pitch: -0.2,
+        roll: 0.0,
+        fov_y: 0.6,
+        ..Camera::default()
+    };
+    let cam_world = camera.view().inverse();
+    for viewport in [[1280.0, 720.0], [1024.0, 768.0], [2560.0, 1080.0]] {
+        for place in bonus_arc(9, 4).into_iter().chain(card_pick_row(3, 1)) {
+            // The plate's corners as drawn (on XZ in the mesh), projected
+            // through the render camera.
+            let model = cam_world * card_model(&place);
+            let mut drawn = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+            for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let w = model.transform_point3(Vec3::new(x * half[0], 0.0, z * half[1]));
+                let [sx, sy] = project_world_to_screen(&camera, w, viewport).unwrap();
+                drawn = [
+                    drawn[0].min(sx),
+                    drawn[1].min(sy),
+                    drawn[2].max(sx),
+                    drawn[3].max(sy),
+                ];
+            }
+            let hit = card_rect(camera.fov_y, viewport, &place, half).unwrap();
+            for k in 0..4 {
+                assert!(
+                    (hit[k] - drawn[k]).abs() < 0.5,
+                    "{viewport:?} {place:?}: {hit:?} vs {drawn:?}"
+                );
+            }
+        }
+    }
+}

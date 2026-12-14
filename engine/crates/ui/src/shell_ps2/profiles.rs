@@ -39,6 +39,11 @@ const KEYS: [&str; 2] = [
     "0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~",
 ];
 pub const DIFFICULTIES: [&str; 4] = ["Easy", "Normal", "Hard", "Elite"];
+/// Left and right of the title bar and button column on the Difficulty and
+/// Delete pages.
+const COLUMN_X: [f32; 2] = [104.0, 408.0];
+/// Top of the title bar on the Difficulty and Delete pages.
+const SHORT_TITLE_TOP: f32 = 122.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Target {
@@ -391,10 +396,13 @@ impl Picker {
                 }
             }
             Page::Difficulty(_) => {
+                // Same ROW_PITCH cadence from the title bar as every other BF2
+                // button stack (`ifs_difficulty` uses AddVerticalButtons, a
+                // uniform 4-unit gButtonGutter between title and every row).
                 for (i, label) in DIFFICULTIES.iter().enumerate() {
-                    let [x0, y0, x1, y1] = row(i);
+                    let y = SHORT_TITLE_TOP + (i + 1) as f32 * ROW_PITCH;
                     push(
-                        [x0, y0 + 62.0, x1, y1 + 62.0],
+                        [COLUMN_X[0], y, COLUMN_X[1], y + ROW_H],
                         Target::Difficulty(i),
                         (*label).into(),
                     );
@@ -492,6 +500,18 @@ pub(crate) fn seat_back_icon(icons: Icons) -> &'static str {
     }
 }
 
+/// Which ends of a picker button's bar are rounded: (top, bottom). The last
+/// button of a stack rounds its bottom. Delete's No/Yes pair sits below its
+/// message line, apart from the title bar, so it is drawn as its own untitled
+/// two-button group like `Popup_YesNo`'s buttons (`Vertical_YesNoButtons_layout`
+/// `popups_common` main pc 24-39): No, the first, rounds its top with the
+/// flipped bottom pieces. The titled Difficulty stack rounds no top.
+fn bar_caps(target: Target) -> (bool, bool) {
+    let round_top = matches!(target, Target::No);
+    let round_bot = matches!(target, Target::Create | Target::Difficulty(3) | Target::Yes);
+    (round_top, round_bot)
+}
+
 fn draw_body(ctx: &mut Ctx<'_>, picker: &Picker, s: &Screen, icons: Icons) {
     let s = *s;
     let (title, left, right, top) = match picker.page {
@@ -502,8 +522,13 @@ fn draw_body(ctx: &mut Ctx<'_>, picker: &Picker, s: &Screen, icons: Icons) {
             479.0,
             102.0,
         ),
-        Page::Difficulty(_) => ("Select Difficulty", 104.0, 408.0, 122.0),
-        Page::Delete(_) => ("Delete Profile", 104.0, 408.0, 122.0),
+        Page::Difficulty(_) => (
+            "Select Difficulty",
+            COLUMN_X[0],
+            COLUMN_X[1],
+            SHORT_TITLE_TOP,
+        ),
+        Page::Delete(_) => ("Delete Profile", COLUMN_X[0], COLUMN_X[1], SHORT_TITLE_TOP),
     };
     let bar = [left, top, right, top + ROW_H];
     ctx.bar(&s, bar, TITLE_PIECES);
@@ -552,14 +577,13 @@ fn draw_body(ctx: &mut Ctx<'_>, picker: &Picker, s: &Screen, icons: Icons) {
             tint::UNSELECTED
         };
         if (focused || !name) && !matches!(target, Target::Key(_)) {
-            ctx.bar_tinted(
+            let (round_top, round_bot) = bar_caps(target);
+            ctx.bar_tinted_flipped(
                 &s,
                 rect,
-                item_pieces(matches!(
-                    target,
-                    Target::Create | Target::Difficulty(3) | Target::Yes
-                )),
+                item_pieces(round_top || round_bot),
                 ([255.0; 3], if focused { 0.9 } else { 0.65 }),
+                round_top,
             );
         } else if focused {
             ctx.bordered(&s, rect);
@@ -707,5 +731,51 @@ mod tests {
         pick.resume_name("Ann".into());
         pick.type_name("a", 10);
         assert!(matches!(&pick.page, Page::Name { text, .. } if text == "Anna"));
+    }
+
+    /// `Page::Difficulty` uses the same uniform `ROW_PITCH - ROW_H` gutter
+    /// between its title bar and Easy as between every pair of difficulty bars.
+    #[test]
+    fn difficulty_rows_keep_uniform_gutter_from_title_bar() {
+        let mut pick = Picker::new(Vec::new(), None);
+        pick.page = Page::Difficulty("Player 1".into());
+        let rows = pick.layout();
+        assert_eq!(rows.len(), DIFFICULTIES.len());
+        let title_bottom = SHORT_TITLE_TOP + ROW_H;
+        let expected_gap = ROW_PITCH - ROW_H;
+        assert!((rows[0].0[1] - title_bottom - expected_gap).abs() < 1e-4);
+        for w in rows.windows(2) {
+            assert!((w[1].0[1] - w[0].0[3] - expected_gap).abs() < 1e-4);
+        }
+    }
+
+    /// Delete's No/Yes pair rounds like a two-button popup group (No's top,
+    /// Yes's bottom) even though the page has a title bar above its message;
+    /// the titled Difficulty stack rounds only Elite's bottom.
+    #[test]
+    fn delete_buttons_round_as_their_own_group_and_difficulty_only_at_the_bottom() {
+        let mut pick = Picker::new(Vec::new(), None);
+        pick.page = Page::Delete(0);
+        let rows = pick.layout();
+        let caps: Vec<(Target, (bool, bool))> =
+            rows.iter().map(|(_, t, _)| (*t, bar_caps(*t))).collect();
+        assert_eq!(
+            caps,
+            [(Target::No, (true, false)), (Target::Yes, (false, true))]
+        );
+        // The pair sits below the message line, clear of the title bar.
+        assert!(rows[0].0[1] > SHORT_TITLE_TOP + ROW_H + ROW_PITCH);
+
+        pick.page = Page::Difficulty("Player 1".into());
+        let caps: Vec<(bool, bool)> = pick.layout().iter().map(|(_, t, _)| bar_caps(*t)).collect();
+        assert_eq!(
+            caps,
+            [
+                (false, false),
+                (false, false),
+                (false, false),
+                (false, true)
+            ]
+        );
     }
 }

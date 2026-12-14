@@ -94,14 +94,9 @@ impl GcPurchaseTab {
     pub fn label(self) -> &'static str {
         match self {
             Self::Units => "Units",
-            Self::Cards => "Bonus Cards",
+            Self::Cards => "Bonus",
             Self::Fleet => "Build Fleet",
         }
-    }
-
-    pub fn step(self, delta: isize) -> Self {
-        let idx = Self::ALL.iter().position(|&t| t == self).unwrap_or(0) as isize;
-        Self::ALL[(idx + delta).rem_euclid(Self::ALL.len() as isize) as usize]
     }
 }
 
@@ -469,6 +464,14 @@ pub struct GcProjectedBeacon {
     pub out_of_play: bool,
 }
 
+/// A 3D card's box in the window's pixels.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GcProjectedCard {
+    /// The card's index in the screen's list (shop cards or choices).
+    pub index: usize,
+    pub rect: [f32; 4],
+}
+
 /// Per-frame 2D projections computed by `GalaxyView` for the galaxy overlay, in the
 /// window's physical pixels (the HUD pass's own).
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -477,6 +480,8 @@ pub struct GcViewportOverlay {
     pub bodies: Vec<GcProjectedBody>,
     pub fleets: Vec<GcProjectedFleet>,
     pub beacons: Vec<GcProjectedBeacon>,
+    /// The 3D cards on the Bonus and Card Pick screens, nearest first.
+    pub cards: Vec<GcProjectedCard>,
     /// Elapsed animation clock in seconds (drives cursor/fleet pulse and lane scroll).
     pub clock: f32,
 }
@@ -668,16 +673,17 @@ impl Default for GcUiState {
     }
 }
 
-/// The four stock BF2 Galactic Conquest scenarios (§4.5).
+/// The four stock BF2 Galactic Conquest scenarios in PS2 `ifs_sp_campaign`
+/// (`ifs.meta.Configs.1..4`, main pc 23-48) order: Rebels GCW, CIS CW,
+/// Republic CW, Empire GCW.
 pub fn stock_scenarios() -> Vec<GcScenarioOption> {
     vec![
         GcScenarioOption {
-            id: "cw_rep".into(),
-            label: "Republic - Clone Wars".into(),
-            era: "Clone Wars".into(),
-            human_side: "Republic".into(),
-            description: "Lead the Grand Army of the Republic against the Separatist Alliance."
-                .into(),
+            id: "gcw_all".into(),
+            label: "Rebels - Galactic Civil War".into(),
+            era: "Galactic Civil War".into(),
+            human_side: "Rebels".into(),
+            description: "Rally the Rebel Alliance to free the galaxy from Imperial rule.".into(),
         },
         GcScenarioOption {
             id: "cw_cis".into(),
@@ -687,15 +693,16 @@ pub fn stock_scenarios() -> Vec<GcScenarioOption> {
             description: "Command the Separatist droid armies to overthrow the Republic.".into(),
         },
         GcScenarioOption {
-            id: "gcw_all".into(),
-            label: "Rebel Alliance - Galactic Civil War".into(),
-            era: "Galactic Civil War".into(),
-            human_side: "Rebels".into(),
-            description: "Rally the Rebel Alliance to free the galaxy from Imperial rule.".into(),
+            id: "cw_rep".into(),
+            label: "Republic - Clone Wars".into(),
+            era: "Clone Wars".into(),
+            human_side: "Republic".into(),
+            description: "Lead the Grand Army of the Republic against the Separatist Alliance."
+                .into(),
         },
         GcScenarioOption {
             id: "gcw_imp".into(),
-            label: "Galactic Empire - Galactic Civil War".into(),
+            label: "Empire - Galactic Civil War".into(),
             era: "Galactic Civil War".into(),
             human_side: "Empire".into(),
             description: "Crush the Rebellion and secure Imperial order across the galaxy.".into(),
@@ -804,10 +811,6 @@ impl GcUiState {
         }
     }
 
-    fn card_pick_row_count(&self) -> usize {
-        self.card_pick_choices.len() + 1 // + "No Card"
-    }
-
     pub(crate) fn saves_row_count(&self) -> usize {
         self.saves.len() + usize::from(self.saves_mode_save)
     }
@@ -905,7 +908,7 @@ pub fn step_state(
         GcScreen::GalaxyOverview => step_galaxy_overview(gc, input, start, extra),
         GcScreen::BodyView => step_body_view(gc, input, start, extra),
         GcScreen::Purchase => step_purchase(gc, input, extra),
-        GcScreen::CardPick => step_card_pick(gc, input),
+        GcScreen::CardPick => step_card_pick(gc, input, extra),
         GcScreen::BattleResult => step_battle_result(gc, input, start),
         GcScreen::CampaignEnd => step_campaign_end(input, start),
         GcScreen::GcPause => step_gc_pause(gc, input, start),
@@ -927,14 +930,6 @@ fn step_scenario_select(
     }
     if input.down {
         gc.cursor = wrap_step(gc.cursor, count, 1);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if input.left && gc.scenario_difficulty > 1 {
-        gc.scenario_difficulty -= 1;
-        return (None, false, Some(MenuSound::Select));
-    }
-    if input.right && gc.scenario_difficulty < 4 {
-        gc.scenario_difficulty += 1;
         return (None, false, Some(MenuSound::Select));
     }
     if !input.confirm {
@@ -1335,115 +1330,6 @@ fn execute_body_action(
     }
 }
 
-fn step_purchase(
-    gc: &mut GcUiState,
-    input: MenuInput,
-    extra: GcExtraInput,
-) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    if input.back {
-        let to = gc.return_screen;
-        gc.screen = to;
-        return (None, false, Some(MenuSound::Exit));
-    }
-    if input.left || input.right || extra.prev_fleet || extra.next_fleet {
-        let delta = if input.left || extra.prev_fleet { -1 } else { 1 };
-        gc.purchase_tab = gc.purchase_tab.step(delta);
-        gc.cursor = 0;
-        return (None, false, Some(MenuSound::Select));
-    }
-    let count = gc.purchase_row_count();
-    if count > 0 && (input.up || input.down) {
-        let delta = if input.up { -1 } else { 1 };
-        gc.cursor = wrap_step(gc.cursor, count, delta);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if !input.confirm || !gc.can_act {
-        return (None, false, None);
-    }
-    match gc.purchase_tab {
-        GcPurchaseTab::Units => {
-            let Some(item) = gc.shop_units.get(gc.cursor) else {
-                return (None, false, None);
-            };
-            if item.owned {
-                return (None, false, None);
-            }
-            // Unaffordable: asked anyway, so the advisor can say the credits are short.
-            if !item.affordable {
-                let unit_id = item.id.clone();
-                return (Some(GcUiCommand::BuyUnit { unit_id }), false, None);
-            }
-            (
-                Some(GcUiCommand::BuyUnit {
-                    unit_id: item.id.clone(),
-                }),
-                false,
-                Some(MenuSound::Accept),
-            )
-        }
-        GcPurchaseTab::Cards => {
-            let Some(item) = gc.shop_cards.get(gc.cursor) else {
-                return (None, false, None);
-            };
-            if !gc.has_free_card_slot() {
-                return (None, false, None);
-            }
-            if !item.affordable {
-                let card_id = item.id.clone();
-                return (Some(GcUiCommand::BuyCard { card_id }), false, None);
-            }
-            (
-                Some(GcUiCommand::BuyCard {
-                    card_id: item.id.clone(),
-                }),
-                false,
-                Some(MenuSound::Accept),
-            )
-        }
-        GcPurchaseTab::Fleet => {
-            if !gc.can_build_fleet_here {
-                return (None, false, None);
-            }
-            let body_id = gc
-                .current_body()
-                .map(|b| b.id.clone())
-                .unwrap_or_default();
-            (
-                Some(GcUiCommand::BuildFleet { body_id }),
-                false,
-                Some(MenuSound::Accept),
-            )
-        }
-    }
-}
-
-fn step_card_pick(
-    gc: &mut GcUiState,
-    input: MenuInput,
-) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    let count = gc.card_pick_row_count();
-    if input.up || input.left {
-        gc.cursor = wrap_step(gc.cursor, count, -1);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if input.down || input.right {
-        gc.cursor = wrap_step(gc.cursor, count, 1);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if !input.confirm || !gc.can_act {
-        return (None, false, None);
-    }
-    let card_id = gc.card_pick_choices.get(gc.cursor).map(|c| c.id.clone());
-    (
-        Some(GcUiCommand::PickCard {
-            side: gc.card_pick_side,
-            card_id,
-        }),
-        false,
-        Some(MenuSound::Accept),
-    )
-}
-
 fn step_battle_result(
     _gc: &mut GcUiState,
     input: MenuInput,
@@ -1806,11 +1692,15 @@ mod chrome;
 pub use chrome::GC_FIXED_SHEETS;
 mod draw;
 mod hit;
+mod shop;
 mod view;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
+use shop::{step_card_pick, step_purchase};
 pub use view::{body_globe_area, body_globe_area_for};
 
+#[cfg(test)]
+mod shop_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

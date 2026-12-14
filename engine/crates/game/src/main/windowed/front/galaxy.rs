@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::path::Path;
 
+use core::fmath::FloatExt;
 use galactic::{GcState, SiteOwner};
 use glam::{Mat4, Vec2, Vec3};
 use manifest::galactic::{Anchor, Body, BodyKind, SiteMarker, SiteRole};
@@ -25,12 +26,15 @@ use super::gal::{
 
 #[path = "galaxy/nav.rs"]
 mod nav;
+#[path = "galaxy/showcase.rs"]
+mod showcase;
 #[cfg(test)]
 #[path = "galaxy/tests.rs"]
 mod tests;
 
 #[allow(unused_imports)]
 pub(super) use nav::{GalaxyNavEvent, GalaxyNavInput, GalaxyNavState, StickNav};
+pub(super) use showcase::GalaxyShowcase;
 
 /// All planet, moon, and station globe instances in `bf2_gal1`.
 const ALL_PLANET_GLOBES: &[&str] = &[
@@ -109,30 +113,6 @@ pub(super) enum GalaxyCameraMode {
     Body(String),
 }
 
-/// Camera-space 3D foreground showcase rendered over the galaxy scene
-/// (`ifs_freeform_purchase_tech`, `ifs_freeform_battle_card`, Build Fleet).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(super) enum GalaxyShowcase {
-    #[default]
-    None,
-    /// PS2 `ifs_freeform_purchase_tech`: curved 3D bonus card carousel arc
-    /// (`R = 25`, selected `R = 29`, `z = -55`, `y = -2`, spacing `0.25 rad`)
-    /// plus three held card slots (`y = 4.5`, `z = -35`, spacing `5.75`).
-    PurchaseCards {
-        cards: Vec<String>,
-        selected: usize,
-        held: [Option<String>; 3],
-    },
-    /// Build Fleet tab: rotating faction capital ship centered in camera space.
-    PurchaseFleet { fleet_class: String },
-    /// PS2 `ifs_freeform_battle_card`: held bonus cards hovering side-by-side
-    /// (`spacing = 6.0`, `z = -25.0`) over the Zoom 2 battle planet.
-    BattleCardPick {
-        cards: Vec<String>,
-        selected: usize,
-    },
-}
-
 /// Output of one [`GalaxyView::advance_and_build`] step, ready for [`Renderer`].
 pub(super) struct GalaxyFrame {
     pub(super) camera: Camera,
@@ -208,6 +188,8 @@ pub(super) struct GalaxyView {
     card_templates: HashMap<String, Vec<(usize, Mat4)>>,
     standin_globe: Vec<(usize, Mat4)>,
     showcase: GalaxyShowcase,
+    /// Half the card plate's width and height (gal_shell_empty's bounds).
+    card_half: [f32; 2],
     /// `<node>_camera` poses (keyed by lowercase node stem).
     cameras: HashMap<String, Camera>,
     /// Each globe's radius (its model's farthest vertex, scaled), keyed as
@@ -824,6 +806,19 @@ impl GalaxyView {
                 standin_radius = model_radius(&inst.class, inst.rotation);
             }
         }
+        // The card plate's half width (x) and height (z), from its mesh.
+        let card_half = scene
+            .resolve_model("gal_shell_empty")
+            .and_then(|m| scene.meshes.get(m))
+            .and_then(|mesh| {
+                let (mut x, mut z) = (0.0f32, 0.0f32);
+                for p in &mesh.positions {
+                    x = x.fmax(p[0].abs());
+                    z = z.fmax(p[2].abs());
+                }
+                (x > 0.0 && z > 0.0).then_some([x, z])
+            })
+            .unwrap_or(showcase::CARD_HALF_FALLBACK);
 
         let gpu = match game::viewer::upload_scene(r, &scene) {
             Ok(gpu) => gpu,
@@ -896,6 +891,7 @@ impl GalaxyView {
             card_templates,
             standin_globe,
             showcase: GalaxyShowcase::None,
+            card_half,
             cameras,
             globe_radii,
             standin_radius,
@@ -934,64 +930,6 @@ impl GalaxyView {
                 .unwrap_or(GalaxyCameraMode::Overview),
             _ => GalaxyCameraMode::Overview,
         }
-    }
-
-    /// Build the 3D foreground showcase for `Purchase` (Bonus Cards / Build Fleet)
-    /// and `CardPick` (`ifs_freeform_purchase_tech`, `ifs_freeform_battle_card`).
-    pub(super) fn showcase_for_ui(
-        gc: &ui::shell_ps2::galactic::GcUiState,
-        state: &GcState,
-    ) -> GalaxyShowcase {
-        use ui::shell_ps2::galactic::{GcPurchaseTab, GcScreen};
-        let card_mesh = |id: &str| -> String {
-            state
-                .galaxy
-                .economy
-                .cards
-                .get(id)
-                .map(|c| c.mesh.to_ascii_lowercase())
-                .filter(|m| !m.is_empty())
-                .unwrap_or_else(|| format!("gal_shell_{id}"))
-        };
-        match gc.screen {
-            GcScreen::Purchase if gc.purchase_tab == GcPurchaseTab::Cards => {
-                let cards = gc.shop_cards.iter().map(|c| card_mesh(&c.id)).collect();
-                let held = std::array::from_fn(|i| gc.held_cards[i].as_deref().map(card_mesh));
-                GalaxyShowcase::PurchaseCards {
-                    cards,
-                    selected: gc.cursor,
-                    held,
-                }
-            }
-            GcScreen::Purchase if gc.purchase_tab == GcPurchaseTab::Fleet => {
-                let side = usize::from(gc.active_side);
-                let fleet_class = state
-                    .galaxy
-                    .era
-                    .sides
-                    .get(side)
-                    .and_then(|code| state.galaxy.era.side_defs.get(code))
-                    .map(|d| d.fleet_class.to_ascii_lowercase())
-                    .unwrap_or_else(|| "gal_prp_moncalamaricruiser".to_owned());
-                GalaxyShowcase::PurchaseFleet { fleet_class }
-            }
-            GcScreen::CardPick => {
-                let cards = gc
-                    .card_pick_choices
-                    .iter()
-                    .map(|c| card_mesh(&c.id))
-                    .collect();
-                GalaxyShowcase::BattleCardPick {
-                    cards,
-                    selected: gc.cursor,
-                }
-            }
-            _ => GalaxyShowcase::None,
-        }
-    }
-
-    pub(super) fn set_showcase(&mut self, showcase: GalaxyShowcase) {
-        self.showcase = showcase;
     }
 
     /// `name` when the bake holds that sheet, else empty.
@@ -1274,134 +1212,8 @@ impl GalaxyView {
             }
         }
 
-        // Camera-space 3D foreground showcase (bonus cards / capital ship).
-        let mut showcase_lights: Vec<PointLight> = Vec::new();
-        if self.showcase != GalaxyShowcase::None {
-            let cam_world = self.camera.view().inverse();
-            // `gal_shell_*.glb` backing plates lie flat on XZ with front normals along -Y
-            // and card top along +Z; rotating -90 deg around X then 180 deg around Z maps
-            // -Y -> +Z (facing the camera) and puts card artwork right-side-up.
-            let card_upright = Mat4::from_rotation_z(PI) * Mat4::from_rotation_x(-FRAC_PI_2);
-            match &self.showcase {
-                GalaxyShowcase::PurchaseCards {
-                    cards,
-                    selected,
-                    held,
-                } => {
-                    // PS2 `ifs_freeform_purchase_tech` (main pc 0-37, f8 pc 0-25):
-                    // curved arc of shop cards + 3 held slots above.
-                    let n = cards.len();
-                    for (i, mesh_key) in cards.iter().enumerate() {
-                        let Some(tpl) = self
-                            .card_templates
-                            .get(mesh_key)
-                            .or_else(|| self.card_templates.get("gal_shell_empty"))
-                        else {
-                            continue;
-                        };
-                        let mut delta = i as isize - *selected as isize;
-                        if n > 1 {
-                            let half = (n as isize) / 2;
-                            if delta > half {
-                                delta -= n as isize;
-                            } else if delta < -half {
-                                delta += n as isize;
-                            }
-                        }
-                        if delta.abs() > 3 {
-                            continue;
-                        }
-                        let a = delta as f32 * 0.27;
-                        let is_sel = i == *selected;
-                        let r = if is_sel { 29.0 } else { 25.0 };
-                        let pos = Vec3::new(r * a.sin(), -1.5, -55.0 + r * a.cos());
-                        let spin = if is_sel {
-                            (self.clock * 0.8).sin() * 0.14
-                        } else {
-                            0.0
-                        };
-                        let local = Mat4::from_translation(pos)
-                            * Mat4::from_rotation_y(-a * 0.7 + spin)
-                            * card_upright;
-                        let tint = if is_sel {
-                            [1.0, 1.0, 1.0, 1.0]
-                        } else {
-                            [0.52, 0.56, 0.65, 1.0]
-                        };
-                        self.push_xform_draws(tpl, cam_world * local, Some(tint), &mut draws);
-                    }
-                    // Three floating held slots (`ifs_purchase_tech_use_*`: spacing 5.75, y = 4.5, z = -35).
-                    for (slot, held_mesh) in held.iter().enumerate() {
-                        let key = held_mesh.as_deref().unwrap_or("gal_shell_empty");
-                        let Some(tpl) = self
-                            .card_templates
-                            .get(key)
-                            .or_else(|| self.card_templates.get("gal_shell_empty"))
-                        else {
-                            continue;
-                        };
-                        let x = (slot as f32 - 1.0) * 5.75;
-                        let local = Mat4::from_translation(Vec3::new(x, 6.2, -35.0))
-                            * Mat4::from_scale(Vec3::splat(0.62))
-                            * card_upright;
-                        let tint = if held_mesh.is_some() {
-                            [0.95, 0.98, 1.0, 1.0]
-                        } else {
-                            [0.45, 0.52, 0.62, 0.85]
-                        };
-                        self.push_xform_draws(tpl, cam_world * local, Some(tint), &mut draws);
-                    }
-                }
-                GalaxyShowcase::PurchaseFleet { fleet_class } => {
-                    if let Some(tpl) = self.fleet_templates.get(fleet_class) {
-                        let raw_r = self.fleet_radii.get(fleet_class).copied().unwrap_or(0.1);
-                        let scale = (5.2 / raw_r.max(0.01)).clamp(0.1, 150.0);
-                        let local = Mat4::from_translation(Vec3::new(0.0, 0.4, -18.0))
-                            * Mat4::from_rotation_x(0.28)
-                            * Mat4::from_rotation_y(self.clock * 0.55 + 0.6)
-                            * Mat4::from_scale(Vec3::splat(scale));
-                        self.push_xform_draws(tpl, cam_world * local, None, &mut draws);
-                    }
-                }
-                GalaxyShowcase::BattleCardPick { cards, selected } => {
-                    // PS2 `ifs_freeform_battle_card` (main pc 0-3, f0 pc 111-121):
-                    // held cards side-by-side at spacing 6.0, z = -25.0.
-                    let n = cards.len();
-                    for (i, mesh_key) in cards.iter().enumerate() {
-                        let Some(tpl) = self
-                            .card_templates
-                            .get(mesh_key)
-                            .or_else(|| self.card_templates.get("gal_shell_empty"))
-                        else {
-                            continue;
-                        };
-                        let x = (i as f32 - (n as f32 - 1.0) * 0.5) * 6.5;
-                        let is_sel = i == *selected;
-                        let z = if is_sel { -22.5 } else { -25.0 };
-                        let spin = if is_sel {
-                            (self.clock * 0.9).sin() * 0.14
-                        } else {
-                            0.0
-                        };
-                        let local = Mat4::from_translation(Vec3::new(x, 0.6, z))
-                            * Mat4::from_rotation_y(spin)
-                            * card_upright;
-                        let tint = if is_sel {
-                            [1.0, 1.0, 1.0, 1.0]
-                        } else {
-                            [0.48, 0.52, 0.60, 1.0]
-                        };
-                        self.push_xform_draws(tpl, cam_world * local, Some(tint), &mut draws);
-                    }
-                }
-                GalaxyShowcase::None => {}
-            }
-            // Key + rim lights attached to camera (`ifs_purchase_lighting`).
-            let key_pos = (cam_world * Vec3::new(4.0, 6.0, -11.0).extend(1.0)).truncate();
-            let fill_pos = (cam_world * Vec3::new(-6.0, 2.0, -13.0).extend(1.0)).truncate();
-            showcase_lights.push(game::point_light::omni(key_pos, [255, 252, 245], 90.0, false));
-            showcase_lights.push(game::point_light::omni(fill_pos, [180, 210, 255], 90.0, false));
-        }
+        // The camera-space cards or ship over the scene.
+        let showcase_lights = self.push_showcase(&mut draws);
 
         let mut lights = match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_lights.clone(),
@@ -1586,6 +1398,8 @@ impl GalaxyView {
                 selected_fleet_body,
                 ghost_at,
             );
+        } else if matches!(gc_ui.screen, GcScreen::Purchase | GcScreen::CardPick) {
+            overlay.cards = self.showcase_cards(gc_ui, state, viewport);
         } else if gc_ui.screen == GcScreen::BodyView {
             if let Some(body) = gc_ui.current_body() {
                 for bcn in self.project_site_beacons(state, &body.id, viewport) {

@@ -1445,7 +1445,7 @@ impl App {
             || front.save_name.is_some()
             || !front.cutscenes.is_empty()
             || launching;
-        // The IA screen has its own backdrop and no movie (ÃƒÆ’Ã¢â‚¬Å¡Ãƒâ€šÃ‚Â§1.1); Session
+        // The IA screen has its own backdrop and no movie (§1.1); Session
         // Options keep `shell_sub_left`.
         let ia = front
             .ia
@@ -1560,8 +1560,7 @@ impl App {
             if let Some(keep) = name_done {
                 pending_name = Some(keep);
             }
-            let (cam, planet_draws) = if front.menus.page
-                == ui::shell_ps2::Page::GalacticConquest
+            let (cam, planet_draws) = if front.menus.page == ui::shell_ps2::Page::GalacticConquest
                 && front.menus.galactic.uses_galaxy_scene()
                 && !front.menus.covered
             {
@@ -1769,7 +1768,12 @@ impl App {
             return false;
         };
         let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
-        match gc.handle_command(cmd, &mut front.menus.galactic, &save_dir, &self.profile.name) {
+        match gc.handle_command(
+            cmd,
+            &mut front.menus.galactic,
+            &save_dir,
+            &self.profile.name,
+        ) {
             galactic::GcCommandResult::Stay => false,
             galactic::GcCommandResult::LaunchBattle => true,
             // LAN: `gc_lan_after_shell` ends it (host) or leaves the game (guest).
@@ -2037,10 +2041,10 @@ impl App {
 }
 
 #[cfg(test)]
-#[path = "front/tests.rs"]
-mod tests;
-#[cfg(test)]
 #[path = "front/gc_shots.rs"]
 mod gc_shots;
+#[cfg(test)]
+#[path = "front/tests.rs"]
+mod tests;
 #[cfg(test)]
 pub(super) use tests::test_take;

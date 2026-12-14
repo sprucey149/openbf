@@ -5,8 +5,8 @@
 
 use super::chrome::{SAFE_H, SAFE_TOP};
 use super::{
-    difficulty_label, gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcVictoryType,
-    GcViewMenu, GC_MENU_ROWS,
+    gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcVictoryType, GcViewMenu,
+    GC_MENU_ROWS,
 };
 use crate::pause_draw::{StackView, ViewRow};
 use crate::shell_ps2::campaign_saves::{
@@ -16,14 +16,9 @@ use crate::shell_ps2::{RowId, Stack, StackRow};
 use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
 
 /// The scenario list's container sits at screen-relative Y 0.5, not the
-/// shell's 0.6 (`ifs_sp_campaign`, re-bf2-menus.md): its extra y in shell
-/// units.
+/// shell's 0.6 (`ifs_sp_campaign` main pc 119-125, re-bf2-menus.md): its
+/// extra y in shell units.
 pub(crate) const SCENARIO_Y_ADD: f32 = (0.5 - 0.6) * 448.0;
-
-/// `[ours]` The scenario's briefing box, above the stack (the planet screen's
-/// box style; the stack and its difficulty line fill the space under it).
-/// measure: the original scenario screen's description placement.
-pub(crate) const SCENARIO_BRIEFING: [f32; 4] = [36.0, 26.0, 476.0, 98.0];
 
 /// `[ours]` The body view's multi-site list (openbf BF1+BF2/mod extension;
 /// single-site planets hide the list to match PS2 `ifs_freeform_focus`):
@@ -104,10 +99,11 @@ fn site_owner_line(site: &super::GcSiteSummary) -> String {
     }
 }
 
-/// Number of unit cards shown per page on `GcPurchaseTab::Units` (2 columns x 4 rows).
+/// [ours] The Units grid: 2 columns x 4 rows of boxes, in centred shell
+/// units. replace: the PS2's soldier carousel (purchase_unit f20-f24).
 pub(crate) const PURCHASE_UNIT_PAGE: usize = 8;
 
-/// Unit showcase card box for `slot` (`0..8`) in 448-unit centred shell space.
+/// [ours] The Units grid box for `slot` (0..8). replace: the carousel.
 pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
     let col = (slot % 2) as f32;
     let row = (slot / 2) as f32;
@@ -116,30 +112,9 @@ pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
     [x0, y0, x0 + 228.0, y0 + 48.0]
 }
 
-/// Clickable stage box for the 3D bonus card carousel at relative offset `delta`
-/// (`-1` left neighbor, `0` focused center card, `+1` right neighbor).
-pub(crate) fn purchase_card_slot_rect(delta: isize) -> [f32; 4] {
-    match delta {
-        -1 => [92.0, 146.0, 192.0, 274.0],
-        0 => [196.0, 134.0, 316.0, 284.0],
-        _ => [320.0, 146.0, 420.0, 274.0],
-    }
-}
-
-/// Build Fleet centered action bar right above `INFO_WINDOW`.
+/// [ours] The Build Fleet bar above the info window. replace: the inline
+/// build on the galaxy screen (fleet main.f8).
 pub(crate) const PURCHASE_FLEET_BAR: [f32; 4] = [106.0, 288.0, 406.0, 288.0 + ROW_H];
-
-/// Clickable 3D held-card box on `GcScreen::CardPick` (`ifs_freeform_battle_card`:
-/// side-by-side cards at `spacing = 6.5, z = -25`).
-pub(crate) fn card_pick_slot_rect(index: usize, count: usize) -> [f32; 4] {
-    let w = 104.0;
-    let step = 116.0;
-    let cx = 256.0 + (index as f32 - (count.saturating_sub(1) as f32) * 0.5) * step;
-    [cx - w * 0.5, 114.0, cx + w * 0.5, 274.0]
-}
-
-/// "Skip Bonus" (`No Card`) bar centered right above `INFO_WINDOW` on `CardPick`.
-pub(crate) const CARD_PICK_SKIP_BAR: [f32; 4] = [146.0, 288.0, 366.0, 288.0 + ROW_H];
 
 /// `ifs_freeform_sides` (main pc 33-322): each side's half is 0.5w wide.
 const SIDES_HALF_W: f32 = 0.5 * 460.8;
@@ -212,12 +187,9 @@ pub(crate) fn result_panel(enemy: bool) -> [f32; 4] {
 /// One GC screen as the shared component that draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GcPage {
-    /// The scenario list: a left-justified shell stack (its note is the
-    /// difficulty line) and the focused scenario's briefing (title, text).
-    Scenarios {
-        stack: Stack,
-        briefing: Option<(String, String)>,
-    },
+    /// The scenario list: a left-justified shell stack (`ifs_sp_campaign`
+    /// main pc 15-51, 113-140: no briefing box, no difficulty row).
+    Scenarios(Stack),
     /// A value stack: Custom Setup and GC Pause menu.
     Values(StackView),
     /// A list window or a popup: Saves.
@@ -274,11 +246,6 @@ pub(crate) fn waiting_line(gc: &GcUiState) -> Option<String> {
         .map(|who| format!("Waiting for {who}"))
 }
 
-/// The difficulty line under the scenario stack.
-pub(crate) fn difficulty_note(tier: u8) -> String {
-    format!("Difficulty   <  {}  >", difficulty_label(tier))
-}
-
 fn row(name: impl Into<String>) -> ViewRow {
     ViewRow {
         name: name.into(),
@@ -326,21 +293,17 @@ fn scenarios(gc: &GcUiState) -> GcPage {
             enabled: true,
         })
         .collect();
-    let briefing = gc
-        .scenarios
-        .get(gc.cursor)
-        .map(|s| (s.label.clone(), s.description.clone()));
-    GcPage::Scenarios {
-        stack: Stack {
-            title: "Galactic Conquest".into(),
-            rows,
-            focus: gc.cursor,
-            left: true,
-            y_add: SCENARIO_Y_ADD,
-            note: Some(difficulty_note(gc.scenario_difficulty)),
-        },
-        briefing,
-    }
+    // PS2 `ifs_sp_campaign` (main pc 15-51, 113-140): left-justified vertical
+    // button stack at ScreenRelativeY 0.5, title `ifs.sp.meta`, no briefing
+    // box and no difficulty line (difficulty comes from profile Options).
+    GcPage::Scenarios(Stack {
+        title: "Galactic Conquest".into(),
+        rows,
+        focus: gc.cursor,
+        left: true,
+        y_add: SCENARIO_Y_ADD,
+        note: None,
+    })
 }
 
 /// PS2 `ifs_freeform_customsetup` (main, f1, f2, f6, f14): a list titled
