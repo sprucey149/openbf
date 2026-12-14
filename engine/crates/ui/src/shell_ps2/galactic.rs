@@ -278,10 +278,16 @@ pub struct GcSaveSummary {
 pub struct GcExtraInput {
     /// Pad Y / Keyboard P: open Purchase screen.
     pub shop: bool,
-    /// Pad L1 / Keyboard Q: cycle to previous own fleet.
+    /// Pad L1 / Keyboard Page Up: the left shoulder tab (the galaxy's Bonus).
     pub prev_fleet: bool,
-    /// Pad R1 / Keyboard E / Tab: cycle to next own fleet.
+    /// Pad R1 / Keyboard Page Down: the right shoulder tab (the galaxy's Units).
     pub next_fleet: bool,
+    /// Pad L2 / Keyboard Minus / wheel down: zoom the map out (Zoom 1 to 0,
+    /// the planet back to the map; `ifs_freeform_fleet` main.f11).
+    pub zoom_out: bool,
+    /// Pad R2 / Keyboard Equal / wheel up: zoom in (Zoom 0 to 1, Zoom 1 to
+    /// the planet; main.f12).
+    pub zoom_in: bool,
     /// Pad X / Keyboard Delete: delete selected save in `Saves`.
     pub delete: bool,
     /// Pad X / Keyboard Space: end the turn on `GalaxyOverview` (the shell's
@@ -428,8 +434,13 @@ pub struct GcProjectedFleet {
     /// Texture sheet names in `common_bf2/shell/textures/` (e.g. `all_fleet_normal_icon`).
     pub icon: String,
     pub stroke: String,
-    /// Pulses when on the selected planet or belonging to the active moving fleet.
+    /// The moving side's fleet: its stroke pulses.
     pub pulsing: bool,
+    /// The fleet picked up to move: it also brightens.
+    pub picked: bool,
+    /// The stroke alone, where a picked fleet would go or a fleet would be
+    /// built (`ifs_freeform_fleet` main.f21 pc 78-106).
+    pub ghost: bool,
 }
 
 /// Screen-space projected site beacon around a focused planet globe.
@@ -1123,19 +1134,45 @@ fn step_galaxy_overview(
         gc.set_screen(GcScreen::Purchase);
         return (Some(GcUiCommand::OpenPurchase), false, Some(MenuSound::Accept));
     }
-    if extra.prev_fleet {
+    // L1 / R1: the Bonus and Units tabs (`ifs_freeform_fleet` main.f9 pc
+    // 102-131), each only when its screen can open.
+    if (extra.prev_fleet || extra.next_fleet) && gc.can_act {
+        gc.return_screen = GcScreen::GalaxyOverview;
+        gc.purchase_tab = if extra.prev_fleet {
+            GcPurchaseTab::Cards
+        } else {
+            GcPurchaseTab::Units
+        };
+        gc.cursor = 0;
+        gc.set_screen(GcScreen::Purchase);
         return (
-            Some(GcUiCommand::CycleFleet { delta: -1 }),
+            Some(GcUiCommand::OpenPurchase),
             false,
-            Some(MenuSound::Select),
+            Some(MenuSound::Accept),
         );
     }
-    if extra.next_fleet {
-        return (
-            Some(GcUiCommand::CycleFleet { delta: 1 }),
-            false,
-            Some(MenuSound::Select),
-        );
+    // L2 / R2: Zoom 1 out to the whole galaxy and back; zooming in past
+    // Zoom 1 opens the selected planet (main.f11, f12).
+    if extra.zoom_out && !gc.galaxy_zoom_out {
+        gc.galaxy_zoom_out = true;
+        return (None, false, Some(MenuSound::Select));
+    }
+    if extra.zoom_in && gc.galaxy_zoom_out {
+        gc.galaxy_zoom_out = false;
+        return (None, false, Some(MenuSound::Select));
+    }
+    if extra.zoom_in {
+        if let Some(body) = gc.current_body() {
+            let id = body.id.clone();
+            gc.selected_site = 0;
+            gc.secondary_cursor = 0;
+            gc.screen = GcScreen::BodyView;
+            return (
+                Some(GcUiCommand::OpenBody(id)),
+                false,
+                Some(MenuSound::Accept),
+            );
+        }
     }
     if extra.end_turn && gc.can_act {
         return (Some(GcUiCommand::SkipTurn), false, Some(MenuSound::Accept));
@@ -1202,7 +1239,8 @@ fn step_body_view(
         gc.set_screen(GcScreen::GcPause);
         return (None, false, Some(MenuSound::Select));
     }
-    if input.back {
+    // Back, or L2 as on the PS2's planet screen (`ifs_freeform_focus` main.f5).
+    if input.back || extra.zoom_out {
         gc.screen = GcScreen::GalaxyOverview;
         return (Some(GcUiCommand::CloseBody), false, Some(MenuSound::Exit));
     }
@@ -1758,6 +1796,7 @@ impl ShellMenus {
 }
 
 mod chrome;
+pub use chrome::GC_FIXED_SHEETS;
 mod draw;
 mod hit;
 mod view;

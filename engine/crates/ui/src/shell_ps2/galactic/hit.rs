@@ -3,8 +3,10 @@
 //! (the cursor, the site, the highlighted marker) and a click confirms, so the
 //! mouse goes through the same `step_*` code as the pad and the keyboard.
 
-use super::chrome::{shoulder_tab_hit, title_tab_hit};
-use super::draw::{pixel_screen, GcAnimations, BEACON_R, PLANET_R};
+use super::chrome::{
+    shoulder_tab_hit, title_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP,
+};
+use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
 use super::view::{
     self, card_pick_slot_rect, purchase_card_slot_rect, purchase_unit_rect, GcPage,
     CARD_PICK_SKIP_BAR, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
@@ -162,13 +164,22 @@ pub fn gc_target_at(
         GcPage::Galaxy => {
             let s = pixel_screen(size);
             let p = [point[0] / s.scale[0], point[1] / s.scale[1]];
-            let reach = PLANET_R + MARKER_SLACK;
+            // The chrome covers the scene: the letterbox bars, the info
+            // window and the player strip take no planet picks.
+            let c = centre_units(point, size);
+            if p[1] < LETTERBOX_TOP
+                || p[1] > LETTERBOX_BOTTOM
+                || (gc.current_body().is_some() && inside(INFO_WINDOW, c))
+                || inside(PLAYER_STRIP, c)
+            {
+                return None;
+            }
             gc.overlay
                 .bodies
                 .iter()
                 .filter_map(|b| {
                     let d = (b.pos[0] / s.scale[0] - p[0]).hypot(b.pos[1] / s.scale[1] - p[1]);
-                    (d <= reach).then_some((d, b))
+                    (d <= marker_ring_r(b, &s) + MARKER_SLACK).then_some((d, b))
                 })
                 .min_by(|a, b| a.0.total_cmp(&b.0))
                 .and_then(|(_, b)| gc.bodies.iter().position(|s| s.id == b.id))
@@ -192,6 +203,10 @@ pub fn gc_target_at(
                     ListTarget::More { down } => Some(GcTarget::More { down }),
                     ListTarget::Popup(_) => None,
                 };
+            }
+            // Beacons draw only beside the site list (several sites).
+            if !list.shown {
+                return None;
             }
             let site_ids: Vec<&str> = gc
                 .current_body()

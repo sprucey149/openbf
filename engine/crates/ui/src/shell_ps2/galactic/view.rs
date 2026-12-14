@@ -30,18 +30,21 @@ pub(crate) const SCENARIO_BRIEFING: [f32; 4] = [36.0, 26.0, 476.0, 98.0];
 /// `INFO_WINDOW`, with two compact lines per row (name, owner + credits).
 /// measure: the GC body-view captures at 16:9, 3:2, and 4:3.
 pub(crate) const BODY_X: [f32; 2] = [156.0, SAFE_X[1]];
-/// Top of the multi-site list box in 448-unit shell space (title bar sits 28
-/// units above it, clearing the 38-unit top letterbox bar).
-const BODY_LIST_TOP: f32 = 70.0;
+/// `[ours]` Top of the multi-site list box in shell units: its title bar
+/// (28 above) sits under the top letterbox bar. measure: the list against
+/// the bars on a GC planet capture.
+const BODY_LIST_TOP: f32 = 92.0;
 /// `[ours]` The most site rows the body view shows before it scrolls: its
-/// action bar stays clear of the bottom `INFO_WINDOW` (y = 326).
-pub(crate) const BODY_SHOWN: usize = 4;
+/// action bar stays clear of the bottom `INFO_WINDOW`. measure: the list on
+/// a GC planet capture with four sites.
+pub(crate) const BODY_SHOWN: usize = 3;
 /// Two compact lines per multi-site row: name, then owner + credits.
 const BODY_ROW_LINES: usize = 2;
 
-/// Centered action bar above `INFO_WINDOW` on single-site / star bodies where
-/// no side site list is drawn.
-pub(crate) const BODY_SOLO_ACTION: [f32; 4] = [156.0, 290.0, 356.0, 290.0 + ROW_H];
+/// `[ours]` The action bar centred above the info window on a planet with
+/// one site (no site list; the PS2 planet screen has no actions at all).
+/// measure: the bar against the info window on a GC planet capture.
+pub(crate) const BODY_SOLO_ACTION: [f32; 4] = [156.0, 268.0, 356.0, 268.0 + ROW_H];
 
 /// The body view's multi-site list window for `count` sites.
 pub(crate) fn body_window(count: usize) -> [f32; 4] {
@@ -61,14 +64,15 @@ pub(crate) fn body_action(window: [f32; 4]) -> [f32; 4] {
 /// measure: the GC body-view captures at 16:9, 3:2, and 4:3.
 pub fn body_globe_area_for(size: [f32; 2], multi_site: bool) -> [f32; 4] {
     const GAP: f32 = 10.0;
-    const TOP: f32 = 44.0;
+    // Under the top letterbox bar.
+    const TOP: f32 = 66.0;
     let s = screen_at(size, Anchor::Centre);
     let x = |u: f32| s.origin[0] + u * s.scale[0];
     let y = |u: f32| s.origin[1] + u * s.scale[1];
     if multi_site {
-        [GAP * s.scale[0], y(TOP), x(BODY_X[0] - GAP), y(318.0)]
+        [GAP * s.scale[0], y(TOP), x(BODY_X[0] - GAP), y(300.0)]
     } else {
-        [x(56.0), y(TOP), x(456.0), y(284.0)]
+        [x(56.0), y(TOP), x(456.0), y(262.0)]
     }
 }
 
@@ -512,6 +516,9 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
     let bar = window.map(body_action).unwrap_or(BODY_SOLO_ACTION);
     GcPage::Body {
         list: ListView {
+            // `[ours]` The PS2 planet screen has no site list (openbf's
+            // planets can hold several maps). replace: a PS2-styled picker
+            // if one is designed.
             title: "Battle Sites".into(),
             first: if count == 0 {
                 0
