@@ -158,7 +158,13 @@ impl GcSession {
     /// [`AiReplay::push_turn`]); the map waits on them.
     pub(super) fn begin_replay(&mut self, ui: &mut GcUiState) {
         ui.set_screen(GcScreen::GalaxyOverview);
-        self.sync_replay_ui(ui, None);
+        // Start on one of the AI side's fleets, as `ifs_freeform_ai` Enter
+        // turns the map to the AI side (SetZoom 1 on its selection).
+        let fleet = self.replay.as_ref().and_then(|r| {
+            let side = r.shown.active_side;
+            r.shown.fleets.iter().find(|(_, f)| f.has(side)).map(|(b, _)| b.clone())
+        });
+        self.sync_replay_ui(ui, fleet);
     }
 
     /// Accept on the map while the AI's turn plays out.

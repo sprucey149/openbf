@@ -71,7 +71,7 @@ impl Shots {
         anims.advance(&menus.galactic, 2.0);
         menus.on_page = 5.0;
         let size = self.size.map(|v| v as f32);
-        let (cam, draws) = match session.state.as_ref() {
+        let (cam, draws) = match session.shown_state() {
             Some(state) if menus.galactic.uses_galaxy_scene() => {
                 let mode = GalaxyView::mode_for_ui(&menus.galactic);
                 self.galaxy.set_camera_mode(mode);
@@ -486,6 +486,33 @@ fn gc_shared_renderer_shots() {
             "split view-only menu (ConfirmSides went to {:?})",
             sm.galactic.screen
         ));
+    }
+
+    // The AI's turn on the map (gc_replay.rs): a fresh campaign, the turn
+    // ended, each held step captured.
+    let mut ai =
+        GcSession::load_from_assets_with_data_dir(&assets, &data_dir, false).expect("galaxy.ron");
+    ai.show_ai_turns = true;
+    let mut am = gc_menus(&text, &[(0, "Pilot")]);
+    ai.sync_ui(&mut am.galactic);
+    let scenario = am.galactic.scenarios[0].id.clone();
+    let start = GcUiCommand::StartScenario {
+        scenario_id: scenario,
+        difficulty: 2,
+    };
+    command(&mut ai, &mut am, &save_dir, start);
+    command(&mut ai, &mut am, &save_dir, GcUiCommand::SkipTurn);
+    let mut step = 0;
+    while am.galactic.replaying && step < 12 {
+        ai.tick_replay(&mut am.galactic, 0.0, &save_dir);
+        if am.galactic.replaying {
+            s.gc(&format!("21_gc_ai_turn_{step:02}"), &mut am, &ai);
+        }
+        command(&mut ai, &mut am, &save_dir, GcUiCommand::HurryReplay);
+        step += 1;
+    }
+    if step == 0 {
+        missing.push("AI turn (no replay after the turn ended)".into());
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
