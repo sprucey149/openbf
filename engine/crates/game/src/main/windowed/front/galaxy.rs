@@ -191,6 +191,12 @@ pub(super) struct GalaxyView {
     assets_dir: std::path::PathBuf,
 }
 
+/// How many sites the planet screen lists for `body` (its list shows, and
+/// the globe frames beside it, from two).
+pub(super) fn listed_sites(body: &Body) -> usize {
+    body.sites.values().filter(|s| super::galactic::site_is_listed(s)).count()
+}
+
 /// A map camera at `offset` from `target`, looking at it and pitched down
 /// `pitch_add` more (Zoom 0 and Zoom 1, `ifs_freeform_main` `Enter`).
 pub(super) fn zoom_camera(target: Vec3, offset: Vec3, pitch_add: f32) -> Camera {
@@ -955,7 +961,10 @@ impl GalaxyView {
                     self.globe_radius(body),
                     fov_y,
                     self.viewport,
-                    ui::shell_ps2::galactic::body_globe_area(self.viewport),
+                    ui::shell_ps2::galactic::body_globe_area_for(
+                        self.viewport,
+                        listed_sites(body) > 1,
+                    ),
                     BODY_GLOBE_FILL,
                 )
             }

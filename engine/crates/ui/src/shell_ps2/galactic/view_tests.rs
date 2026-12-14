@@ -612,6 +612,35 @@ fn markers_and_beacons_are_hit_near_their_projection() {
     );
 }
 
+/// A planet with one site shows no site list and draws no beacons, so a
+/// pointer over where a beacon would be picks nothing; a planet with no
+/// site (a junction) has no list, no window and no beacon either.
+#[test]
+fn a_planet_without_a_site_list_has_no_beacon_picks() {
+    let size = [1280.0, 720.0];
+    for n in [0, 1] {
+        let mut m = menus_on(GcScreen::BodyView);
+        m.galactic.bodies = vec![body_of(n)];
+        m.galactic.overlay.beacons = vec![GcProjectedBeacon {
+            site_id: "s0".into(),
+            name: "Only".into(),
+            pos: [400.0, 300.0],
+            owner_side: Some(0),
+            dormant: false,
+            out_of_play: false,
+        }];
+        let a = settled(&m);
+        let GcPage::Body { list, .. } = gc_page(&m.galactic, "Back", "Select") else {
+            panic!("body");
+        };
+        assert!(!list.shown, "{n}");
+        assert_eq!(target(&m, &a, [402.0, 301.0], size), None, "{n}");
+        let f = frame(&m, &a, size);
+        let window = f.batches.iter().any(|b| b.texture == "border_3_pieces");
+        assert_eq!(window, n > 0, "{n}: the info window only for a planet with a site");
+    }
+}
+
 #[test]
 fn a_new_screen_replays_the_entrance() {
     let mut m = menus_on(GcScreen::ScenarioSelect);
@@ -674,17 +703,27 @@ fn body_page(n: usize) -> (ListView, Option<String>, [f32; 4]) {
     }
 }
 
-/// Every site row shows its name, its owner and its credits whole, in
-/// three lines; the window is as tall as its rows (four at most, then it
-/// scrolls) with the action bar right under it, clear of the help lines.
+/// Single-site bodies hide the side list (matching PS2 `ifs_freeform_focus`)
+/// and centre the action bar above `INFO_WINDOW`; multi-site bodies show every
+/// row whole in two compact lines (four at most, then scroll) clear of
+/// `INFO_WINDOW`.
 #[test]
 fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
     let art = art();
     let font = art.menu_font(BODY.face.role()).unwrap();
+    // Single-site body: side list hidden, centered action bar above INFO_WINDOW.
+    let (solo, action, solo_bar) = body_page(1);
+    assert!(!solo.shown && solo.window.is_none());
+    assert!(action.is_some());
+    assert_eq!(solo_bar, view::BODY_SOLO_ACTION);
+    assert!(solo_bar[3] < super::chrome::INFO_WINDOW[1]);
+
+    // Multi-site bodies: 2 compact lines per row, clear of INFO_WINDOW.
     let mut last_h = 0.0;
-    for n in [1, 3, 4, 6] {
+    for n in [2, 3, 4, 6] {
         let (list, action, bar) = body_page(n);
-        assert_eq!(list.row_lines(), 3);
+        assert!(list.shown);
+        assert_eq!(list.row_lines(), 2);
         let room = list.text_room();
         for row in &list.rows {
             for line in std::iter::once(row.name.as_str()).chain(row.detail.split('\n')) {
@@ -693,9 +732,9 @@ fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
             }
         }
         assert_eq!(list.rows[0].name, "Polis Massa (pol1) (BF2)");
-        assert_eq!(list.rows[0].detail, "Republic | Base\n+100/50/25");
+        assert_eq!(list.rows[0].detail, "Republic | Base");
         if n > 3 {
-            assert_eq!(list.rows[3].detail, "Captured Base\n+100/50/25");
+            assert_eq!(list.rows[3].detail, "Captured Base");
         }
         let w = list.window.unwrap();
         assert_eq!(list.shown_rows(), n.min(view::BODY_SHOWN));
@@ -703,7 +742,12 @@ fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
         last_h = w[3] - w[1];
         assert!(action.is_some());
         assert_eq!([bar[0], bar[2]], [w[0], w[2]]);
-        assert!(bar[1] > w[3] && bar[3] < crate::spawn_draw::HELP_Y - 8.0, "{n}: {bar:?}");
+        assert!(
+            bar[1] > w[3] && bar[3] < super::chrome::INFO_WINDOW[1],
+            "{n}: {bar:?}"
+        );
+        // The list's title bar (28 above it) sits under the top letterbox bar.
+        assert!(w[1] - 28.0 >= super::chrome::LETTERBOX_TOP, "{n}: {w:?}");
     }
     // Six sites: the window follows the selection.
     let mut m = menus_on(GcScreen::BodyView);

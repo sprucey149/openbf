@@ -9,54 +9,71 @@ use super::{
 };
 use crate::pause_draw::{StackView, ViewRow};
 use crate::shell_ps2::campaign_saves::{
-    list_first, list_first_in, list_window_h, ListPopup, ListRow, ListView, LIST_WINDOW,
-    OK_LARGE, YESNO,
+    list_first, list_first_in, list_window_h, ListPopup, ListRow, ListView, OK_LARGE, YESNO,
 };
 use crate::shell_ps2::{RowId, Stack, StackRow};
-use crate::spawn_draw::{screen_at, Anchor, HELP_Y, ROW_H, SAFE_X};
+use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
 
 /// The scenario list's container sits at screen-relative Y 0.5, not the
 /// shell's 0.6 (`ifs_sp_campaign` main pc 119-125, re-bf2-menus.md): its
 /// extra y in shell units.
 pub(crate) const SCENARIO_Y_ADD: f32 = (0.5 - 0.6) * 448.0;
 
-/// `[ours]` The body view's site list: the save list's window at its top,
-/// on the right of the screen to the safe edge, as wide as the longest stock
-/// site name ("Polis Massa (pol1) (BF2)") needs. Its rows have three lines
-/// (the site's name, its owner, its credits) and it is as tall as its rows,
-/// [`BODY_SHOWN`] at most, so the action bar sits right under it. measure:
-/// the GC body-view captures at 16:9, 4:3 and 21:9.
+/// `[ours]` The body view's multi-site list (openbf BF1+BF2/mod extension;
+/// single-site planets hide the list to match PS2 `ifs_freeform_focus`):
+/// placed right of the globe between the top letterbox bar and bottom
+/// `INFO_WINDOW`, with two compact lines per row (name, owner + credits).
+/// measure: the GC body-view captures at 16:9, 3:2, and 4:3.
 pub(crate) const BODY_X: [f32; 2] = [156.0, SAFE_X[1]];
+/// `[ours]` Top of the multi-site list box in shell units: its title bar
+/// (28 above) sits under the top letterbox bar. measure: the list against
+/// the bars on a GC planet capture.
+const BODY_LIST_TOP: f32 = 92.0;
 /// `[ours]` The most site rows the body view shows before it scrolls: its
-/// action bar stays clear of the help lines.
-pub(crate) const BODY_SHOWN: usize = 4;
-/// The lines of a body view's site row.
-const BODY_ROW_LINES: usize = 3;
+/// action bar stays clear of the bottom `INFO_WINDOW`. measure: the list on
+/// a GC planet capture with four sites.
+pub(crate) const BODY_SHOWN: usize = 3;
+/// Two compact lines per multi-site row: name, then owner + credits.
+const BODY_ROW_LINES: usize = 2;
 
-/// The body view's list window for `count` sites (one row's height when
-/// there are none, for its empty line).
+/// `[ours]` The action bar centred above the info window on a planet with
+/// one site (no site list; the PS2 planet screen has no actions at all).
+/// measure: the bar against the info window on a GC planet capture.
+pub(crate) const BODY_SOLO_ACTION: [f32; 4] = [156.0, 268.0, 356.0, 268.0 + ROW_H];
+
+/// The body view's multi-site list window for `count` sites.
 pub(crate) fn body_window(count: usize) -> [f32; 4] {
     let h = list_window_h(count.clamp(1, BODY_SHOWN), BODY_ROW_LINES);
-    [BODY_X[0], LIST_WINDOW[1], BODY_X[1], LIST_WINDOW[1] + h]
+    [BODY_X[0], BODY_LIST_TOP, BODY_X[1], BODY_LIST_TOP + h]
 }
 
-/// The body view's action bar ("< Attack >") under its list `window`.
+/// The body view's action bar ("< Attack >") under its multi-site list `window`.
 pub(crate) fn body_action(window: [f32; 4]) -> [f32; 4] {
     [window[0], window[3] + 6.0, window[2], window[3] + 6.0 + ROW_H]
 }
 
 /// `[ours]` The space the body view's globe is framed in, in a `size`
-/// window's pixels: left of the site list (less a gap), from under the top
-/// line to over the help lines, the pillarbox included on a wide window.
-/// measure: the GC body-view captures at 16:9, 4:3 and 21:9.
-pub fn body_globe_area(size: [f32; 2]) -> [f32; 4] {
+/// window's pixels. When `multi_site` is true, frames left of the multi-site
+/// list; when false (PS2 `ifs_freeform_focus` single-site / star bodies),
+/// centres the globe between the top letterbox bar and bottom info chrome.
+/// measure: the GC body-view captures at 16:9, 3:2, and 4:3.
+pub fn body_globe_area_for(size: [f32; 2], multi_site: bool) -> [f32; 4] {
     const GAP: f32 = 10.0;
-    const TOP: f32 = 26.0;
-    const BOTTOM: f32 = HELP_Y - 16.0;
+    // Under the top letterbox bar.
+    const TOP: f32 = 66.0;
     let s = screen_at(size, Anchor::Centre);
     let x = |u: f32| s.origin[0] + u * s.scale[0];
     let y = |u: f32| s.origin[1] + u * s.scale[1];
-    [GAP * s.scale[0], y(TOP), x(BODY_X[0] - GAP), y(BOTTOM)]
+    if multi_site {
+        [GAP * s.scale[0], y(TOP), x(BODY_X[0] - GAP), y(300.0)]
+    } else {
+        [x(56.0), y(TOP), x(456.0), y(262.0)]
+    }
+}
+
+/// Back-compatible default: the multi-site globe area left of the site list.
+pub fn body_globe_area(size: [f32; 2]) -> [f32; 4] {
+    body_globe_area_for(size, true)
 }
 
 /// A site's name as the body view lists and labels it: its name and source
@@ -519,13 +536,7 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
         .iter()
         .map(|site| ListRow {
             name: site_list_name(site),
-            detail: format!(
-                "{}\n+{}/{}/{}",
-                site_owner_line(site),
-                site.victory_credits,
-                site.defeat_credits,
-                site.turn_income
-            ),
+            detail: site_owner_line(site),
             icon: false,
         })
         .collect();
@@ -535,10 +546,15 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
     let action = actions
         .get(gc.secondary_cursor)
         .map(|a| format!("<  {}  >", a.label()));
-    let window = body_window(count);
+    let multi_site = count > 1;
+    let window = multi_site.then(|| body_window(count));
+    let bar = window.map(body_action).unwrap_or(BODY_SOLO_ACTION);
     GcPage::Body {
         list: ListView {
-            title: body.name.clone(),
+            // `[ours]` The PS2 planet screen has no site list (openbf's
+            // planets can hold several maps). replace: a PS2-styled picker
+            // if one is designed.
+            title: "Battle Sites".into(),
             first: if count == 0 {
                 0
             } else {
@@ -546,17 +562,17 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
             },
             rows,
             selected,
-            empty: (count == 0).then(|| "No battle sites".into()),
-            shown: true,
+            empty: None,
+            shown: multi_site,
             popup: None,
             message: None,
             back: Some(back.to_owned()),
             accept: select.to_owned(),
             delete: None,
-            window: Some(window),
+            window,
         },
         action,
-        bar: body_action(window),
+        bar,
     }
 }
 
