@@ -556,8 +556,10 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
     let count = rows.len();
     let selected = gc.selected_site.min(count.saturating_sub(1));
     let actions = gc.body_actions();
+    // No bar when Back is all that is left: Back has its own prompt.
     let action = actions
         .get(gc.secondary_cursor)
+        .filter(|_| actions.len() > 1)
         .map(|a| format!("<  {}  >", a.label()));
     let multi_site = count > 1;
     let window = multi_site.then(|| body_window(count));

@@ -1585,6 +1585,10 @@ impl App {
                     ));
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);
+                    // [ours] Mouse edge pan, on the galaxy map only (galaxy/pan.rs).
+                    if front.menus.galactic.screen == ui::shell_ps2::galactic::GcScreen::GalaxyOverview {
+                        gv.edge_pan(self.shell_pointer.pos().filter(|_| self.focused), dt);
+                    }
                     (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);
                     let frame = gv.advance_and_build(state, dt);
                     r.set_point_lights(frame.lights);

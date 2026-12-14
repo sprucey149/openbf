@@ -172,6 +172,7 @@ pub(in super::super) fn gc_extra_input(edges: u32) -> GcExtraInput {
         delete: square,
         end_turn: square,
         select_body: None,
+        pause: edges & game::kbm::MENU_ESCAPE != 0,
     }
 }
 
@@ -353,6 +354,7 @@ pub(in super::super) fn gc_seat_presses<Id: Copy + PartialEq>(
                     delete: p.west,
                     end_turn: p.west,
                     select_body: None,
+                    pause: false,
                 },
             })
         })
@@ -483,7 +485,7 @@ pub(in super::super) fn step_gc_seats(
         if menus.galactic.view_menus.iter().any(|m| m.seat == p.seat) {
             let c = menus.step_galactic_view_menu(p.seat, p.input, p.start);
             menu_cmd = menu_cmd.or(c);
-        } else if p.start || (p.keyboard && p.input.back) {
+        } else if (p.start && !p.input.confirm) || (p.keyboard && p.input.back) {
             let name = gc_seat_name(&menus.galactic, session, p.seat);
             menus.open_galactic_view_menu(p.seat, p.pane, name);
         }
@@ -2992,6 +2994,10 @@ mod voice;
 #[cfg(test)]
 #[path = "galactic_lan_tests.rs"]
 mod lan_tests;
+
+#[cfg(test)]
+#[path = "galactic_key_tests.rs"]
+mod key_tests;
 
 #[cfg(test)]
 mod tests {

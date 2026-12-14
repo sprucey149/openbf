@@ -298,11 +298,10 @@ fn the_galaxy_menu_and_shop_prompts_never_share_a_glyph() {
             let sheets: Vec<&str> = f.batches.iter().map(|b| b.texture.as_str()).collect();
             assert!(sheets.contains(&menu), "{set:?} {screen:?}: {sheets:?}");
             // The galaxy's shop is its Bonus / Units tabs (L1 / R1); the
-            // planet screen keeps the Shop prompt.
+            // planet screen has none (the PS2's has none either).
             if let Some(shop) = shop {
                 let n = sheets.iter().filter(|t| **t == shop).count();
-                let want = usize::from(screen == GcScreen::BodyView);
-                assert_eq!(n, want, "{set:?} {screen:?}: {sheets:?}");
+                assert_eq!(n, 0, "{set:?} {screen:?}: {sheets:?}");
             }
         }
     }

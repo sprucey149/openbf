@@ -269,7 +269,6 @@ impl Ctx<'_> {
                 lines,
             }
         });
-        let (shop_sheet, shop_label) = shop_prompt(icons.set);
         let chrome = GcChrome {
             title: String::new(),
             left_tab: None,
@@ -282,10 +281,8 @@ impl Ctx<'_> {
                     sheet: Some(menu_sheet(icons)),
                     label: back.to_owned(),
                 }),
-                Some(GcPrompt {
-                    sheet: shop_sheet,
-                    label: shop_label,
-                }),
+                // The PS2 planet screen has no shop: the galaxy's tabs are it.
+                None,
             ],
             right_prompts: [
                 Some(GcPrompt {
@@ -836,7 +833,8 @@ fn victory_line(code: &str, winner: &str) -> String {
     }
 }
 
-/// The shop prompt: pad Y (North), keyboard P (section 4.13).
+/// The shop key: pad Y (North), keyboard P (section 4.13).
+#[cfg(test)]
 pub(crate) fn shop_prompt(set: IconSet) -> (Option<&'static str>, String) {
     match set {
         IconSet::KeyboardMouse => (None, "[P]  Shop".into()),
