@@ -8,8 +8,8 @@ use super::chrome::{
     SAFE_TOP,
 };
 use super::view::{
-    self, beacon_label_boxes, result_panel, sides_half, sides_seat_rect, site_list_name,
-    waiting_line, GcPage, SIDES_CONFIRM_BAR, SIDES_NAME_Y, SIDES_SHOWN,
+    self, beacon_label_boxes, gc_credit_amount, gc_credits, result_panel, sides_half,
+    sides_seat_rect, site_list_name, waiting_line, GcPage, SIDES_CONFIRM_BAR, SIDES_NAME_Y, SIDES_SHOWN,
 };
 use super::{GcProjectedBody, GcResultPanel, GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
@@ -244,7 +244,9 @@ impl Ctx<'_> {
             if let Some(site) = body.sites.get(gc.selected_site).or_else(|| body.sites.first()) {
                 let credits = format!(
                     "+{}/{}/{} Credits",
-                    site.victory_credits, site.defeat_credits, site.turn_income
+                    gc_credit_amount(site.victory_credits),
+                    gc_credit_amount(site.defeat_credits),
+                    gc_credit_amount(site.turn_income)
                 );
                 let owner = if site.out_of_play {
                     "Captured Base".to_owned()
@@ -465,7 +467,7 @@ impl Ctx<'_> {
                 HAlign::Left,
                 tint::UNSELECTED,
             );
-            let value = format!("{credits} Credits");
+            let value = gc_credits(*credits);
             self.text(s, &BODY, &value, (x1 - 15.0, y), HAlign::Right, tint::TITLE);
         }
     }
@@ -785,14 +787,14 @@ fn galaxy_info_box(gc: &GcUiState) -> Option<GcInfoBox> {
         (
             format!("Fleet over {}", body.name),
             price,
-            format!("{} Credits", gc.fleet_cost),
+            gc_credits(gc.fleet_cost),
             price,
         )
     } else {
         if body.owner_side.is_some() && body.hold_bonus > 0 {
             info(
                 &mut lines,
-                format!("Planetary Bonus: {} Credits", body.hold_bonus),
+                format!("Planetary Bonus: {}", gc_credits(body.hold_bonus)),
             );
         }
         let team = (gc_team_rgb(body.owner_side), 0.8);

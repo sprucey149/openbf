@@ -4,7 +4,7 @@
 //! parts. The 3D cards and ship are the game's (front/galaxy/showcase.rs).
 
 use super::chrome::{gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab, UNAFFORDABLE_TINT};
-use super::view::{purchase_unit_rect, waiting_line, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE};
+use super::view::{gc_credits, purchase_unit_rect, waiting_line, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE};
 use super::GcExtraInput;
 use super::{wrap_step, GcPurchaseTab, GcUiCommand, GcUiState};
 use crate::hud_draw::Ctx;
@@ -174,7 +174,7 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
                     (tint::TITLE, "Recruited".to_owned(), tint::UNSELECTED)
                 } else {
                     let t = price(item.affordable && gc.can_act);
-                    (t, format!("{} Credits", item.cost), t)
+                    (t, gc_credits(item.cost), t)
                 };
                 GcInfoBox {
                     caption: item.name.clone(),
@@ -199,7 +199,7 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
                 GcInfoBox {
                     caption: item.name.clone(),
                     caption_tint: t,
-                    subcaption: format!("{} Credits", item.cost),
+                    subcaption: gc_credits(item.cost),
                     subcaption_tint: t,
                     lines,
                 }
@@ -219,7 +219,7 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
             let info = GcInfoBox {
                 caption: format!("Fleet over {planet}"),
                 caption_tint: t,
-                subcaption: format!("{} Credits", gc.fleet_cost),
+                subcaption: gc_credits(gc.fleet_cost),
                 subcaption_tint: t,
                 lines,
             };
@@ -342,17 +342,20 @@ impl Ctx<'_> {
                     } else {
                         tint::UNSELECTED
                     };
-                    let name = self.ellipsized(&LIST, &item.name, 128.0);
-                    let at = (rect[0] + 10.0, rect[1] + 16.0);
+                    // The name on the box's first line, its price or
+                    // "Recruited" on the second, so neither cuts the other.
+                    let room = rect[2] - rect[0] - 20.0;
+                    let name = self.ellipsized(&LIST, &item.name, room);
+                    let at = (rect[0] + 10.0, rect[1] + 9.0);
                     self.text(&centre, &LIST, &name, at, HAlign::Left, name_tint);
                     let (value, value_tint) = if item.owned {
                         ("Recruited".to_owned(), tint::UNSELECTED)
                     } else if usable {
-                        (format!("{} Credits", item.cost), tint::TITLE)
+                        (gc_credits(item.cost), tint::TITLE)
                     } else {
-                        (format!("{} Credits", item.cost), UNAFFORDABLE_TINT)
+                        (gc_credits(item.cost), UNAFFORDABLE_TINT)
                     };
-                    let at = (rect[2] - 10.0, rect[1] + 16.0);
+                    let at = (rect[2] - 10.0, rect[3] - 9.0 - LIST.size);
                     self.text(&centre, &LIST, &value, at, HAlign::Right, value_tint);
                 }
             }

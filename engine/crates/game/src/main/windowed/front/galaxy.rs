@@ -820,7 +820,7 @@ impl GalaxyView {
             })
             .unwrap_or(showcase::CARD_HALF_FALLBACK);
 
-        let gpu = match game::viewer::upload_scene(r, &scene) {
+        let mut gpu = match game::viewer::upload_scene(r, &scene) {
             Ok(gpu) => gpu,
             Err(e) => {
                 eprintln!("galactic conquest scene upload failed: {e:#}");
@@ -846,6 +846,7 @@ impl GalaxyView {
                 let dst = fleet_templates.entry(class_key.to_owned()).or_default();
                 collect_range(&gpu.draws, range.clone(), dst);
             } else if let Some(class_key) = key.strip_prefix(CARD_TPL_PREFIX) {
+                showcase::mark_additive(&scene, &inst.class, &mut gpu.draws[range.clone()]);
                 let dst = card_templates.entry(class_key.to_owned()).or_default();
                 collect_range(&gpu.draws, range.clone(), dst);
             } else if key == STANDIN_GLOBE_NAME {

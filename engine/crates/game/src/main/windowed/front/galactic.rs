@@ -944,7 +944,9 @@ fn victory_goal_label(rule: VictoryRule) -> String {
     match rule {
         VictoryRule::TotalConquest => "Total Conquest".into(),
         VictoryRule::TurnLimit(n) => format!("Turn Limit ({n})"),
-        VictoryRule::CreditLimit(c) => format!("Credits Limit ({c})"),
+        VictoryRule::CreditLimit(c) => {
+            format!("Credits Limit ({})", ui::shell_ps2::galactic::gc_credits(c))
+        }
         VictoryRule::BaseConquest => "Base Conquest".into(),
     }
 }
@@ -1548,7 +1550,11 @@ impl GcSession {
                     description: if owned {
                         "Unlocked for all battles.".into()
                     } else {
-                        format!("Unlock {} class for {} credits.", unit_display_name(unit_id), cost)
+                        format!(
+                            "Unlock {} class for {}.",
+                            unit_display_name(unit_id),
+                            ui::shell_ps2::galactic::gc_credits(cost)
+                        )
                     },
                     cost,
                     owned,

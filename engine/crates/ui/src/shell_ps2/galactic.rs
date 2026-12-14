@@ -1697,7 +1697,7 @@ mod view;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
 use shop::{step_card_pick, step_purchase};
-pub use view::{body_globe_area, body_globe_area_for};
+pub use view::{body_globe_area, body_globe_area_for, gc_credits};
 
 #[cfg(test)]
 mod shop_tests;

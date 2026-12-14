@@ -958,3 +958,65 @@ fn the_sides_seals_are_drawn_at_a_quarter_alpha() {
         assert!(v.iter().all(|(_, c)| (c[3] - 0.25).abs() < 0.01), "{seal}");
     }
 }
+
+/// Every GC credits amount prints with the PS2's literal trailing 0
+/// ("%s0 Credits"): 100 shows "1000 Credits", a card's 20 "200 Credits".
+#[test]
+fn credits_print_with_the_ps2_trailing_zero() {
+    assert_eq!(gc_credits(100), "1000 Credits");
+    assert_eq!(gc_credits(20), "200 Credits");
+    assert_eq!(gc_credits(0), "0 Credits");
+    let mut m = menus_on(GcScreen::CustomSetup);
+    m.galactic.custom.victory_type = GcVictoryType::CreditsLimit;
+    m.galactic.custom.victory_limit = 100;
+    assert_eq!(values(&m).rows[3].value.as_deref(), Some("1000 credits"));
+}
+
+/// The Units grid fits between the player strip and the info window, inside
+/// the safe width, and its boxes never overlap.
+#[test]
+fn the_units_grid_sits_between_the_strip_and_the_info_window() {
+    use super::chrome::{INFO_WINDOW, STRIP_Y};
+    use super::view::purchase_unit_rect;
+    use crate::spawn_draw::SAFE_X;
+    let rects: Vec<[f32; 4]> = (0..8).map(purchase_unit_rect).collect();
+    for (i, r) in rects.iter().enumerate() {
+        assert!(r[0] >= SAFE_X[0] && r[2] <= SAFE_X[1], "slot {i} {r:?}");
+        assert!(r[1] >= STRIP_Y[1] && r[3] <= INFO_WINDOW[1], "slot {i} {r:?}");
+        for (j, q) in rects.iter().enumerate().skip(i + 1) {
+            let apart = r[2] <= q[0] || q[2] <= r[0] || r[3] <= q[1] || q[3] <= r[1];
+            assert!(apart, "slots {i} and {j} overlap");
+        }
+    }
+}
+
+/// The shop with eight units and keyboard prompts (key caps in the L1 / R1
+/// slots) draws inside the window at every size.
+#[test]
+fn the_units_shop_with_key_caps_draws_inside_the_window() {
+    use crate::input_icons::{IconSet, Icons};
+    let mut art = art();
+    art.icons = Icons::of(IconSet::KeyboardMouse);
+    for size in [[1280.0, 720.0], [1024.0, 768.0], [2880.0, 1920.0], [2560.0, 1080.0]] {
+        let mut m = menus_on(GcScreen::Purchase);
+        m.galactic.return_screen = GcScreen::GalaxyOverview;
+        m.galactic.purchase_tab = GcPurchaseTab::Units;
+        m.galactic.shop_units = (0..8)
+            .map(|i| GcShopItem {
+                id: format!("unit{i}"),
+                name: "A Very Long Unit Class Name".into(),
+                description: String::new(),
+                cost: 180,
+                owned: i % 3 == 0,
+                affordable: i % 2 == 0,
+            })
+            .collect();
+        let f = draw_shell_galactic(&hud(), &art, &m, false, &settled(&m), size);
+        assert!(!f.verts.is_empty());
+        for v in &f.verts {
+            let [x, y, _] = v.pos;
+            assert!((-1.0..=size[0] + 1.0).contains(&x), "{size:?} x {x}");
+            assert!((-60.0..=size[1] + 1.0).contains(&y), "{size:?} y {y}");
+        }
+    }
+}
