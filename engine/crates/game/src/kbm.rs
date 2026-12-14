@@ -103,6 +103,11 @@ pub const MENU_HINTS: u32 = 65536;
 /// Galactic Conquest's purchase menu (plan section 4.13): keyboard P, and the pad's North on
 /// the galaxy screens. A key bit and its menu edge bit alike.
 pub const MENU_SHOP: u32 = 131072;
+/// Galactic Conquest's map zoom: L2 out, R2 in (`ifs_freeform_fleet` main.f11,
+/// f12); `[ours]` the keyboard's Minus and Equal. A key bit and its menu edge
+/// bit alike.
+pub const MENU_ZOOM_OUT: u32 = 262_144;
+pub const MENU_ZOOM_IN: u32 = 524_288;
 
 /// A frame's menu edges from the held bits. With `north_backs` (the ground
 /// pause menu, as BF2's ifs_pausemenu) North's own fresh press is Back (32).
@@ -136,6 +141,8 @@ pub fn menu_key(code: KeyCode) -> u32 {
         KeyCode::KeyE => MENU_DETAILS,
         KeyCode::KeyR => MENU_HINTS,
         KeyCode::KeyP => MENU_SHOP,
+        KeyCode::Minus | KeyCode::NumpadSubtract => MENU_ZOOM_OUT,
+        KeyCode::Equal | KeyCode::NumpadAdd => MENU_ZOOM_IN,
         KeyCode::ArrowDown => 2,
         KeyCode::ArrowLeft => 4,
         KeyCode::ArrowRight => 8,
@@ -152,7 +159,8 @@ pub fn menu_key(code: KeyCode) -> u32 {
 }
 
 pub fn menu_bits(keys: u32, shell: bool) -> u32 {
-    let mut bits = keys & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS | MENU_SHOP);
+    let mut bits = keys
+        & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS | MENU_SHOP | MENU_ZOOM_OUT | MENU_ZOOM_IN);
     if keys & KEY_ESCAPE != 0 {
         bits |= if shell { 32 } else { 64 };
     }

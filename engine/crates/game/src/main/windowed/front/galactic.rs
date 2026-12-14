@@ -161,6 +161,8 @@ pub(in super::super) fn gc_extra_input(edges: u32) -> GcExtraInput {
         shop: edges & game::kbm::MENU_SHOP != 0,
         prev_fleet: edges & game::kbm::MENU_L1 != 0,
         next_fleet: edges & game::kbm::MENU_R1 != 0,
+        zoom_out: edges & game::kbm::MENU_ZOOM_OUT != 0,
+        zoom_in: edges & game::kbm::MENU_ZOOM_IN != 0,
         delete: square,
         end_turn: square,
         select_body: None,
@@ -340,6 +342,8 @@ pub(in super::super) fn gc_seat_presses<Id: Copy + PartialEq>(
                     shop: p.north,
                     prev_fleet: p.l1,
                     next_fleet: p.r1,
+                    zoom_out: p.l2,
+                    zoom_in: p.r2,
                     delete: p.west,
                     end_turn: p.west,
                     select_body: None,
@@ -533,6 +537,8 @@ fn merge_press(merged: &mut GcSeatPress, p: &GcSeatPress) {
     x.shop |= y.shop;
     x.prev_fleet |= y.prev_fleet;
     x.next_fleet |= y.next_fleet;
+    x.zoom_out |= y.zoom_out;
+    x.zoom_in |= y.zoom_in;
     x.delete |= y.delete;
     x.end_turn |= y.end_turn;
     x.select_body = x.select_body.or(y.select_body);
@@ -4307,6 +4313,13 @@ mod tests {
         let k = gc_seat_presses::<u32>(&owners, &[(0, 0), (1, 1)], &[], game::kbm::MENU_SHOP)[0];
         assert!(k.keyboard && k.seat == 1 && k.extra.shop && !k.input.back);
         assert!(gc_extra_input(game::kbm::MENU_SHOP).shop);
+        // L2 / R2 and the keyboard's Minus / Equal zoom the map.
+        assert!(gc_extra_input(game::kbm::MENU_ZOOM_OUT).zoom_out);
+        assert!(gc_extra_input(game::kbm::MENU_ZOOM_IN).zoom_in);
+        let keys = game::kbm::menu_key(winit::keyboard::KeyCode::Minus)
+            | game::kbm::menu_key(winit::keyboard::KeyCode::Equal);
+        let edges = game::kbm::menu_bits(keys, true);
+        assert!(gc_extra_input(edges).zoom_out && gc_extra_input(edges).zoom_in);
         assert!(!gc_extra_input(32).shop);
     }
 

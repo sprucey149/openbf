@@ -214,7 +214,20 @@ fn every_screen_is_a_shared_component_view() {
 
 #[test]
 fn every_screen_draws_inside_the_window() {
-    let size = [1280.0, 720.0];
+    // 16:9 small and large, 4:3, 3:2, 16:10 and 21:9.
+    for size in [
+        [1280.0, 720.0],
+        [1024.0, 768.0],
+        [2880.0, 1920.0],
+        [1920.0, 1200.0],
+        [1920.0, 1080.0],
+        [2560.0, 1080.0],
+    ] {
+        every_screen_draws_inside(size);
+    }
+}
+
+fn every_screen_draws_inside(size: [f32; 2]) {
     for screen in [
         GcScreen::ScenarioSelect,
         GcScreen::CustomSetup,
@@ -233,7 +246,7 @@ fn every_screen_draws_inside_the_window() {
         m.galactic.overlay.bodies = vec![GcProjectedBody {
             id: "tat".into(),
             name: "Tatooine".into(),
-            pos: [640.0, 360.0],
+            pos: [size[0] * 0.5, size[1] * 0.5],
             scale_px: 1.0,
             owner_side: Some(0),
             held_by: None,
@@ -244,18 +257,25 @@ fn every_screen_draws_inside_the_window() {
         }];
         open_view_menu(&mut m.galactic, 1, 3, "P2".into());
         let f = frame(&m, &settled(&m), size);
-        assert!(!f.verts.is_empty(), "{screen:?}");
+        assert!(!f.verts.is_empty(), "{screen:?} {size:?}");
         for v in &f.verts {
             let [x, y, _] = v.pos;
-            assert!((-1.0..=size[0] + 1.0).contains(&x), "{screen:?} x {x}");
-            assert!((-60.0..=size[1] + 1.0).contains(&y), "{screen:?} y {y}");
+            assert!(
+                (-1.0..=size[0] + 1.0).contains(&x),
+                "{screen:?} {size:?} x {x}"
+            );
+            assert!(
+                (-60.0..=size[1] + 1.0).contains(&y),
+                "{screen:?} {size:?} y {y}"
+            );
         }
     }
 }
 
 /// On the galaxy screens North is Shop, so their Menu / Back prompt draws
 /// the button that really opens the menu: never the Shop glyph, in every
-/// icon set.
+/// icon set. The galaxy shows its Bonus / Units tabs instead of a Shop
+/// prompt.
 #[test]
 fn the_galaxy_menu_and_shop_prompts_never_share_a_glyph() {
     use crate::input_icons::{IconSet, Icons};
@@ -281,9 +301,12 @@ fn the_galaxy_menu_and_shop_prompts_never_share_a_glyph() {
             let f = draw_shell_galactic(&hud(), &art, &m, false, &settled(&m), size);
             let sheets: Vec<&str> = f.batches.iter().map(|b| b.texture.as_str()).collect();
             assert!(sheets.contains(&menu), "{set:?} {screen:?}: {sheets:?}");
+            // The galaxy's shop is its Bonus / Units tabs (L1 / R1); the
+            // planet screen keeps the Shop prompt.
             if let Some(shop) = shop {
                 let n = sheets.iter().filter(|t| **t == shop).count();
-                assert_eq!(n, 1, "{set:?} {screen:?}: {sheets:?}");
+                let want = usize::from(screen == GcScreen::BodyView);
+                assert_eq!(n, want, "{set:?} {screen:?}: {sheets:?}");
             }
         }
     }
@@ -446,6 +469,46 @@ fn the_wheel_moves_a_long_value_stack_and_not_its_cursor() {
     a.page.advance(1.0);
     assert!(a.page.scroll_offset() > 0.0, "the view moved");
     assert_eq!(m.galactic.cursor, cursor);
+}
+
+/// A near planet is picked anywhere on its drawn ring, and the chrome over
+/// the scene (letterbox bars, info window, player strip) takes no picks.
+#[test]
+fn a_planet_is_picked_on_its_drawn_ring_and_never_through_the_chrome() {
+    let size = [1280.0, 720.0];
+    let k = size[1] / 448.0;
+    let mut m = menus_on(GcScreen::GalaxyOverview);
+    m.galactic.bodies = super::tests::sample_bodies();
+    let near = |pos: [f32; 2]| GcProjectedBody {
+        id: "tat".into(),
+        name: "tat".into(),
+        pos,
+        // Close to the camera: the ring draws at its 14-unit cap.
+        scale_px: 10.0 * k,
+        owner_side: Some(0),
+        held_by: None,
+        has_own_fleet: false,
+        has_enemy_fleet: false,
+        can_move_here: false,
+        is_star: false,
+    };
+    let at = [640.0, 200.0 * k];
+    m.galactic.overlay.bodies = vec![near(at)];
+    let a = settled(&m);
+    let on_ring = [at[0] + 13.0 * k, at[1]];
+    assert_eq!(target(&m, &a, on_ring, size), Some(GcTarget::Body(0)));
+    // The same planet under each piece of chrome is not picked there.
+    let centre_x = |x: f32| (size[0] - 4.0 / 3.0 * size[1]) * 0.5 + x * k;
+    for (what, y) in [
+        ("top bar", 20.0),
+        ("bottom bar", 430.0),
+        ("info window", 360.0),
+        ("player strip", 58.0),
+    ] {
+        let p = [centre_x(256.0), y * k];
+        m.galactic.overlay.bodies = vec![near(p)];
+        assert_eq!(target(&m, &a, p, size), None, "{what}");
+    }
 }
 
 #[test]

@@ -19,6 +19,9 @@ const R1: u16 = 64;
 const ARMS_SHIFT: u16 = 7;
 /// Select (Share, Create, View, Back): held, it empties a lost seat (`PartyPress::remove`).
 const SELECT: u16 = 1 << (ARMS_SHIFT + 4);
+/// L2 and R2: Galactic Conquest's map zoom.
+const L2: u16 = 1 << (ARMS_SHIFT + 5);
+const R2: u16 = 1 << (ARMS_SHIFT + 6);
 
 /// One pad's held buttons last frame and its arms' hold repeat.
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +43,8 @@ fn held(pad: &gilrs::Gamepad<'_>, arms_before: u32) -> u16 {
         (Button::LeftTrigger, L1),
         (Button::RightTrigger, R1),
         (Button::Select, SELECT),
+        (Button::LeftTrigger2, L2),
+        (Button::RightTrigger2, R2),
         (Button::DPadUp, 1 << ARMS_SHIFT),
         (Button::DPadDown, 2 << ARMS_SHIFT),
         (Button::DPadLeft, 4 << ARMS_SHIFT),
@@ -72,6 +77,8 @@ fn press(fresh: u16) -> PartyPress {
         right: arm(8),
         l1: fresh & L1 != 0,
         r1: fresh & R1 != 0,
+        l2: fresh & L2 != 0,
+        r2: fresh & R2 != 0,
         remove: false,
     }
 }
