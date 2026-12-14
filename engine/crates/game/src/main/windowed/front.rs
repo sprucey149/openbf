@@ -38,6 +38,8 @@ pub(super) mod gc_voice_player;
 mod players;
 #[path = "front/profiles.rs"]
 mod profiles;
+#[path = "front/stall.rs"]
+mod stall;
 #[path = "front/gc_save_name.rs"]
 mod gc_save_name;
 

@@ -470,7 +470,7 @@ impl winit::application::ApplicationHandler for App {
                     idle.set(awake);
                 }
                 if matches!(self.screen, Screen::Shell) {
-                    self.redraw_shell(dt);
+                    self.redraw_shell_timed(dt);
                     self.finish_redraw(event_loop);
                     return;
                 }
