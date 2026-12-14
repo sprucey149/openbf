@@ -272,25 +272,27 @@ pub(crate) fn saves_digest(size: [f32; 2]) -> u64 {
 /// - PS2 `ShowHideVerticalButtons` caps: an untitled multi-row stack's first
 ///   row draws the flipped bottom pieces (rounded top);
 /// - a single untitled button (`Popup_Ok_Large`) now draws square middle
-///   pieces instead of a rounded bottom.
+///   pieces instead of a rounded bottom;
+/// - value rows: the right arrow sits half a row in from the bar's end
+///   (`pause_draw::ARROW_INSET`), clear of the rounded cap.
 const PINS: [[u64; 3]; 4] = [
     [
-        0xd15f_ef28_4f55_dd30,
+        0x77eb_26e2_5abc_4a49,
         0x7e7e_53d0_8345_6fa1,
         0x30b7_28b2_ec7c_1195,
     ],
     [
-        0x019f_f6b1_6ea9_6d67,
+        0xd452_7a87_e8db_7278,
         0xe9dd_5da2_80c4_76cf,
         0x19c7_7a9c_0c0c_41f1,
     ],
     [
-        0xd459_2b2a_5125_b43e,
+        0x2f3e_fe21_796a_44b0,
         0xf9e5_c810_ebf5_86fc,
         0x467a_0136_9fe2_14be,
     ],
     [
-        0x4f59_ab0d_ade6_bbdb,
+        0x50f3_ec38_2011_1963,
         0x8d81_c92c_ef76_a6d5,
         0x9009_106c_f782_213a,
     ],

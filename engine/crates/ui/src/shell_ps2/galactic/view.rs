@@ -306,6 +306,26 @@ fn scenarios(gc: &GcUiState) -> GcPage {
     })
 }
 
+/// What each victory type asks of a side (galactic/src/victory.rs).
+fn victory_help(v: GcVictoryType) -> &'static str {
+    match v {
+        GcVictoryType::TotalConquest => {
+            "Total Conquest: win by taking every enemy battle site and destroying \
+             every enemy fleet."
+        }
+        GcVictoryType::BaseConquest => {
+            "Base Conquest: win by capturing the enemy's base planet site."
+        }
+        GcVictoryType::TurnLimit => {
+            "Turn Limit: after the last turn, the side with the most battle sites \
+             wins (then planets held, then credits)."
+        }
+        GcVictoryType::CreditsLimit => {
+            "Credit Acquisition: the first side to reach the credits limit wins."
+        }
+    }
+}
+
 /// PS2 `ifs_freeform_customsetup` (main, f1, f2, f6, f14): a list titled
 /// "Custom Campaign" with Era, Layout, Victory, and a Turn Limit or Credits
 /// Limit row for those victory types; no Difficulty row (the profile's
@@ -315,30 +335,59 @@ fn scenarios(gc: &GcUiState) -> GcPage {
 fn custom_setup(gc: &GcUiState) -> StackView {
     let c = &gc.custom;
     let on_off = |on: bool| if on { "On" } else { "Off" };
+    // `[ours]` The paragraph under the list for the focused row (the PS2
+    // screen has none). replace: the original's help text if one is found.
+    let helped = |mut r: ViewRow, help: &str| {
+        r.help = Some(help.into());
+        r
+    };
+    let layout = if c.random_layout {
+        "Random: the planets that start unowned are shuffled between the two \
+         sides for every new campaign."
+    } else {
+        "Fixed: the planets that start unowned are split between the two sides \
+         in the same order every time."
+    };
     let mut rows = vec![
-        value_row("Era", c.era_name()),
-        value_row("Layout", if c.random_layout { "Random" } else { "Fixed" }),
-        value_row("Victory", c.victory_type.label()),
+        helped(
+            value_row("Era", c.era_name()),
+            "Clone Wars: the Republic against the CIS. Galactic Civil War: the \
+             Rebels against the Empire. A mod era brings its own sides.",
+        ),
+        helped(
+            value_row("Layout", if c.random_layout { "Random" } else { "Fixed" }),
+            layout,
+        ),
+        helped(
+            value_row("Victory", c.victory_type.label()),
+            victory_help(c.victory_type),
+        ),
     ];
     match c.victory_type {
         GcVictoryType::TurnLimit => {
-            rows.push(value_row(
-                "Turn Limit",
-                format!("{} turns", c.victory_limit),
+            rows.push(helped(
+                value_row("Turn Limit", format!("{} turns", c.victory_limit)),
+                "How many turns each side plays before the campaign ends.",
             ));
         }
         GcVictoryType::CreditsLimit => {
-            rows.push(value_row(
-                "Credits Limit",
-                format!("{} credits", c.victory_limit),
+            rows.push(helped(
+                value_row("Credits Limit", format!("{} credits", c.victory_limit)),
+                "The credits a side must reach to win.",
             ));
         }
         _ => {}
     }
-    let mut mod_row = value_row("Mod Sites", on_off(c.mod_sites));
-    mod_row.help = Some("Battle sites added by installed mods join the galaxy.".into());
-    rows.push(mod_row);
-    rows.push(row("Start Campaign"));
+    rows.push(helped(
+        value_row("Mod Sites", on_off(c.mod_sites)),
+        "On: battle sites added by installed mods join the galaxy. Off: only \
+         the stock battle sites are used.",
+    ));
+    rows.push(helped(
+        row("Start Campaign"),
+        "Start the campaign with these settings. Difficulty comes from your \
+         profile's options.",
+    ));
     StackView {
         id: stack_id(GcScreen::CustomSetup, 0),
         title: "Custom Campaign".into(),
