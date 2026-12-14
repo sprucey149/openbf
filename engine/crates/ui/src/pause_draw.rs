@@ -542,6 +542,7 @@ pub(crate) fn draw_stack_in(ctx: &mut Ctx<'_>, v: &StackView, anim: &Animation, 
         text: &v.title,
         style: tint::TITLE,
         font: &crate::typography::TITLE,
+        flip_y: false,
     };
     ctx.flashy_row(&s, &title, title_age);
 
@@ -604,6 +605,7 @@ pub(crate) fn draw_stack_in(ctx: &mut Ctx<'_>, v: &StackView, anim: &Animation, 
                     text: &row.name,
                     style: tint,
                     font: &ITEM,
+                    flip_y: false,
                 },
                 reveal(anim.age, i),
             );

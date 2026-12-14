@@ -1004,7 +1004,7 @@ impl LauncherApp {
         ui.horizontal(|ui| {
             row_label(ui, "Logs", 104.0);
             if flat_button(ui, "Open logs folder", Vec2::new(136.0, 32.0), true) {
-                let (folder, note) = logs_folder_to_open(&self.paths, cfg!(windows));
+                let (folder, note) = logs_folder_to_open(&self.paths);
                 match open_folder(&folder) {
                     Ok(()) => {
                         if let Some(note) = note {
@@ -1419,12 +1419,8 @@ impl LauncherApp {
 }
 
 /// The folder "Open logs folder" opens, and a note when it is not the logs
-/// folder. Session logs are written on Linux and macOS only; on Windows, or
-/// before the first session, open the data folder and say what is there.
-pub(crate) fn logs_folder_to_open(
-    paths: &LauncherPaths,
-    windows: bool,
-) -> (PathBuf, Option<String>) {
+/// folder (before the first session, open the data folder and say what is there).
+pub(crate) fn logs_folder_to_open(paths: &LauncherPaths) -> (PathBuf, Option<String>) {
     let has_files = |dir: &std::path::Path| {
         std::fs::read_dir(dir).is_ok_and(|mut rd| rd.next().is_some())
     };
@@ -1439,11 +1435,7 @@ pub(crate) fn logs_folder_to_open(
     .filter(|(dir, _)| has_files(&paths.data_dir.join(dir)))
     .map(|(_, label)| label)
     .collect();
-    let first = if windows {
-        "The Windows game does not write session logs yet."
-    } else {
-        "No session logs yet."
-    };
+    let first = "No session logs yet.";
     let rest = if found.is_empty() {
         "Opened the data folder.".to_owned()
     } else {
@@ -2347,16 +2339,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
 
-        let (folder, note) = logs_folder_to_open(&paths, true);
+        let (folder, note) = logs_folder_to_open(&paths);
         assert_eq!(folder, paths.data_dir);
         assert_eq!(
             note.as_deref(),
-            Some("The Windows game does not write session logs yet. Opened the data folder.")
+            Some("No session logs yet. Opened the data folder.")
         );
 
         std::fs::create_dir_all(paths.data_dir.join("playtest")).unwrap();
         std::fs::write(paths.data_dir.join("playtest").join("snap.json"), b"{}").unwrap();
-        let (_, note) = logs_folder_to_open(&paths, false);
+        let (_, note) = logs_folder_to_open(&paths);
         assert_eq!(
             note.as_deref(),
             Some("No session logs yet. Opened the data folder: playtest (black box).")
@@ -2365,7 +2357,7 @@ mod tests {
         std::fs::create_dir_all(&paths.logs_dir).unwrap();
         std::fs::write(paths.logs_dir.join("openbf-1.log"), b"x").unwrap();
         assert_eq!(
-            logs_folder_to_open(&paths, false),
+            logs_folder_to_open(&paths),
             (paths.logs_dir.clone(), None)
         );
         let _ = std::fs::remove_dir_all(&dir);

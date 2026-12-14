@@ -1190,3 +1190,122 @@ fn a_removable_lost_seat_shows_the_select_glyph() {
     m.players.remove_icons = None;
     assert!(!sheets(&m).iter().any(|t| t == select), "mixed pads: words");
 }
+
+/// Front-end overlay entry points (`draw_shell_options`, `draw_shell_profiles`,
+/// and `draw` with `hud.instant`) draw only the shell movie backdrop behind the
+/// overlay, never double-drawing the underlying shell stack even when
+/// `menus.covered` is false.
+#[test]
+fn shell_overlays_never_double_draw_underlying_stack() {
+    use crate::hud_draw::frame_identity::{art, frame_digest};
+    use crate::hud_tree::Hud;
+    use crate::menu::{MenuModel, PausePage, SettingsPage};
+    use crate::pause_draw::Animation;
+    use manifest::hud::HudLayout;
+    let empty = HudLayout {
+        name: "empty".into(),
+        nodes: Vec::new(),
+    };
+    let hud = Hud::new(&empty, &empty);
+    let art = art();
+    let size = [1920.0, 1080.0];
+
+    let mut uncovered = menus();
+    uncovered.open_page(Page::Options);
+    uncovered.on_page = 5.0;
+    uncovered.covered = false;
+    let mut covered = uncovered.clone();
+    covered.covered = true;
+
+    let mut anim = Animation::default();
+    anim.advance(2.0);
+    let model = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Game)),
+        in_shell: Some(String::new()),
+        ..Default::default()
+    };
+    let opt_u =
+        crate::hud_draw::draw_shell_options(&hud, &art, &uncovered, true, &model, &anim, size);
+    let opt_c =
+        crate::hud_draw::draw_shell_options(&hud, &art, &covered, true, &model, &anim, size);
+    assert_eq!(frame_digest(&opt_u), frame_digest(&opt_c));
+
+    let picker = profiles::Picker::new(vec![(1, "Rex".into())], Some(1));
+    let prof_u = crate::hud_draw::draw_shell_profiles(&hud, &art, &uncovered, true, &picker, size);
+    let prof_c = crate::hud_draw::draw_shell_profiles(&hud, &art, &covered, true, &picker, size);
+    assert_eq!(frame_digest(&prof_u), frame_digest(&prof_c));
+}
+
+/// `Page::Credits` has no stack and must not fall through to the Title screen's
+/// Start prompt.
+#[test]
+fn credits_page_draws_no_title_prompt() {
+    let mut m = menus();
+    m.open_page(Page::Credits);
+    m.on_page = 5.0;
+    let f = frame(m);
+    assert!(f.verts.is_empty(), "credits must not draw Title prompt");
+}
+
+/// `AskTraining` and `CampaignMenu`'s quit confirmation use the PS2
+/// `Popup_YesNo` layout so prompt lines never overlap buttons, buttons clear
+/// the frame border, and `row_at` hits every button.
+#[test]
+fn shell_yesno_popups_fit_frame_and_hit_every_button() {
+    use crate::hud_draw::frame_identity::art;
+    use crate::typography::BODY;
+    let art = art();
+    let font = art.menu_font(BODY.face.role()).unwrap();
+    let size = [1280.0, 960.0];
+
+    for ask in [true, false] {
+        let mut m = menus();
+        if ask {
+            m.open_page(Page::AskTraining);
+        } else {
+            m.open_page(Page::CampaignMenu);
+            m.campaign_quit_confirm = true;
+        }
+        m.on_page = 5.0;
+        let (prompt, stack) = m.yesno_popup().expect("popup active");
+        let p = campaign_saves::popup_layout(font, &campaign_saves::YESNO, prompt, &stack.rows);
+        let [fx0, fy0, fx1, fy1] = p.frame;
+        let text_bottom = p.text_top + p.lines.len() as f32 * BODY.line;
+        assert!(p.text_top > fy0 && text_bottom < p.buttons[0][1]);
+        for (i, &[x0, y0, x1, y1]) in p.buttons.iter().enumerate() {
+            assert!(x0 > fx0 + 6.0 && x1 < fx1 - 6.0);
+            assert!(y0 > fy0 && y1 < fy1 - 6.0);
+            let pt = [
+                (x0 + x1) * 0.5 * (size[0] / 512.0),
+                (y0 + y1) * 0.5 * (size[1] / 448.0),
+            ];
+            assert_eq!(row_at(font, &m, pt, size), Some(i));
+        }
+        // PS2 `ShowHideVerticalButtons` rounds both the top button (vertically
+        // flipped `bf2_buttons_botleft` / `botright`) and bottom button.
+        let mut hud = crate::hud_tree::Hud::new(
+            &manifest::hud::HudLayout {
+                name: "empty".into(),
+                nodes: Vec::new(),
+            },
+            &manifest::hud::HudLayout {
+                name: "empty".into(),
+                nodes: Vec::new(),
+            },
+        );
+        hud.shell = Some((m.clone(), false));
+        let fr = crate::hud_draw::draw(&hud, &art, size);
+        let bot_left_batches: Vec<_> = fr
+            .batches
+            .iter()
+            .filter(|b| b.texture == "bf2_buttons_botleft")
+            .collect();
+        assert_eq!(bot_left_batches.len(), 2, "top (flipped) + bottom rounded");
+        let top_v0 = fr.verts[fr.indices[bot_left_batches[0].first as usize] as usize].uv[1];
+        let bot_v0 = fr.verts[fr.indices[bot_left_batches[1].first as usize] as usize].uv[1];
+        assert!(
+            (top_v0 - 1.0).abs() < 1e-4 && bot_v0.abs() < 1e-4,
+            "top flipped V={top_v0}, bottom normal V={bot_v0}"
+        );
+    }
+}

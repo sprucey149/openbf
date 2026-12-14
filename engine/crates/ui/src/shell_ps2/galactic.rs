@@ -653,16 +653,17 @@ impl Default for GcUiState {
     }
 }
 
-/// The four stock BF2 Galactic Conquest scenarios (§4.5).
+/// The four stock BF2 Galactic Conquest scenarios in PS2 `ifs_sp_campaign`
+/// (`ifs.meta.Configs.1..4`, main pc 23-48) order: Rebels GCW, CIS CW,
+/// Republic CW, Empire GCW.
 pub fn stock_scenarios() -> Vec<GcScenarioOption> {
     vec![
         GcScenarioOption {
-            id: "cw_rep".into(),
-            label: "Republic - Clone Wars".into(),
-            era: "Clone Wars".into(),
-            human_side: "Republic".into(),
-            description: "Lead the Grand Army of the Republic against the Separatist Alliance."
-                .into(),
+            id: "gcw_all".into(),
+            label: "Rebels - Galactic Civil War".into(),
+            era: "Galactic Civil War".into(),
+            human_side: "Rebels".into(),
+            description: "Rally the Rebel Alliance to free the galaxy from Imperial rule.".into(),
         },
         GcScenarioOption {
             id: "cw_cis".into(),
@@ -672,15 +673,16 @@ pub fn stock_scenarios() -> Vec<GcScenarioOption> {
             description: "Command the Separatist droid armies to overthrow the Republic.".into(),
         },
         GcScenarioOption {
-            id: "gcw_all".into(),
-            label: "Rebel Alliance - Galactic Civil War".into(),
-            era: "Galactic Civil War".into(),
-            human_side: "Rebels".into(),
-            description: "Rally the Rebel Alliance to free the galaxy from Imperial rule.".into(),
+            id: "cw_rep".into(),
+            label: "Republic - Clone Wars".into(),
+            era: "Clone Wars".into(),
+            human_side: "Republic".into(),
+            description: "Lead the Grand Army of the Republic against the Separatist Alliance."
+                .into(),
         },
         GcScenarioOption {
             id: "gcw_imp".into(),
-            label: "Galactic Empire - Galactic Civil War".into(),
+            label: "Empire - Galactic Civil War".into(),
             era: "Galactic Civil War".into(),
             human_side: "Empire".into(),
             description: "Crush the Rebellion and secure Imperial order across the galaxy.".into(),
@@ -912,14 +914,6 @@ fn step_scenario_select(
     }
     if input.down {
         gc.cursor = wrap_step(gc.cursor, count, 1);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if input.left && gc.scenario_difficulty > 1 {
-        gc.scenario_difficulty -= 1;
-        return (None, false, Some(MenuSound::Select));
-    }
-    if input.right && gc.scenario_difficulty < 4 {
-        gc.scenario_difficulty += 1;
         return (None, false, Some(MenuSound::Select));
     }
     if !input.confirm {
