@@ -264,11 +264,15 @@ pub(crate) fn saves_digest(size: [f32; 2]) -> u64 {
 
 /// The digests before the shared views, per [`SIZES`] entry: Game Menu,
 /// shell stacks, save list. The graphics tier rows (#198) changed the Game
-/// Menu column; moving `AskTraining` and `CampaignMenu`'s quit confirmation
-/// onto PS2 `Popup_YesNo` (`campaign_saves::popup_layout`) and applying PS2
-/// `ShowHideVerticalButtons` flipped rounded top caps to untitled multi-row
-/// popups updated the shell stacks and save list columns (Game Menu column
-/// unchanged).
+/// Menu column. Three front-end changes then updated the shell stacks and
+/// save list columns (Game Menu column unchanged):
+/// - `AskTraining` and `CampaignMenu`'s quit confirmation moved onto PS2
+///   `Popup_YesNo` (`campaign_saves::popup_layout`), and their hit grid is
+///   now taken with the BODY font, the popup buttons' own font, not ITEM;
+/// - PS2 `ShowHideVerticalButtons` caps: an untitled multi-row stack's first
+///   row draws the flipped bottom pieces (rounded top);
+/// - a single untitled button (`Popup_Ok_Large`) now draws square middle
+///   pieces instead of a rounded bottom.
 const PINS: [[u64; 3]; 4] = [
     [
         0xd15f_ef28_4f55_dd30,

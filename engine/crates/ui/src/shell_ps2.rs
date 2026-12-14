@@ -57,6 +57,7 @@ mod campaign;
 pub mod campaign_saves;
 pub mod galactic;
 pub mod players;
+mod popup;
 pub mod profiles;
 
 use crate::hud_draw::Ctx;
@@ -521,15 +522,10 @@ impl ShellMenus {
                 true,
                 0.0,
             ),
-            ask_training: stack(
-                String::new(),
-                vec![
-                    row(RowId::AskTrainingPlay, true),
-                    row(RowId::AskTrainingSkip, true),
-                ],
-                false,
-                -32.0,
-            ),
+            ask_training: popup::yesno_stack([
+                row(RowId::AskTrainingPlay, true),
+                row(RowId::AskTrainingSkip, true),
+            ]),
             rise_new_load: stack(
                 campaign_title.clone(),
                 vec![
@@ -569,15 +565,10 @@ impl ShellMenus {
                 false,
                 0.0,
             ),
-            campaign_quit_popup: stack(
-                String::new(),
-                vec![
-                    row(RowId::CampaignQuitYes, true),
-                    row(RowId::CampaignQuitNo, true),
-                ],
-                false,
-                -32.0,
-            ),
+            campaign_quit_popup: popup::yesno_stack([
+                row(RowId::CampaignQuitYes, true),
+                row(RowId::CampaignQuitNo, true),
+            ]),
             campaign_saves: campaign_saves::CampaignSaves::new(text),
             options: stack(
                 opt_title,
@@ -769,20 +760,6 @@ impl ShellMenus {
             Page::CampaignSaves => Some(&mut self.campaign_saves.stack),
             Page::Options => Some(&mut self.options),
             Page::Multiplayer => Some(&mut self.multiplayer),
-        }
-    }
-
-    /// Whether the current page is a centred `Popup_YesNo` dialog (`ifs_sp`
-    /// `Popup_Ask_Historical` for [`Page::AskTraining`], or `ifs_campaign_menu`
-    /// quit confirmation), laid out by [`campaign_saves::popup_layout`] in
-    /// [`crate::typography::BODY`] rather than a regular button stack.
-    pub fn yesno_popup(&self) -> Option<(&str, &Stack)> {
-        if self.page == Page::AskTraining {
-            Some((&self.ask_training_prompt, &self.ask_training))
-        } else if self.page == Page::CampaignMenu && self.campaign_quit_confirm {
-            Some((&self.campaign_quit_prompt, &self.campaign_quit_popup))
-        } else {
-            None
         }
     }
 
@@ -1206,24 +1183,7 @@ pub fn row_at(
     size: [f32; 2],
 ) -> Option<usize> {
     if let Some((prompt, stack)) = menus.yesno_popup() {
-        if size[0] <= 0.0 || size[1] <= 0.0 {
-            return None;
-        }
-        let box_w = 4.0 / 3.0 * size[1];
-        let x = (point[0] - (size[0] - box_w) * 0.5) / (box_w / 512.0);
-        let y = point[1] / (size[1] / 448.0);
-        let p = campaign_saves::popup_layout(font, &campaign_saves::YESNO, prompt, &stack.rows);
-        return p.buttons.into_iter().zip(&stack.rows).enumerate().find_map(
-            |(i, ([x0, y0, x1, y1], row))| {
-                (row.enabled
-                    && menus.on_page >= ROW_REVEAL * (i + 1) as f32
-                    && x >= x0
-                    && x <= x1
-                    && y >= y0
-                    && y <= y1)
-                    .then_some(i)
-            },
-        );
+        return popup::yesno_row_at(font, prompt, stack, menus.on_page, point, size);
     }
     stack_row_at(font, menus.stack()?, menus.on_page, point, size)
 }
@@ -1339,36 +1299,7 @@ impl Ctx<'_> {
             return;
         }
         if let Some((prompt, stack)) = m.yesno_popup() {
-            if let Some(f) = self.face(crate::typography::BODY.face) {
-                let p =
-                    campaign_saves::popup_layout(f, &campaign_saves::YESNO, prompt, &stack.rows);
-                self.bordered(&centre, p.frame);
-                let cx = (p.frame[0] + p.frame[2]) * 0.5;
-                for (i, line) in p.lines.iter().enumerate() {
-                    self.text(
-                        &centre,
-                        &crate::typography::BODY,
-                        line,
-                        (cx, p.text_top + i as f32 * crate::typography::BODY.line),
-                        HAlign::Center,
-                        tint::BODY,
-                    );
-                }
-                let n = stack.rows.len();
-                for (k, (row, r)) in stack.rows.iter().zip(&p.buttons).enumerate() {
-                    let row = Self::flashy_row_from_stack(
-                        row,
-                        *r,
-                        k,
-                        n,
-                        false,
-                        stack.focus,
-                        m.pulse.alpha(),
-                        &crate::typography::BODY,
-                    );
-                    self.flashy_row(&centre, &row, m.on_page - ROW_REVEAL * (k + 1) as f32);
-                }
-            }
+            self.yesno_popup(&centre, prompt, stack, m.on_page, m.pulse.alpha());
             if m.page != Page::AskTraining {
                 self.help(size, false, Prompt::Back, &m.back);
             }
@@ -1395,44 +1326,6 @@ impl Ctx<'_> {
             size,
             [back, Some(&m.select)],
         );
-    }
-
-    /// A briefing box (the planet screen's): the `rect` border, `title` in
-    /// the title tint and at most `lines` of `body` under it in `body_tint`.
-    pub(crate) fn briefing(
-        &mut self,
-        s: &crate::hud_draw::Screen,
-        rect: [f32; 4],
-        title: &str,
-        body: &str,
-        body_tint: crate::typography::Tint,
-        lines: usize,
-    ) {
-        let [x0, y0, x1, _] = rect;
-        self.bordered(s, rect);
-        self.text(
-            s,
-            &crate::typography::BODY,
-            title,
-            (x0 + 16.0, y0 + 12.0),
-            HAlign::Left,
-            tint::TITLE,
-        );
-        for (i, line) in self
-            .wrapped(&crate::typography::LIST, body, x1 - x0 - 32.0)
-            .iter()
-            .take(lines)
-            .enumerate()
-        {
-            self.text(
-                s,
-                &crate::typography::LIST,
-                line,
-                (x0 + 16.0, y0 + 36.0 + i as f32 * 16.0),
-                HAlign::Left,
-                body_tint,
-            );
-        }
     }
 
     /// A shell stack `on_page` seconds into its flashy entrance, its focused
