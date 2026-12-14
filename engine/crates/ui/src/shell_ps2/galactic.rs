@@ -388,7 +388,6 @@ pub enum BodyAction {
     Push(String),
     MoveFleet,
     BuildFleet,
-    Shop,
     Back,
 }
 
@@ -400,7 +399,6 @@ impl BodyAction {
             Self::Push(_) => "Push",
             Self::MoveFleet => "Move Fleet",
             Self::BuildFleet => "Build Fleet",
-            Self::Shop => "Shop",
             Self::Back => "Back",
         }
     }
@@ -751,9 +749,10 @@ impl GcUiState {
     }
 
     /// Whether this screen opens the purchase menu on the shop button (pad North, keyboard P;
-    /// section 4.13): the galaxy overview and the body view.
+    /// section 4.13): the galaxy overview only. The PS2 planet screen has no shop, so North
+    /// is Back there (`ifs_freeform_focus`).
     pub fn opens_shop(&self) -> bool {
-        matches!(self.screen, GcScreen::GalaxyOverview | GcScreen::BodyView)
+        self.screen == GcScreen::GalaxyOverview
     }
 
     /// Currently focused body summary, if any.
@@ -770,8 +769,7 @@ impl GcUiState {
     pub fn body_actions(&self) -> Vec<BodyAction> {
         let mut actions = Vec::new();
         if !self.can_act {
-            // A watcher browses the body and the shop; it acts on neither.
-            actions.push(BodyAction::Shop);
+            // A watcher browses the body; it does not act.
             actions.push(BodyAction::Back);
             return actions;
         }
@@ -796,7 +794,6 @@ impl GcUiState {
                 actions.push(BodyAction::BuildFleet);
             }
         }
-        actions.push(BodyAction::Shop);
         actions.push(BodyAction::Back);
         actions
     }
@@ -1254,11 +1251,6 @@ fn step_body_view(
         gc.screen = GcScreen::GalaxyOverview;
         return (Some(GcUiCommand::CloseBody), false, Some(MenuSound::Exit));
     }
-    if extra.shop {
-        gc.return_screen = GcScreen::BodyView;
-        gc.set_screen(GcScreen::Purchase);
-        return (Some(GcUiCommand::OpenPurchase), false, Some(MenuSound::Accept));
-    }
     let site_count = gc.current_body().map_or(0, |b| b.sites.len());
     if site_count > 0 && (input.up || input.down) {
         let delta = if input.up { -1 } else { 1 };
@@ -1326,11 +1318,6 @@ fn execute_body_action(
             false,
             Some(MenuSound::Accept),
         ),
-        BodyAction::Shop => {
-            gc.return_screen = GcScreen::BodyView;
-            gc.set_screen(GcScreen::Purchase);
-            (Some(GcUiCommand::OpenPurchase), false, Some(MenuSound::Accept))
-        }
         BodyAction::Back => {
             gc.screen = GcScreen::GalaxyOverview;
             (Some(GcUiCommand::CloseBody), false, Some(MenuSound::Exit))

@@ -190,7 +190,13 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
     );
     assert_eq!(m.galactic.screen, GcScreen::BodyView);
 
-    // 3. BodyView -> Purchase (via Y/Shop shortcut) -> Buy Unit -> Back to BodyView.
+    // 3. BodyView has no shop: Y does nothing. The galaxy's Units tab
+    // (R1) opens it, and Back returns to the galaxy.
+    let shop = GcExtraInput { shop: true, ..Default::default() };
+    assert_eq!(m.step_galactic_with_extra(MenuInput::default(), false, shop), None);
+    assert_eq!(m.galactic.screen, GcScreen::BodyView);
+    assert!(m.galactic.body_actions().len() > 1);
+    m.galactic.set_screen(GcScreen::GalaxyOverview);
     m.galactic.shop_units = vec![GcShopItem {
         id: "sniper".into(),
         name: "Sniper".into(),
@@ -199,14 +205,7 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
         owned: false,
         affordable: true,
     }];
-    let open_shop = m.step_galactic_with_extra(
-        MenuInput::default(),
-        false,
-        GcExtraInput {
-            shop: true,
-            ..Default::default()
-        },
-    );
+    let open_shop = m.step_galactic_with_extra(MenuInput::default(), false, shop);
     assert_eq!(
         open_shop,
         Some(ShellCommand::Galactic(GcUiCommand::OpenPurchase))
@@ -218,8 +217,10 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
             unit_id: "sniper".into(),
         }))
     );
-    // Back returns to BodyView.
+    // Back returns to the galaxy; Accept opens the planet again.
     assert_eq!(m.step(key(|i| i.back = true), false, 0.1), None);
+    assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
+    m.step(key(|i| i.confirm = true), false, 0.1);
     assert_eq!(m.galactic.screen, GcScreen::BodyView);
 
     // 4. BodyView: attack Dune Sea (first action on site 0 is Attack).
@@ -619,8 +620,8 @@ fn a_lan_watcher_browses_but_every_action_input_is_disabled() {
         m.step_galactic_with_extra(key(|i| i.confirm = true), false, GcExtraInput::default()),
         Some(ShellCommand::Galactic(GcUiCommand::OpenBody(_)))
     ));
-    // The body view offers only the shop and Back: no attack, land or move.
-    assert_eq!(m.galactic.body_actions(), vec![BodyAction::Shop, BodyAction::Back]);
+    // The body view offers only Back: no attack, land or move.
+    assert_eq!(m.galactic.body_actions(), vec![BodyAction::Back]);
     // The shop opens to look, but buys nothing.
     m.galactic.set_screen(GcScreen::Purchase);
     m.galactic.shop_units = vec![GcShopItem {
@@ -816,7 +817,7 @@ fn shop_button_opens_purchases_on_the_galaxy_screens_only() {
     let mut gc = GcUiState::default();
     for (screen, opens) in [
         (GcScreen::GalaxyOverview, true),
-        (GcScreen::BodyView, true),
+        (GcScreen::BodyView, false),
         (GcScreen::ScenarioSelect, false),
         (GcScreen::Purchase, false),
         (GcScreen::Saves, false),
