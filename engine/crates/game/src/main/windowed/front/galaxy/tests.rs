@@ -874,3 +874,20 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
         }
     }
 }
+
+/// A fleet icon sits by its node (OneTimeInit's fixed offset), never at the
+/// authored model anchor: star17's lies about 36 units off, halfway to
+/// Mygeeto (bf2_gal1), which drew a fleet mid-lane.
+#[test]
+fn fleet_icons_sit_by_their_node() {
+    let star17 = Vec3::new(71.0, 2.0, -6.0);
+    for side in [0u8, 1] {
+        let at = fleet_icon_at(star17, side).w_axis.truncate();
+        assert!((at - star17).length() < 14.0, "side {side}: {at}");
+    }
+    let a = fleet_icon_at(star17, 0).w_axis.truncate();
+    let b = fleet_icon_at(star17, 1).w_axis.truncate();
+    // The two sides sit either side of the node.
+    assert!(a.x > star17.x && b.x < star17.x);
+    assert_eq!(a.z, b.z);
+}

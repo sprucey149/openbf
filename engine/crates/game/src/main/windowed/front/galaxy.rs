@@ -324,6 +324,16 @@ pub(super) fn fleet_markers(
     out
 }
 
+/// A side's fleet icon place at a node at `pos` (OneTimeInit pc 121-135).
+pub(super) fn fleet_icon_at(pos: Vec3, side: u8) -> Mat4 {
+    let (offset, yaw) = if side == 0 {
+        (Vec3::new(10.0, 4.0, -8.0), -2.25_f32)
+    } else {
+        (Vec3::new(-10.0, 4.0, -8.0), 2.25_f32)
+    };
+    Mat4::from_translation(pos + offset) * Mat4::from_rotation_y(yaw)
+}
+
 /// Constructs a [`render::Camera`] positioned at `eye` looking toward `target`.
 /// The camera that frames a globe of `radius` at `centre`, seen along `dir`
 /// (the authored body camera's line of sight), so its drawn disc (off the
@@ -1072,15 +1082,17 @@ impl GalaxyView {
                 return mat;
             }
         }
-        // PS2 `ifs_freeform_main` `OneTimeInit` (main.f37) fallback fleet
-        // offsets when a node lacks authored `_fleet1`/`_fleet2` instances.
-        let pos = self.body_world_pos(body);
-        let (offset, yaw) = if side == 0 {
-            (Vec3::new(10.0, 4.0, -8.0), -2.25_f32)
-        } else {
-            (Vec3::new(-10.0, 4.0, -8.0), 2.25_f32)
-        };
-        Mat4::from_translation(pos + offset) * Mat4::from_rotation_y(yaw)
+        // The model falls back to the icon's place (OneTimeInit pc 158-177).
+        self.fleet_icon_matrix(body, side)
+    }
+
+    /// Where a side's fleet icon draws at a body: the node plus a fixed
+    /// offset (`ifs_freeform_main` OneTimeInit, main.f37 pc 121-135, the
+    /// `planetMatrix` that DrawFleetIcons main.f28 uses). The authored
+    /// `_fleet1`/`_fleet2` entities place only the 3D model: some sit far
+    /// off their node (star17's lies halfway to Mygeeto).
+    fn fleet_icon_matrix(&self, body: &Body, side: u8) -> Mat4 {
+        fleet_icon_at(self.body_world_pos(body), side)
     }
 
     fn body_positions_map(&self, state: &GcState) -> BTreeMap<String, Vec3> {
@@ -1409,7 +1421,7 @@ impl GalaxyView {
                 state,
                 &self.camera,
                 viewport,
-                |body, side| self.fleet_anchor_matrix(body, side),
+                |body, side| self.fleet_icon_matrix(body, side),
                 |name| self.baked_sheet(name),
                 selected_fleet_body,
                 ghost_at,
