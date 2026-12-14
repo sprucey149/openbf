@@ -357,6 +357,8 @@ pub enum GcUiCommand {
         card_id: String,
     },
     SkipTurn,
+    /// Hurry the AI turn playing out on the map (its next step now).
+    HurryReplay,
     PickCard {
         side: u8,
         card_id: Option<String>,
@@ -378,28 +380,6 @@ pub enum GcUiCommand {
     /// The GC menu's Options row: the shared Options pages over the GC screens.
     OpenOptions,
     QuitToShell,
-}
-
-/// Context-sensitive actions available on `GcScreen::BodyView`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum BodyAction {
-    Attack,
-    Land,
-    Push(String),
-    MoveFleet,
-    BuildFleet,
-}
-
-impl BodyAction {
-    pub fn label(&self) -> &'static str {
-        match self {
-            Self::Attack => "Attack",
-            Self::Land => "Land",
-            Self::Push(_) => "Push",
-            Self::MoveFleet => "Move Fleet",
-            Self::BuildFleet => "Build Fleet",
-        }
-    }
 }
 
 /// Screen-space projected hyperlane segment for live galaxy overlay drawing.
@@ -608,6 +588,9 @@ pub struct GcUiState {
     pub focus_name: Option<String>,
     /// Open view-only GC menus, one per seat that opened one (section 4.13).
     pub view_menus: Vec<GcViewMenu>,
+    /// The AI's turn plays out on the map (`ifs_freeform_ai`): Select
+    /// hurries it, Start still pauses, nothing else acts.
+    pub replaying: bool,
 }
 
 impl Default for GcUiState {
@@ -667,6 +650,7 @@ impl Default for GcUiState {
             lan_guest: false,
             focus_name: None,
             view_menus: Vec::new(),
+            replaying: false,
         }
     }
 }
@@ -1132,6 +1116,11 @@ fn step_galaxy_overview(
         gc.return_screen = GcScreen::GalaxyOverview;
         gc.set_screen(GcScreen::GcPause);
         return (None, false, Some(MenuSound::Select));
+    }
+    // The AI's turn: Accept skips its wait (`ifs_freeform_ai` Input_Accept).
+    if gc.replaying {
+        let hurry = input.confirm || extra.end_turn;
+        return (hurry.then_some(GcUiCommand::HurryReplay), false, None);
     }
     if extra.shop {
         gc.return_screen = GcScreen::GalaxyOverview;
@@ -1699,7 +1688,7 @@ mod view;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
 use shop::{step_card_pick, step_purchase};
-pub use view::{body_globe_area, body_globe_area_for, gc_credits};
+pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
 
 #[cfg(test)]
 mod shop_tests;

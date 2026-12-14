@@ -66,6 +66,28 @@ pub(crate) fn body_window(count: usize) -> [f32; 4] {
     [BODY_X[0], BODY_LIST_TOP, BODY_X[1], BODY_LIST_TOP + h]
 }
 
+/// Context-sensitive actions available on `GcScreen::BodyView`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyAction {
+    Attack,
+    Land,
+    Push(String),
+    MoveFleet,
+    BuildFleet,
+}
+
+impl BodyAction {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Attack => "Attack",
+            Self::Land => "Land",
+            Self::Push(_) => "Push",
+            Self::MoveFleet => "Move Fleet",
+            Self::BuildFleet => "Build Fleet",
+        }
+    }
+}
+
 /// The body view's action bar ("< Attack >") under its multi-site list `window`.
 pub(crate) fn body_action(window: [f32; 4]) -> [f32; 4] {
     [window[0], window[3] + 6.0, window[2], window[3] + 6.0 + ROW_H]

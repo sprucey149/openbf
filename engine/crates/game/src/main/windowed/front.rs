@@ -1342,6 +1342,16 @@ impl App {
                 None => {}
             }
         }
+        // The AI's turn playing out on the map (front/gc_replay.rs).
+        if front.menus.page == ui::shell_ps2::Page::GalacticConquest && !front.menus.covered {
+            if let Some(gc) = self.active_gc.as_mut() {
+                let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+                launch_gc |= matches!(
+                    gc.tick_replay(&mut front.menus.galactic, dt, &save_dir),
+                    galactic::GcCommandResult::LaunchBattle
+                );
+            }
+        }
         if front.menus.page == ui::shell_ps2::Page::GalacticConquest
             && front.menus.galactic.screen == ui::shell_ps2::galactic::GcScreen::CampaignEnd
         {
@@ -1473,7 +1483,7 @@ impl App {
                 // The galaxy's markers in the window's physical pixels, the HUD pass's own.
                 front.menus.galactic.overlay = match (
                     front.galaxy_view.as_ref(),
-                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                    self.active_gc.as_ref().and_then(|gc| gc.shown_state()),
                 ) {
                     (Some(gv), Some(state)) => {
                         gv.build_ui_overlay(state, &front.menus.galactic, [w as f32, h as f32])
@@ -1575,7 +1585,7 @@ impl App {
                 }
                 if let (Some(gv), Some(state)) = (
                     front.galaxy_view.as_mut(),
-                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                    self.active_gc.as_ref().and_then(|gc| gc.shown_state()),
                 ) {
                     let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
@@ -1744,6 +1754,7 @@ impl App {
                     .set_screen(ui::shell_ps2::galactic::GcScreen::ScenarioSelect);
                 front.menus.galactic.status_message = None;
                 session.sync_ui(&mut front.menus.galactic);
+                session.show_ai_turns = true;
                 self.active_gc = Some(session);
             }
             Err(e) => {

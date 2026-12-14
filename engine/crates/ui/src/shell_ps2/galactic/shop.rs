@@ -262,17 +262,33 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
 /// Bonus", no tabs or Back, the strip, the card's name and text, accept
 /// "Choose Bonus" and misc "Skip".
 pub(crate) fn card_pick_chrome(gc: &GcUiState, icons: Icons) -> GcChrome {
-    let info_box = gc.card_pick_choices.get(gc.cursor).map(|choice| {
-        let mut lines = described(&choice.description);
-        tail_lines(gc, &mut lines);
-        GcInfoBox {
-            caption: choice.name.clone(),
-            caption_tint: tint::TITLE,
-            subcaption: String::new(),
-            subcaption_tint: tint::UNSELECTED,
-            lines,
+    let info_box = match gc.card_pick_choices.get(gc.cursor) {
+        Some(choice) => {
+            let mut lines = described(&choice.description);
+            tail_lines(gc, &mut lines);
+            Some(GcInfoBox {
+                caption: choice.name.clone(),
+                caption_tint: tint::TITLE,
+                subcaption: String::new(),
+                subcaption_tint: tint::UNSELECTED,
+                lines,
+            })
         }
-    });
+        // [ours] An empty hand still says so (the PS2 plays its "cannot
+        // play" line, battle_card mtg_%s_bonus_cannot_play), and shows what
+        // the other side played. measure: an empty-hand PS2 capture.
+        None => {
+            let mut lines = vec![("No bonus cards to play.".to_owned(), tint::UNSELECTED)];
+            tail_lines(gc, &mut lines);
+            Some(GcInfoBox {
+                caption: "No Bonus".into(),
+                caption_tint: tint::TITLE,
+                subcaption: String::new(),
+                subcaption_tint: tint::UNSELECTED,
+                lines,
+            })
+        }
+    };
     let can = gc.can_act;
     GcChrome {
         title: "Choose Bonus".into(),

@@ -130,6 +130,11 @@ pub(in super::super) struct GcSession {
     voice: Vec<GcVoice>,
     /// What the voice observer saw last (`gc_voice.rs`).
     voice_seen: voice::VoiceSeen,
+    /// Show the AI's turns on the map before carrying on (`gc_replay.rs`);
+    /// the windowed game sets it, tests and LAN apply them at once.
+    pub show_ai_turns: bool,
+    /// The AI turns being shown (`gc_replay.rs`).
+    replay: Option<replay::AiReplay>,
 }
 
 /// Per-profile Galactic Conquest save directory: `<data_dir>/galactic/<owner_profile>/`.
@@ -1157,6 +1162,8 @@ impl GcSession {
             driver: GcDriver::Local,
             voice: Vec::new(),
             voice_seen: Default::default(),
+            show_ai_turns: false,
+            replay: None,
         }
     }
 
@@ -1847,6 +1854,9 @@ impl GcSession {
         owner_profile: &str,
     ) -> GcCommandResult {
         ui.status_message = self.read_only_reason.clone();
+        if cmd == GcUiCommand::HurryReplay {
+            self.hurry_replay();
+        }
 
         // Guard mutating commands when a save is open read-only (missing era mod).
         if self.read_only_reason.is_some()
@@ -2053,7 +2063,7 @@ impl GcSession {
                 self.ask_launch(res)
             }
             // The shell opens the shared Options pages over the GC screens.
-            GcUiCommand::OpenOptions => GcCommandResult::Stay,
+            GcUiCommand::OpenOptions | GcUiCommand::HurryReplay => GcCommandResult::Stay,
             GcUiCommand::ReturnToShell | GcUiCommand::QuitToShell => {
                 if !self.is_lan_peer() {
                     self.autosave(save_dir);
@@ -2326,6 +2336,7 @@ impl GcSession {
     /// The card picks before a queued battle: the AI picks for its sides; a
     /// human side picks on the card pick screen. Every side picked: launch.
     fn begin_card_pick(&mut self, ui: &mut GcUiState, save_dir: &Path) -> GcCommandResult {
+        let mut played = Vec::new();
         if let Some(state) = self.state.as_mut() {
             if let Some(pending) = &state.pending {
                 let attacker = pending.attacker;
@@ -2344,6 +2355,7 @@ impl GcSession {
                     }
                     if state.sides[side as usize].controller == SideController::Ai {
                         let slot = choose_battle_card(state, side);
+                        played.push(replay::played_card(state, side, slot));
                         let _ = apply(state, GcAction::PlayCard { side, slot });
                         self.card_picked[side as usize] = true;
                     }
@@ -2359,6 +2371,7 @@ impl GcSession {
 
         ui.set_screen(GcScreen::CardPick);
         self.sync_ui(ui);
+        replay::show_played(ui, &played);
         GcCommandResult::Stay
     }
 
@@ -2894,14 +2907,36 @@ impl GcSession {
             if !should_run_ai {
                 break;
             }
+            let show = self.show_ai_turns && matches!(self.driver, GcDriver::Local);
             if let Some(state) = self.state.as_mut() {
-                if let Err(e) = ai_turn(state) {
-                    ui.status_message = Some(format!("AI turn error: {e}"));
-                    break;
+                let before = show.then(|| state.clone());
+                match ai_turn(state) {
+                    Ok(actions) => {
+                        if let Some(before) = before {
+                            self.replay
+                                .get_or_insert_with(|| replay::AiReplay::new(before))
+                                .push_turn(&actions);
+                        }
+                    }
+                    Err(e) => {
+                        ui.status_message = Some(format!("AI turn error: {e}"));
+                        break;
+                    }
                 }
             }
             self.autosave(save_dir);
         }
+        if self.replay.as_ref().is_some_and(|r| !r.is_empty()) {
+            self.begin_replay(ui);
+            return GcCommandResult::Stay;
+        }
+        self.replay = None;
+        self.after_ai_turns(ui, save_dir)
+    }
+
+    /// The screen after the AI's turns: the campaign's end, the card pick of
+    /// a battle it queued, or the player's turn on the map.
+    fn after_ai_turns(&mut self, ui: &mut GcUiState, save_dir: &Path) -> GcCommandResult {
 
         let (has_winner, has_pending) = self
             .state
@@ -2990,6 +3025,9 @@ impl GcSession {
 
 #[path = "gc_voice.rs"]
 mod voice;
+
+#[path = "gc_replay.rs"]
+mod replay;
 
 #[cfg(test)]
 #[path = "galactic_lan_tests.rs"]
