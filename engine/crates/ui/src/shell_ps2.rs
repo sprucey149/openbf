@@ -15,9 +15,9 @@
 //!   then `[ours]` **Quit Game**, which exits. The PC's `ifs_main` ends in a
 //!   quit row ("Exit To Windows") that the PS2 hides (`re-bf2-menus.md`,
 //!   ifs_main list order); the port shows it with its own label.
-//! - **Singleplayer** (`ifs_sp`, left-justified, `shell_sub_left`): Rise of
-//!   the Empire and Galactic Conquest disabled (no port mode yet), Instant
-//!   Action live; Training and Space Overview hidden (§9.5).
+//! - **Singleplayer** (`ifs_sp`, left-justified, `shell_sub_left`): Training
+//!   (once prompted), Rise of the Empire, Galactic Conquest (live when baked
+//!   galaxy data is present), and Instant Action (§9.5).
 //! - `[ours]` **Multiplayer** (issue #168, `LAN_MULTIPLAYER.md` §4): LAN
 //!   Host Game and LAN Join Game live, Online dimmed with
 //!   [`TEXT_ONLINE_NOTE`] under the stack (no dedicated server exists).
@@ -57,6 +57,7 @@ mod campaign;
 pub mod campaign_saves;
 pub mod galactic;
 pub mod players;
+mod popup;
 pub mod profiles;
 
 use crate::hud_draw::Ctx;
@@ -521,15 +522,10 @@ impl ShellMenus {
                 true,
                 0.0,
             ),
-            ask_training: stack(
-                String::new(),
-                vec![
-                    row(RowId::AskTrainingPlay, true),
-                    row(RowId::AskTrainingSkip, true),
-                ],
-                false,
-                -32.0,
-            ),
+            ask_training: popup::yesno_stack([
+                row(RowId::AskTrainingPlay, true),
+                row(RowId::AskTrainingSkip, true),
+            ]),
             rise_new_load: stack(
                 campaign_title.clone(),
                 vec![
@@ -569,15 +565,10 @@ impl ShellMenus {
                 false,
                 0.0,
             ),
-            campaign_quit_popup: stack(
-                String::new(),
-                vec![
-                    row(RowId::CampaignQuitYes, true),
-                    row(RowId::CampaignQuitNo, true),
-                ],
-                false,
-                -32.0,
-            ),
+            campaign_quit_popup: popup::yesno_stack([
+                row(RowId::CampaignQuitYes, true),
+                row(RowId::CampaignQuitNo, true),
+            ]),
             campaign_saves: campaign_saves::CampaignSaves::new(text),
             options: stack(
                 opt_title,
@@ -1193,6 +1184,9 @@ pub fn row_at(
     point: [f32; 2],
     size: [f32; 2],
 ) -> Option<usize> {
+    if let Some((prompt, stack)) = menus.yesno_popup() {
+        return popup::yesno_row_at(font, prompt, stack, menus.on_page, point, size);
+    }
     stack_row_at(font, menus.stack()?, menus.on_page, point, size)
 }
 
@@ -1250,19 +1244,29 @@ pub fn prompt_at(font: &HudFont, menus: &ShellMenus, point: [f32; 2], size: [f32
 }
 
 impl Ctx<'_> {
+    /// The shell's pillarboxed 4:3 movie backdrop (`MOVIE_SHEET`) without any
+    /// underlying menu stack, used by overlay screens (settings, profiles,
+    /// Instant Action) so they never double-draw the covered shell page.
+    pub(crate) fn shell_backdrop(&mut self, movie: bool, size: [f32; 2]) {
+        use crate::spawn_draw::{screen_at, Anchor};
+        if movie {
+            let centre = screen_at(size, Anchor::Centre);
+            let full = [0.0, 0.0, 1.0, 1.0];
+            self.sheet(&centre, [0.0, 0.0, 512.0, 448.0], full, MOVIE_SHEET, 1.0);
+        }
+    }
+
     /// The shell's page for a `size` window: the movie (its frame is the
     /// [`MOVIE_SHEET`] texture; `movie` false draws none), then the logo
     /// or the stack and the help lines.
     pub(crate) fn shell_page(&mut self, m: &ShellMenus, movie: bool, size: [f32; 2]) {
         use crate::spawn_draw::{screen_at, Anchor};
-        let centre = screen_at(size, Anchor::Centre);
-        let full = [0.0, 0.0, 1.0, 1.0];
-        if movie {
-            self.sheet(&centre, [0.0, 0.0, 512.0, 448.0], full, MOVIE_SHEET, 1.0);
-        }
+        self.shell_backdrop(movie, size);
         if m.covered {
             return;
         }
+        let centre = screen_at(size, Anchor::Centre);
+        let full = [0.0, 0.0, 1.0, 1.0];
         if matches!(m.page, Page::Title | Page::Main) {
             self.sheet(&centre, LOGO, full, "logo", 1.0);
         }
@@ -1292,46 +1296,31 @@ impl Ctx<'_> {
             self.players_page(m, size);
             return;
         }
-        if m.page == Page::GalacticConquest {
-            // Drawn with its animations by `crate::hud_draw::draw_shell_galactic`.
+        if matches!(m.page, Page::GalacticConquest | Page::Credits) {
+            // Drawn by `crate::hud_draw::draw_shell_galactic` or the game's credits crawl.
+            return;
+        }
+        if let Some((prompt, stack)) = m.yesno_popup() {
+            self.yesno_popup(&centre, prompt, stack, m.on_page, m.pulse.alpha());
+            if m.page != Page::AskTraining {
+                self.help(size, false, Prompt::Back, &m.back);
+            }
+            self.help(size, true, Prompt::Accept, &m.select);
             return;
         }
         let Some(stack) = m.stack() else {
-            let (rgb, _) = tint::UNSELECTED;
-            let at = (256.0, PROMPT_TOP);
-            let style = (rgb, m.prompt_alpha());
-            self.text(&centre, &ITEM, &m.prompt, at, HAlign::Center, style);
+            if m.page == Page::Title {
+                let (rgb, _) = tint::UNSELECTED;
+                let at = (256.0, PROMPT_TOP);
+                let style = (rgb, m.prompt_alpha());
+                self.text(&centre, &ITEM, &m.prompt, at, HAlign::Center, style);
+            }
             return;
         };
         if self.face(ITEM.face).is_none() {
             return;
         }
-        if matches!(m.page, Page::AskTraining)
-            || (m.page == Page::CampaignMenu && m.campaign_quit_confirm)
-        {
-            let prompt = if m.page == Page::AskTraining {
-                &m.ask_training_prompt
-            } else {
-                &m.campaign_quit_prompt
-            };
-            self.bordered(&centre, [118.0, 144.0, 394.0, 276.0]);
-            for (i, line) in self
-                .wrapped(&crate::typography::BODY, prompt, 248.0)
-                .iter()
-                .take(5)
-                .enumerate()
-            {
-                self.text(
-                    &centre,
-                    &crate::typography::BODY,
-                    line,
-                    (256.0, 160.0 + i as f32 * 18.0),
-                    HAlign::Center,
-                    tint::BODY,
-                );
-            }
-        }
-        let back = (m.page != Page::AskTraining).then_some(m.back.as_str());
+        let back = Some(m.back.as_str());
         self.stack_page(
             stack,
             m.on_page,
@@ -1339,44 +1328,6 @@ impl Ctx<'_> {
             size,
             [back, Some(&m.select)],
         );
-    }
-
-    /// A briefing box (the planet screen's): the `rect` border, `title` in
-    /// the title tint and at most `lines` of `body` under it in `body_tint`.
-    pub(crate) fn briefing(
-        &mut self,
-        s: &crate::hud_draw::Screen,
-        rect: [f32; 4],
-        title: &str,
-        body: &str,
-        body_tint: crate::typography::Tint,
-        lines: usize,
-    ) {
-        let [x0, y0, x1, _] = rect;
-        self.bordered(s, rect);
-        self.text(
-            s,
-            &crate::typography::BODY,
-            title,
-            (x0 + 16.0, y0 + 12.0),
-            HAlign::Left,
-            tint::TITLE,
-        );
-        for (i, line) in self
-            .wrapped(&crate::typography::LIST, body, x1 - x0 - 32.0)
-            .iter()
-            .take(lines)
-            .enumerate()
-        {
-            self.text(
-                s,
-                &crate::typography::LIST,
-                line,
-                (x0 + 16.0, y0 + 36.0 + i as f32 * 16.0),
-                HAlign::Left,
-                body_tint,
-            );
-        }
     }
 
     /// A shell stack `on_page` seconds into its flashy entrance, its focused
@@ -1401,7 +1352,8 @@ impl Ctx<'_> {
         } else {
             screen_at(size, Anchor::Centre)
         };
-        if !stack.title.is_empty() {
+        let has_title = !stack.title.is_empty();
+        if has_title {
             let title = FlashyRow {
                 rect: lay.title,
                 pieces: crate::spawn_draw::TITLE_PIECES,
@@ -1409,6 +1361,7 @@ impl Ctx<'_> {
                 text: &stack.title,
                 style: tint::TITLE,
                 font: &TITLE,
+                flip_y: false,
             };
             self.flashy_row(&s, &title, on_page);
         }
@@ -1418,6 +1371,7 @@ impl Ctx<'_> {
                 *r,
                 k,
                 stack.rows.len(),
+                has_title,
                 stack.focus,
                 pulse,
                 &ITEM,
@@ -1449,11 +1403,19 @@ impl Ctx<'_> {
     /// [`crate::typography::BODY`] on a save popup's buttons). Shared by the
     /// shell stacks here and the campaign save popups
     /// ([`crate::shell_ps2::campaign_saves`]), so the two draw the same rows.
+    ///
+    /// Piece caps follow PS2 `ifelem_button` `ShowHideVerticalButtons`
+    /// (`main.f7` pc 153-239): in a multi-row stack with no title bar, row 0
+    /// draws vertically flipped bottom pieces (rounded top corners) and the
+    /// last row draws unflipped bottom pieces (rounded bottom corners); a
+    /// single untitled button (e.g. `Popup_Ok_Large`) uses square mid pieces.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn flashy_row_from_stack<'a>(
         row: &'a StackRow,
         rect: [f32; 4],
         k: usize,
         n: usize,
+        has_title: bool,
         focus: usize,
         alpha: f32,
         font: &'static crate::typography::TextStyle,
@@ -1466,13 +1428,16 @@ impl Ctx<'_> {
         } else {
             (grey, tint::UNSELECTED)
         };
+        let round_top = !has_title && k == 0 && n > 1;
+        let round_bot = k + 1 == n && (n > 1 || has_title);
         FlashyRow {
             rect,
-            pieces: crate::spawn_draw::item_pieces(k + 1 == n),
+            pieces: crate::spawn_draw::item_pieces(round_top || round_bot),
             bar,
             text: &row.label,
             style,
             font,
+            flip_y: round_top,
         }
     }
 
@@ -1488,7 +1453,7 @@ impl Ctx<'_> {
         };
         let caps = 2.0 * (y1 - y0);
         let right = x0 + caps + (x1 - x0 - caps).max(0.0) * out;
-        self.bar_tinted(s, [x0, y0, right, y1], row.pieces, row.bar);
+        self.bar_tinted_flipped(s, [x0, y0, right, y1], row.pieces, row.bar, row.flip_y);
         let style = row.font;
         let lh = style.size;
         // Text wider than its bar ends in an ellipsis, never a smaller size.
@@ -1521,6 +1486,8 @@ pub(crate) struct FlashyRow<'a> {
     /// The label's role: [`TITLE`] on a title bar, [`ITEM`] on a stack's
     /// row, [`crate::typography::BODY`] on a popup's (`gPopupButtonFont`).
     pub(crate) font: &'static crate::typography::TextStyle,
+    /// Flip the bar pieces vertically (first button of an untitled popup stack).
+    pub(crate) flip_y: bool,
 }
 
 #[cfg(test)]

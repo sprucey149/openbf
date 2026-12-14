@@ -1674,11 +1674,12 @@ pub(crate) fn run_width(font: &HudFont, text: &str, kx: f32, shadow: bool) -> f3
 }
 
 /// Lay the HUD out for a window of `size` pixels.
-/// The shell movie with the same options panel used in battle.
+/// The shell movie with the same options panel used in battle. Only the
+/// backdrop is drawn under it, never the shell page, so `_menus` is unread.
 pub fn draw_shell_options(
     hud: &Hud,
     art: &HudArt,
-    menus: &crate::shell_ps2::ShellMenus,
+    _menus: &crate::shell_ps2::ShellMenus,
     movie: bool,
     model: &crate::menu::MenuModel,
     animation: &crate::pause_draw::Animation,
@@ -1690,7 +1691,7 @@ pub fn draw_shell_options(
         out: HudFrame::default(),
         clip: None,
     };
-    ctx.shell_page(menus, movie, size);
+    ctx.shell_backdrop(movie, size);
     crate::pause_draw::draw_stack(&mut ctx, model, animation, size);
     ctx.out
 }
@@ -1738,10 +1739,11 @@ pub fn draw_lost_cell(
 }
 
 /// The shell background and the profile picker painted with the BF2 atlas.
+/// Only the backdrop is drawn under it, so `_menus` is unread.
 pub fn draw_shell_profiles(
     hud: &Hud,
     art: &HudArt,
-    menus: &crate::shell_ps2::ShellMenus,
+    _menus: &crate::shell_ps2::ShellMenus,
     movie: bool,
     profiles: &crate::shell_ps2::profiles::Picker,
     size: [f32; 2],
@@ -1752,7 +1754,7 @@ pub fn draw_shell_profiles(
         out: HudFrame::default(),
         clip: None,
     };
-    ctx.shell_page(menus, movie, size);
+    ctx.shell_backdrop(movie, size);
     crate::shell_ps2::profiles::draw(&mut ctx, profiles, size);
     ctx.out
 }
@@ -1808,9 +1810,11 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
         clip: None,
     };
     if let Some((menus, movie)) = &hud.shell {
-        ctx.shell_page(menus, *movie, size);
         if let Some(ia) = &hud.instant {
+            ctx.shell_backdrop(*movie, size);
             ctx.instant_page(ia, menus.pulse.alpha(), size);
+        } else {
+            ctx.shell_page(menus, *movie, size);
         }
         return ctx.out;
     }

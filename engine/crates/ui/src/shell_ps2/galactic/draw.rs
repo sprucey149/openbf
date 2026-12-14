@@ -138,6 +138,7 @@ impl Ctx<'_> {
                         bar,
                         0,
                         1,
+                        true,
                         0,
                         pulse,
                         &crate::typography::ITEM,
@@ -332,7 +333,10 @@ impl Ctx<'_> {
             .collect();
         let c = screen_at(size, Anchor::Centre);
         let to_units = |x: f32, y: f32| {
-            units(&s, [c.origin[0] + x * c.scale[0], c.origin[1] + y * c.scale[1]])
+            units(
+                &s,
+                [c.origin[0] + x * c.scale[0], c.origin[1] + y * c.scale[1]],
+            )
         };
         let [a0, a1] = [to_units(avoid[0], avoid[1]), to_units(avoid[2], avoid[3])];
         let bounds = [0.0, 0.0, size[0] / s.scale[0], size[1] / s.scale[1]];
