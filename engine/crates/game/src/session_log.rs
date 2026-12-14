@@ -8,17 +8,28 @@
 //! and time>.log` and still print them to the terminal. The newest [`KEEP`]
 //! logs are kept; older ones are deleted when a session starts.
 //!
-//! How: each stream's descriptor is pointed at a pipe, and a thread per
-//! stream copies what arrives to the terminal and to the file, so every
-//! `println!`, `eprintln!` and C library message is caught without touching
-//! the callers. A panic is also written straight to the file by the panic
+//! How: each stream is pointed at a pipe, and a thread per stream copies
+//! what arrives to the terminal and to the file, so every `println!` and
+//! `eprintln!` is caught without touching the callers. On Unix the
+//! descriptors 1 and 2 themselves are moved, so C library output is caught
+//! too. On Windows only the standard handles move: the C runtime binds its
+//! own fd 1 and 2 at startup, so `printf` output from a native library still
+//! goes to the old console or nowhere, and is not in the file. A panic is also written straight to the file by the panic
 //! hook, with a backtrace, because the process may end before the copying
 //! thread has caught up. [`finish`] puts the streams back and waits a moment
 //! for the copy to drain; the player exits call it.
 //!
 //! Supported on Unix (Linux, macOS) via `dup2` pipes and on Windows via
 //! `SetStdHandle` pipes (including detached launcher sessions where there is
-//! no console and stdout/stderr start redirected to `NUL`).
+//! no console and stdout/stderr start redirected to `NUL`). On Windows the
+//! terminal copy is written with `WriteConsoleW` when the old handle is a
+//! console, so non-ASCII text shows right whatever the console code page.
+//!
+//! Known limits: an exit that skips [`finish`] (`std::process::exit` from
+//! deep in the game) can lose the last bytes still in the pipe; the panic
+//! text is safe because the hook writes it directly. A child process started
+//! with inherited standard streams holds the pipe open, so [`finish`] may
+//! stop waiting (after [`DRAIN`]) before the copy sees the end.
 //!
 //! `OPENBF_LOG=0` turns it off. Nothing here reaches the simulation.
 
@@ -403,6 +414,14 @@ mod imp {
             options: u32,
         ) -> Bool;
         fn CloseHandle(object: Handle) -> Bool;
+        fn GetConsoleMode(console: Handle, mode: *mut u32) -> Bool;
+        fn WriteConsoleW(
+            console: Handle,
+            buffer: *const u16,
+            chars: u32,
+            written: *mut u32,
+            reserved: *mut c_void,
+        ) -> Bool;
     }
 
     struct SendHandle(Handle);
@@ -438,8 +457,16 @@ mod imp {
         /// Restore each standard handle and close our pipe write end so the
         /// tee thread drains and exits cleanly.
         pub(super) fn finish(self, wait: Duration) {
-            let _ = std::io::stdout().flush();
-            let _ = std::io::stderr().flush();
+            // std's Windows stdout and stderr look the handle up and write
+            // to it while the stream's lock is held. Holding both locks here
+            // means no print on another thread is between those two steps
+            // when the handle is swapped and the pipe end closed.
+            let out = std::io::stdout();
+            let err = std::io::stderr();
+            let mut out = out.lock();
+            let mut err = err.lock();
+            let _ = out.flush();
+            let _ = err.flush();
             for s in &self.0 {
                 // SAFETY: `s.saved` was fetched from `GetStdHandle` and `s.writer`
                 // is owned by this `Stream` until closed here.
@@ -448,6 +475,8 @@ mod imp {
                     CloseHandle(s.writer.0);
                 }
             }
+            drop(err);
+            drop(out);
             let until = Instant::now() + wait;
             for s in self.0 {
                 let left = until.saturating_duration_since(Instant::now());
@@ -472,15 +501,8 @@ mod imp {
                 let cur = GetCurrentProcess();
                 let echo = if !saved.is_null()
                     && saved != INVALID_HANDLE
-                    && DuplicateHandle(
-                        cur,
-                        saved,
-                        cur,
-                        &mut echo_h,
-                        0,
-                        0,
-                        DUPLICATE_SAME_ACCESS,
-                    ) != 0
+                    && DuplicateHandle(cur, saved, cur, &mut echo_h, 0, 0, DUPLICATE_SAME_ACCESS)
+                        != 0
                 {
                     Some(std::fs::File::from_raw_handle(echo_h as RawHandle))
                 } else {
@@ -512,14 +534,55 @@ mod imp {
         }
     }
 
+    /// True when `h` is a console (not a file, pipe or NUL).
+    fn is_console(h: Handle) -> bool {
+        let mut mode = 0u32;
+        // SAFETY: `h` is a live handle owned by the caller; `mode` is a
+        // valid out pointer.
+        unsafe { GetConsoleMode(h, &mut mode) != 0 }
+    }
+
+    /// `text` to the console as UTF-16. A failed write is dropped.
+    fn write_console(h: Handle, text: &str) {
+        let wide: Vec<u16> = text.encode_utf16().collect();
+        let mut rest = &wide[..];
+        while !rest.is_empty() {
+            let chunk = rest.len().min(8192);
+            let mut written = 0u32;
+            // SAFETY: `rest[..chunk]` is valid for reads; `written` is a
+            // valid out pointer; the reserved argument must be NULL.
+            let ok = unsafe {
+                WriteConsoleW(
+                    h,
+                    rest.as_ptr(),
+                    chunk as u32,
+                    &mut written,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 || written == 0 {
+                return;
+            }
+            rest = &rest[(written as usize).min(rest.len())..];
+        }
+    }
+
     /// Everything the pipe receives, to the original handle (if attached) and
-    /// the log file, until the write handle closes.
+    /// the log file, until the write handle closes. A console gets the text
+    /// as UTF-16, decoded with a carry so a character split across two reads
+    /// is not broken; anything else gets the raw bytes.
     fn copy(
         mut reader: std::fs::File,
         mut echo: Option<std::fs::File>,
         file: &Shared,
         done: mpsc::Sender<()>,
     ) {
+        use std::os::windows::io::AsRawHandle;
+        let console = echo
+            .as_ref()
+            .map(|f| f.as_raw_handle() as Handle)
+            .filter(|&h| is_console(h));
+        let mut carry = super::Utf8Carry::default();
         let mut buf = [0u8; 8192];
         loop {
             let n = match reader.read(&mut buf) {
@@ -528,7 +591,9 @@ mod imp {
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => break,
             };
-            if let Some(ref mut out) = echo {
+            if let Some(h) = console {
+                write_console(h, &carry.push(&buf[..n]));
+            } else if let Some(ref mut out) = echo {
                 let _ = out.write_all(&buf[..n]);
             }
             let mut f = file.lock().unwrap_or_else(|e| e.into_inner());
@@ -539,9 +604,83 @@ mod imp {
     }
 }
 
+/// UTF-8 bytes that arrive in pieces, decoded to text. A character cut at
+/// the end of one piece is held until the next; invalid bytes become U+FFFD.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct Utf8Carry {
+    held: Vec<u8>,
+}
+
+#[cfg(any(windows, test))]
+impl Utf8Carry {
+    /// The text complete so far, after adding `bytes`.
+    fn push(&mut self, bytes: &[u8]) -> String {
+        self.held.extend_from_slice(bytes);
+        let mut out = String::new();
+        let mut rest: &[u8] = &self.held;
+        loop {
+            match std::str::from_utf8(rest) {
+                Ok(s) => {
+                    out.push_str(s);
+                    rest = &[];
+                    break;
+                }
+                Err(e) => {
+                    let good = e.valid_up_to();
+                    // from_utf8 already checked rest[..good].
+                    out.push_str(std::str::from_utf8(&rest[..good]).unwrap_or_default());
+                    match e.error_len() {
+                        Some(bad) => {
+                            out.push(char::REPLACEMENT_CHARACTER);
+                            rest = &rest[good + bad..];
+                        }
+                        // A character cut at the end: keep it for later.
+                        None => {
+                            rest = &rest[good..];
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.held = rest.to_vec();
+        out
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn utf8_carry_joins_a_character_split_across_reads() {
+        let text = "naive \u{e9}t\u{e9} \u{2014} \u{1f600} end";
+        let bytes = text.as_bytes();
+        // Every split point, including inside each multibyte character.
+        for cut in 0..=bytes.len() {
+            let mut c = Utf8Carry::default();
+            let mut got = c.push(&bytes[..cut]);
+            got.push_str(&c.push(&bytes[cut..]));
+            assert_eq!(got, text, "cut at {cut}");
+            assert!(c.held.is_empty());
+        }
+        // One byte at a time.
+        let mut c = Utf8Carry::default();
+        let got: String = bytes.iter().map(|b| c.push(&[*b])).collect();
+        assert_eq!(got, text);
+    }
+
+    #[test]
+    fn utf8_carry_replaces_invalid_bytes_and_keeps_going() {
+        let mut c = Utf8Carry::default();
+        assert_eq!(c.push(b"a\xffb"), "a\u{fffd}b");
+        // A lead byte then ASCII: the lead is invalid, the ASCII stays.
+        assert_eq!(c.push(b"\xe2x"), "\u{fffd}x");
+        // A cut lead byte is held, then completed.
+        assert_eq!(c.push(b"\xe2\x80"), "");
+        assert_eq!(c.push(b"\x94"), "\u{2014}");
+    }
 
     #[test]
     fn names_sort_by_time_and_read_as_utc() {
