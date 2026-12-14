@@ -246,12 +246,15 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
             card_id: Some("adrenaline".into()),
         }))
     );
-    // Defender selects "No Card" (index 1).
+    // The defender skips (misc, the map's end-turn press).
     m.galactic.card_pick_side = 1;
     m.galactic.cursor = 0;
-    m.step(key(|i| i.down = true), false, 0.1);
+    let skip = GcExtraInput {
+        end_turn: true,
+        ..Default::default()
+    };
     assert_eq!(
-        m.step(key(|i| i.confirm = true), false, 0.1),
+        m.step_galactic_with_extra(MenuInput::default(), false, skip),
         Some(ShellCommand::Galactic(GcUiCommand::PickCard {
             side: 1,
             card_id: None,

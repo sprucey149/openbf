@@ -103,10 +103,11 @@ fn site_owner_line(site: &super::GcSiteSummary) -> String {
     }
 }
 
-/// Number of unit cards shown per page on `GcPurchaseTab::Units` (2 columns x 4 rows).
+/// [ours] The Units grid: 2 columns x 4 rows of boxes, in centred shell
+/// units. replace: the PS2's soldier carousel (purchase_unit f20-f24).
 pub(crate) const PURCHASE_UNIT_PAGE: usize = 8;
 
-/// Unit showcase card box for `slot` (`0..8`) in 448-unit centred shell space.
+/// [ours] The Units grid box for `slot` (0..8). replace: the carousel.
 pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
     let col = (slot % 2) as f32;
     let row = (slot / 2) as f32;
@@ -115,30 +116,9 @@ pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
     [x0, y0, x0 + 228.0, y0 + 48.0]
 }
 
-/// Clickable stage box for the 3D bonus card carousel at relative offset `delta`
-/// (`-1` left neighbor, `0` focused center card, `+1` right neighbor).
-pub(crate) fn purchase_card_slot_rect(delta: isize) -> [f32; 4] {
-    match delta {
-        -1 => [92.0, 146.0, 192.0, 274.0],
-        0 => [196.0, 134.0, 316.0, 284.0],
-        _ => [320.0, 146.0, 420.0, 274.0],
-    }
-}
-
-/// Build Fleet centered action bar right above `INFO_WINDOW`.
+/// [ours] The Build Fleet bar above the info window. replace: the inline
+/// build on the galaxy screen (fleet main.f8).
 pub(crate) const PURCHASE_FLEET_BAR: [f32; 4] = [106.0, 288.0, 406.0, 288.0 + ROW_H];
-
-/// Clickable 3D held-card box on `GcScreen::CardPick` (`ifs_freeform_battle_card`:
-/// side-by-side cards at `spacing = 6.5, z = -25`).
-pub(crate) fn card_pick_slot_rect(index: usize, count: usize) -> [f32; 4] {
-    let w = 104.0;
-    let step = 116.0;
-    let cx = 256.0 + (index as f32 - (count.saturating_sub(1) as f32) * 0.5) * step;
-    [cx - w * 0.5, 114.0, cx + w * 0.5, 274.0]
-}
-
-/// "Skip Bonus" (`No Card`) bar centered right above `INFO_WINDOW` on `CardPick`.
-pub(crate) const CARD_PICK_SKIP_BAR: [f32; 4] = [146.0, 288.0, 366.0, 288.0 + ROW_H];
 
 /// One GC screen as the shared component that draws it.
 #[derive(Debug, Clone, PartialEq)]

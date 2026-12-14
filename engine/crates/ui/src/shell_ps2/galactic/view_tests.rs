@@ -357,14 +357,17 @@ fn a_laid_out_target_hits_itself_back() {
     m.step_galactic_with_extra(p.input, p.start, p.extra);
     assert_eq!((m.galactic.cursor, m.galactic.custom.difficulty), (4, 3));
 
-    // The purchase tabs.
+    // The purchase tabs: R1 from Bonus is Units.
     let mut m = menus_on(GcScreen::Purchase);
+    m.galactic.purchase_tab = GcPurchaseTab::Cards;
     m.galactic.shop_units = vec![shop_item("a", false, true)];
     let a = settled(&m);
-    let p = point_of(&m, &a, size, GcTarget::Tab(2)).expect("tab");
-    assert_eq!(target(&m, &a, p, size), Some(GcTarget::Tab(2)));
-    press_for(&mut m.galactic, GcTarget::Tab(2), true);
-    assert_eq!(m.galactic.purchase_tab, GcPurchaseTab::Fleet);
+    let r1 = GcTarget::Shoulder { right: true };
+    let p = point_of(&m, &a, size, r1).expect("tab");
+    assert_eq!(target(&m, &a, p, size), Some(r1));
+    let p = press_for(&mut m.galactic, r1, true);
+    m.step_galactic_with_extra(p.input, p.start, p.extra);
+    assert_eq!(m.galactic.purchase_tab, GcPurchaseTab::Units);
 }
 
 #[test]
@@ -376,6 +379,10 @@ fn a_watchers_dimmed_rows_are_not_hit() {
         name: "Adrenaline".into(),
         description: String::new(),
         slot: 0,
+    }];
+    m.galactic.overlay.cards = vec![GcProjectedCard {
+        index: 0,
+        rect: [600.0, 300.0, 700.0, 420.0],
     }];
     let a = settled(&m);
     assert!(point_of(&m, &a, size, GcTarget::Row(0)).is_some());

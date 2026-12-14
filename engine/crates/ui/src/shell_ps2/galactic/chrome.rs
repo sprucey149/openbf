@@ -102,12 +102,11 @@ pub(crate) fn gc_team_rgb(side: Option<u8>) -> [f32; 3] {
 
 /// The optional GC shell sheets the screens draw by fixed name; the game
 /// records which ones the bake holds in `HudArt::gc_sheets`.
-pub const GC_FIXED_SHEETS: [&str; 8] = [
+pub const GC_FIXED_SHEETS: [&str; 7] = [
     "seal_rep",
     "seal_cis",
     "seal_all",
     "seal_imp",
-    "lock_icon",
     "planetgraphic_halo",
     "planetgraphic_cursor",
     "star_flare",
@@ -186,15 +185,6 @@ pub(crate) fn shoulder_tab_hit(size: [f32; 2], point: [f32; 2]) -> Option<bool> 
         return Some(true);
     }
     None
-}
-
-/// Whether a point is on the drawn title tab.
-pub(crate) fn title_tab_hit(size: [f32; 2], point: [f32; 2]) -> bool {
-    let c = screen_at(size, Anchor::Centre);
-    let x = (point[0] - c.origin[0]) / c.scale[0];
-    let y = (point[1] - c.origin[1]) / c.scale[1];
-    let half = TITLE_W * 0.5;
-    (TAB_Y[0]..=TAB_Y[1]).contains(&y) && (256.0 - half..=256.0 + half).contains(&x)
 }
 
 impl Ctx<'_> {

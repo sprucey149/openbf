@@ -3,14 +3,9 @@
 //! (the cursor, the site, the highlighted marker) and a click confirms, so the
 //! mouse goes through the same `step_*` code as the pad and the keyboard.
 
-use super::chrome::{
-    shoulder_tab_hit, title_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP,
-};
+use super::chrome::{shoulder_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP};
 use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
-use super::view::{
-    self, card_pick_slot_rect, purchase_card_slot_rect, purchase_unit_rect, GcPage,
-    CARD_PICK_SKIP_BAR, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
-};
+use super::view::{self, purchase_unit_rect, GcPage, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
@@ -35,8 +30,15 @@ pub enum GcTarget {
         row: usize,
         right: bool,
     },
-    /// A purchase tab.
+    /// A value stack's class tab.
     Tab(usize),
+    /// An L1 (`right = false`) or R1 tab in the top bar: a click presses it.
+    Shoulder {
+        right: bool,
+    },
+    /// A Bonus card off the cursor: a click turns the arc to it, a hover
+    /// does nothing (the arc would turn under the pointer).
+    Card(usize),
     /// The scenario list's difficulty line, its lower or higher half.
     Difficulty {
         right: bool,
@@ -162,6 +164,12 @@ pub fn gc_target_at(
         }
         GcPage::List(v) => list_target(body, &v, point, size),
         GcPage::Galaxy => {
+            // The Bonus / Units tabs, drawn only when the player can act.
+            if gc.can_act {
+                if let Some(right) = shoulder_tab_hit(size, point) {
+                    return Some(GcTarget::Shoulder { right });
+                }
+            }
             let s = pixel_screen(size);
             let p = [point[0] / s.scale[0], point[1] / s.scale[1]];
             // The chrome covers the scene: the letterbox bars, the info
@@ -226,72 +234,43 @@ pub fn gc_target_at(
                 .map(GcTarget::Site)
         }
         GcPage::Purchase => {
-            let tab_idx = GcPurchaseTab::ALL
-                .iter()
-                .position(|t| *t == gc.purchase_tab)
-                .unwrap_or(0);
-            if let Some(is_right) = shoulder_tab_hit(size, point) {
-                let n = GcPurchaseTab::ALL.len();
-                let next = if is_right {
-                    (tab_idx + 1) % n
-                } else {
-                    (tab_idx + n - 1) % n
-                };
-                return Some(GcTarget::Tab(next));
-            }
-            if title_tab_hit(size, point) {
-                return Some(GcTarget::Tab(tab_idx));
+            if let Some(right) = shoulder_tab_hit(size, point) {
+                return Some(GcTarget::Shoulder { right });
             }
             let c = centre_units(point, size);
+            let buyable = |owned: bool, affordable: bool| !owned && affordable && gc.can_act;
             match gc.purchase_tab {
                 GcPurchaseTab::Units => {
-                    let page_start = (gc.cursor / PURCHASE_UNIT_PAGE) * PURCHASE_UNIT_PAGE;
-                    let page_end = (page_start + PURCHASE_UNIT_PAGE).min(gc.shop_units.len());
-                    for (slot, i) in (page_start..page_end).enumerate() {
-                        if inside(purchase_unit_rect(slot), c) {
-                            let item = &gc.shop_units[i];
-                            let locked = item.owned || !item.affordable || !gc.can_act;
-                            return (!locked).then_some(GcTarget::Row(i));
-                        }
-                    }
-                    None
+                    let first = (gc.cursor / PURCHASE_UNIT_PAGE) * PURCHASE_UNIT_PAGE;
+                    let last = (first + PURCHASE_UNIT_PAGE).min(gc.shop_units.len());
+                    let i = (first..last).find(|&i| inside(purchase_unit_rect(i - first), c))?;
+                    let item = &gc.shop_units[i];
+                    buyable(item.owned, item.affordable).then_some(GcTarget::Row(i))
                 }
+                // The drawn cards, nearest first: the focused one buys,
+                // another turns the arc to it.
                 GcPurchaseTab::Cards => {
-                    let n = gc.shop_cards.len();
-                    if n == 0 {
-                        return None;
+                    let card = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
+                    let item = gc.shop_cards.get(card.index)?;
+                    if card.index != gc.cursor {
+                        return Some(GcTarget::Card(card.index));
                     }
-                    for delta in [0isize, -1, 1] {
-                        if inside(purchase_card_slot_rect(delta), c) {
-                            let idx = (gc.cursor as isize + delta).rem_euclid(n as isize) as usize;
-                            let item = &gc.shop_cards[idx];
-                            let locked = !item.affordable || !gc.has_free_card_slot() || !gc.can_act;
-                            return (!locked).then_some(GcTarget::Row(idx));
-                        }
-                    }
-                    None
+                    let ok = buyable(false, item.affordable) && gc.has_free_card_slot();
+                    ok.then_some(GcTarget::Row(card.index))
                 }
                 GcPurchaseTab::Fleet => {
-                    let locked = !gc.can_act || !gc.can_build_fleet_here || gc.credits < gc.fleet_cost;
-                    (!locked && inside(PURCHASE_FLEET_BAR, c)).then_some(GcTarget::Row(0))
+                    let ok = gc.can_act && gc.can_build_fleet_here && gc.credits >= gc.fleet_cost;
+                    (ok && inside(PURCHASE_FLEET_BAR, c)).then_some(GcTarget::Row(0))
                 }
             }
         }
+        // The drawn cards (they do not move when focused).
         GcPage::CardPick => {
             if !gc.can_act {
                 return None;
             }
-            let c = centre_units(point, size);
-            let count = gc.card_pick_choices.len();
-            for i in 0..count {
-                if inside(card_pick_slot_rect(i, count), c) {
-                    return Some(GcTarget::Row(i));
-                }
-            }
-            if inside(CARD_PICK_SKIP_BAR, c) {
-                return Some(GcTarget::Row(count));
-            }
-            None
+            let card = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
+            (card.index < gc.card_pick_choices.len()).then_some(GcTarget::Row(card.index))
         }
     }
 }
@@ -349,13 +328,14 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
             p.input.left = click && !right;
             p.input.right = click && right;
         }
-        GcTarget::Tab(tab) => {
+        GcTarget::Tab(_) => {}
+        GcTarget::Shoulder { right } => {
+            p.extra.prev_fleet = click && !right;
+            p.extra.next_fleet = click && right;
+        }
+        GcTarget::Card(i) => {
             if click {
-                let tab = GcPurchaseTab::ALL[tab.min(GcPurchaseTab::ALL.len() - 1)];
-                if tab != gc.purchase_tab {
-                    gc.purchase_tab = tab;
-                    gc.cursor = 0;
-                }
+                gc.cursor = i;
             }
         }
         GcTarget::Difficulty { right } | GcTarget::ActionStep { right } => {
