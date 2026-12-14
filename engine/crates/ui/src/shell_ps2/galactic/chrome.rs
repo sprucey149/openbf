@@ -104,12 +104,11 @@ pub(crate) fn gc_team_rgb(side: Option<u8>) -> [f32; 3] {
 
 /// The optional GC shell sheets the screens draw by fixed name; the game
 /// records which ones the bake holds in `HudArt::gc_sheets`.
-pub const GC_FIXED_SHEETS: [&str; 8] = [
+pub const GC_FIXED_SHEETS: [&str; 7] = [
     "seal_rep",
     "seal_cis",
     "seal_all",
     "seal_imp",
-    "lock_icon",
     "planetgraphic_halo",
     "planetgraphic_cursor",
     "star_flare",
@@ -126,6 +125,10 @@ pub(crate) fn seal_sheet(side_code: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+
+/// PS2 `ifs_freeform_purchase_tech` `UpdateAction` (main.f6 pc 60-74):
+/// unaffordable item caption/subcaption tint `(165, 60, 60)`.
+pub(crate) const UNAFFORDABLE_TINT: Tint = ([165.0, 60.0, 60.0], 1.0);
 
 /// Bottom `NewButtonWindow` info box content (`ifs_freeform_main` main.f40
 /// pc 164-271: caption left, subcaption right, info text beneath), each with
@@ -158,11 +161,32 @@ pub(crate) struct GcChrome {
     pub left_tab: Option<GcTab>,
     pub right_tab: Option<GcTab>,
     pub show_player_strip: bool,
+    /// Optional override for the player strip: `(side, label, optional_credits)`.
+    pub player_strip_override: Option<(u8, String, Option<u32>)>,
     pub info_box: Option<GcInfoBox>,
     /// Bottom-left corner prompts: `[lower (back), upper (help)]`.
     pub left_prompts: [Option<GcPrompt>; 2],
     /// Bottom-right corner prompts: `[lower (accept), upper (misc)]`.
     pub right_prompts: [Option<GcPrompt>; 2],
+}
+
+/// Which shoulder tab a point is on: `Some(false)` for L1, `Some(true)`
+/// for R1. Matches the drawn tab bars (and their icons) on the centred screen.
+pub(crate) fn shoulder_tab_hit(size: [f32; 2], point: [f32; 2]) -> Option<bool> {
+    let c = screen_at(size, Anchor::Centre);
+    let x = (point[0] - c.origin[0]) / c.scale[0];
+    let y = (point[1] - c.origin[1]) / c.scale[1];
+    if !(TAB_Y[0]..=LETTERBOX_TOP).contains(&y) {
+        return None;
+    }
+    let half = TAB_W * 0.5;
+    if (SAFE_X[0]..=L1_CENTRE + half).contains(&x) {
+        return Some(false);
+    }
+    if (R1_CENTRE - half..=SAFE_X[1]).contains(&x) {
+        return Some(true);
+    }
+    None
 }
 
 impl Ctx<'_> {
@@ -194,23 +218,22 @@ impl Ctx<'_> {
 
         // The title tab (`bf2_buttons_top*`, gamefont_small in the title colour).
         if !chrome.title.is_empty() {
-            let rect = [
-                256.0 - TITLE_W * 0.5,
-                TAB_Y[0],
-                256.0 + TITLE_W * 0.5,
-                TAB_Y[1],
-            ];
+            // A title too long for the tab wraps to two lines and the tab
+            // grows upward ("Choose Bonus" on the PS2's Card Pick, frame 13).
+            let room = TITLE_W - 24.0;
+            let mut lines = self.wrapped(&HELP, &chrome.title, room);
+            lines.truncate(2);
+            let rows = lines.len().max(1) as f32;
+            let top = TAB_Y[0].min(TAB_Y[1] - rows * HELP.line - 8.0);
+            let rect = [256.0 - TITLE_W * 0.5, top, 256.0 + TITLE_W * 0.5, TAB_Y[1]];
             self.bar(&centre, rect, TITLE_PIECES);
-            let title = self.ellipsized(&HELP, &chrome.title, TITLE_W - 24.0);
-            let y = (TAB_Y[0] + TAB_Y[1] - HELP.size) * 0.5;
-            self.text(
-                &centre,
-                &HELP,
-                &title,
-                (256.0, y),
-                HAlign::Center,
-                tint::TITLE,
-            );
+            let mut y = (top + TAB_Y[1] - rows * HELP.line) * 0.5 + (HELP.line - HELP.size) * 0.5;
+            for line in &lines {
+                let fitted = self.ellipsized(&HELP, line, room);
+                let at = (256.0, y);
+                self.text(&centre, &HELP, &fitted, at, HAlign::Center, tint::TITLE);
+                y += HELP.line;
+            }
         }
 
         let icon_set = self.art.icons.set;
@@ -222,20 +245,32 @@ impl Ctx<'_> {
         }
 
         if chrome.show_player_strip {
-            let team_rgb = gc_team_rgb(Some(gc.active_side));
+            let (side, label, credits) = match &chrome.player_strip_override {
+                Some((side, label, cr)) => (*side, label.clone(), *cr),
+                None => (gc.active_side, side_with_commander(gc), Some(gc.credits)),
+            };
+            let team_rgb = gc_team_rgb(Some(side));
+            let side_code = gc
+                .side_codes
+                .get(usize::from(side))
+                .map(String::as_str)
+                .filter(|c| !c.is_empty())
+                .unwrap_or(gc.active_side_code.as_str());
             // An older bake lacks the seals: skip rather than draw a square.
-            let seal = seal_sheet(&gc.active_side_code).filter(|s| self.art.gc_sheets.contains(*s));
+            let seal = seal_sheet(side_code).filter(|s| self.art.gc_sheets.contains(*s));
             if let Some(seal) = seal {
                 let r = [256.0 - 16.0, STRIP_Y[0], 256.0 + 16.0, STRIP_Y[1]];
                 self.sheet_tinted(&centre, r, [0.0, 0.0, 1.0, 1.0], seal, (team_rgb, 0.7));
             }
             let y = (STRIP_Y[0] + STRIP_Y[1] - BODY.size) * 0.5;
-            let name = self.ellipsized(&BODY, &side_with_commander(gc), STRIP_NAME_X - 80.0);
+            let name = self.ellipsized(&BODY, &label, STRIP_NAME_X - 80.0);
             let at = (STRIP_NAME_X, y);
             self.text(&centre, &BODY, &name, at, HAlign::Right, (team_rgb, 0.7));
-            let credits = format!("{} Credits", gc.credits);
-            let at = (STRIP_CREDITS_X, y);
-            self.text(&centre, &BODY, &credits, at, HAlign::Left, tint::TITLE);
+            if let Some(cr) = credits {
+                let credits = format!("{cr} Credits");
+                let at = (STRIP_CREDITS_X, y);
+                self.text(&centre, &BODY, &credits, at, HAlign::Left, tint::TITLE);
+            }
         }
 
         // The info window: caption and subcaption (gamefont_small) on its
@@ -264,11 +299,19 @@ impl Ctx<'_> {
                     info.subcaption_tint,
                 );
             }
+            // Wrap the info text by words, at most three lines.
             let mut y = INFO_TEXT_Y;
-            for (line, style) in info.lines.iter().take(3) {
-                let fitted = self.ellipsized(&LIST, line, r - l);
-                self.text(&centre, &LIST, &fitted, (l, y), HAlign::Left, *style);
-                y += LIST.line;
+            let mut drawn = 0usize;
+            'lines: for (line, style) in &info.lines {
+                for row in self.wrapped(&LIST, line, r - l) {
+                    let fitted = self.ellipsized(&LIST, &row, r - l);
+                    self.text(&centre, &LIST, &fitted, (l, y), HAlign::Left, *style);
+                    y += LIST.line;
+                    drawn += 1;
+                    if drawn >= 3 {
+                        break 'lines;
+                    }
+                }
             }
         }
 

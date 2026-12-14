@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 use std::path::Path;
 
+use core::fmath::FloatExt;
 use galactic::{GcState, SiteOwner};
 use glam::{Mat4, Vec2, Vec3};
 use manifest::galactic::{Anchor, Body, BodyKind, SiteMarker, SiteRole};
@@ -25,12 +26,15 @@ use super::gal::{
 
 #[path = "galaxy/nav.rs"]
 mod nav;
+#[path = "galaxy/showcase.rs"]
+mod showcase;
 #[cfg(test)]
 #[path = "galaxy/tests.rs"]
 mod tests;
 
 #[allow(unused_imports)]
 pub(super) use nav::{GalaxyNavEvent, GalaxyNavInput, GalaxyNavState, StickNav};
+pub(super) use showcase::GalaxyShowcase;
 
 /// All planet, moon, and station globe instances in `bf2_gal1`.
 const ALL_PLANET_GLOBES: &[&str] = &[
@@ -49,7 +53,25 @@ const FLEET_MODEL_CLASSES: &[&str] = &[
     "gal_prp_stardestroyer",
 ];
 
+/// Bonus card 3D shell meshes baked in `bf2_gal1/models/` (`ifs_freeform_purchase_tech`
+/// `ifs_purchase_tech_table` and `ifs_purchase_tech_empty`).
+const CARD_MODEL_CLASSES: &[&str] = &[
+    "gal_shell_adrenaline",
+    "gal_shell_advanced_armor",
+    "gal_shell_bacta_refinery",
+    "gal_shell_blaster_amplification",
+    "gal_shell_defense_grid",
+    "gal_shell_empty",
+    "gal_shell_espionage",
+    "gal_shell_leadership",
+    "gal_shell_reinforcements",
+    "gal_shell_smuggling",
+    "gal_shell_supply_cache",
+    "gal_shell_surveillance",
+];
+
 const FLEET_TPL_PREFIX: &str = "__fleet_tpl::";
+const CARD_TPL_PREFIX: &str = "__card_tpl::";
 const STANDIN_GLOBE_NAME: &str = "__standin_globe";
 const STANDIN_GLOBE_CLASS: &str = "gal_prp_yavin";
 
@@ -162,7 +184,12 @@ pub(super) struct GalaxyView {
     systems: HashMap<String, ModelGroup>,
     orbital_props: HashMap<String, ModelGroup>,
     fleet_templates: HashMap<String, Vec<(usize, Mat4)>>,
+    fleet_radii: HashMap<String, f32>,
+    card_templates: HashMap<String, Vec<(usize, Mat4)>>,
     standin_globe: Vec<(usize, Mat4)>,
+    showcase: GalaxyShowcase,
+    /// Half the card plate's width and height (gal_shell_empty's bounds).
+    card_half: [f32; 2],
     /// `<node>_camera` poses (keyed by lowercase node stem).
     cameras: HashMap<String, Camera>,
     /// Each globe's radius (its model's farthest vertex, scaled), keyed as
@@ -711,6 +738,32 @@ impl GalaxyView {
                 });
             }
         }
+        for &model_name in CARD_MODEL_CLASSES {
+            if scene.meshes.contains_key(model_name) {
+                if scene.resolve_class(model_name).is_none() {
+                    scene.manifest.classes.push(manifest::ManifestClass {
+                        name: model_name.to_owned(),
+                        base: "prop".to_owned(),
+                        geometry: Some(model_name.to_owned()),
+                        collision: Vec::new(),
+                        door: None,
+                        hardpoints: Vec::new(),
+                        attach: Vec::new(),
+                        build_zone: None,
+                        lights: Vec::new(),
+                        effects: Vec::new(),
+                        turret_rig: None,
+                    });
+                }
+                scene.manifest.instances.push(ManifestInstance {
+                    class: model_name.to_owned(),
+                    name: format!("{CARD_TPL_PREFIX}{model_name}"),
+                    rotation: identity_rot,
+                    translation: [0.0, 0.0, 0.0],
+                    props: Vec::new(),
+                });
+            }
+        }
         if scene.resolve_class(STANDIN_GLOBE_CLASS).is_some() {
             scene.manifest.instances.push(ManifestInstance {
                 class: STANDIN_GLOBE_CLASS.to_owned(),
@@ -737,6 +790,7 @@ impl GalaxyView {
             (far > 0.0).then_some(far * scale.max(1.0e-3))
         };
         let mut globe_radii = HashMap::new();
+        let mut fleet_radii = HashMap::new();
         let mut standin_radius = None;
         for inst in &scene.manifest.instances {
             let key = inst.name.to_ascii_lowercase();
@@ -744,10 +798,27 @@ impl GalaxyView {
                 if let Some(r) = model_radius(&inst.class, inst.rotation) {
                     globe_radii.insert(key, r);
                 }
+            } else if let Some(class_key) = key.strip_prefix(FLEET_TPL_PREFIX) {
+                if let Some(r) = model_radius(&inst.class, inst.rotation) {
+                    fleet_radii.insert(class_key.to_owned(), r);
+                }
             } else if key == STANDIN_GLOBE_NAME.to_ascii_lowercase() {
                 standin_radius = model_radius(&inst.class, inst.rotation);
             }
         }
+        // The card plate's half width (x) and height (z), from its mesh.
+        let card_half = scene
+            .resolve_model("gal_shell_empty")
+            .and_then(|m| scene.meshes.get(m))
+            .and_then(|mesh| {
+                let (mut x, mut z) = (0.0f32, 0.0f32);
+                for p in &mesh.positions {
+                    x = x.fmax(p[0].abs());
+                    z = z.fmax(p[2].abs());
+                }
+                (x > 0.0 && z > 0.0).then_some([x, z])
+            })
+            .unwrap_or(showcase::CARD_HALF_FALLBACK);
 
         let gpu = match game::viewer::upload_scene(r, &scene) {
             Ok(gpu) => gpu,
@@ -761,6 +832,7 @@ impl GalaxyView {
         let mut systems: HashMap<String, ModelGroup> = HashMap::new();
         let mut orbital_props: HashMap<String, ModelGroup> = HashMap::new();
         let mut fleet_templates: HashMap<String, Vec<(usize, Mat4)>> = HashMap::new();
+        let mut card_templates: HashMap<String, Vec<(usize, Mat4)>> = HashMap::new();
         let mut standin_globe = Vec::new();
         let mut galaxy_draws = Vec::new();
 
@@ -772,6 +844,9 @@ impl GalaxyView {
             let center = Vec3::from(inst.translation);
             if let Some(class_key) = key.strip_prefix(FLEET_TPL_PREFIX) {
                 let dst = fleet_templates.entry(class_key.to_owned()).or_default();
+                collect_range(&gpu.draws, range.clone(), dst);
+            } else if let Some(class_key) = key.strip_prefix(CARD_TPL_PREFIX) {
+                let dst = card_templates.entry(class_key.to_owned()).or_default();
                 collect_range(&gpu.draws, range.clone(), dst);
             } else if key == STANDIN_GLOBE_NAME {
                 collect_range(&gpu.draws, range.clone(), &mut standin_globe);
@@ -812,7 +887,11 @@ impl GalaxyView {
             systems,
             orbital_props,
             fleet_templates,
+            fleet_radii,
+            card_templates,
             standin_globe,
+            showcase: GalaxyShowcase::None,
+            card_half,
             cameras,
             globe_radii,
             standin_radius,
@@ -835,13 +914,13 @@ impl GalaxyView {
     }
 
     /// Choose the PS2 camera mode for the current GC UI screen:
-    /// - `BodyView` -> Zoom 2 (`<planet>_camera`)
+    /// - `BodyView` / `CardPick` -> Zoom 2 (`<planet>_camera`)
     /// - `GalaxyOverview` -> Zoom 1 tracking selected body (or Zoom 0 if zoomed out)
     /// - Other galaxy-backdrop screens -> Zoom 0 overview
     pub(super) fn mode_for_ui(gc: &ui::shell_ps2::galactic::GcUiState) -> GalaxyCameraMode {
         use ui::shell_ps2::galactic::GcScreen;
         match gc.screen {
-            GcScreen::BodyView => gc
+            GcScreen::BodyView | GcScreen::CardPick => gc
                 .current_body()
                 .map(|b| GalaxyCameraMode::Body(b.id.clone()))
                 .unwrap_or(GalaxyCameraMode::Overview),
@@ -1133,7 +1212,10 @@ impl GalaxyView {
             }
         }
 
-        let lights = match &self.camera_mode {
+        // The camera-space cards or ship over the scene.
+        let showcase_lights = self.push_showcase(&mut draws);
+
+        let mut lights = match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_lights.clone(),
             GalaxyCameraMode::Zoom1(body_id) => {
                 let mut combined = state
@@ -1167,6 +1249,16 @@ impl GalaxyView {
                 .cloned()
                 .unwrap_or_else(|| self.overview_lights.clone()),
         };
+        if !showcase_lights.is_empty() {
+            let mut combined = showcase_lights;
+            for l in lights {
+                if combined.len() >= 16 {
+                    break;
+                }
+                combined.push(l);
+            }
+            lights = combined;
+        }
 
         let particles = self
             .galaxy
@@ -1306,6 +1398,8 @@ impl GalaxyView {
                 selected_fleet_body,
                 ghost_at,
             );
+        } else if matches!(gc_ui.screen, GcScreen::Purchase | GcScreen::CardPick) {
+            overlay.cards = self.showcase_cards(gc_ui, state, viewport);
         } else if gc_ui.screen == GcScreen::BodyView {
             if let Some(body) = gc_ui.current_body() {
                 for bcn in self.project_site_beacons(state, &body.id, viewport) {

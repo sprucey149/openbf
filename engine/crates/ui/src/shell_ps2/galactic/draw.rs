@@ -151,6 +151,8 @@ impl Ctx<'_> {
                 }
                 self.body_focus_chrome(gc, size, &m.back, &m.select);
             }
+            GcPage::Purchase => self.purchase_page(gc, size, m.on_page, pulse, &m.back),
+            GcPage::CardPick => self.card_pick_page(gc, size),
         }
 
         self.gc_view_menus(gc, anims, size);
@@ -196,6 +198,7 @@ impl Ctx<'_> {
             left_tab,
             right_tab,
             show_player_strip: true,
+            player_strip_override: None,
             info_box: galaxy_info_box(gc),
             left_prompts: [
                 Some(GcPrompt {
@@ -263,6 +266,7 @@ impl Ctx<'_> {
             left_tab: None,
             right_tab: None,
             show_player_strip: false,
+            player_strip_override: None,
             info_box,
             left_prompts: [
                 Some(GcPrompt {

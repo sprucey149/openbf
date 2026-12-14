@@ -3,9 +3,9 @@
 //! (the cursor, the site, the highlighted marker) and a click confirms, so the
 //! mouse goes through the same `step_*` code as the pad and the keyboard.
 
-use super::chrome::{INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP};
+use super::chrome::{shoulder_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP};
 use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
-use super::view::{self, GcPage};
+use super::view::{self, purchase_unit_rect, GcPage, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
@@ -28,8 +28,15 @@ pub enum GcTarget {
         row: usize,
         right: bool,
     },
-    /// A purchase tab.
+    /// A value stack's class tab.
     Tab(usize),
+    /// An L1 (`right = false`) or R1 tab in the top bar: a click presses it.
+    Shoulder {
+        right: bool,
+    },
+    /// A Bonus card off the cursor: a click turns the arc to it, a hover
+    /// does nothing (the arc would turn under the pointer).
+    Card(usize),
     /// The body view's action bar: its middle, or its `<` / `>` ends.
     Action,
     ActionStep {
@@ -138,6 +145,12 @@ pub fn gc_target_at(
         }
         GcPage::List(v) => list_target(body, &v, point, size),
         GcPage::Galaxy => {
+            // The Bonus / Units tabs, drawn only when the player can act.
+            if gc.can_act {
+                if let Some(right) = shoulder_tab_hit(size, point) {
+                    return Some(GcTarget::Shoulder { right });
+                }
+            }
             let s = pixel_screen(size);
             let p = [point[0] / s.scale[0], point[1] / s.scale[1]];
             // The chrome covers the scene: the letterbox bars, the info
@@ -201,6 +214,45 @@ pub fn gc_target_at(
                 .and_then(|(_, b)| site_ids.iter().position(|id| *id == b.site_id))
                 .map(GcTarget::Site)
         }
+        GcPage::Purchase => {
+            if let Some(right) = shoulder_tab_hit(size, point) {
+                return Some(GcTarget::Shoulder { right });
+            }
+            let c = centre_units(point, size);
+            let buyable = |owned: bool, affordable: bool| !owned && affordable && gc.can_act;
+            match gc.purchase_tab {
+                GcPurchaseTab::Units => {
+                    let first = (gc.cursor / PURCHASE_UNIT_PAGE) * PURCHASE_UNIT_PAGE;
+                    let last = (first + PURCHASE_UNIT_PAGE).min(gc.shop_units.len());
+                    let i = (first..last).find(|&i| inside(purchase_unit_rect(i - first), c))?;
+                    let item = &gc.shop_units[i];
+                    buyable(item.owned, item.affordable).then_some(GcTarget::Row(i))
+                }
+                // The drawn cards, nearest first: the focused one buys,
+                // another turns the arc to it.
+                GcPurchaseTab::Cards => {
+                    let card = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
+                    let item = gc.shop_cards.get(card.index)?;
+                    if card.index != gc.cursor {
+                        return Some(GcTarget::Card(card.index));
+                    }
+                    let ok = buyable(false, item.affordable) && gc.has_free_card_slot();
+                    ok.then_some(GcTarget::Row(card.index))
+                }
+                GcPurchaseTab::Fleet => {
+                    let ok = gc.can_act && gc.can_build_fleet_here && gc.credits >= gc.fleet_cost;
+                    (ok && inside(PURCHASE_FLEET_BAR, c)).then_some(GcTarget::Row(0))
+                }
+            }
+        }
+        // The drawn cards (they do not move when focused).
+        GcPage::CardPick => {
+            if !gc.can_act {
+                return None;
+            }
+            let card = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
+            (card.index < gc.card_pick_choices.len()).then_some(GcTarget::Row(card.index))
+        }
     }
 }
 
@@ -257,13 +309,14 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
             p.input.left = click && !right;
             p.input.right = click && right;
         }
-        GcTarget::Tab(tab) => {
+        GcTarget::Tab(_) => {}
+        GcTarget::Shoulder { right } => {
+            p.extra.prev_fleet = click && !right;
+            p.extra.next_fleet = click && right;
+        }
+        GcTarget::Card(i) => {
             if click {
-                let tab = GcPurchaseTab::ALL[tab.min(GcPurchaseTab::ALL.len() - 1)];
-                if tab != gc.purchase_tab {
-                    gc.purchase_tab = tab;
-                    gc.cursor = 0;
-                }
+                gc.cursor = i;
             }
         }
         GcTarget::ActionStep { right } => {

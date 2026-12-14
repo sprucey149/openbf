@@ -1579,6 +1579,10 @@ impl App {
                 ) {
                     let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
+                    gv.set_showcase(galaxy::GalaxyView::showcase_for_ui(
+                        &front.menus.galactic,
+                        state,
+                    ));
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);
                     (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);

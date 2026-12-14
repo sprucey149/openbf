@@ -247,12 +247,15 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
             card_id: Some("adrenaline".into()),
         }))
     );
-    // Defender selects "No Card" (index 1).
+    // The defender skips (misc, the map's end-turn press).
     m.galactic.card_pick_side = 1;
     m.galactic.cursor = 0;
-    m.step(key(|i| i.down = true), false, 0.1);
+    let skip = GcExtraInput {
+        end_turn: true,
+        ..Default::default()
+    };
     assert_eq!(
-        m.step(key(|i| i.confirm = true), false, 0.1),
+        m.step_galactic_with_extra(MenuInput::default(), false, skip),
         Some(ShellCommand::Galactic(GcUiCommand::PickCard {
             side: 1,
             card_id: None,
@@ -829,26 +832,37 @@ fn unaffordable_buys_are_asked_for_so_the_advisor_can_refuse_them() {
         ..Default::default()
     };
     let confirm = key(|i| i.confirm = true);
+    let none = GcExtraInput::default();
     assert_eq!(
-        step_purchase(&mut gc, confirm),
+        step_purchase(&mut gc, confirm, none),
         (Some(GcUiCommand::BuyUnit { unit_id: "sniper".into() }), false, None)
     );
     gc.cursor = 1;
-    assert_eq!(step_purchase(&mut gc, confirm).0, None, "owned");
+    assert_eq!(step_purchase(&mut gc, confirm, none).0, None, "owned");
     gc.purchase_tab = GcPurchaseTab::Cards;
     gc.cursor = 0;
     assert_eq!(
-        step_purchase(&mut gc, confirm).0,
+        step_purchase(&mut gc, confirm, none).0,
         Some(GcUiCommand::BuyCard { card_id: "adrenaline".into() })
     );
     gc.held_cards = [Some("a".into()), Some("b".into()), Some("c".into())];
-    assert_eq!(step_purchase(&mut gc, confirm).0, None, "no free slot");
+    assert_eq!(step_purchase(&mut gc, confirm, none).0, None, "no free slot");
     gc.purchase_tab = GcPurchaseTab::Fleet;
     gc.can_build_fleet_here = true;
     gc.credits = 0;
     gc.fleet_cost = 100;
     assert!(matches!(
-        step_purchase(&mut gc, confirm).0,
+        step_purchase(&mut gc, confirm, none).0,
         Some(GcUiCommand::BuildFleet { .. })
     ));
+    // PS2 L1/R1 shoulder buttons cycle Purchase tabs.
+    step_purchase(
+        &mut gc,
+        MenuInput::default(),
+        GcExtraInput {
+            next_fleet: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(gc.purchase_tab, GcPurchaseTab::Units);
 }
