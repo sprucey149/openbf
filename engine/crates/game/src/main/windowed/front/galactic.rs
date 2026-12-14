@@ -2063,7 +2063,10 @@ impl GcSession {
                 self.ask_launch(res)
             }
             // The shell opens the shared Options pages over the GC screens.
-            GcUiCommand::OpenOptions | GcUiCommand::HurryReplay | GcUiCommand::NameSave { .. } => {
+            GcUiCommand::OpenOptions
+            | GcUiCommand::HurryReplay
+            | GcUiCommand::NameSave { .. }
+            | GcUiCommand::RenameSave { .. } => {
                 GcCommandResult::Stay
             }
             GcUiCommand::ReturnToShell | GcUiCommand::QuitToShell => {

@@ -6,11 +6,12 @@
 use super::chrome::{SAFE_H, SAFE_TOP};
 use super::{
     gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcVictoryType, GcViewMenu,
-    GC_MENU_ROWS,
+    SaveAskKind, GC_MENU_ROWS,
 };
 use crate::pause_draw::{StackView, ViewRow};
 use crate::shell_ps2::campaign_saves::{
-    list_first, list_first_in, list_window_h, ListPopup, ListRow, ListView, YESNO,
+    list_first, list_first_in, list_window_h, ListPopup, ListRow, ListView, LOADSAVE2, OPTIONS,
+    YESNO,
 };
 use crate::shell_ps2::{RowId, Stack, StackRow};
 use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
@@ -533,7 +534,7 @@ fn saves(gc: &GcUiState, back: &str) -> ListView {
     let save_selected = selected
         .checked_sub(usize::from(gc.saves_mode_save))
         .is_some_and(|i| i < gc.saves.len());
-    let asking = gc.delete_confirm.is_some();
+    let asking = gc.save_ask.is_some();
     ListView {
         title: if gc.saves_mode_save {
             "Save Galactic Conquest".into()
@@ -549,15 +550,19 @@ fn saves(gc: &GcUiState, back: &str) -> ListView {
         selected,
         empty: (count == 0).then(|| "No Saved Games Available".into()),
         shown: !asking,
-        popup: asking.then(|| ListPopup {
-            text: "Are you sure you want to delete this saved game?".into(),
-            buttons: popup_buttons(&["Yes", "No"], usize::from(!gc.delete_focus_yes)),
-            spec: &YESNO,
+        popup: gc.save_ask.as_ref().map(|ask| ListPopup {
+            text: gc.save_ask_text().unwrap_or_default(),
+            buttons: popup_buttons(ask.kind.buttons(), gc.save_ask_focus),
+            spec: match ask.kind {
+                SaveAskKind::Options => &OPTIONS,
+                SaveAskKind::Delete => &YESNO,
+                SaveAskKind::Load => &LOADSAVE2,
+            },
         }),
         message: gc.status_message.clone(),
         back: Some(back.to_owned()),
         accept: if gc.saves_mode_save { "Save" } else { "Load" }.into(),
-        delete: (save_selected && !asking).then(|| "Delete".into()),
+        delete: (save_selected && !asking).then(|| "Options".into()),
         window: None,
     }
 }

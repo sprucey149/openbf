@@ -158,12 +158,17 @@ impl App {
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs());
                 let before = self.profile.campaign.clone();
-                self.profile.campaign.write_save(
-                    write.replace.as_deref(),
-                    &write.name,
-                    turn,
-                    saved,
-                );
+                let campaign = &mut self.profile.campaign;
+                if write.rename {
+                    // A rename keeps the save's turn and date.
+                    let old = write.replace.as_deref();
+                    let save = campaign.saves.iter_mut().find(|s| Some(s.name.as_str()) == old);
+                    if let Some(save) = save {
+                        save.name.clone_from(&write.name);
+                    }
+                } else {
+                    campaign.write_save(write.replace.as_deref(), &write.name, turn, saved);
+                }
                 let result = self.profile.save().map_err(|e| {
                     eprintln!("campaign save failed: {e:#}");
                     "Save failed".to_owned()
@@ -171,8 +176,9 @@ impl App {
                 if result.is_err() {
                     self.profile.campaign = before;
                 }
-                front.menus.campaign_save_written(result);
+                // The list's new order first: a rename keeps the renamed save focused.
                 self.sync_campaign_saves(front);
+                front.menus.campaign_save_written(result);
             }
             ShellCommand::LoadCampaignSave => {
                 let turn = front
@@ -235,7 +241,7 @@ impl App {
             NameKeyAction::None | NameKeyAction::Symbols => {}
             NameKeyAction::Cancel => {
                 front.save_name = None;
-                if front.gc_save_replace.take().is_none() {
+                if front.gc_naming.take().is_none() {
                     front.menus.campaign_save_name_cancelled();
                 }
                 front.menus.cues.play(MenuSound::Exit);
@@ -252,7 +258,7 @@ impl App {
                 }
                 front.save_name = None;
                 front.menus.cues.play(MenuSound::Accept);
-                if front.gc_save_replace.is_some() {
+                if front.gc_naming.is_some() {
                     self.gc_save_named(front, &name);
                 } else if let Some(cmd) = front.menus.campaign_save_named(name) {
                     self.campaign_save_command(front, cmd);
@@ -357,9 +363,41 @@ mod tests {
         step(&mut app, &mut front, |i| i.confirm = true);
         assert_eq!(front.menus.page, ShellPage::CampaignSaves);
         assert_eq!(front.menus.campaign_saves.mode, SaveMode::Load);
+        // Load asks first; Continue loads.
+        step(&mut app, &mut front, |i| i.confirm = true);
+        assert_eq!(front.menus.campaign_saves.step, SaveStep::ConfirmLoad);
         step(&mut app, &mut front, |i| i.confirm = true);
         assert_eq!(front.menus.page, ShellPage::CampaignBattle);
         assert_eq!(front.menus.campaign_selected, 5);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn options_rename_a_save_and_keep_its_turn() {
+        let (mut app, dir) = app_with_saves("rename");
+        let mut front = app.front.take().unwrap();
+        front.menus.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+        app.sync_campaign_saves(&mut front);
+        front.menus.campaign_save_options();
+        assert_eq!(front.menus.campaign_saves.step, SaveStep::Options);
+        step(&mut app, &mut front, |i| i.confirm = true);
+        let pick = front.save_name.as_ref().expect("the name keyboard");
+        assert!(matches!(&pick.page, Page::Name { text, .. } if text == "Pilot"));
+        front.name_input.text = "2".into();
+        app.step_save_name(
+            &mut front,
+            FrameInput {
+                start: true,
+                ..Default::default()
+            },
+        );
+        assert!(front.save_name.is_none());
+        assert_eq!(front.menus.page, ShellPage::CampaignSaves);
+        assert_eq!(front.menus.campaign_saves.step, SaveStep::List);
+        let saves = reread(&app);
+        assert_eq!(saves.len(), 1);
+        assert_eq!((saves[0].name.as_str(), saves[0].turn), ("Pilot2", 5));
+        assert_eq!(saves[0].saved, 100);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

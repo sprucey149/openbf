@@ -437,15 +437,44 @@ fn saving_asks_for_a_name_first() {
     assert_eq!(accept(&mut m), named(None));
     m.galactic.cursor = 2;
     assert_eq!(accept(&mut m), named(Some("P1_1")));
-    // Load mode loads the row as before.
-    m.galactic.saves_mode_save = false;
-    m.galactic.cursor = 1;
-    let load = GcUiCommand::LoadGame { save_id: "P1_1".into() };
-    assert_eq!(accept(&mut m), Some(ShellCommand::Galactic(load)));
+}
+
+fn gc_cmd(c: GcUiCommand) -> Option<ShellCommand> {
+    Some(ShellCommand::Galactic(c))
 }
 
 #[test]
-fn deleting_a_save_with_the_pad_asks_first() {
+fn loading_a_save_asks_first() {
+    let mut m = menus();
+    saves_page(&mut m);
+    let none = GcExtraInput::default();
+    let step = |m: &mut ShellMenus, f: fn(&mut MenuInput)| {
+        m.step_galactic_with_extra(key(f), false, none)
+    };
+    m.galactic.cursor = 1;
+    assert_eq!(step(&mut m, |i| i.confirm = true), None);
+    let ask = m.galactic.save_ask.clone().expect("the load question");
+    assert_eq!((ask.kind, ask.id.as_str()), (SaveAskKind::Load, "P1_1"));
+    // It opens on Continue; Cancel (or B) keeps the list.
+    assert_eq!(m.galactic.save_ask_focus, 1);
+    step(&mut m, |i| i.up = true);
+    assert_eq!(step(&mut m, |i| i.confirm = true), None);
+    assert_eq!(m.galactic.save_ask, None);
+    step(&mut m, |i| i.confirm = true);
+    assert_eq!(step(&mut m, |i| i.back = true), None);
+    assert_eq!(m.galactic.screen, GcScreen::Saves);
+    step(&mut m, |i| i.confirm = true);
+    let load = GcUiCommand::LoadGame { save_id: "P1_1".into() };
+    assert_eq!(step(&mut m, |i| i.confirm = true), gc_cmd(load));
+    // From the title nothing is lost, and it says so.
+    m.galactic.ask_save(SaveAskKind::Load, "P1_1");
+    assert!(m.galactic.save_ask_text().unwrap().contains("unsaved"));
+    m.galactic.return_screen = GcScreen::ScenarioSelect;
+    assert_eq!(m.galactic.save_ask_text().as_deref(), Some("Load this saved game?"));
+}
+
+#[test]
+fn a_saves_options_rename_or_delete_it() {
     let mut m = menus();
     saves_page(&mut m);
     let square = GcExtraInput {
@@ -453,59 +482,56 @@ fn deleting_a_save_with_the_pad_asks_first() {
         ..Default::default()
     };
     let none = GcExtraInput::default();
+    let step = |m: &mut ShellMenus, f: fn(&mut MenuInput), x: GcExtraInput| {
+        m.step_galactic_with_extra(key(f), false, x)
+    };
+    let nothing: fn(&mut MenuInput) = |_| {};
 
-    // Square once asks about the autosave under the cursor; nothing is deleted.
-    assert_eq!(
-        m.step_galactic_with_extra(MenuInput::default(), false, square),
-        None
-    );
-    assert_eq!(m.galactic.delete_confirm.as_deref(), Some("cw_rep_auto"));
-    // The question opens on No, as the campaign saves and the PS2 do: A keeps it.
-    assert!(!m.galactic.delete_focus_yes);
-    assert_eq!(
-        m.step_galactic_with_extra(key(|i| i.confirm = true), false, none),
-        None
-    );
-    assert_eq!(m.galactic.delete_confirm, None);
+    // Square opens Options on the save under the cursor: Rename, Delete, Cancel.
+    assert_eq!(step(&mut m, nothing, square), None);
+    let ask = m.galactic.save_ask.clone().expect("options");
+    assert_eq!((ask.kind, ask.id.as_str()), (SaveAskKind::Options, "cw_rep_auto"));
+    assert_eq!(ask.kind.buttons(), ["Rename", "Delete", "Cancel"]);
+    assert_eq!(m.galactic.save_ask_focus, 0);
+    let rename = GcUiCommand::RenameSave { save_id: "cw_rep_auto".into() };
+    assert_eq!(step(&mut m, |i| i.confirm = true, none), gc_cmd(rename));
+    assert_eq!(m.galactic.save_ask, None);
+    // Up wraps to Cancel; B also cancels.
+    step(&mut m, nothing, square);
+    step(&mut m, |i| i.up = true, none);
+    assert_eq!(m.galactic.save_ask_focus, 2);
+    assert_eq!(step(&mut m, |i| i.confirm = true, none), None);
+    assert_eq!(m.galactic.save_ask, None);
+    step(&mut m, nothing, square);
+    assert_eq!(step(&mut m, |i| i.back = true, none), None);
+    assert_eq!(m.galactic.save_ask, None);
     assert_eq!(m.galactic.screen, GcScreen::Saves);
-    // B keeps it, and stays on the list.
-    m.step_galactic_with_extra(MenuInput::default(), false, square);
-    assert_eq!(
-        m.step_galactic_with_extra(key(|i| i.back = true), false, none),
-        None
-    );
-    assert_eq!(m.galactic.delete_confirm, None);
-    assert_eq!(m.galactic.screen, GcScreen::Saves);
-    // Up or Down moves between Yes and No; the list's cursor stays.
-    m.step_galactic_with_extra(MenuInput::default(), false, square);
-    m.step_galactic_with_extra(key(|i| i.down = true), false, none);
-    assert!(m.galactic.delete_focus_yes);
-    assert_eq!(m.galactic.cursor, 0);
 
-    // Square, Up, A deletes; so does Square twice.
-    m.step_galactic_with_extra(key(|i| i.back = true), false, none);
-    m.step_galactic_with_extra(MenuInput::default(), false, square);
-    m.step_galactic_with_extra(key(|i| i.up = true), false, none);
-    assert_eq!(
-        m.step_galactic_with_extra(key(|i| i.confirm = true), false, none),
-        Some(ShellCommand::Galactic(GcUiCommand::DeleteSave {
-            save_id: "cw_rep_auto".into(),
-        }))
-    );
-    m.step_galactic_with_extra(key(|i| i.down = true), false, none);
-    m.step_galactic_with_extra(MenuInput::default(), false, square);
-    assert_eq!(
-        m.step_galactic_with_extra(MenuInput::default(), false, square),
-        Some(ShellCommand::Galactic(GcUiCommand::DeleteSave {
-            save_id: "P1_1".into(),
-        }))
-    );
-    assert_eq!(m.galactic.delete_confirm, None);
+    // Delete asks again, opening on No: A on No keeps the save.
+    step(&mut m, nothing, square);
+    step(&mut m, |i| i.down = true, none);
+    assert_eq!(step(&mut m, |i| i.confirm = true, none), None);
+    let ask = m.galactic.save_ask.clone().expect("the delete question");
+    assert_eq!(ask.kind, SaveAskKind::Delete);
+    assert_eq!(m.galactic.save_ask_focus, 1);
+    assert_eq!(step(&mut m, |i| i.confirm = true, none), None);
+    assert_eq!(m.galactic.save_ask, None);
+    // Up to Yes deletes; on the question Square is Yes too.
+    let delete = || gc_cmd(GcUiCommand::DeleteSave { save_id: "cw_rep_auto".into() });
+    m.galactic.ask_save(SaveAskKind::Delete, "cw_rep_auto");
+    step(&mut m, |i| i.up = true, none);
+    assert_eq!(step(&mut m, |i| i.confirm = true, none), delete());
+    m.galactic.ask_save(SaveAskKind::Delete, "cw_rep_auto");
+    assert_eq!(step(&mut m, nothing, square), delete());
+    // Leaving the list drops a pending question.
+    m.galactic.ask_save(SaveAskKind::Options, "P1_1");
+    m.galactic.set_screen(GcScreen::GcPause);
+    assert_eq!(m.galactic.save_ask, None);
 }
 
 #[test]
-fn deleting_a_save_with_the_mouse_asks_first() {
-    // A row, then the Delete help line, then the shared popup's Yes or No, all
+fn a_saves_options_work_with_the_mouse() {
+    // A row, then the Options help line, then the popup's buttons, all
     // through `gc_target_at` and the same step code.
     let mut m = menus();
     saves_page(&mut m);
@@ -515,36 +541,26 @@ fn deleting_a_save_with_the_mouse_asks_first() {
         let p = press_for(&mut m.galactic, t, true);
         m.step_galactic_with_extra(p.input, p.start, p.extra)
     };
-    // The second row, by its centre.
     let at = view_tests::point_of(&m, &anims, size, GcTarget::Row(1)).expect("row 1");
     assert_eq!(view_tests::target(&m, &anims, at, size), Some(GcTarget::Row(1)));
     press_for(&mut m.galactic, GcTarget::Row(1), false);
     assert_eq!(m.galactic.cursor, 1);
-    // Its Delete line asks first.
-    let at = view_tests::point_of(&m, &anims, size, GcTarget::Delete).expect("delete line");
+    let at = view_tests::point_of(&m, &anims, size, GcTarget::Delete).expect("options line");
     assert_eq!(view_tests::target(&m, &anims, at, size), Some(GcTarget::Delete));
     assert_eq!(click(&mut m, GcTarget::Delete), None);
-    assert_eq!(m.galactic.delete_confirm.as_deref(), Some("P1_1"));
-    // No keeps it; Yes deletes it.
-    let no = view_tests::point_of(&m, &anims, size, GcTarget::Popup(1)).expect("No");
-    let t = view_tests::target(&m, &anims, no, size).unwrap();
-    assert_eq!(t, GcTarget::Popup(1));
-    assert_eq!(click(&mut m, t), None);
-    assert_eq!(m.galactic.delete_confirm, None);
-    click(&mut m, GcTarget::Delete);
+    assert_eq!(m.galactic.save_ask.as_ref().map(|a| a.kind), Some(SaveAskKind::Options));
+    // Every button of the three is on screen and hits as itself.
+    for k in 0..3 {
+        let p = view_tests::point_of(&m, &anims, size, GcTarget::Popup(k)).expect("button");
+        assert_eq!(view_tests::target(&m, &anims, p, size), Some(GcTarget::Popup(k)));
+    }
+    // Delete, then Yes.
+    assert_eq!(click(&mut m, GcTarget::Popup(1)), None);
+    let anims = view_tests::settled(&m);
     let yes = view_tests::point_of(&m, &anims, size, GcTarget::Popup(0)).expect("Yes");
     let t = view_tests::target(&m, &anims, yes, size).unwrap();
-    assert_eq!(
-        click(&mut m, t),
-        Some(ShellCommand::Galactic(GcUiCommand::DeleteSave {
-            save_id: "P1_1".into(),
-        }))
-    );
-    // Leaving the list drops a pending question.
-    let gc = &mut m.galactic;
-    gc.ask_delete("P1_1");
-    gc.set_screen(GcScreen::GcPause);
-    assert_eq!(gc.delete_confirm, None);
+    let delete = GcUiCommand::DeleteSave { save_id: "P1_1".into() };
+    assert_eq!(click(&mut m, t), gc_cmd(delete));
 }
 
 #[test]

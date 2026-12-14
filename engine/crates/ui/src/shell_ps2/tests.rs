@@ -692,19 +692,15 @@ fn rise_of_the_empire_page_lists_unlocked_missions_toggles_all_and_launches() {
     assert_eq!(m.step(press(|i| i.back = true), false, 0.1), None);
     assert_eq!(m.page, Page::CampaignMenu);
 
-    // Save Game opens the save list; Load Game asks the load question first.
-    m.focus_row(2);
-    assert_eq!(m.step(confirm, false, 0.1), None);
-    assert_eq!(m.page, Page::CampaignSaves);
-    assert_eq!(m.campaign_saves.step, campaign_saves::SaveStep::List);
-    m.step(press(|i| i.back = true), false, 0.1);
-    assert_eq!(m.page, Page::CampaignMenu);
-    m.focus_row(3);
-    assert_eq!(m.step(confirm, false, 0.1), None);
-    assert_eq!(m.campaign_saves.step, campaign_saves::SaveStep::ConfirmLoad);
-    m.step(press(|i| i.up = true), false, 0.1);
-    m.step(confirm, false, 0.1);
-    assert_eq!(m.page, Page::CampaignMenu);
+    // Save Game and Load Game open the save list (a save's Load asks there).
+    for row in [2, 3] {
+        m.focus_row(row);
+        assert_eq!(m.step(confirm, false, 0.1), None);
+        assert_eq!(m.page, Page::CampaignSaves);
+        assert_eq!(m.campaign_saves.step, campaign_saves::SaveStep::List);
+        m.step(press(|i| i.back = true), false, 0.1);
+        assert_eq!(m.page, Page::CampaignMenu);
+    }
 
     // Quit opens Yes/No confirmation defaulting to No; Back cancels, Yes returns to Singleplayer.
     m.focus_row(4);

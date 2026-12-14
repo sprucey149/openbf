@@ -368,8 +368,14 @@ fn gc_shared_renderer_shots() {
     );
     match m.galactic.saves.first().map(|s| s.id.clone()) {
         Some(id) => {
-            m.galactic.ask_delete(&id);
+            use ui::shell_ps2::galactic::SaveAskKind;
+            m.galactic.ask_save(SaveAskKind::Options, &id);
+            s.gc("17_gc_saves_options", &mut m, &session);
+            m.galactic.ask_save(SaveAskKind::Delete, &id);
             s.gc("17_gc_saves_delete_question", &mut m, &session);
+            m.galactic.ask_save(SaveAskKind::Load, &id);
+            s.gc("17_gc_saves_load_question", &mut m, &session);
+            m.galactic.save_ask = None;
         }
         None => missing.push("Saves delete question (no save listed)".into()),
     }

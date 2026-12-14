@@ -377,8 +377,8 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
             }
         }
         GcTarget::Popup(k) => {
-            if gc.delete_confirm.is_some() {
-                gc.delete_focus_yes = k == 0;
+            if gc.save_ask.is_some() {
+                gc.save_ask_focus = k;
             }
             p.input.confirm = click;
         }

@@ -9,7 +9,7 @@ use super::{App, FrontShell};
 use std::path::Path;
 use ui::shell_ps2::{
     campaign_saves::NAME_LIMIT,
-    galactic::{GcScreen, GcUiCommand, GcUiState},
+    galactic::{GcUiCommand, GcUiState},
     profiles::Picker,
 };
 
@@ -30,26 +30,44 @@ pub(super) fn file_safe(name: &str) -> String {
     safe.trim_start_matches('.').to_owned()
 }
 
+/// What the keyboard names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum GcNaming {
+    /// The campaign, written over `replace` (None: a new save).
+    Save { replace: Option<String> },
+    /// The save of this id, renamed; what it holds stays.
+    Rename(String),
+}
+
 impl App {
-    /// Open the keyboard for a save over `replace` (None: a new save).
-    pub(super) fn open_gc_save_name(&mut self, front: &mut FrontShell, replace: Option<String>) {
-        let name = replace.clone().unwrap_or_else(|| self.profile.name.clone());
+    /// Open the keyboard: the save's own name, or the profile's for a new one.
+    pub(super) fn open_gc_save_name(&mut self, front: &mut FrontShell, naming: GcNaming) {
+        let name = match &naming {
+            GcNaming::Save { replace: Some(id) } | GcNaming::Rename(id) => id.clone(),
+            GcNaming::Save { replace: None } => self.profile.name.clone(),
+        };
         let mut pick = Picker::new(Vec::new(), None);
         pick.name_title = Some(front.menus.campaign_saves.keyboard_title().to_owned());
         pick.resume_name(name.chars().take(NAME_LIMIT).collect());
         front.save_name = Some(pick);
-        front.gc_save_replace = Some(replace);
+        front.gc_naming = Some(naming);
     }
 
-    /// The keyboard's Done: write the save under `name`.
+    /// The keyboard's Done.
     pub(super) fn gc_save_named(&mut self, front: &mut FrontShell, name: &str) {
-        let Some(replace) = front.gc_save_replace.take() else {
+        let Some(naming) = front.gc_naming.take() else {
             return;
         };
         let save_dir = super::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
-        if let Some(gc) = self.active_gc.as_mut() {
-            let ui = &mut front.menus.galactic;
-            save_named(gc, ui, &save_dir, &self.profile.name, replace, name);
+        let Some(gc) = self.active_gc.as_mut() else {
+            return;
+        };
+        let ui = &mut front.menus.galactic;
+        match naming {
+            GcNaming::Save { replace } => {
+                save_named(gc, ui, &save_dir, &self.profile.name, replace, name)
+            }
+            GcNaming::Rename(old) => rename_save(gc, ui, &save_dir, &old, name),
         }
     }
 }
@@ -80,10 +98,44 @@ fn save_named(
     }
 }
 
+/// Rename save `old` to `name`, never over another save. The list keeps
+/// its cursor on the renamed save.
+fn rename_save(gc: &mut GcSession, ui: &mut GcUiState, save_dir: &Path, old: &str, name: &str) {
+    let id = file_safe(name);
+    let path = |id: &str| save_dir.join(format!("{id}.gcs"));
+    if id == old {
+        return;
+    }
+    // A name that differs only in case is the same file on Windows.
+    let taken = ui
+        .saves
+        .iter()
+        .any(|s| s.id.eq_ignore_ascii_case(&id) && s.id != old);
+    if taken || path(&id).exists() {
+        ui.status_message = Some(format!("A save named {id} already exists"));
+        return;
+    }
+    if let Err(e) = std::fs::rename(path(old), path(&id)) {
+        ui.status_message = Some(format!("Rename failed: {e}"));
+        return;
+    }
+    if gc.save_id.as_deref() == Some(old) {
+        gc.save_id = Some(id.clone());
+    }
+    gc.refresh_saves(save_dir);
+    gc.sync_ui(ui);
+    let first = usize::from(ui.saves_mode_save);
+    if let Some(i) = ui.saves.iter().position(|s| s.id == id) {
+        ui.cursor = i + first;
+    }
+    ui.status_message = None;
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::galactic::tests::{test_galaxy_def, test_installed_maps};
     use super::*;
+    use ui::shell_ps2::galactic::GcScreen;
 
     #[test]
     fn a_named_save_is_written_and_a_renamed_one_moves() {
@@ -126,6 +178,23 @@ mod tests {
             "Endor_2",
         );
         assert!(file("Endor_2"));
+
+        // Rename: the file moves, what it holds stays, never over another save.
+        save_named(&mut gc, &mut ui, &dir, "P1", None, "Bespin");
+        let held = std::fs::read(dir.join("Endor_2.gcs")).unwrap();
+        ui.set_screen(GcScreen::Saves);
+        rename_save(&mut gc, &mut ui, &dir, "Endor_2", "Kamino");
+        assert!(file("Kamino") && !file("Endor_2"));
+        assert_eq!(std::fs::read(dir.join("Kamino.gcs")).unwrap(), held);
+        assert_eq!(ui.saves[ui.cursor].id, "Kamino");
+        assert_eq!(gc.save_id.as_deref(), Some("Bespin"));
+        rename_save(&mut gc, &mut ui, &dir, "Kamino", "bespin");
+        assert!(file("Kamino"));
+        assert!(ui.status_message.as_deref().unwrap().contains("already exists"));
+        // Renaming the campaign's own save follows it.
+        rename_save(&mut gc, &mut ui, &dir, "Bespin", "Yavin");
+        assert_eq!(gc.save_id.as_deref(), Some("Yavin"));
+        assert_eq!(ui.status_message, None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

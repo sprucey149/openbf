@@ -69,6 +69,8 @@ pub enum SaveStep {
     Overwrite,
     ListFull,
     Delete,
+    /// `[ours]` Rename, Delete or Cancel for the focused save (pad Square).
+    Options,
 }
 
 /// The screen the save screen returns to when it closes.
@@ -92,6 +94,8 @@ pub enum SaveReturn {
 pub struct SaveWrite {
     pub replace: Option<String>,
     pub name: String,
+    /// `[ours]` Only rename `replace` to `name`; what it holds stays.
+    pub rename: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -102,6 +106,10 @@ pub(super) struct SaveTexts {
     pub no_games: String,
     pub confirm_save: String,
     pub confirm_load: String,
+    /// `[ours]` The load question from the title, where nothing is lost.
+    pub load_fresh: String,
+    pub options: String,
+    pub rename: String,
     pub overwrite: String,
     pub list_full: String,
     pub confirm_delete: String,
@@ -134,6 +142,9 @@ impl SaveTexts {
                 "ifs.meta.load.confirm_load",
                 "Are you sure you want to load? All unsaved game progress will be lost.",
             ),
+            load_fresh: text("openbf.saves.load_fresh", "Load this saved game?"),
+            options: text("openbf.saves.options", "Options"),
+            rename: text("openbf.saves.rename", "Rename"),
             overwrite: text(
                 "ifs.loadsave_ps2.save25",
                 "Are you sure you wish to overwrite this Campaign save file?",
@@ -235,7 +246,9 @@ impl CampaignSaves {
         let t = &self.texts;
         Some(match self.step {
             SaveStep::Prompt => &t.confirm_save,
+            SaveStep::ConfirmLoad if self.back_to == SaveReturn::NewLoad => &t.load_fresh,
             SaveStep::ConfirmLoad => &t.confirm_load,
+            SaveStep::Options => self.selected_name().unwrap_or_default(),
             SaveStep::Overwrite => &t.overwrite,
             SaveStep::ListFull => &t.list_full,
             SaveStep::Delete => &t.confirm_delete,
@@ -251,14 +264,12 @@ impl CampaignSaves {
         &self.texts.too_short
     }
 
-    /// The Delete help line's label, while the Save list has a save
-    /// focused (main.f4 pc 76-90; Load mode never deletes on the PS2, main.f35
-    /// pc 0-5).
-    pub fn delete_help(&self) -> Option<&str> {
-        (self.step == SaveStep::List
-            && self.mode == SaveMode::Save
-            && self.selected_name().is_some())
-        .then_some(self.texts.delete.as_str())
+    /// The Options help line's label, while the list has a save focused.
+    /// `[ours]`: the PS2 shows Delete there in Save mode only (main.f4 pc
+    /// 76-90, main.f35 pc 0-5); Options (Rename, Delete) shows in both.
+    pub fn options_help(&self) -> Option<&str> {
+        (self.step == SaveStep::List && self.selected_name().is_some())
+            .then_some(self.texts.options.as_str())
     }
 
     /// The accept help: "Load" or "Save" (main.f23 pc 99-162).
@@ -345,6 +356,14 @@ impl CampaignSaves {
                 self.popup(vec![(RowId::SaveYes, t.yes), (RowId::SaveNo, t.no)], 1)
             }
             SaveStep::ListFull => self.popup(vec![(RowId::SaveOk, t.ok)], 0),
+            SaveStep::Options => self.popup(
+                vec![
+                    (RowId::SaveRename, t.rename),
+                    (RowId::SaveRemove, t.delete),
+                    (RowId::LoadCancel, t.load_cancel),
+                ],
+                0,
+            ),
             SaveStep::List => {
                 let count = self.row_count();
                 let mut rows = Vec::new();
@@ -423,7 +442,7 @@ impl CampaignSaves {
             message: self.message.clone(),
             back: (self.step != SaveStep::Overwrite).then(|| back.to_owned()),
             accept: self.accept_help().to_owned(),
-            delete: self.delete_help().map(str::to_owned),
+            delete: self.options_help().map(str::to_owned),
             window: None,
         }
     }
@@ -445,10 +464,10 @@ impl ShellMenus {
         s.back_to = back_to;
         s.pending = None;
         s.message = None;
+        // `[ours]` Load asks once a save is picked, not before the list.
         s.step = match (prompt, mode) {
             (true, SaveMode::Save) => SaveStep::Prompt,
-            (true, SaveMode::Load) => SaveStep::ConfirmLoad,
-            (false, _) => SaveStep::List,
+            _ => SaveStep::List,
         };
         s.selected = s.default_row();
         s.first = s.selected;
@@ -488,20 +507,31 @@ impl ShellMenus {
         self.on_page = 0.0;
     }
 
-    /// Square on the list: delete the focused save, after asking.
-    pub fn campaign_save_delete(&mut self) {
+    /// Square on the list: the focused save's Options.
+    pub fn campaign_save_options(&mut self) {
         let s = &self.campaign_saves;
-        if self.page != Page::CampaignSaves || s.delete_help().is_none() {
+        if self.page != Page::CampaignSaves || s.options_help().is_none() {
             return;
         }
         self.cues.play(MenuSound::Accept);
-        self.saves_step_to(SaveStep::Delete);
+        self.saves_step_to(SaveStep::Options);
     }
 
     /// The name keyboard's Accept: write the pending save, first asking
     /// when it would replace one.
     pub fn campaign_save_named(&mut self, name: String) -> Option<ShellCommand> {
         let s = &mut self.campaign_saves;
+        if let Some(old) = s.pending.take_if(|p| p.rename).and_then(|p| p.replace) {
+            let taken = s.names.iter().any(|n| n.eq_ignore_ascii_case(&name) && *n != old);
+            if name == old || taken {
+                s.message = taken.then(|| format!("A save named {name} already exists"));
+                self.saves_step_to(SaveStep::List);
+                return None;
+            }
+            let replace = Some(old);
+            s.pending = Some(SaveWrite { replace, name, rename: true });
+            return Some(ShellCommand::WriteCampaignSave);
+        }
         let replace = s.pending.take().and_then(|p| p.replace).or_else(|| {
             s.names
                 .iter()
@@ -509,7 +539,11 @@ impl ShellMenus {
                 .cloned()
         });
         let overwrite = replace.is_some();
-        s.pending = Some(SaveWrite { replace, name });
+        s.pending = Some(SaveWrite {
+            replace,
+            name,
+            rename: false,
+        });
         if overwrite {
             self.saves_step_to(SaveStep::Overwrite);
             None
@@ -527,6 +561,19 @@ impl ShellMenus {
     /// The game wrote the pending save (`Err`: the reason it did not).
     pub fn campaign_save_written(&mut self, result: Result<(), String>) {
         let written = self.campaign_saves.pending.take();
+        if let Some(w) = written.as_ref().filter(|w| w.rename) {
+            // A rename stays on the list, on the renamed save.
+            let s = &mut self.campaign_saves;
+            if s.current.is_some() && s.current == w.replace {
+                s.current = Some(w.name.clone());
+            }
+            if let Some(i) = s.names.iter().position(|n| *n == w.name) {
+                s.selected = i + s.first_save_row();
+            }
+            s.message = result.err();
+            self.saves_step_to(SaveStep::List);
+            return;
+        }
         match result {
             Ok(()) => {
                 self.campaign_saves.current = written.map(|w| w.name);
@@ -603,7 +650,10 @@ impl ShellMenus {
             }
             self.cues.play(MenuSound::Accept);
             return match s.mode {
-                SaveMode::Load => Some(ShellCommand::LoadCampaignSave),
+                SaveMode::Load => {
+                    self.saves_step_to(SaveStep::ConfirmLoad);
+                    None
+                }
                 SaveMode::Save => {
                     let replace = s.selected_name().map(str::to_owned);
                     if replace.is_none() && s.names.len() >= MAX_SAVES {
@@ -613,6 +663,7 @@ impl ShellMenus {
                     self.campaign_saves.pending = Some(SaveWrite {
                         replace,
                         name: String::new(),
+                        rename: false,
                     });
                     Some(ShellCommand::EditCampaignSaveName)
                 }
@@ -632,7 +683,12 @@ impl ShellMenus {
         let row = s.rows.get(s.focus).map(|r| r.id)?;
         let accept = matches!(
             row,
-            RowId::SaveConfirm | RowId::LoadContinue | RowId::SaveYes | RowId::SaveOk
+            RowId::SaveConfirm
+                | RowId::LoadContinue
+                | RowId::SaveYes
+                | RowId::SaveOk
+                | RowId::SaveRename
+                | RowId::SaveRemove
         );
         self.cues.play(if accept {
             MenuSound::Accept
@@ -640,10 +696,19 @@ impl ShellMenus {
             MenuSound::Cancel
         });
         match row {
-            RowId::SaveConfirm | RowId::LoadContinue | RowId::SaveOk => {
+            RowId::LoadContinue => return Some(ShellCommand::LoadCampaignSave),
+            RowId::SaveConfirm | RowId::SaveOk | RowId::LoadCancel => {
                 self.saves_step_to(SaveStep::List)
             }
-            RowId::SaveContinue | RowId::LoadCancel => self.close_campaign_saves(),
+            RowId::SaveContinue => self.close_campaign_saves(),
+            RowId::SaveRename => {
+                let replace = self.campaign_saves.selected_name().map(str::to_owned);
+                let name = String::new();
+                self.campaign_saves.pending = Some(SaveWrite { replace, name, rename: true });
+                self.saves_step_to(SaveStep::List);
+                return Some(ShellCommand::EditCampaignSaveName);
+            }
+            RowId::SaveRemove => self.saves_step_to(SaveStep::Delete),
             RowId::SaveYes if step == SaveStep::Overwrite => {
                 return Some(ShellCommand::WriteCampaignSave)
             }
@@ -771,6 +836,14 @@ pub(crate) const LOADSAVE2: PopupSpec = PopupSpec {
 };
 /// `Popup_YesNo` (`popup_yesno` main pc 8-30; `Vertical_YesNoButtons_layout`
 /// `popups_common` main pc 24-39).
+/// `[ours]` The save Options popup (Rename, Delete, Cancel): the Yes / No
+/// box with room for a third button. replace: a PS2 popup with three
+/// buttons, if one is measured.
+pub(crate) const OPTIONS: PopupSpec = PopupSpec {
+    hint: YESNO.hint + POPUP_PITCH,
+    ..YESNO
+};
+
 pub(crate) const YESNO: PopupSpec = PopupSpec {
     width: 300.0,
     height: 180.0,
@@ -964,6 +1037,7 @@ impl CampaignSaves {
         Some(match self.step {
             SaveStep::Prompt | SaveStep::ConfirmLoad => &LOADSAVE2,
             SaveStep::Overwrite | SaveStep::Delete => &YESNO,
+            SaveStep::Options => &OPTIONS,
             SaveStep::ListFull => &OK_LARGE,
             SaveStep::List => return None,
         })

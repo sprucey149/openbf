@@ -373,6 +373,8 @@ pub enum GcUiCommand {
     },
     /// The save name keyboard, then a save over `replace` (None: a new one).
     NameSave { replace: Option<String> },
+    /// The save name keyboard, then the save renamed.
+    RenameSave { save_id: String },
     LoadGame {
         save_id: String,
     },
@@ -564,13 +566,9 @@ pub struct GcUiState {
     pub campaign_end: Option<GcEndSummary>,
     pub saves: Vec<GcSaveSummary>,
     pub saves_mode_save: bool,
-    /// The save `Saves` asks about before deleting it (pad Square or a click
-    /// on the Delete help once): the shared Yes / No popup.
-    pub delete_confirm: Option<String>,
-    /// The delete popup's focus is on Yes. It opens on No, as the campaign
-    /// save list and the PS2 do (`[ours]` for GC: the original has no GC save
-    /// list of its own).
-    pub delete_focus_yes: bool,
+    /// The popup over the save list (`saves.rs`) and its focused button.
+    pub save_ask: Option<SaveAsk>,
+    pub save_ask_focus: usize,
     /// The save list's first shown row ([`super::campaign_saves::list_first`]).
     pub list_first: usize,
     /// The galaxy marker under the pointer this frame (its index in `bodies`): drawn
@@ -641,8 +639,8 @@ impl Default for GcUiState {
             campaign_end: None,
             saves: Vec::new(),
             saves_mode_save: false,
-            delete_confirm: None,
-            delete_focus_yes: false,
+            save_ask: None,
+            save_ask_focus: 0,
             list_first: 0,
             hover_body: None,
             status_message: None,
@@ -715,21 +713,8 @@ impl GcUiState {
         self.screen = screen;
         self.cursor = 0;
         self.secondary_cursor = 0;
-        self.delete_confirm = None;
+        self.save_ask = None;
         self.list_first = 0;
-    }
-
-    /// First step of deleting save `id`: ask, delete nothing yet. The question
-    /// opens on No.
-    pub fn ask_delete(&mut self, id: &str) {
-        self.delete_confirm = Some(id.to_owned());
-        self.delete_focus_yes = false;
-    }
-
-    /// The answer to [`Self::ask_delete`]: yes deletes the save asked about.
-    pub fn answer_delete(&mut self, yes: bool) -> Option<GcUiCommand> {
-        let save_id = self.delete_confirm.take()?;
-        yes.then_some(GcUiCommand::DeleteSave { save_id })
     }
 
     /// Whether this screen opens the purchase menu on the shop button (pad North, keyboard P;
@@ -1479,85 +1464,6 @@ pub fn pick_view_menu_row(
     }
 }
 
-fn step_saves(
-    gc: &mut GcUiState,
-    input: MenuInput,
-    extra: GcExtraInput,
-) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    // Asking before a delete, the shared Yes / No popup (focus on No): Up and
-    // Down move between its buttons, A answers the focused one, Square is Yes
-    // and B is No.
-    if gc.delete_confirm.is_some() {
-        if input.up || input.down {
-            gc.delete_focus_yes = !gc.delete_focus_yes;
-            return (None, false, Some(MenuSound::Select));
-        }
-        let answer = if extra.delete {
-            Some(true)
-        } else if input.confirm {
-            Some(gc.delete_focus_yes)
-        } else if input.back {
-            Some(false)
-        } else {
-            None
-        };
-        let Some(yes) = answer else {
-            return (None, false, None);
-        };
-        let cmd = gc.answer_delete(yes);
-        let cue = if yes {
-            MenuSound::Accept
-        } else {
-            MenuSound::Exit
-        };
-        return (cmd, false, Some(cue));
-    }
-    if input.back {
-        let to = if gc.return_screen == GcScreen::ScenarioSelect {
-            GcScreen::ScenarioSelect
-        } else {
-            GcScreen::GcPause
-        };
-        gc.set_screen(to);
-        return (None, false, Some(MenuSound::Exit));
-    }
-    let count = gc.saves_row_count();
-    if count > 0 && (input.up || input.down) {
-        let delta = if input.up { -1 } else { 1 };
-        gc.cursor = wrap_step(gc.cursor, count, delta);
-        gc.list_first = super::campaign_saves::list_first(gc.cursor, gc.list_first, count);
-        return (None, false, Some(MenuSound::Select));
-    }
-    let save_idx = if gc.saves_mode_save {
-        gc.cursor.checked_sub(1)
-    } else {
-        Some(gc.cursor)
-    };
-    if extra.delete {
-        if let Some(id) = save_idx.and_then(|i| gc.saves.get(i)).map(|s| s.id.clone()) {
-            gc.ask_delete(&id);
-            return (None, false, Some(MenuSound::Select));
-        }
-    }
-    if !input.confirm {
-        return (None, false, None);
-    }
-    // A save row asks for a name first (ifs_freeform_load proto 0.35 pc 132-186).
-    let replace = save_idx.and_then(|i| gc.saves.get(i)).map(|s| s.id.clone());
-    if gc.saves_mode_save && (gc.cursor == 0 || replace.is_some()) {
-        let cmd = GcUiCommand::NameSave { replace };
-        return (Some(cmd), false, Some(MenuSound::Accept));
-    }
-    match replace {
-        Some(save_id) if !gc.saves_mode_save => (
-            Some(GcUiCommand::LoadGame { save_id }),
-            false,
-            Some(MenuSound::Accept),
-        ),
-        _ => (None, false, None),
-    }
-}
-
 impl ShellMenus {
     /// Step `Page::GalacticConquest` using standard `MenuInput` + `start`.
     pub(super) fn step_galactic(&mut self, input: MenuInput, start: bool) -> Option<ShellCommand> {
@@ -1672,10 +1578,13 @@ mod chrome;
 pub use chrome::GC_FIXED_SHEETS;
 mod draw;
 mod hit;
+mod saves;
 mod shop;
 mod view;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
+pub use saves::{SaveAsk, SaveAskKind};
+use saves::step_saves;
 use shop::{step_card_pick, step_purchase};
 pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
 

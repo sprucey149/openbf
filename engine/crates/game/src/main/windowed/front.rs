@@ -61,8 +61,8 @@ pub(super) struct FrontShell {
     picker: Option<ui::shell_ps2::profiles::Picker>,
     /// The save name keyboard (Rise of the Empire, or GC: see below).
     save_name: Option<ui::shell_ps2::profiles::Picker>,
-    /// Some while the keyboard names a GC save: the save written over.
-    gc_save_replace: Option<Option<String>>,
+    /// Some while the keyboard names a GC save (`gc_save_name.rs`).
+    gc_naming: Option<gc_save_name::GcNaming>,
     name_input: profiles::NameInput,
     pub(super) movie: Option<game::shell_movie::ShellMovie>,
     /// Built at the first frame with a renderer.
@@ -186,7 +186,7 @@ impl FrontShell {
             menus: Self::menus(assets_dir),
             picker: None,
             save_name: None,
-            gc_save_replace: None,
+            gc_naming: None,
             name_input: Default::default(),
             movie,
             view: None,
@@ -1358,7 +1358,10 @@ impl App {
                 }
                 Some(ui::shell_ps2::ShellCommand::Galactic(
                     ui::shell_ps2::galactic::GcUiCommand::NameSave { replace },
-                )) => self.open_gc_save_name(&mut front, replace),
+                )) => self.open_gc_save_name(&mut front, gc_save_name::GcNaming::Save { replace }),
+                Some(ui::shell_ps2::ShellCommand::Galactic(
+                    ui::shell_ps2::galactic::GcUiCommand::RenameSave { save_id },
+                )) => self.open_gc_save_name(&mut front, gc_save_name::GcNaming::Rename(save_id)),
                 Some(ui::shell_ps2::ShellCommand::Galactic(gc_cmd)) => {
                     launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
                 }

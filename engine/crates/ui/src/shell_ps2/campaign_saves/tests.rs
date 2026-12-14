@@ -38,7 +38,8 @@ fn the_battle_prompt_saves_as_new_or_continues_without_saving() {
         m.campaign_saves.pending,
         Some(SaveWrite {
             replace: None,
-            name: "Rex".into()
+            name: "Rex".into(),
+            rename: false,
         })
     );
     m.campaign_save_written(Ok(()));
@@ -125,44 +126,75 @@ fn load_lists_saves_deletes_after_asking_and_shows_no_games() {
     assert_eq!(press(&mut m, |i| i.confirm = true), None);
     assert_eq!(m.page, Page::RiseNewLoad);
 
+    // Load asks once a save is picked (not before the list): Cancel keeps
+    // the list, Continue loads.
     let mut m = menus(&["Rex", "Cody"]);
     m.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, true);
-    assert_eq!(m.campaign_saves.step, SaveStep::ConfirmLoad);
+    assert_eq!(m.campaign_saves.step, SaveStep::List);
     assert_eq!(m.movie(), "");
-    press(&mut m, |i| i.confirm = true);
     press(&mut m, |i| i.down = true);
     assert_eq!(m.campaign_saves.selected_name(), Some("Cody"));
     assert_eq!(m.campaign_saves.accept_help(), "Load");
-    assert_eq!(m.campaign_saves.delete_help(), None);
-    m.campaign_save_delete();
+    assert_eq!(press(&mut m, |i| i.confirm = true), None);
+    assert_eq!(m.campaign_saves.step, SaveStep::ConfirmLoad);
+    assert!(m.campaign_saves.prompt().unwrap().contains("unsaved"));
+    press(&mut m, |i| i.up = true);
+    assert_eq!(press(&mut m, |i| i.confirm = true), None);
     assert_eq!(m.campaign_saves.step, SaveStep::List);
-
-    let mut m = menus(&["Rex", "Cody"]);
-    m.open_campaign_saves(SaveMode::Save, SaveReturn::Menu, false);
-    press(&mut m, |i| i.down = true);
-    press(&mut m, |i| i.down = true);
-    assert_eq!(m.campaign_saves.selected_name(), Some("Cody"));
-    assert_eq!(m.campaign_saves.accept_help(), "Save");
-    assert_eq!(m.campaign_saves.delete_help(), Some("Delete"));
-    m.campaign_save_delete();
-    assert_eq!(m.campaign_saves.step, SaveStep::Delete);
-    assert!(!m.campaign_saves.list_shown());
-    assert_eq!(press(&mut m, |i| i.back = true), None);
-    assert_eq!(
-        press(&mut m, |i| {
-            i.up = true;
-            i.confirm = true
-        }),
-        Some(ShellCommand::DeleteCampaignSave)
-    );
-    m.set_campaign_saves(vec!["Rex".into()], Vec::new());
-    m.campaign_save_deleted();
-    m.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+    press(&mut m, |i| i.confirm = true);
     assert_eq!(
         press(&mut m, |i| i.confirm = true),
         Some(ShellCommand::LoadCampaignSave)
     );
-    assert_eq!(m.campaign_saves.selected_name(), Some("Rex"));
+    assert_eq!(m.campaign_saves.selected_name(), Some("Cody"));
+    // From the title nothing is lost.
+    m.open_campaign_saves(SaveMode::Load, SaveReturn::NewLoad, false);
+    press(&mut m, |i| i.confirm = true);
+    assert_eq!(m.campaign_saves.prompt(), Some("Load this saved game?"));
+
+    // Options (Square) in either mode: Rename, Delete, Cancel.
+    for mode in [SaveMode::Load, SaveMode::Save] {
+        let mut m = menus(&["Rex", "Cody"]);
+        m.open_campaign_saves(mode, SaveReturn::Menu, false);
+        if mode == SaveMode::Save {
+            press(&mut m, |i| i.down = true);
+        }
+        press(&mut m, |i| i.down = true);
+        assert_eq!(m.campaign_saves.selected_name(), Some("Cody"));
+        assert_eq!(m.campaign_saves.options_help(), Some("Options"));
+        m.campaign_save_options();
+        assert_eq!(m.campaign_saves.step, SaveStep::Options);
+        assert_eq!(m.campaign_saves.prompt(), Some("Cody"));
+        let labels: Vec<_> = m.stack().unwrap().rows.iter().map(|r| r.label.clone()).collect();
+        assert_eq!(labels, ["Rename", "Delete", "Cancel"]);
+        // Cancel and Back keep the list.
+        press(&mut m, |i| i.up = true);
+        assert_eq!(press(&mut m, |i| i.confirm = true), None);
+        assert_eq!(m.campaign_saves.step, SaveStep::List);
+        m.campaign_save_options();
+        assert_eq!(press(&mut m, |i| i.back = true), None);
+        // Delete asks, opening on No.
+        m.saves_step_to(SaveStep::Options);
+        press(&mut m, |i| i.down = true);
+        assert_eq!(press(&mut m, |i| i.confirm = true), None);
+        assert_eq!(m.campaign_saves.step, SaveStep::Delete);
+        assert!(!m.campaign_saves.list_shown());
+        assert_eq!(
+            press(&mut m, |i| {
+                i.up = true;
+                i.confirm = true
+            }),
+            Some(ShellCommand::DeleteCampaignSave)
+        );
+    }
+    let mut m = menus(&["Rex"]);
+    m.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+    m.campaign_save_options();
+    m.campaign_save_deleted();
+    m.set_campaign_saves(vec!["Rex".into()], Vec::new());
+    m.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+    press(&mut m, |i| i.confirm = true);
+    press(&mut m, |i| i.confirm = true);
     m.set_campaign_unlocked(18);
     m.campaign_save_loaded(4);
     assert_eq!(m.page, Page::CampaignBattle);
@@ -171,11 +203,46 @@ fn load_lists_saves_deletes_after_asking_and_shows_no_games() {
 }
 
 #[test]
-fn save_as_new_cannot_be_deleted() {
+fn renaming_a_save_keeps_it_and_refuses_a_taken_name() {
+    let mut m = menus(&["Rex", "Cody"]);
+    m.campaign_saves.current = Some("Cody".into());
+    m.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+    // The list opens on the current save, Cody.
+    assert_eq!(m.campaign_saves.selected_name(), Some("Cody"));
+    m.campaign_save_options();
+    assert_eq!(
+        press(&mut m, |i| i.confirm = true),
+        Some(ShellCommand::EditCampaignSaveName)
+    );
+    let pending = m.campaign_saves.pending.clone().unwrap();
+    assert!(pending.rename);
+    assert_eq!(pending.replace.as_deref(), Some("Cody"));
+    // A name another save has is refused, and nothing is written.
+    assert_eq!(m.campaign_save_named("rex".into()), None);
+    assert!(m.campaign_saves.message.as_deref().unwrap().contains("already exists"));
+    assert_eq!(m.campaign_saves.pending, None);
+    // A free name is written as a rename; the list stays, on the new name.
+    m.campaign_save_options();
+    press(&mut m, |i| i.confirm = true);
+    assert_eq!(
+        m.campaign_save_named("Fives".into()),
+        Some(ShellCommand::WriteCampaignSave)
+    );
+    m.set_campaign_saves(vec!["Rex".into(), "Fives".into()], Vec::new());
+    m.campaign_save_written(Ok(()));
+    assert_eq!(m.page, Page::CampaignSaves);
+    assert_eq!(m.campaign_saves.step, SaveStep::List);
+    assert_eq!(m.campaign_saves.selected_name(), Some("Fives"));
+    assert_eq!(m.campaign_saves.current.as_deref(), Some("Fives"));
+    assert_eq!(m.campaign_saves.message, None);
+}
+
+#[test]
+fn save_as_new_has_no_options() {
     let mut m = menus(&["Rex"]);
     m.open_campaign_saves(SaveMode::Save, SaveReturn::Menu, false);
-    assert_eq!(m.campaign_saves.delete_help(), None);
-    m.campaign_save_delete();
+    assert_eq!(m.campaign_saves.options_help(), None);
+    m.campaign_save_options();
     assert_eq!(m.campaign_saves.step, SaveStep::List);
 }
 
@@ -283,7 +350,8 @@ fn every_save_popup_keeps_its_buttons_inside_its_frame() {
     let mut m = menus(&["Rex"]);
     for (mode, prompt, step) in [
         (SaveMode::Save, true, SaveStep::Prompt),
-        (SaveMode::Load, true, SaveStep::ConfirmLoad),
+        (SaveMode::Load, false, SaveStep::ConfirmLoad),
+        (SaveMode::Load, false, SaveStep::Options),
         (SaveMode::Save, false, SaveStep::ListFull),
         (SaveMode::Save, false, SaveStep::Overwrite),
         (SaveMode::Save, false, SaveStep::Delete),
