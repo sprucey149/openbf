@@ -108,6 +108,9 @@ pub const MENU_SHOP: u32 = 131072;
 /// bit alike.
 pub const MENU_ZOOM_OUT: u32 = 262_144;
 pub const MENU_ZOOM_IN: u32 = 524_288;
+/// Escape itself, beside the Back or Start it also gives: Galactic Conquest's
+/// galaxy screens pause on it, while Backspace stays Back there.
+pub const MENU_ESCAPE: u32 = 1 << 20;
 
 /// A frame's menu edges from the held bits. With `north_backs` (the ground
 /// pause menu, as BF2's ifs_pausemenu) North's own fresh press is Back (32).
@@ -162,7 +165,7 @@ pub fn menu_bits(keys: u32, shell: bool) -> u32 {
     let mut bits = keys
         & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS | MENU_SHOP | MENU_ZOOM_OUT | MENU_ZOOM_IN);
     if keys & KEY_ESCAPE != 0 {
-        bits |= if shell { 32 } else { 64 };
+        bits |= MENU_ESCAPE | if shell { 32 } else { 64 };
     }
     if shell && keys & KEY_ENTER != 0 {
         bits |= 64;

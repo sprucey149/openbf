@@ -306,6 +306,8 @@ pub struct GcExtraInput {
     /// A click on a galaxy marker (`GalaxyOverview`): select that body (its index in
     /// `GcUiState::bodies`), as a direction press selects a neighbour.
     pub select_body: Option<usize>,
+    /// Keyboard Escape: the pause menu on the galaxy and planet screens.
+    pub pause: bool,
 }
 
 /// Commands emitted from the Galactic Conquest UI back to `game`.
@@ -901,6 +903,12 @@ pub fn step_state(
     start: bool,
     extra: GcExtraInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
+    // Keyboard Enter also carries Start (kbm::menu_bits): Accept never pauses.
+    // Escape pauses on the galaxy screens; Backspace stays Back.
+    let pause = extra.pause
+        && matches!(gc.screen, GcScreen::GalaxyOverview | GcScreen::BodyView | GcScreen::GcPause);
+    let start = (start && !input.confirm) || pause;
+    let input = MenuInput { back: input.back && !pause, ..input };
     match gc.screen {
         GcScreen::ScenarioSelect => step_scenario_select(gc, input),
         GcScreen::CustomSetup => step_custom_setup(gc, input),
