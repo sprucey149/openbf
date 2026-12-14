@@ -199,6 +199,10 @@ pub fn gc_target_at(
                     ListTarget::Popup(_) => None,
                 };
             }
+            // Beacons draw only beside the site list (several sites).
+            if !list.shown {
+                return None;
+            }
             let site_ids: Vec<&str> = gc
                 .current_body()
                 .map(|b| b.sites.iter().map(|s| s.id.as_str()).collect())

@@ -152,6 +152,12 @@ pub(in super::super) fn saves_dir(data_dir: &Path, owner_profile: &str) -> PathB
     data_dir.join("galactic").join(folder)
 }
 
+/// Whether the planet screen lists `site`: every site but a space battle,
+/// which only happens when fleets meet. The globe framing counts the same.
+pub(super) fn site_is_listed(site: &manifest::galactic::Site) -> bool {
+    site.role != SiteRole::Space
+}
+
 /// The galaxy screens' extra buttons from a frame's menu edges (§4.13).
 /// Square (pad X, keyboard Space) deletes on the save list and ends the
 /// turn on the galaxy overview; `step_state` reads the one its screen uses.
@@ -1418,7 +1424,7 @@ impl GcSession {
 
             let mut sites = Vec::new();
             for (site_id, site) in &body.sites {
-                if site.role == SiteRole::Space {
+                if !site_is_listed(site) {
                     continue;
                 }
                 let st = state.sites.get(site_id);

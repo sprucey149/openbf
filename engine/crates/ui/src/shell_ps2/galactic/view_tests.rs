@@ -585,6 +585,35 @@ fn markers_and_beacons_are_hit_near_their_projection() {
     );
 }
 
+/// A planet with one site shows no site list and draws no beacons, so a
+/// pointer over where a beacon would be picks nothing; a planet with no
+/// site (a junction) has no list, no window and no beacon either.
+#[test]
+fn a_planet_without_a_site_list_has_no_beacon_picks() {
+    let size = [1280.0, 720.0];
+    for n in [0, 1] {
+        let mut m = menus_on(GcScreen::BodyView);
+        m.galactic.bodies = vec![body_of(n)];
+        m.galactic.overlay.beacons = vec![GcProjectedBeacon {
+            site_id: "s0".into(),
+            name: "Only".into(),
+            pos: [400.0, 300.0],
+            owner_side: Some(0),
+            dormant: false,
+            out_of_play: false,
+        }];
+        let a = settled(&m);
+        let GcPage::Body { list, .. } = gc_page(&m.galactic, "Back", "Select") else {
+            panic!("body");
+        };
+        assert!(!list.shown, "{n}");
+        assert_eq!(target(&m, &a, [402.0, 301.0], size), None, "{n}");
+        let f = frame(&m, &a, size);
+        let window = f.batches.iter().any(|b| b.texture == "border_3_pieces");
+        assert_eq!(window, n > 0, "{n}: the info window only for a planet with a site");
+    }
+}
+
 #[test]
 fn a_new_screen_replays_the_entrance() {
     let mut m = menus_on(GcScreen::ScenarioSelect);
@@ -690,6 +719,8 @@ fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
             bar[1] > w[3] && bar[3] < super::chrome::INFO_WINDOW[1],
             "{n}: {bar:?}"
         );
+        // The list's title bar (28 above it) sits under the top letterbox bar.
+        assert!(w[1] - 28.0 >= super::chrome::LETTERBOX_TOP, "{n}: {w:?}");
     }
     // Six sites: the window follows the selection.
     let mut m = menus_on(GcScreen::BodyView);

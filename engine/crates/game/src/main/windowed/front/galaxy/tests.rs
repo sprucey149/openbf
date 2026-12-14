@@ -773,3 +773,20 @@ fn the_fixed_gc_sheets_are_baked() {
         assert!(bake::shell::GC_SHELL_TEXTURES.contains(&name), "{name}");
     }
 }
+
+/// The planet screen's globe framing counts the sites its list shows: a
+/// space site never makes a planet a multi-site one.
+#[test]
+fn a_space_site_does_not_count_toward_the_site_list() {
+    let (state, _, _) = sample_state();
+    let nab = &state.galaxy.bodies["nab"];
+    assert_eq!(listed_sites(nab), 1);
+    let mut with_space = nab.clone();
+    let mut space = nab.sites.values().next().unwrap().clone();
+    space.role = SiteRole::Space;
+    with_space.sites.insert("bf2.spa1".into(), space);
+    assert_eq!(with_space.sites.len(), 2);
+    assert_eq!(listed_sites(&with_space), 1, "one ground + one space is single-site");
+    // Tatooine: two ground sites and an orbital one, all listed.
+    assert_eq!(listed_sites(&state.galaxy.bodies["tat"]), 3);
+}
