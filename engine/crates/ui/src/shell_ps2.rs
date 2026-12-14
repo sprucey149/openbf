@@ -1165,7 +1165,9 @@ pub fn stack_layout(font: &HudFont, stack: &Stack) -> StackLayout {
         .chain(stack.rows.iter().map(|r| r.label.as_str()))
         .map(|t| crate::typography::width(font, &ITEM, t))
         .fold(0.0, f32::max);
-    let w = widest + BAR_PAD;
+    // [ours] A long (mod) label's bar stops at the 4:3 box, as far in from its
+    // right edge as LEFT_X; the label ends in an ellipsis. trace: the PS2 stack width cap.
+    let w = (widest + BAR_PAD).min(512.0 - 2.0 * LEFT_X);
     let x0 = if stack.left {
         LEFT_X
     } else {

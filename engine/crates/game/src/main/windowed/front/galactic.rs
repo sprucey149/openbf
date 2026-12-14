@@ -903,6 +903,13 @@ fn gather_mod_inputs(
     }
 }
 
+/// The GC difficulty tier (1 Easy .. 4 Elite) for a profile's Options
+/// difficulty. Scenario Select, a LAN host's campaign and a custom campaign
+/// all start from it, since the GC screens have no difficulty row of their own.
+pub(in super::super) fn gc_tier_from_profile(d: core::skill::Difficulty) -> u8 {
+    game::shell_ia::ia_level(d) as u8
+}
+
 fn difficulty_from_tier(tier: u8) -> GcDifficulty {
     match tier {
         1 => GcDifficulty::Easy,
@@ -1262,34 +1269,48 @@ impl GcSession {
 
     /// Populate all display fields of `ui` from the current `GcSession` state.
     pub(in super::super) fn sync_ui(&self, ui: &mut GcUiState) {
-        // Scenarios list (keep stock order when available, append any extras).
+        // Scenarios list in PS2 `ifs_sp_campaign` (`ifs.meta.Configs.1..4`,
+        // main pc 23-48) order: Rebels GCW, CIS CW, Republic CW, Empire GCW,
+        // then any extra/mod scenarios in deterministic key order.
+        const PS2_SCENARIO_ORDER: &[&str] = &[
+            "all", "gcw_all", "cis", "cw_cis", "rep", "cw_rep", "imp", "gcw_imp",
+        ];
         let mut scenarios = Vec::new();
         let stock = ui::shell_ps2::galactic::stock_scenarios();
-        for s in &stock {
-            if self.def.scenarios.contains_key(&s.id) {
+        let push_scenario = |scenarios: &mut Vec<GcScenarioOption>, id: &str| {
+            let Some(scen) = self.def.scenarios.get(id) else {
+                return;
+            };
+            if scenarios.iter().any(|s| s.id == id) {
+                return;
+            }
+            if let Some(s) = stock.iter().find(|s| s.id == id) {
                 scenarios.push(s.clone());
+                return;
             }
+            // A mod era shows the name its mod gives it.
+            let era_name = self
+                .era_display_names
+                .get(&scen.era)
+                .cloned()
+                .unwrap_or_else(|| era_display_name(&scen.era));
+            scenarios.push(GcScenarioOption {
+                id: id.to_owned(),
+                label: format!("{} - {}", side_display_name(&scen.human_side), era_name),
+                era: era_name.clone(),
+                human_side: side_display_name(&scen.human_side),
+                description: format!(
+                    "Command {} in {}.",
+                    side_display_name(&scen.human_side),
+                    era_name
+                ),
+            });
+        };
+        for &id in PS2_SCENARIO_ORDER {
+            push_scenario(&mut scenarios, id);
         }
-        for (id, scen) in &self.def.scenarios {
-            if !scenarios.iter().any(|s| &s.id == id) {
-                // A mod era shows the name its mod gives it.
-                let era_name = self
-                    .era_display_names
-                    .get(&scen.era)
-                    .cloned()
-                    .unwrap_or_else(|| era_display_name(&scen.era));
-                scenarios.push(GcScenarioOption {
-                    id: id.clone(),
-                    label: format!("{} - {}", side_display_name(&scen.human_side), era_name),
-                    era: era_name.clone(),
-                    human_side: side_display_name(&scen.human_side),
-                    description: format!(
-                        "Command {} in {}.",
-                        side_display_name(&scen.human_side),
-                        era_name
-                    ),
-                });
-            }
+        for id in self.def.scenarios.keys() {
+            push_scenario(&mut scenarios, id);
         }
         if !scenarios.is_empty() {
             ui.scenarios = scenarios;
@@ -4502,5 +4523,59 @@ mod tests {
         let (session, _, _) = split_campaign(&[(0, 1), (1, 1)], "quit_coop");
         assert_eq!(session.human_side_for_quit(None, 0), 1);
         assert_eq!(session.human_side_for_quit(Some(1), 0), 1);
+    }
+
+    #[test]
+    fn baked_scenario_keys_list_in_the_ps2_order_then_mods() {
+        // The bake writes the scenarios as all/cis/imp/rep, which never match
+        // the stock ids (gcw_all, ...). The list must still follow the PS2
+        // Configs order, with a mod scenario after the stock four.
+        let mut def = test_galaxy_def();
+        def.scenarios.clear();
+        for (key, era, side) in [
+            ("all", "gcw", "all"),
+            ("cis", "cw", "cis"),
+            ("imp", "gcw", "imp"),
+            ("rep", "cw", "rep"),
+            ("mod.kotor_mod.kotor", "k", "sit"),
+        ] {
+            def.scenarios.insert(
+                key.into(),
+                Scenario {
+                    era: era.into(),
+                    name_key: format!("ifs.freeform.{key}"),
+                    human_side: side.into(),
+                    holds: Vec::new(),
+                },
+            );
+        }
+        let session = GcSession::new_with_def(def, test_installed_maps(), BTreeSet::new(), false);
+        let mut ui = GcUiState::default();
+        session.sync_ui(&mut ui);
+        let ids: Vec<&str> = ui.scenarios.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, ["all", "cis", "rep", "imp", "mod.kotor_mod.kotor"]);
+        let labels: Vec<&str> = ui.scenarios.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Rebels - Galactic Civil War",
+                "CIS - Clone Wars",
+                "Republic - Clone Wars",
+                "Empire - Galactic Civil War",
+                "SIT - k",
+            ]
+        );
+        // Custom / Versus Setup and Load follow the scenarios in the ui stack
+        // (ui view_tests every_screen_is_a_shared_component_view).
+    }
+
+    #[test]
+    fn profile_difficulty_maps_to_the_gc_tier() {
+        use core::skill::Difficulty::*;
+        let tiers: Vec<u8> = [Easy, Normal, Hard, Elite]
+            .into_iter()
+            .map(gc_tier_from_profile)
+            .collect();
+        assert_eq!(tiers, [1, 2, 3, 4]);
     }
 }

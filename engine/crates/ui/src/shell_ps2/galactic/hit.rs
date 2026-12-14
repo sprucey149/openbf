@@ -9,9 +9,7 @@ use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
 use crate::shell_ps2::campaign_saves::{list_first, list_target_at, ListTarget, ListView};
-use crate::shell_ps2::{players, stack_layout, stack_row_at, ShellMenus, DELETE_HELP_LIFT};
-use crate::spawn_draw::ROW_PITCH;
-use crate::typography::{ITEM, ROW_H};
+use crate::shell_ps2::{players, stack_row_at, ShellMenus, DELETE_HELP_LIFT};
 use manifest::hud::HudFont;
 
 /// `[ours]` How near a marker a pointer picks it, in shell units beyond the
@@ -31,10 +29,6 @@ pub enum GcTarget {
     },
     /// A purchase tab.
     Tab(usize),
-    /// The scenario list's difficulty line, its lower or higher half.
-    Difficulty {
-        right: bool,
-    },
     /// The body view's action bar: its middle, or its `<` / `>` ends.
     Action,
     ActionStep {
@@ -129,21 +123,8 @@ pub fn gc_target_at(
         };
     }
     match view::gc_page(gc, &m.back, &m.select) {
-        GcPage::Scenarios { stack, .. } => {
-            if let Some(row) = stack_row_at(item, &stack, m.on_page, point, size) {
-                return Some(GcTarget::Row(row));
-            }
-            // The difficulty line under the stack: its halves step it.
-            let note = stack.note.as_deref()?;
-            let last = *stack_layout(item, &stack).rows.last()?;
-            let x0 = last[0] + 4.0;
-            let y0 = last[3] + ROW_PITCH - ROW_H + 6.0;
-            let w = crate::typography::width(item, &ITEM, note);
-            let box_w = 4.0 / 3.0 * size[1];
-            let p = [point[0] / (box_w / 512.0), point[1] / (size[1] / 448.0)];
-            inside([x0, y0, x0 + w, y0 + ITEM.size], p).then_some(GcTarget::Difficulty {
-                right: p[0] > x0 + w * 0.5,
-            })
+        GcPage::Scenarios(stack) => {
+            stack_row_at(item, &stack, m.on_page, point, size).map(GcTarget::Row)
         }
         GcPage::Values(v) => {
             let hit = target_in(&v, &anims.page, point, [0.0, 0.0, size[0], size[1]])?;
@@ -271,7 +252,7 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
                 }
             }
         }
-        GcTarget::Difficulty { right } | GcTarget::ActionStep { right } => {
+        GcTarget::ActionStep { right } => {
             p.input.left = click && !right;
             p.input.right = click && right;
         }
