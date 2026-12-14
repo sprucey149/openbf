@@ -846,7 +846,12 @@ impl HudView {
             let font = self.art.menu_font(ui::typography::BODY.face.role())?;
             return ui::shell_ps2::campaign_saves::row_at(font, menus, point, size);
         }
-        let font = self.art.menu_font(ui::typography::ITEM.face.role())?;
+        let role = if menus.yesno_popup().is_some() {
+            ui::typography::BODY.face.role()
+        } else {
+            ui::typography::ITEM.face.role()
+        };
+        let font = self.art.menu_font(role)?;
         ui::shell_ps2::row_at(font, menus, point, size)
     }
 

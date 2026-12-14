@@ -253,15 +253,34 @@ impl Ctx<'_> {
     pub(crate) fn bar_tinted(
         &mut self,
         s: &Screen,
-        [x0, y0, x1, y1]: [f32; 4],
+        rect: [f32; 4],
         pieces: [&str; 3],
         tint: ([f32; 3], f32),
     ) {
+        self.bar_tinted_flipped(s, rect, pieces, tint, false);
+    }
+
+    /// [`Ctx::bar_tinted`], flipping the piece UVs vertically when `flip_y` is
+    /// set (PS2 `ifelem_button` `ShowHideVerticalButtons` flips
+    /// `bf2_buttons_botleft` / `items_center` / `botright` for the first row
+    /// of an untitled multi-button stack so its top corners are rounded).
+    pub(crate) fn bar_tinted_flipped(
+        &mut self,
+        s: &Screen,
+        [x0, y0, x1, y1]: [f32; 4],
+        pieces: [&str; 3],
+        tint: ([f32; 3], f32),
+        flip_y: bool,
+    ) {
         let h = y1 - y0;
-        let full = [0.0, 0.0, 1.0, 1.0];
-        self.sheet_tinted(s, [x0, y0, x0 + h, y1], full, pieces[0], tint);
-        self.sheet_tinted(s, [x0 + h, y0, x1 - h, y1], full, pieces[1], tint);
-        self.sheet_tinted(s, [x1 - h, y0, x1, y1], full, pieces[2], tint);
+        let uv = if flip_y {
+            [0.0, 1.0, 1.0, 0.0]
+        } else {
+            [0.0, 0.0, 1.0, 1.0]
+        };
+        self.sheet_tinted(s, [x0, y0, x0 + h, y1], uv, pieces[0], tint);
+        self.sheet_tinted(s, [x0 + h, y0, x1 - h, y1], uv, pieces[1], tint);
+        self.sheet_tinted(s, [x1 - h, y0, x1, y1], uv, pieces[2], tint);
     }
 
     /// `border_3_pieces` as nine parts: fixed corners, stretched edges.

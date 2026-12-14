@@ -15,14 +15,9 @@ use crate::shell_ps2::{RowId, Stack, StackRow};
 use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
 
 /// The scenario list's container sits at screen-relative Y 0.5, not the
-/// shell's 0.6 (`ifs_sp_campaign`, re-bf2-menus.md): its extra y in shell
-/// units.
+/// shell's 0.6 (`ifs_sp_campaign` main pc 119-125, re-bf2-menus.md): its
+/// extra y in shell units.
 pub(crate) const SCENARIO_Y_ADD: f32 = (0.5 - 0.6) * 448.0;
-
-/// `[ours]` The scenario's briefing box, above the stack (the planet screen's
-/// box style; the stack and its difficulty line fill the space under it).
-/// measure: the original scenario screen's description placement.
-pub(crate) const SCENARIO_BRIEFING: [f32; 4] = [36.0, 26.0, 476.0, 98.0];
 
 /// `[ours]` The body view's multi-site list (openbf BF1+BF2/mod extension;
 /// single-site planets hide the list to match PS2 `ifs_freeform_focus`):
@@ -106,12 +101,9 @@ fn site_owner_line(site: &super::GcSiteSummary) -> String {
 /// One GC screen as the shared component that draws it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum GcPage {
-    /// The scenario list: a left-justified shell stack (its note is the
-    /// difficulty line) and the focused scenario's briefing (title, text).
-    Scenarios {
-        stack: Stack,
-        briefing: Option<(String, String)>,
-    },
+    /// The scenario list: a left-justified shell stack (`ifs_sp_campaign`
+    /// main pc 15-51, 113-140: no briefing box, no difficulty row).
+    Scenarios(Stack),
     /// A value stack: the setup, sides, purchases, card pick and GC menu.
     Values(StackView),
     /// A list window or a popup: the saves, the battle result, the end.
@@ -157,11 +149,6 @@ pub(crate) fn waiting_line(gc: &GcUiState) -> Option<String> {
         .as_deref()
         .filter(|_| !gc.can_act)
         .map(|who| format!("Waiting for {who}"))
-}
-
-/// The difficulty line under the scenario stack.
-pub(crate) fn difficulty_note(tier: u8) -> String {
-    format!("Difficulty   <  {}  >", difficulty_label(tier))
 }
 
 fn row(name: impl Into<String>) -> ViewRow {
@@ -211,21 +198,17 @@ fn scenarios(gc: &GcUiState) -> GcPage {
             enabled: true,
         })
         .collect();
-    let briefing = gc
-        .scenarios
-        .get(gc.cursor)
-        .map(|s| (s.label.clone(), s.description.clone()));
-    GcPage::Scenarios {
-        stack: Stack {
-            title: "Galactic Conquest".into(),
-            rows,
-            focus: gc.cursor,
-            left: true,
-            y_add: SCENARIO_Y_ADD,
-            note: Some(difficulty_note(gc.scenario_difficulty)),
-        },
-        briefing,
-    }
+    // PS2 `ifs_sp_campaign` (main pc 15-51, 113-140): left-justified vertical
+    // button stack at ScreenRelativeY 0.5, title `ifs.sp.meta`, no briefing
+    // box and no difficulty line (difficulty comes from profile Options).
+    GcPage::Scenarios(Stack {
+        title: "Galactic Conquest".into(),
+        rows,
+        focus: gc.cursor,
+        left: true,
+        y_add: SCENARIO_Y_ADD,
+        note: None,
+    })
 }
 
 fn custom_setup(gc: &GcUiState) -> StackView {

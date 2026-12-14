@@ -84,8 +84,8 @@ applying gives back the original look. See [visual-packs.md](visual-packs.md).
 2. Open an [issue](https://github.com/sprucey149/openbf/issues): what you did,
    what you saw, which map and mode, and a screenshot if you can.
 3. Attach `last.json`, and the newest log from `openbf_data/logs/` if the
-   game crashed (the launcher's **Options > Open logs folder**; Linux and macOS,
-   Windows does not write a game log file yet). The snapshot lists your `OPENBF_*`
+   game crashed (the launcher's **Options > Open logs folder** on Windows,
+   Linux, and macOS). The snapshot lists your `OPENBF_*`
    settings; check them before you attach it.
 
 The game also keeps [local stats](privacy.md) of each round on your machine.

@@ -136,6 +136,10 @@ impl App {
                     .front
                     .get_or_insert_with(|| FrontShell::new(&self.assets_dir));
                 front.menus.galactic.from_split = false;
+                // Scenario Select has no difficulty row: the host's profile
+                // difficulty sets the campaign's, as in single player.
+                front.menus.galactic.scenario_difficulty =
+                    galactic::gc_tier_from_profile(self.profile.settings.difficulty);
                 front
                     .menus
                     .galactic

@@ -6,9 +6,7 @@
 use super::chrome::{
     gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
 };
-use super::view::{
-    self, beacon_label_boxes, site_list_name, waiting_line, GcPage, SCENARIO_BRIEFING,
-};
+use super::view::{self, beacon_label_boxes, site_list_name, waiting_line, GcPage};
 use super::{GcProjectedBody, GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
 use crate::hud_tree::HAlign;
@@ -113,10 +111,7 @@ impl Ctx<'_> {
         let centre = screen_at(size, Anchor::Centre);
         let pulse = m.pulse.alpha();
         match view::gc_page(gc, &m.back, &m.select) {
-            GcPage::Scenarios { stack, briefing } => {
-                if let Some((title, text)) = briefing {
-                    self.briefing(&centre, SCENARIO_BRIEFING, &title, &text, tint::BODY, 2);
-                }
+            GcPage::Scenarios(stack) => {
                 let help = [Some(m.back.as_str()), Some(m.select.as_str())];
                 self.stack_page(&stack, m.on_page, pulse, size, help);
             }
@@ -147,6 +142,7 @@ impl Ctx<'_> {
                         bar,
                         0,
                         1,
+                        true,
                         0,
                         pulse,
                         &crate::typography::ITEM,
@@ -468,7 +464,10 @@ impl Ctx<'_> {
             .collect();
         let c = screen_at(size, Anchor::Centre);
         let to_units = |x: f32, y: f32| {
-            units(&s, [c.origin[0] + x * c.scale[0], c.origin[1] + y * c.scale[1]])
+            units(
+                &s,
+                [c.origin[0] + x * c.scale[0], c.origin[1] + y * c.scale[1]],
+            )
         };
         let [a0, a1] = [to_units(avoid[0], avoid[1]), to_units(avoid[2], avoid[3])];
         let bounds = [
