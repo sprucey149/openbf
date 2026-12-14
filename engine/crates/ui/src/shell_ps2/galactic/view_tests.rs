@@ -116,7 +116,7 @@ fn every_screen_is_a_shared_component_view() {
     assert_eq!(briefing.unwrap().0, "Republic - Clone Wars");
 
     // Custom setup: PS2 `ifs_freeform_customsetup` rows (no Difficulty row;
-    // Victory Limit shown only for Turn/Credits Limit).
+    // a limit row only for Turn Limit and Credit Acquisition).
     let mut m = menus_on(GcScreen::CustomSetup);
     let v = values(&m);
     let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
@@ -124,13 +124,29 @@ fn every_screen_is_a_shared_component_view() {
     assert_eq!(v.rows[0].value.as_deref(), Some("Clone Wars"));
     assert!(v.rows[..4].iter().all(|r| r.steps && !r.locked));
     assert_eq!(v.rows[4].value, None);
+    assert_eq!(v.title, "Custom Campaign");
     m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
+    m.galactic.custom.victory_limit = 30;
     let v = values(&m);
     let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(
         names,
-        ["Era", "Layout", "Victory", "Victory Limit", "Mod Sites", "Start Campaign"]
+        [
+            "Era",
+            "Layout",
+            "Victory",
+            "Turn Limit",
+            "Mod Sites",
+            "Start Campaign"
+        ]
     );
+    assert_eq!(v.rows[3].value.as_deref(), Some("30 turns"));
+    m.galactic.custom.victory_type = GcVictoryType::CreditsLimit;
+    let v = values(&m);
+    assert_eq!(v.rows[2].value.as_deref(), Some("Credit Acquisition"));
+    assert_eq!(v.rows[3].name, "Credits Limit");
+    m.galactic.custom.victory_type = GcVictoryType::BaseConquest;
+    assert_eq!(values(&m).rows.len(), 5);
 
     // Sides, Purchases, CardPick, BattleResult, CampaignEnd: dedicated BF2 chrome pages.
     let m = menus_on(GcScreen::Sides);
@@ -144,12 +160,24 @@ fn every_screen_is_a_shared_component_view() {
     let m = menus_on(GcScreen::CampaignEnd);
     assert_eq!(gc_page(&m.galactic, "Back", "Select"), GcPage::CampaignEnd);
 
-    // The GC pause menu (`ifs_freeform_menu`): flashy stack titled "Paused", no status header.
+    // The GC pause menu (`ifs_freeform_menu`): flashy stack titled "Game
+    // Menu", the PS2's rows plus Save As New, no status header.
     let m = menus_on(GcScreen::GcPause);
     let v = values(&m);
     assert!(v.flashy);
-    assert_eq!(v.title, "Paused");
-    assert_eq!(v.rows[1].name, "Options");
+    assert_eq!(v.title, "Game Menu");
+    let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Resume Game",
+            "Options",
+            "Save Game",
+            "Save As New",
+            "Load Game",
+            "Quit"
+        ]
+    );
     assert!(v.over_title.is_empty());
 }
 
@@ -184,6 +212,8 @@ fn every_screen_draws_inside(size: [f32; 2]) {
     ] {
         let mut m = menus_on(screen);
         m.galactic.bodies = super::tests::sample_bodies();
+        m.galactic.battle_result = Some(super::tests::sample_result());
+        m.galactic.campaign_end = Some(super::tests::sample_end(false));
         m.galactic.overlay.bodies = vec![GcProjectedBody {
             id: "tat".into(),
             name: "Tatooine".into(),
@@ -422,7 +452,8 @@ fn a_view_menu_in_its_quarter_hits_only_its_live_rows() {
 
 #[test]
 fn the_wheel_moves_a_long_value_stack_and_not_its_cursor() {
-    // The shared stack's wheel: a long value stack scrolls without moving its cursor.
+    // The shared stack's wheel: a long value stack scrolls without moving
+    // its cursor (the GC stacks are short: the wheel must not move theirs).
     let size = [1280.0, 720.0];
     let v = crate::pause_draw::StackView {
         id: 0x6763_9999,
@@ -433,25 +464,28 @@ fn the_wheel_moves_a_long_value_stack_and_not_its_cursor() {
                 ..Default::default()
             })
             .collect(),
-        cursor: 0,
+        cursor: 4,
         detail_room: true,
         ..Default::default()
     };
     let mut a = crate::pause_draw::Animation::default();
     a.advance(2.0);
-    let mut ctx_frame = crate::hud_draw::draw_shell_galactic(
-        &hud(),
-        &art(),
-        &menus_on(GcScreen::CustomSetup),
-        false,
-        &GcAnimations::default(),
-        size,
-    );
-    let _ = &mut ctx_frame;
-    assert_eq!(a.scroll_offset(), 0.0);
     crate::pause_draw::scroll_in(&v, &a, -5.0, [0.0, 0.0, size[0], size[1]]);
     a.advance(1.0);
     assert!(a.scroll_offset() > 0.0, "the view moved");
+    assert_eq!(v.cursor, 4);
+
+    for screen in [GcScreen::CustomSetup, GcScreen::GcPause] {
+        let mut m = menus_on(screen);
+        m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
+        m.galactic.cursor = 3;
+        let a = settled(&m);
+        frame(&m, &a, size);
+        gc_scroll(&m, &a, -5.0, size);
+        gc_scroll(&m, &a, 5.0, size);
+        assert_eq!(m.galactic.cursor, 3, "{screen:?}");
+        assert_eq!(m.galactic.screen, screen);
+    }
 }
 
 /// A near planet is picked anywhere on its drawn ring, and the chrome over
@@ -761,5 +795,132 @@ fn beacon_labels_never_overlap() {
                 assert!(!overlap(*b, dot), "{count}/{ring}: {i} on beacon {j}");
             }
         }
+    }
+}
+
+/// The uvs of `sheet`'s vertices in `f`, and their colours.
+fn sheet_verts(f: &HudFrame, sheet: &str) -> Vec<([f32; 2], [f32; 4])> {
+    f.batches
+        .iter()
+        .filter(|b| b.texture == sheet)
+        .flat_map(|b| &f.indices[b.first as usize..(b.first + b.count) as usize])
+        .map(|&i| (f.verts[i as usize].uv, f.verts[i as usize].color))
+        .collect()
+}
+
+#[test]
+fn the_battle_result_is_two_ps2_panels_and_any_click_is_done() {
+    // `ifs_freeform_result`: 0.6w x 0.2h panels centred at y 137.6 and 310.4.
+    let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01);
+    assert!(near(
+        view::result_panel(false),
+        [117.76, 97.28, 394.24, 177.92]
+    ));
+    assert!(near(
+        view::result_panel(true),
+        [117.76, 270.08, 394.24, 350.72]
+    ));
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::BattleResult);
+    m.galactic.battle_result = Some(super::tests::sample_result());
+    let a = settled(&m);
+    assert!(!frame(&m, &a, size).verts.is_empty());
+    for point in [[20.0, 20.0], [640.0, 360.0], [1260.0, 700.0]] {
+        assert_eq!(target(&m, &a, point, size), Some(GcTarget::Popup(0)));
+    }
+    let p = press_for(&mut m.galactic, GcTarget::Popup(0), true);
+    assert!(p.input.confirm);
+    assert_eq!(
+        m.step(p.input, false, 0.1),
+        Some(crate::shell_ps2::ShellCommand::Galactic(
+            GcUiCommand::ContinueAfterResult
+        ))
+    );
+}
+
+#[test]
+fn the_campaign_end_banner_shows_the_players_half_in_the_winners_colour() {
+    let size = [1280.0, 720.0];
+    for won in [true, false] {
+        let mut m = menus_on(GcScreen::CampaignEnd);
+        m.galactic.campaign_end = Some(super::tests::sample_end(won));
+        let a = settled(&m);
+        let f = frame(&m, &a, size);
+        let banner = sheet_verts(&f, "common_bf1/ig_victory_defeat");
+        assert!(!banner.is_empty());
+        let rgb = super::chrome::gc_team_rgb(Some(0));
+        for (uv, c) in banner {
+            let half = if won { 0.0..=0.5 } else { 0.5..=1.0 };
+            assert!(half.contains(&uv[1]), "won {won}: v {}", uv[1]);
+            for k in 0..3 {
+                assert!((c[k] - rgb[k] / 255.0).abs() < 0.01, "{c:?}");
+            }
+        }
+        // No chrome: no letterbox bar over the top of the window.
+        assert!(
+            f.verts.iter().all(|v| v.pos[1] > size[1] * 0.2),
+            "won {won}"
+        );
+        assert_eq!(
+            target(&m, &a, [640.0, 700.0], size),
+            Some(GcTarget::Popup(0))
+        );
+    }
+}
+
+#[test]
+fn the_sides_rows_page_by_four_and_a_guest_waits_for_the_host() {
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::Sides);
+    m.galactic.seats = (0..6u8)
+        .map(|i| GcSeatAssignment {
+            seat: i,
+            name: format!("P{}", i + 1),
+            side: i % 2,
+            editable: true,
+        })
+        .collect();
+    // Rows from screen-relative y 0.35, 0.1h apart, in the seat's half.
+    let r = view::sides_seat_rect(1, 1);
+    assert!((r[1] + 4.0 - (22.4 + 0.35 * 403.2 + 40.32)).abs() < 0.01);
+    assert!(r[0] > 256.0);
+    assert_eq!(view::sides_first(0, 6), 0);
+    assert_eq!(view::sides_first(5, 6), 2);
+    assert_eq!(view::sides_first(6, 6), 2);
+    assert_eq!(view::sides_first(2, 3), 0);
+    // The cursor on the last seat shows seats 2..6: seat 5 is hit, seat 0 is not.
+    m.galactic.cursor = 5;
+    let a = settled(&m);
+    assert!(point_of(&m, &a, size, GcTarget::Row(5)).is_some());
+    assert!(point_of(&m, &a, size, GcTarget::Row(0)).is_none());
+    assert!(
+        point_of(&m, &a, size, GcTarget::Row(6)).is_some(),
+        "the confirm bar"
+    );
+    // Every drawn vertex stays inside the window with six seats.
+    for v in &frame(&m, &a, size).verts {
+        assert!((-1.0..=size[1] + 1.0).contains(&v.pos[1]));
+    }
+    assert_eq!(view::sides_confirm_label(&m.galactic), "Confirm Sides");
+    m.galactic.lan_guest = true;
+    assert_eq!(view::sides_confirm_label(&m.galactic), "Waiting for Host");
+    assert!(point_of(&m, &settled(&m), size, GcTarget::Row(6)).is_none());
+}
+
+#[test]
+fn the_sides_seals_are_drawn_at_a_quarter_alpha() {
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::Sides);
+    m.galactic.side_codes = ["rep".into(), "cis".into()];
+    let mut art = art();
+    art.gc_sheets = ["seal_rep", "seal_cis"]
+        .map(String::from)
+        .into_iter()
+        .collect();
+    let f = draw_shell_galactic(&hud(), &art, &m, false, &settled(&m), size);
+    for seal in ["seal_rep", "seal_cis"] {
+        let v = sheet_verts(&f, seal);
+        assert!(!v.is_empty(), "{seal}");
+        assert!(v.iter().all(|(_, c)| (c[3] - 0.25).abs() < 0.01), "{seal}");
     }
 }

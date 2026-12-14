@@ -62,7 +62,7 @@ impl GcVictoryType {
         match self {
             Self::TotalConquest => "Total Conquest",
             Self::TurnLimit => "Turn Limit",
-            Self::CreditsLimit => "Credits Limit",
+            Self::CreditsLimit => "Credit Acquisition",
             Self::BaseConquest => "Base Conquest",
         }
     }
@@ -236,19 +236,26 @@ pub struct GcCardChoice {
     pub slot: usize,
 }
 
-/// Post-battle result snapshot for `GcScreen::BattleResult`.
+/// One side's panel on `GcScreen::BattleResult` (`ifs_freeform_result`
+/// main.f1): battle credits, planets held and their credits, the total.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GcResultPanel {
+    pub name: String,
+    pub side: u8,
+    pub won: bool,
+    pub battle_credits: u32,
+    pub planets: u32,
+    pub planet_credits: u32,
+    pub total: u32,
+}
+
+/// Post-battle result for `GcScreen::BattleResult`: player's panel first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcResultSummary {
     pub winner_label: String,
     pub winner_side: u8,
     pub human_won: bool,
-    pub site_name: String,
-    pub is_space_battle: bool,
-    pub battle_credits: u32,
-    pub site_income: u32,
-    pub hold_bonus: u32,
-    pub fleet_status: String,
-    pub base_status: Option<String>,
+    pub panels: [GcResultPanel; 2],
     pub campaign_over: bool,
 }
 
@@ -257,6 +264,8 @@ pub struct GcResultSummary {
 pub struct GcEndSummary {
     pub winner_label: String,
     pub winner_side: u8,
+    /// The winner is this machine's side: the banner shows its top half.
+    pub human_won: bool,
     pub victory_reason: String,
     pub turns_played: u32,
     pub battles_fought: u32,
@@ -487,16 +496,16 @@ pub struct GcViewMenu {
     pub cursor: usize,
 }
 
-/// The GC menu's rows, shared by the commander's menu and the view-only one.
-/// Resume and Options first, as on the Rise of the Empire menu; Options opens the shared
-/// Options pages.
+/// The GC menu's rows (also the view-only menu's): PS2 `ifs_freeform_menu`
+/// f3 pc 85-158, plus `[ours]` Save As New (openbf keeps several saves per
+/// campaign). replace: drop it when Save Game asks for a slot.
 pub const GC_MENU_ROWS: [&str; 6] = [
-    "Resume",
+    "Resume Game",
     "Options",
     "Save Game",
     "Save As New",
     "Load Game",
-    "Quit to Shell",
+    "Quit",
 ];
 
 /// The view-only menu's extra row on a LAN guest: leaving the LAN game is its own choice.
@@ -962,15 +971,14 @@ fn step_custom_setup(
     gc: &mut GcUiState,
     input: MenuInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    // PS2 `ifs_freeform_customsetup` (main pc 0-15): Era, Layout, Victory,
-    // conditional Victory Limit (Turn/Credits only), plus openbf's `[ours]`
-    // Mod Sites toggle and Start Campaign (no Difficulty row; uses Options).
+    // PS2 `ifs_freeform_customsetup`: Left and Right change a row, Accept on
+    // any row starts. `[ours]` Mod Sites and Start Campaign: see
+    // view::custom_setup. replace: Start with a clickable Accept prompt.
     let has_limit = gc.custom.victory_type.has_limit();
     let mod_row = if has_limit { 4 } else { 3 };
-    let start_row = mod_row + 1;
-    let rows = start_row + 1;
+    let rows = mod_row + 2;
     if gc.cursor >= rows {
-        gc.cursor = start_row;
+        gc.cursor = rows - 1;
     }
     if input.back {
         gc.set_screen(GcScreen::ScenarioSelect);
@@ -1018,25 +1026,17 @@ fn step_custom_setup(
     if !input.confirm {
         return (None, false, None);
     }
-    if gc.cursor == 1 {
-        gc.custom.random_layout = !gc.custom.random_layout;
-        (None, false, Some(MenuSound::Select))
-    } else if gc.cursor == mod_row {
-        gc.custom.mod_sites = !gc.custom.mod_sites;
-        (None, false, Some(MenuSound::Select))
-    } else if gc.cursor == start_row {
-        if gc.from_split || gc.custom.versus {
-            gc.set_screen(GcScreen::Sides);
-            (None, false, Some(MenuSound::Accept))
-        } else {
-            (
-                Some(GcUiCommand::StartCustom(gc.custom.clone())),
-                false,
-                Some(MenuSound::Accept),
-            )
-        }
+    // No difficulty row: take Scenario Select's tier (the profile's).
+    gc.custom.difficulty = gc.scenario_difficulty;
+    if gc.from_split || gc.custom.versus {
+        gc.set_screen(GcScreen::Sides);
+        (None, false, Some(MenuSound::Accept))
     } else {
-        (None, false, None)
+        (
+            Some(GcUiCommand::StartCustom(gc.custom.clone())),
+            false,
+            Some(MenuSound::Accept),
+        )
     }
 }
 

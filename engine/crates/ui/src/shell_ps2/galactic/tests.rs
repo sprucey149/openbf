@@ -260,19 +260,7 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
 
     // 6. BattleResult -> ContinueAfterResult.
     m.galactic.set_screen(GcScreen::BattleResult);
-    m.galactic.battle_result = Some(GcResultSummary {
-        winner_label: "Republic".into(),
-        winner_side: 0,
-        human_won: true,
-        site_name: "Dune Sea (BF1)".into(),
-        is_space_battle: false,
-        battle_credits: 50,
-        site_income: 12,
-        hold_bonus: 4,
-        fleet_status: "Enemy fleet destroyed".into(),
-        base_status: None,
-        campaign_over: true,
-    });
+    m.galactic.battle_result = Some(sample_result());
     assert_eq!(
         m.step(key(|i| i.confirm = true), false, 0.1),
         Some(ShellCommand::Galactic(GcUiCommand::ContinueAfterResult))
@@ -280,19 +268,45 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
 
     // 7. CampaignEnd -> ReturnToShell.
     m.galactic.set_screen(GcScreen::CampaignEnd);
-    m.galactic.campaign_end = Some(GcEndSummary {
+    m.galactic.campaign_end = Some(sample_end(true));
+    assert_eq!(
+        m.step(key(|i| i.confirm = true), false, 0.1),
+        Some(ShellCommand::Galactic(GcUiCommand::ReturnToShell))
+    );
+}
+
+/// A won battle: the Republic's panel first, the CIS's second.
+pub(super) fn sample_result() -> GcResultSummary {
+    let panel = |name: &str, side: u8, won: bool, planet_credits: u32| GcResultPanel {
+        name: name.into(),
+        side,
+        won,
+        battle_credits: if won { 50 } else { 20 },
+        planets: 3,
+        planet_credits,
+        total: if won { 50 } else { 20 } + planet_credits,
+    };
+    GcResultSummary {
         winner_label: "Republic".into(),
         winner_side: 0,
+        human_won: true,
+        panels: [panel("Republic", 0, true, 16), panel("CIS", 1, false, 0)],
+        campaign_over: true,
+    }
+}
+
+/// The Republic's campaign end, won or lost by this machine's side.
+pub(super) fn sample_end(human_won: bool) -> GcEndSummary {
+    GcEndSummary {
+        winner_label: "Republic".into(),
+        winner_side: 0,
+        human_won,
         victory_reason: "Total Conquest".into(),
         turns_played: 12,
         battles_fought: 8,
         battles_won: 7,
         battle_log: vec!["Turn 12: Republic won Dune Sea (BF1)".into()],
-    });
-    assert_eq!(
-        m.step(key(|i| i.confirm = true), false, 0.1),
-        Some(ShellCommand::Galactic(GcUiCommand::ReturnToShell))
-    );
+    }
 }
 
 #[test]
@@ -861,4 +875,60 @@ fn unaffordable_buys_are_asked_for_so_the_advisor_can_refuse_them() {
         },
     );
     assert_eq!(gc.purchase_tab, GcPurchaseTab::Units);
+}
+
+#[test]
+fn the_custom_setup_starts_from_any_row_at_the_scenario_tier() {
+    let mut m = menus();
+    m.open_page(Page::GalacticConquest);
+    m.galactic.set_screen(GcScreen::CustomSetup);
+    m.galactic.scenario_difficulty = 4;
+    // Accept on Era starts the campaign, at the tier Scenario Select holds.
+    m.galactic.cursor = 0;
+    let Some(ShellCommand::Galactic(GcUiCommand::StartCustom(c))) =
+        m.step(key(|i| i.confirm = true), false, 0.1)
+    else {
+        panic!("start");
+    };
+    assert_eq!(c.difficulty, 4);
+    assert_eq!(m.galactic.custom.difficulty, 4);
+}
+
+#[test]
+fn the_mod_sites_row_follows_the_limit_row() {
+    let mut m = menus();
+    m.open_page(Page::GalacticConquest);
+    m.galactic.set_screen(GcScreen::CustomSetup);
+    let on = m.galactic.custom.mod_sites;
+    // Total Conquest: no limit row, Mod Sites is row 3.
+    m.galactic.cursor = 3;
+    m.step(key(|i| i.left = true), false, 0.1);
+    assert_eq!(m.galactic.custom.mod_sites, !on);
+    // Turn Limit: the limit row is 3, Mod Sites moves to 4.
+    m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
+    let limit = m.galactic.custom.victory_limit;
+    m.step(key(|i| i.right = true), false, 0.1);
+    assert_eq!(m.galactic.custom.victory_limit, limit + 5);
+    assert_eq!(m.galactic.custom.mod_sites, !on);
+    m.galactic.cursor = 4;
+    m.step(key(|i| i.right = true), false, 0.1);
+    assert_eq!(m.galactic.custom.mod_sites, on);
+}
+
+#[test]
+fn a_click_on_a_custom_value_row_steps_it_and_only_start_starts() {
+    let mut m = menus();
+    m.open_page(Page::GalacticConquest);
+    m.galactic.set_screen(GcScreen::CustomSetup);
+    let layout = m.galactic.custom.random_layout;
+    let p = press_for(&mut m.galactic, GcTarget::Row(1), true);
+    assert!(p.input.right && !p.input.confirm);
+    assert_eq!(m.step(p.input, false, 0.1), None);
+    assert_eq!(m.galactic.custom.random_layout, !layout);
+    let p = press_for(&mut m.galactic, GcTarget::Row(4), true);
+    assert!(p.input.confirm);
+    assert!(matches!(
+        m.step(p.input, false, 0.1),
+        Some(ShellCommand::Galactic(GcUiCommand::StartCustom(_)))
+    ));
 }

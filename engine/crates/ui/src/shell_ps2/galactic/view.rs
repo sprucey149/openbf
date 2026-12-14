@@ -3,9 +3,10 @@
 //! its popups (`campaign_saves::ListView`), or the galaxy HUD. These pure views
 //! are the one source of both the drawing (`draw`) and the hit test (`hit`).
 
+use super::chrome::{SAFE_H, SAFE_TOP};
 use super::{
-    difficulty_label, gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcViewMenu,
-    GC_MENU_ROWS,
+    difficulty_label, gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcVictoryType,
+    GcViewMenu, GC_MENU_ROWS,
 };
 use crate::pause_draw::{StackView, ViewRow};
 use crate::shell_ps2::campaign_saves::{
@@ -140,24 +141,73 @@ pub(crate) fn card_pick_slot_rect(index: usize, count: usize) -> [f32; 4] {
 /// "Skip Bonus" (`No Card`) bar centered right above `INFO_WINDOW` on `CardPick`.
 pub(crate) const CARD_PICK_SKIP_BAR: [f32; 4] = [146.0, 288.0, 366.0, 288.0 + ROW_H];
 
-/// Two faction column spans on `GcScreen::Sides` (`ifs_freeform_sides`).
-pub(crate) const SIDES_COL_X: [[f32; 2]; 2] = [[30.0, 246.0], [266.0, 482.0]];
+/// `ifs_freeform_sides` (main pc 33-322): each side's half is 0.5w wide.
+const SIDES_HALF_W: f32 = 0.5 * 460.8;
 
-/// Seat row box inside its chosen faction column on `GcScreen::Sides`.
-pub(crate) fn sides_seat_rect(index: usize, side: u8) -> [f32; 4] {
-    let [x0, x1] = SIDES_COL_X[usize::from(side % 2)];
-    let y0 = 152.0 + (index as f32) * 38.0;
-    [x0 + 14.0, y0, x1 - 14.0, y0 + 30.0]
+/// The x span of side `side`'s half.
+pub(crate) fn sides_half(side: u8) -> [f32; 2] {
+    let x0 = SAFE_X[0] + f32::from(side % 2) * SIDES_HALF_W;
+    [x0, x0 + SIDES_HALF_W]
 }
 
-/// "Confirm Sides" flashy bar centered above the bottom letterbox on `GcScreen::Sides`.
-pub(crate) const SIDES_CONFIRM_BAR: [f32; 4] = [136.0, 348.0, 376.0, 348.0 + ROW_H];
+/// The side names' line: screen-relative y 0.2.
+pub(crate) const SIDES_NAME_Y: f32 = SAFE_TOP + 0.2 * SAFE_H;
 
-/// "Continue" flashy bar on `GcScreen::BattleResult` (`ifs_freeform_result`).
-pub(crate) const RESULT_CONTINUE_BAR: [f32; 4] = [156.0, 348.0, 356.0, 348.0 + ROW_H];
+/// The player rows: the first at screen-relative y 0.35, one 0.1h apart,
+/// at most four (one per pad on the PS2).
+pub(crate) const SIDES_ROW_Y: f32 = SAFE_TOP + 0.35 * SAFE_H;
+pub(crate) const SIDES_ROW_PITCH: f32 = 0.1 * SAFE_H;
+pub(crate) const SIDES_SHOWN: usize = 4;
 
-/// "Return to Menu" flashy bar on `GcScreen::CampaignEnd` (`ifs_freeform_end`).
-pub(crate) const END_RETURN_BAR: [f32; 4] = [136.0, 348.0, 376.0, 348.0 + ROW_H];
+/// The first seat shown: `[ours]` a LAN game can seat more than four, so
+/// the rows page to keep the cursor shown. replace: a cap at the LAN lobby.
+pub(crate) fn sides_first(cursor: usize, seats: usize) -> usize {
+    let last_first = seats.saturating_sub(SIDES_SHOWN);
+    cursor
+        .min(seats.saturating_sub(1))
+        .saturating_sub(SIDES_SHOWN - 1)
+        .min(last_first)
+}
+
+/// Shown row `row`'s box in side `side`'s half: the name is centred on its
+/// line. `[ours]` box height and inset, for the cursor and the pointer.
+/// measure: a splitscreen Sides capture.
+pub(crate) fn sides_seat_rect(row: usize, side: u8) -> [f32; 4] {
+    let [x0, x1] = sides_half(side);
+    let y = SIDES_ROW_Y + row as f32 * SIDES_ROW_PITCH;
+    [x0 + 14.0, y - 4.0, x1 - 14.0, y + 26.0]
+}
+
+/// `[ours]` The Confirm Sides bar under the four rows: the PS2 starts when
+/// every pad is ready, openbf's host confirms. replace: per-seat ready.
+pub(crate) const SIDES_CONFIRM_BAR: [f32; 4] = [
+    136.0,
+    SIDES_ROW_Y + 4.0 * SIDES_ROW_PITCH,
+    376.0,
+    SIDES_ROW_Y + 4.0 * SIDES_ROW_PITCH + ROW_H,
+];
+
+/// The Confirm Sides bar's label: a LAN guest waits for the host.
+pub(crate) fn sides_confirm_label(gc: &GcUiState) -> &'static str {
+    if gc.lan_guest {
+        "Waiting for Host"
+    } else {
+        "Confirm Sides"
+    }
+}
+
+/// The Battle Result panels (`ifs_freeform_result` main pc 40-342): two
+/// 0.6w x 0.2h windows, the player's 0.25 x safe w below the safe top and
+/// the enemy's as far above the safe bottom (the script uses the width).
+pub(crate) fn result_panel(enemy: bool) -> [f32; 4] {
+    let (w, h) = (0.6 * 460.8, 0.2 * SAFE_H);
+    let cy = if enemy {
+        SAFE_TOP + SAFE_H - 0.25 * 460.8
+    } else {
+        SAFE_TOP + 0.25 * 460.8
+    };
+    [256.0 - w * 0.5, cy - h * 0.5, 256.0 + w * 0.5, cy + h * 0.5]
+}
 
 /// One GC screen as the shared component that draws it.
 #[derive(Debug, Clone, PartialEq)]
@@ -186,9 +236,9 @@ pub(crate) enum GcPage {
     CardPick,
     /// Two-column faction selection (`ifs_freeform_sides`).
     Sides,
-    /// Stacked credit breakdown panels over Zoom 2 battle planet (`ifs_freeform_result`).
+    /// The two sides' credit panels (`ifs_freeform_result`).
     BattleResult,
-    /// Team-tinted victory/defeat banner & campaign summary (`ifs_freeform_end`).
+    /// The winner's banner and line (`ifs_freeform_end`).
     CampaignEnd,
 }
 
@@ -293,10 +343,12 @@ fn scenarios(gc: &GcUiState) -> GcPage {
     }
 }
 
-/// Custom setup rows matching PS2 `ifs_freeform_customsetup` (main pc 0-15):
-/// Era, Layout, Victory, conditional Victory Limit (Turn/Credits only), plus
-/// openbf's `[ours]` Mod Sites toggle and Start Campaign (no Difficulty row;
-/// uses profile Options).
+/// PS2 `ifs_freeform_customsetup` (main, f1, f2, f6, f14): a list titled
+/// "Custom Campaign" with Era, Layout, Victory, and a Turn Limit or Credits
+/// Limit row for those victory types; no Difficulty row (the profile's
+/// Options difficulty) and Accept starts. `[ours]` Mod Sites (mod battle
+/// sites, issue #83) and a Start Campaign row the pointer can click.
+/// replace: Start Campaign with a clickable Accept prompt.
 fn custom_setup(gc: &GcUiState) -> StackView {
     let c = &gc.custom;
     let on_off = |on: bool| if on { "On" } else { "Off" };
@@ -305,8 +357,20 @@ fn custom_setup(gc: &GcUiState) -> StackView {
         value_row("Layout", if c.random_layout { "Random" } else { "Fixed" }),
         value_row("Victory", c.victory_type.label()),
     ];
-    if c.victory_type.has_limit() {
-        rows.push(value_row("Victory Limit", c.victory_limit.to_string()));
+    match c.victory_type {
+        GcVictoryType::TurnLimit => {
+            rows.push(value_row(
+                "Turn Limit",
+                format!("{} turns", c.victory_limit),
+            ));
+        }
+        GcVictoryType::CreditsLimit => {
+            rows.push(value_row(
+                "Credits Limit",
+                format!("{} credits", c.victory_limit),
+            ));
+        }
+        _ => {}
     }
     let mut mod_row = value_row("Mod Sites", on_off(c.mod_sites));
     mod_row.help = Some("Battle sites added by installed mods join the galaxy.".into());
@@ -314,7 +378,7 @@ fn custom_setup(gc: &GcUiState) -> StackView {
     rows.push(row("Start Campaign"));
     StackView {
         id: stack_id(GcScreen::CustomSetup, 0),
-        title: "Custom Galactic Conquest".into(),
+        title: "Custom Campaign".into(),
         rows,
         cursor: gc.cursor,
         detail_room: true,
@@ -322,12 +386,12 @@ fn custom_setup(gc: &GcUiState) -> StackView {
     }
 }
 
-/// GC pause menu matching PS2 `ifs_freeform_menu` (main pc 0-42): centered
-/// vertical flashy stack titled "Paused" with no invented status header.
+/// GC pause menu (`ifs_freeform_menu` main pc 39-78): a centred flashy
+/// stack titled "Game Menu"; a status line (a read-only reason) over it.
 fn gc_menu(gc: &GcUiState) -> StackView {
     StackView {
         id: stack_id(GcScreen::GcPause, 0),
-        title: "Paused".into(),
+        title: "Game Menu".into(),
         over_title: gc.status_message.clone().into_iter().collect(),
         rows: GC_MENU_ROWS.iter().map(|r| row(*r)).collect(),
         cursor: gc.cursor,

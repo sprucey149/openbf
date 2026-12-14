@@ -592,7 +592,7 @@ fn a_two_player_guest_watches_a_remote_turn_with_no_local_action_focus() {
     let rows = ui::shell_ps2::galactic::gc_view_menu_rows(&g.ui);
     assert_eq!(
         rows.iter().filter(|r| r.1).map(|r| r.0).collect::<Vec<_>>(),
-        ["Resume", "Leave Game"]
+        ["Resume Game", "Leave Game"]
     );
     assert!(gc_mouse_drives(&g.ui, Some(&g.session), 1));
     assert!(!gc_mouse_drives(&g.ui, Some(&g.session), 2));

@@ -29,9 +29,9 @@ use game::netplay::gc::{
     GcLogTally, GcRequest,
 };
 use ui::shell_ps2::galactic::{
-    GcBodySummary, GcCardChoice, GcCustomSetup, GcEndSummary, GcExtraInput, GcResultSummary,
-    GcSaveSummary, GcScenarioOption, GcScreen, GcShopItem, GcSiteSummary, GcUiCommand, GcUiState,
-    GcVictoryType,
+    GcBodySummary, GcCardChoice, GcCustomSetup, GcEndSummary, GcExtraInput, GcResultPanel,
+    GcResultSummary, GcSaveSummary, GcScenarioOption, GcScreen, GcShopItem, GcSiteSummary,
+    GcUiCommand, GcUiState, GcVictoryType,
 };
 
 /// Result of handling one [`GcUiCommand`] against [`GcSession`].
@@ -915,6 +915,13 @@ fn gather_mod_inputs(
     }
 }
 
+/// The GC difficulty tier (1 Easy .. 4 Elite) for a profile's Options
+/// difficulty. Scenario Select, a LAN host's campaign and a custom campaign
+/// all start from it, since the GC screens have no difficulty row of their own.
+pub(in super::super) fn gc_tier_from_profile(d: core::skill::Difficulty) -> u8 {
+    game::shell_ia::ia_level(d) as u8
+}
+
 fn difficulty_from_tier(tier: u8) -> GcDifficulty {
     match tier {
         1 => GcDifficulty::Easy,
@@ -1599,40 +1606,35 @@ impl GcSession {
         // Post-battle result summary
         ui.battle_result = self.last_result.as_ref().map(|res| {
             let human_won = self.side_is_mine(state, res.winner);
-            let site_name = res
-                .site
-                .as_deref()
-                .and_then(|sid| {
-                    let (_, body, site) = state.galaxy.find_site(sid)?;
-                    Some(site_display_name(&body.name, sid, &site.map))
-                })
-                .unwrap_or_else(|| {
-                    state
-                        .galaxy
-                        .bodies
-                        .get(&res.body)
-                        .map(|b| format!("Space over {}", b.name))
-                        .unwrap_or_else(|| res.body.clone())
-                });
-            let fleet_status = if res.fleet_destroyed {
-                format!("{} fleet destroyed!", side_names[res.loser as usize])
-            } else {
-                "Fleets intact.".into()
+            // The player's panel first (`ifs_freeform_result`): this
+            // machine's side, else side 0 when both or neither are.
+            let mine = [0u8, 1].map(|s| self.side_is_mine(state, s));
+            let top = u8::from(mine[1] && !mine[0]);
+            let panel = |side: u8| {
+                let i = usize::from(side);
+                let planets = state
+                    .galaxy
+                    .bodies
+                    .keys()
+                    .filter(|b| state.side_holds_body(b, side))
+                    .count() as u32;
+                GcResultPanel {
+                    name: side_names[i].clone(),
+                    side,
+                    won: side == res.winner,
+                    battle_credits: res.income.battle_credits[i],
+                    planets,
+                    // `[ours]` openbf's per-site income joins the planets'
+                    // bonus. replace: its own row if the PS2 one is found.
+                    planet_credits: res.income.site_income[i] + res.income.hold_income[i],
+                    total: res.income.total(side),
+                }
             };
-            let base_status = res.base_destroyed.then(|| {
-                format!("{} base destroyed!", side_names[res.loser as usize])
-            });
             GcResultSummary {
                 winner_label: side_names[res.winner as usize].clone(),
                 winner_side: res.winner,
                 human_won,
-                site_name,
-                is_space_battle: res.kind == BattleKind::Space,
-                battle_credits: res.income.battle_credits[res.winner as usize],
-                site_income: res.income.site_income[res.winner as usize],
-                hold_bonus: res.income.hold_income[res.winner as usize],
-                fleet_status,
-                base_status,
+                panels: [panel(top), panel(1 - top)],
                 campaign_over: res.campaign_winner.is_some(),
             }
         });
@@ -1666,6 +1668,7 @@ impl GcSession {
             GcEndSummary {
                 winner_label: side_names[winner as usize].clone(),
                 winner_side: winner,
+                human_won: self.side_is_mine(state, winner),
                 victory_reason: victory_goal_label(state.setup.victory),
                 turns_played: state.turn,
                 battles_fought,
@@ -3276,8 +3279,16 @@ mod tests {
             .expect("apply space outcome");
         assert_eq!(ui.screen, GcScreen::BattleResult);
         let res = ui.battle_result.as_ref().expect("result summary");
-        assert!(res.is_space_battle);
         assert!(res.human_won);
+        // The player's panel first, a victory; the enemy's second, a defeat;
+        // each total is its battle credits and its planets' credits.
+        let [me, them] = &res.panels;
+        assert!(me.won && !them.won);
+        assert_eq!(me.side, res.winner_side);
+        assert_ne!(them.side, me.side);
+        for p in [me, them] {
+            assert_eq!(p.total, p.battle_credits + p.planet_credits);
+        }
 
         // 6. Reload save into a fresh GcSession to verify persistence across reloads!
         let mut reloaded = GcSession::new_with_def(
@@ -4350,9 +4361,9 @@ mod tests {
             assert_eq!(menus.galactic.screen, GcScreen::GalaxyOverview);
             // Shown with the GC menu's rows: only Resume can be chosen; Save and Quit name P1.
             let rows = gc_view_menu_rows(&menus.galactic);
-            assert_eq!(rows.iter().filter(|r| r.1).map(|r| r.0).collect::<Vec<_>>(), ["Resume"]);
+            assert_eq!(rows.iter().filter(|r| r.1).map(|r| r.0).collect::<Vec<_>>(), ["Resume Game"]);
             assert!(rows.iter().any(|r| r.0 == "Save Game" && !r.1));
-            assert!(rows.iter().any(|r| r.0 == "Quit to Shell" && !r.1));
+            assert!(rows.iter().any(|r| r.0 == "Quit" && !r.1));
             assert_eq!(gc_view_menu_reason(&menus.galactic), "Only P1 can save or quit");
             // A seat's presses go to its own menu: A there picks nothing that saves or quits.
             let p = seat_press(1, |p| p.input.confirm = true);

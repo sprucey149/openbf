@@ -420,6 +420,7 @@ fn gc_shared_renderer_shots() {
             m.galactic.campaign_end = Some(ui::shell_ps2::galactic::GcEndSummary {
                 winner_label: "Rebels".into(),
                 winner_side: 0,
+                human_won: true,
                 victory_reason: "Total Conquest achieved across the galaxy.".into(),
                 turns_played: 12,
                 battles_fought: 8,

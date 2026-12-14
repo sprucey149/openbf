@@ -21,10 +21,10 @@ use crate::spawn_draw::{screen_at, Anchor, ICON, SAFE_X};
 use crate::typography::{tint, Tint, BODY, HELP, LIST};
 
 /// The safe area's top and bottom (`ScriptCB_GetSafeScreenInfo`).
-const SAFE_TOP: f32 = 22.4;
+pub(crate) const SAFE_TOP: f32 = 22.4;
 const SAFE_BOTTOM: f32 = 425.6;
 /// The safe height h.
-const SAFE_H: f32 = SAFE_BOTTOM - SAFE_TOP;
+pub(crate) const SAFE_H: f32 = SAFE_BOTTOM - SAFE_TOP;
 
 /// The letterbox bars: black from the top down to 0.1h below the safe top,
 /// and from 0.1h above the safe bottom down; equal heights (main.f40 pc
