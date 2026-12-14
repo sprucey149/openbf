@@ -347,8 +347,7 @@ pub enum ShellCommand {
     /// Multiplayer → LAN: Host Game / Join Game (issue #168).
     HostGame,
     JoinGame,
-    /// Back on the title screen, or the main menu's Quit Game row (`[ours]`:
-    /// the PS2 has no way out).
+    /// The main menu's Quit Game row (`[ours]`: the PS2 has no way out).
     Quit,
 }
 
@@ -862,12 +861,12 @@ impl ShellMenus {
     pub fn step(&mut self, input: MenuInput, start: bool, dt: f32) -> Option<ShellCommand> {
         self.tick(dt);
         if self.page == Page::Title {
+            // Back does nothing here, so a held or repeated Back never quits
+            // the game; the main menu's Quit Game row is the way out.
             if start {
                 // `ifs_start` main.f8 pc 23 (re-bf2-menus §4.1 [V]).
                 self.cues.play(MenuSound::Accept);
                 self.go(Page::Main);
-            } else if input.back {
-                return Some(ShellCommand::Quit);
             }
             return None;
         }

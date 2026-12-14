@@ -400,10 +400,11 @@ fn the_flow_reaches_instant_action_and_back() {
     m.step(press(|i| i.back = true), false, 0.1);
     assert_eq!(m.page, Page::Title);
     assert_eq!(m.movie(), MOVIE_MAIN);
-    assert_eq!(
-        m.step(press(|i| i.back = true), false, 0.1),
-        Some(ShellCommand::Quit)
-    );
+    // Back on the title screen never quits, however often it comes.
+    for _ in 0..5 {
+        assert_eq!(m.step(press(|i| i.back = true), false, 0.1), None);
+    }
+    assert_eq!(m.page, Page::Title);
 }
 
 #[test]
