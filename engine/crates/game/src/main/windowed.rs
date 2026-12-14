@@ -2943,6 +2943,8 @@ impl App {
                     (Button::Select, game::kbm::MENU_MAP),
                     (Button::LeftTrigger, game::kbm::MENU_L1),
                     (Button::RightTrigger, game::kbm::MENU_R1),
+                    (Button::LeftTrigger2, game::kbm::MENU_ZOOM_OUT),
+                    (Button::RightTrigger2, game::kbm::MENU_ZOOM_IN),
                     (Button::West, game::kbm::MENU_SQUARE),
                 ];
                 for (b, bit) in bits {

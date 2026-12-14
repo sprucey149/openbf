@@ -320,6 +320,70 @@ fn square_on_the_galaxy_overview_ends_the_turn() {
     );
 }
 
+/// L2 / R2 zoom the map: out to the whole galaxy and back in, and in past
+/// Zoom 1 to the selected planet, whose L2 returns to the map. L1 / R1 open
+/// the Bonus and Units tabs while the side may act.
+#[test]
+fn the_shoulders_zoom_the_map_and_open_the_shop_tabs() {
+    let mut m = menus();
+    m.open_page(Page::GalacticConquest);
+    m.galactic.bodies = sample_bodies();
+    m.galactic.can_act = true;
+    m.galactic.set_screen(GcScreen::GalaxyOverview);
+    let press = |f: fn(&mut GcExtraInput)| {
+        let mut x = GcExtraInput::default();
+        f(&mut x);
+        x
+    };
+    let out = press(|x| x.zoom_out = true);
+    let inn = press(|x| x.zoom_in = true);
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, out),
+        None
+    );
+    assert!(m.galactic.galaxy_zoom_out);
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, inn),
+        None
+    );
+    assert!(!m.galactic.galaxy_zoom_out);
+    let id = m.galactic.bodies[m.galactic.selected_body].id.clone();
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, inn),
+        Some(ShellCommand::Galactic(GcUiCommand::OpenBody(id)))
+    );
+    assert_eq!(m.galactic.screen, GcScreen::BodyView);
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, out),
+        Some(ShellCommand::Galactic(GcUiCommand::CloseBody))
+    );
+    assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
+
+    for (x, tab) in [
+        (press(|x| x.prev_fleet = true), GcPurchaseTab::Cards),
+        (press(|x| x.next_fleet = true), GcPurchaseTab::Units),
+    ] {
+        m.galactic.set_screen(GcScreen::GalaxyOverview);
+        assert_eq!(
+            m.step_galactic_with_extra(MenuInput::default(), false, x),
+            Some(ShellCommand::Galactic(GcUiCommand::OpenPurchase))
+        );
+        assert_eq!(
+            (m.galactic.screen, m.galactic.purchase_tab),
+            (GcScreen::Purchase, tab)
+        );
+    }
+    // A watcher's tabs are hidden and do nothing.
+    m.galactic.can_act = false;
+    m.galactic.set_screen(GcScreen::GalaxyOverview);
+    let l1 = press(|x| x.prev_fleet = true);
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, l1),
+        None
+    );
+    assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
+}
+
 fn saves_page(m: &mut ShellMenus) {
     m.open_page(Page::GalacticConquest);
     m.galactic.set_screen(GcScreen::Saves);
@@ -666,6 +730,7 @@ fn overview_arrows_follow_lanes_by_screen_direction() {
         id: id.into(),
         name: id.into(),
         pos,
+        scale_px: 1.0,
         owner_side: None,
         held_by: None,
         has_own_fleet: false,

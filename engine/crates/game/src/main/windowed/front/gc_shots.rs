@@ -12,7 +12,7 @@ use ui::shell_ps2::galactic::{GcAnimations, GcScreen, GcSeatAssignment, GcUiComm
 use ui::shell_ps2::{Page, ShellMenus};
 
 use super::galactic::{GcCommandResult, GcSession};
-use super::galaxy::{GalaxyCameraMode, GalaxyView};
+use super::galaxy::GalaxyView;
 
 fn env_path(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} is required")))
@@ -73,15 +73,7 @@ impl Shots {
         let size = self.size.map(|v| v as f32);
         let (cam, draws) = match session.state.as_ref() {
             Some(state) if menus.galactic.uses_galaxy_scene() => {
-                let mode = if menus.galactic.screen == GcScreen::BodyView {
-                    menus
-                        .galactic
-                        .current_body()
-                        .map(|b| GalaxyCameraMode::Body(b.id.clone()))
-                        .unwrap_or(GalaxyCameraMode::Overview)
-                } else {
-                    GalaxyCameraMode::Overview
-                };
+                let mode = GalaxyView::mode_for_ui(&menus.galactic);
                 self.galaxy.set_camera_mode(mode);
                 self.galaxy.set_viewport(size);
                 self.galaxy.snap_camera(state);
@@ -255,7 +247,11 @@ fn gc_shared_renderer_shots() {
         },
     );
     assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
+    m.galactic.galaxy_zoom_out = false;
     s.gc("13_gc_galaxy_overview", &mut m, &session);
+    m.galactic.galaxy_zoom_out = true;
+    s.gc("13b_gc_galaxy_zoom0", &mut m, &session);
+    m.galactic.galaxy_zoom_out = false;
 
     // The body view on the selected fleet's body (its sites beside the globe).
     let fleet_body = m

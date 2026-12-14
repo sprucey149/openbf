@@ -53,8 +53,14 @@ const FLEET_TPL_PREFIX: &str = "__fleet_tpl::";
 const STANDIN_GLOBE_NAME: &str = "__standin_globe";
 const STANDIN_GLOBE_CLASS: &str = "gal_prp_yavin";
 
-/// Default overview framing of the `bf2_gal1` XZ plane (X in [-175, 217], Z in [-121, 164]).
-const OVERVIEW_EYE: Vec3 = Vec3::new(10.0, 460.0, 320.0);
+/// PS2 `ifs_freeform_main` (`Enter` main.f38 pc 281-300) camera offsets and
+/// pitch adjustments around the selected planet / galaxy center:
+/// - Zoom 0 (whole-galaxy overview): offset `(0, 200, 480)`, pitch `-0.05`.
+/// - Zoom 1 (default fleet map): offset `(0, 100, 150)`, pitch `-0.025`.
+const ZOOM0_OFFSET: Vec3 = Vec3::new(0.0, 200.0, 480.0);
+const ZOOM0_PITCH_ADD: f32 = -0.05;
+const ZOOM1_OFFSET: Vec3 = Vec3::new(0.0, 100.0, 150.0);
+const ZOOM1_PITCH_ADD: f32 = -0.025;
 const OVERVIEW_TARGET: Vec3 = Vec3::new(10.0, 0.0, 15.0);
 const CAMERA_LERP_SPEED: f32 = 7.0;
 
@@ -76,9 +82,12 @@ const FALLBACK_GLOBE_RADIUS: f32 = 3.0;
 /// Camera framing mode for [`GalaxyView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GalaxyCameraMode {
-    /// Elevated whole-galaxy overview pose.
+    /// PS2 Zoom 0: whole-galaxy angled overview (`offset (0, 200, 480)`, pitch `-0.05`).
     Overview,
-    /// Zoomed to a specific body's `<anchor>_camera` (or computed fallback pose).
+    /// PS2 Zoom 1 (`ifs_freeform_fleet` default): tracks the selected planet
+    /// (`offset (0, 100, 150)`, pitch `-0.025`).
+    Zoom1(String),
+    /// PS2 Zoom 2 (`ifs_freeform_focus`): zoomed to a specific body's `<anchor>_camera`.
     Body(String),
 }
 
@@ -149,6 +158,8 @@ struct GalaxyBackdrop {
 pub(super) struct GalaxyView {
     gpu: game::viewer::SceneGpu,
     planets: HashMap<String, ModelGroup>,
+    /// `<planet>_system` wireframe orbital rings (`gal_prp_system`, hidden at Zoom 2).
+    systems: HashMap<String, ModelGroup>,
     orbital_props: HashMap<String, ModelGroup>,
     fleet_templates: HashMap<String, Vec<(usize, Mat4)>>,
     standin_globe: Vec<(usize, Mat4)>,
@@ -173,6 +184,107 @@ pub(super) struct GalaxyView {
     camera: Camera,
     spin_angle: f32,
     galaxy_angle: f32,
+    clock: f32,
+    /// Fleet sheets by name: whether the bake holds them
+    /// (`shell_movie::shell_sheet_exists`), looked up once each.
+    sheet_ok: std::cell::RefCell<HashMap<String, bool>>,
+    assets_dir: std::path::PathBuf,
+}
+
+/// A map camera at `offset` from `target`, looking at it and pitched down
+/// `pitch_add` more (Zoom 0 and Zoom 1, `ifs_freeform_main` `Enter`).
+pub(super) fn zoom_camera(target: Vec3, offset: Vec3, pitch_add: f32) -> Camera {
+    let mut cam = camera_looking_at(target + offset, target, PS2_GAL_FOV_Y_RAD);
+    cam.pitch += pitch_add;
+    cam
+}
+
+/// A fleet icon's size: 16 (`ifs_freeform_main` `DrawFleetIcons` main.f28),
+/// taken as world units at its anchor; on a PS2 capture at Zoom 1 a 16-unit
+/// stroke spans about 84 of the 512 shell units, as this gives.
+pub(super) const FLEET_BILLBOARD_WORLD: f32 = 16.0;
+
+/// The fleet billboards on the map: one per side present at a body, at the
+/// side's fleet anchor (`anchor`), skipped behind the camera. `sheet` maps a
+/// sheet name to itself when the bake holds it, else to empty. The moving
+/// side's fleets pulse and the picked one brightens (`ifs_freeform_fleet`
+/// main.f21 pc 138). `ghost_at` gets the moving side's stroke alone: where
+/// the picked fleet (`selected_fleet`, its body) would go, or where a fleet
+/// would be built (pc 78-106).
+pub(super) fn fleet_markers(
+    state: &GcState,
+    camera: &Camera,
+    viewport: [f32; 2],
+    anchor: impl Fn(&Body, u8) -> Mat4,
+    sheet: impl Fn(&str) -> String,
+    selected_fleet: Option<&str>,
+    ghost_at: Option<&str>,
+) -> Vec<ui::shell_ps2::galactic::GcProjectedFleet> {
+    let focal = 0.5 * viewport[1] / (0.5 * camera.fov_y).tan();
+    let mut out = Vec::new();
+    for (body_id, presence) in &state.fleets {
+        let Some(body) = state.galaxy.bodies.get(body_id) else {
+            continue;
+        };
+        for side in [0u8, 1u8] {
+            if !presence.has(side) {
+                continue;
+            }
+            let world_pos = anchor(body, side).w_axis.truncate();
+            let Some(pos) = project_world_to_screen(camera, world_pos, viewport) else {
+                continue;
+            };
+            let dist = (camera.position - world_pos).length().max(1.0);
+            let def = state
+                .galaxy
+                .era
+                .sides
+                .get(usize::from(side))
+                .and_then(|code| state.galaxy.era.side_defs.get(code));
+            let (icon, stroke) = def.map_or_else(Default::default, |d| {
+                (sheet(&d.fleet_icon), sheet(&d.fleet_stroke))
+            });
+            let mine = side == state.active_side;
+            out.push(ui::shell_ps2::galactic::GcProjectedFleet {
+                body_id: body_id.clone(),
+                side,
+                pos,
+                size_px: focal * FLEET_BILLBOARD_WORLD / dist,
+                icon,
+                stroke,
+                pulsing: mine,
+                picked: mine && selected_fleet == Some(body_id.as_str()),
+                ghost: false,
+            });
+        }
+    }
+    if let Some(body_id) = ghost_at.filter(|g| Some(*g) != selected_fleet) {
+        let side = state.active_side;
+        let def = state
+            .galaxy
+            .era
+            .sides
+            .get(usize::from(side))
+            .and_then(|code| state.galaxy.era.side_defs.get(code));
+        if let (Some(body), Some(def)) = (state.galaxy.bodies.get(body_id), def) {
+            let world_pos = anchor(body, side).w_axis.truncate();
+            if let Some(pos) = project_world_to_screen(camera, world_pos, viewport) {
+                let dist = (camera.position - world_pos).length().max(1.0);
+                out.push(ui::shell_ps2::galactic::GcProjectedFleet {
+                    body_id: body_id.to_owned(),
+                    side,
+                    pos,
+                    size_px: focal * FLEET_BILLBOARD_WORLD / dist,
+                    icon: String::new(),
+                    stroke: sheet(&def.fleet_stroke),
+                    pulsing: true,
+                    picked: false,
+                    ghost: true,
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Constructs a [`render::Camera`] positioned at `eye` looking toward `target`.
@@ -578,6 +690,7 @@ impl GalaxyView {
             ALL_PLANET_GLOBES.contains(&lower.as_str())
                 || ORBITAL_PROPS.contains(&lower.as_str())
                 || lower == "gal_prp_galaxy"
+                || lower.ends_with("_system")
         });
 
         let identity_rot = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
@@ -639,6 +752,7 @@ impl GalaxyView {
         };
 
         let mut planets: HashMap<String, ModelGroup> = HashMap::new();
+        let mut systems: HashMap<String, ModelGroup> = HashMap::new();
         let mut orbital_props: HashMap<String, ModelGroup> = HashMap::new();
         let mut fleet_templates: HashMap<String, Vec<(usize, Mat4)>> = HashMap::new();
         let mut standin_globe = Vec::new();
@@ -657,6 +771,12 @@ impl GalaxyView {
                 collect_range(&gpu.draws, range.clone(), &mut standin_globe);
             } else if key == "gal_prp_galaxy" {
                 collect_range(&gpu.draws, range.clone(), &mut galaxy_draws);
+            } else if let Some(stem) = key.strip_suffix("_system") {
+                let grp = systems.entry(stem.to_owned()).or_insert_with(|| ModelGroup {
+                    center,
+                    draws: Vec::new(),
+                });
+                collect_range(&gpu.draws, range.clone(), &mut grp.draws);
             } else if ORBITAL_PROPS.contains(&key.as_str()) {
                 let grp = orbital_props.entry(key).or_insert_with(|| ModelGroup {
                     center,
@@ -678,11 +798,12 @@ impl GalaxyView {
             draws: galaxy_draws,
             effects: galaxy_effects,
         });
-        let overview_camera = camera_looking_at(OVERVIEW_EYE, OVERVIEW_TARGET, PS2_GAL_FOV_Y_RAD);
+        let overview_camera = zoom_camera(OVERVIEW_TARGET, ZOOM0_OFFSET, ZOOM0_PITCH_ADD);
 
         Some(Self {
             gpu,
             planets,
+            systems,
             orbital_props,
             fleet_templates,
             standin_globe,
@@ -701,7 +822,46 @@ impl GalaxyView {
             camera: overview_camera,
             spin_angle: 0.0,
             galaxy_angle: 0.0,
+            clock: 0.0,
+            sheet_ok: Default::default(),
+            assets_dir: assets_dir.to_path_buf(),
         })
+    }
+
+    /// Choose the PS2 camera mode for the current GC UI screen:
+    /// - `BodyView` -> Zoom 2 (`<planet>_camera`)
+    /// - `GalaxyOverview` -> Zoom 1 tracking selected body (or Zoom 0 if zoomed out)
+    /// - Other galaxy-backdrop screens -> Zoom 0 overview
+    pub(super) fn mode_for_ui(gc: &ui::shell_ps2::galactic::GcUiState) -> GalaxyCameraMode {
+        use ui::shell_ps2::galactic::GcScreen;
+        match gc.screen {
+            GcScreen::BodyView => gc
+                .current_body()
+                .map(|b| GalaxyCameraMode::Body(b.id.clone()))
+                .unwrap_or(GalaxyCameraMode::Overview),
+            GcScreen::GalaxyOverview if !gc.galaxy_zoom_out => gc
+                .current_body()
+                .map(|b| GalaxyCameraMode::Zoom1(b.id.clone()))
+                .unwrap_or(GalaxyCameraMode::Overview),
+            _ => GalaxyCameraMode::Overview,
+        }
+    }
+
+    /// `name` when the bake holds that sheet, else empty.
+    fn baked_sheet(&self, name: &str) -> String {
+        if name.is_empty() {
+            return String::new();
+        }
+        let ok = *self
+            .sheet_ok
+            .borrow_mut()
+            .entry(name.to_owned())
+            .or_insert_with(|| game::shell_movie::shell_sheet_exists(&self.assets_dir, name));
+        if ok {
+            name.to_owned()
+        } else {
+            String::new()
+        }
     }
 
     pub(super) fn camera_mode(&self) -> &GalaxyCameraMode {
@@ -766,6 +926,12 @@ impl GalaxyView {
     fn target_camera(&self, state: &GcState) -> Camera {
         match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_camera,
+            GalaxyCameraMode::Zoom1(body_id) => {
+                let Some(body) = state.galaxy.bodies.get(body_id) else {
+                    return self.overview_camera;
+                };
+                zoom_camera(self.body_world_pos(body), ZOOM1_OFFSET, ZOOM1_PITCH_ADD)
+            }
             GalaxyCameraMode::Body(body_id) => {
                 let Some(body) = state.galaxy.bodies.get(body_id) else {
                     return self.overview_camera;
@@ -802,13 +968,15 @@ impl GalaxyView {
                 return mat;
             }
         }
+        // PS2 `ifs_freeform_main` `OneTimeInit` (main.f37) fallback fleet
+        // offsets when a node lacks authored `_fleet1`/`_fleet2` instances.
         let pos = self.body_world_pos(body);
-        let offset = if side == 0 {
-            Vec3::new(-4.5, 1.5, 3.0)
+        let (offset, yaw) = if side == 0 {
+            (Vec3::new(10.0, 4.0, -8.0), -2.25_f32)
         } else {
-            Vec3::new(4.5, 1.5, -3.0)
+            (Vec3::new(-10.0, 4.0, -8.0), 2.25_f32)
         };
-        Mat4::from_translation(pos + offset)
+        Mat4::from_translation(pos + offset) * Mat4::from_rotation_y(yaw)
     }
 
     fn body_positions_map(&self, state: &GcState) -> BTreeMap<String, Vec3> {
@@ -867,6 +1035,7 @@ impl GalaxyView {
     pub(super) fn advance_and_build(&mut self, state: &GcState, dt: f32) -> GalaxyFrame {
         self.spin_angle = (self.spin_angle + dt * PLANET_SPIN_RAD_PER_SEC).rem_euclid(TAU);
         self.galaxy_angle = (self.galaxy_angle + dt * GALAXY_SPIN_RAD_PER_SEC).rem_euclid(TAU);
+        self.clock += dt.max(0.0);
 
         let target_cam = self.target_camera(state);
         self.camera = if dt <= 0.0 {
@@ -875,13 +1044,18 @@ impl GalaxyView {
             lerp_camera(self.camera, target_cam, 1.0 - (-dt * CAMERA_LERP_SPEED).exp())
         };
 
+        let show_galaxy = !matches!(self.camera_mode, GalaxyCameraMode::Body(_));
         let mut draws = Vec::new();
-        if matches!(self.camera_mode, GalaxyCameraMode::Overview) {
+        if show_galaxy {
             if let Some(gal) = &self.galaxy {
                 let gal_spin = Mat4::from_translation(gal.pivot)
                     * Mat4::from_rotation_y(self.galaxy_angle)
                     * Mat4::from_translation(-gal.pivot);
                 self.push_xform_draws(&gal.draws, gal_spin, None, &mut draws);
+            }
+            // `<planet>_system` wireframe rings (`gal_prp_system`, hidden at Zoom 2).
+            for grp in self.systems.values() {
+                self.push_xform_draws(&grp.draws, Mat4::IDENTITY, None, &mut draws);
             }
         }
 
@@ -952,6 +1126,27 @@ impl GalaxyView {
 
         let lights = match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_lights.clone(),
+            GalaxyCameraMode::Zoom1(body_id) => {
+                let mut combined = state
+                    .galaxy
+                    .bodies
+                    .get(body_id)
+                    .and_then(|b| match &b.anchor {
+                        Anchor::Entity(n) | Anchor::Slot(n) => {
+                            self.lights.get(&n.to_ascii_lowercase())
+                        }
+                        Anchor::Pos(_) => None,
+                    })
+                    .cloned()
+                    .unwrap_or_default();
+                for l in &self.overview_lights {
+                    if combined.len() >= 16 {
+                        break;
+                    }
+                    combined.push(*l);
+                }
+                combined
+            }
             GalaxyCameraMode::Body(body_id) => state
                 .galaxy
                 .bodies
@@ -1034,21 +1229,33 @@ impl GalaxyView {
             GcProjectedBeacon, GcProjectedBody, GcProjectedLane, GcScreen, GcViewportOverlay,
         };
 
-        let mut overlay = GcViewportOverlay::default();
+        let mut overlay = GcViewportOverlay {
+            clock: self.clock,
+            ..Default::default()
+        };
         let selected_body_id = gc_ui.current_body().map(|b| b.id.as_str());
         let selected_fleet_body = gc_ui.selected_fleet_body.as_deref();
+        let focal = 0.5 * viewport[1] / (0.5 * self.camera.fov_y).tan();
 
         if gc_ui.screen == GcScreen::GalaxyOverview {
+            let can_move_selected = gc_ui.current_body().is_some_and(|b| b.can_move_here);
             for lane in self.project_lanes(state, viewport) {
                 let highlighted = selected_fleet_body
                     .is_some_and(|fb| fb == lane.a || fb == lane.b)
                     || selected_body_id.is_some_and(|sb| sb == lane.a || sb == lane.b);
+                let is_target_lane = can_move_selected
+                    && selected_fleet_body.is_some_and(|fb| {
+                        selected_body_id.is_some_and(|sb| {
+                            (lane.a == fb && lane.b == sb) || (lane.a == sb && lane.b == fb)
+                        })
+                    });
                 overlay.lanes.push(GcProjectedLane {
                     a_id: lane.a,
                     b_id: lane.b,
                     a: lane.start,
                     b: lane.end,
                     highlighted,
+                    is_target_lane,
                 });
             }
             for pb in self.project_body_positions(state, viewport) {
@@ -1058,10 +1265,12 @@ impl GalaxyView {
                     .or_else(|| state.galaxy.bodies.get(&pb.body_id).map(|b| b.name.clone()))
                     .unwrap_or_else(|| pb.body_id.clone());
                 let active = usize::from(state.active_side.min(1));
+                let dist = (self.camera.position - pb.world_pos).length().max(1.0);
                 overlay.bodies.push(GcProjectedBody {
                     id: pb.body_id,
                     name,
                     pos: pb.screen_pos,
+                    scale_px: focal / dist,
                     owner_side: summary.and_then(|b| b.owner_side),
                     held_by: pb.held_by,
                     has_own_fleet: pb.fleets[active],
@@ -1070,6 +1279,24 @@ impl GalaxyView {
                     is_star: pb.kind == BodyKind::Star,
                 });
             }
+            // The ghost: the picked fleet's target, or an own planet with
+            // no fleet where one can be built (`ifs_freeform_fleet` main.f21).
+            let ghost_at = gc_ui.current_body().and_then(|b| {
+                let moving = selected_fleet_body.is_some() && b.can_move_here;
+                let building =
+                    selected_fleet_body.is_none() && b.can_build_fleet && !b.has_own_fleet;
+                (moving || building).then_some(b.id.as_str())
+            });
+            // Projected 3D fleet icon + stroke billboards (`DrawFleetIcons`, main.f28).
+            overlay.fleets = fleet_markers(
+                state,
+                &self.camera,
+                viewport,
+                |body, side| self.fleet_anchor_matrix(body, side),
+                |name| self.baked_sheet(name),
+                selected_fleet_body,
+                ghost_at,
+            );
         } else if gc_ui.screen == GcScreen::BodyView {
             if let Some(body) = gc_ui.current_body() {
                 for bcn in self.project_site_beacons(state, &body.id, viewport) {

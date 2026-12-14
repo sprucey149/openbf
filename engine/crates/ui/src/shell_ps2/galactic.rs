@@ -278,10 +278,16 @@ pub struct GcSaveSummary {
 pub struct GcExtraInput {
     /// Pad Y / Keyboard P: open Purchase screen.
     pub shop: bool,
-    /// Pad L1 / Keyboard Q: cycle to previous own fleet.
+    /// Pad L1 / Keyboard Page Up: the left shoulder tab (the galaxy's Bonus).
     pub prev_fleet: bool,
-    /// Pad R1 / Keyboard E / Tab: cycle to next own fleet.
+    /// Pad R1 / Keyboard Page Down: the right shoulder tab (the galaxy's Units).
     pub next_fleet: bool,
+    /// Pad L2 / Keyboard Minus / wheel down: zoom the map out (Zoom 1 to 0,
+    /// the planet back to the map; `ifs_freeform_fleet` main.f11).
+    pub zoom_out: bool,
+    /// Pad R2 / Keyboard Equal / wheel up: zoom in (Zoom 0 to 1, Zoom 1 to
+    /// the planet; main.f12).
+    pub zoom_in: bool,
     /// Pad X / Keyboard Delete: delete selected save in `Saves`.
     pub delete: bool,
     /// Pad X / Keyboard Space: end the turn on `GalaxyOverview` (the shell's
@@ -396,6 +402,9 @@ pub struct GcProjectedLane {
     pub a: [f32; 2],
     pub b: [f32; 2],
     pub highlighted: bool,
+    /// True for the active move-target lane between the selected fleet and target planet
+    /// (`ifs_freeform_main` `DrawLanes` main.f23 pc 33-48: full alpha + scrolling pulse).
+    pub is_target_lane: bool,
 }
 
 /// Screen-space projected planet/station/star marker on the galaxy overview.
@@ -404,12 +413,34 @@ pub struct GcProjectedBody {
     pub id: String,
     pub name: String,
     pub pos: [f32; 2],
+    /// Pixels per world unit at this body's camera distance (0 when unprojected).
+    pub scale_px: f32,
     pub owner_side: Option<u8>,
     pub held_by: Option<u8>,
     pub has_own_fleet: bool,
     pub has_enemy_fleet: bool,
     pub can_move_here: bool,
     pub is_star: bool,
+}
+
+/// Screen-space projected fleet billboard (`ifs_freeform_main` `DrawFleetIcons` main.f28).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GcProjectedFleet {
+    pub body_id: String,
+    pub side: u8,
+    pub pos: [f32; 2],
+    /// Projected billboard size in physical pixels (`16.0` world units).
+    pub size_px: f32,
+    /// Texture sheet names in `common_bf2/shell/textures/` (e.g. `all_fleet_normal_icon`).
+    pub icon: String,
+    pub stroke: String,
+    /// The moving side's fleet: its stroke pulses.
+    pub pulsing: bool,
+    /// The fleet picked up to move: it also brightens.
+    pub picked: bool,
+    /// The stroke alone, where a picked fleet would go or a fleet would be
+    /// built (`ifs_freeform_fleet` main.f21 pc 78-106).
+    pub ghost: bool,
 }
 
 /// Screen-space projected site beacon around a focused planet globe.
@@ -429,7 +460,10 @@ pub struct GcProjectedBeacon {
 pub struct GcViewportOverlay {
     pub lanes: Vec<GcProjectedLane>,
     pub bodies: Vec<GcProjectedBody>,
+    pub fleets: Vec<GcProjectedFleet>,
     pub beacons: Vec<GcProjectedBeacon>,
+    /// Elapsed animation clock in seconds (drives cursor/fleet pulse and lane scroll).
+    pub clock: f32,
 }
 
 /// One seat's view-only GC menu (section 4.13): a seat that may not act opens it with Start
@@ -494,11 +528,17 @@ pub struct GcUiState {
     pub secondary_cursor: usize,
     pub active_side: u8,
     pub active_side_name: String,
+    /// Faction code (`"rep"`, `"cis"`, `"all"`, `"imp"`) for `seal_<side>` art.
+    pub active_side_code: String,
     /// Splitscreen: the seat commanding the active side ("P2" or its profile name), shown
     /// beside the side's name on the overview (section 4.9). `None` alone.
     pub commander: Option<String>,
     pub era_name: String,
     pub side_names: [String; 2],
+    pub side_codes: [String; 2],
+    /// When true, the galaxy camera zooms out to PS2 Zoom 0 `(0, 200, 480)` instead
+    /// of the default Zoom 1 planet-tracking view `(0, 100, 150)`.
+    pub galaxy_zoom_out: bool,
     pub credits: u32,
     pub turn: u32,
     pub victory_goal: String,
@@ -562,9 +602,12 @@ impl Default for GcUiState {
             secondary_cursor: 0,
             active_side: 0,
             active_side_name: "Republic".into(),
+            active_side_code: "rep".into(),
             commander: None,
             era_name: "Clone Wars".into(),
             side_names: ["Republic".into(), "CIS".into()],
+            side_codes: ["rep".into(), "cis".into()],
+            galaxy_zoom_out: false,
             credits: 100,
             turn: 1,
             victory_goal: "Total Conquest".into(),
@@ -1085,19 +1128,45 @@ fn step_galaxy_overview(
         gc.set_screen(GcScreen::Purchase);
         return (Some(GcUiCommand::OpenPurchase), false, Some(MenuSound::Accept));
     }
-    if extra.prev_fleet {
+    // L1 / R1: the Bonus and Units tabs (`ifs_freeform_fleet` main.f9 pc
+    // 102-131), each only when its screen can open.
+    if (extra.prev_fleet || extra.next_fleet) && gc.can_act {
+        gc.return_screen = GcScreen::GalaxyOverview;
+        gc.purchase_tab = if extra.prev_fleet {
+            GcPurchaseTab::Cards
+        } else {
+            GcPurchaseTab::Units
+        };
+        gc.cursor = 0;
+        gc.set_screen(GcScreen::Purchase);
         return (
-            Some(GcUiCommand::CycleFleet { delta: -1 }),
+            Some(GcUiCommand::OpenPurchase),
             false,
-            Some(MenuSound::Select),
+            Some(MenuSound::Accept),
         );
     }
-    if extra.next_fleet {
-        return (
-            Some(GcUiCommand::CycleFleet { delta: 1 }),
-            false,
-            Some(MenuSound::Select),
-        );
+    // L2 / R2: Zoom 1 out to the whole galaxy and back; zooming in past
+    // Zoom 1 opens the selected planet (main.f11, f12).
+    if extra.zoom_out && !gc.galaxy_zoom_out {
+        gc.galaxy_zoom_out = true;
+        return (None, false, Some(MenuSound::Select));
+    }
+    if extra.zoom_in && gc.galaxy_zoom_out {
+        gc.galaxy_zoom_out = false;
+        return (None, false, Some(MenuSound::Select));
+    }
+    if extra.zoom_in {
+        if let Some(body) = gc.current_body() {
+            let id = body.id.clone();
+            gc.selected_site = 0;
+            gc.secondary_cursor = 0;
+            gc.screen = GcScreen::BodyView;
+            return (
+                Some(GcUiCommand::OpenBody(id)),
+                false,
+                Some(MenuSound::Accept),
+            );
+        }
     }
     if extra.end_turn && gc.can_act {
         return (Some(GcUiCommand::SkipTurn), false, Some(MenuSound::Accept));
@@ -1164,7 +1233,8 @@ fn step_body_view(
         gc.set_screen(GcScreen::GcPause);
         return (None, false, Some(MenuSound::Select));
     }
-    if input.back {
+    // Back, or L2 as on the PS2's planet screen (`ifs_freeform_focus` main.f5).
+    if input.back || extra.zoom_out {
         gc.screen = GcScreen::GalaxyOverview;
         return (Some(GcUiCommand::CloseBody), false, Some(MenuSound::Exit));
     }
@@ -1718,6 +1788,8 @@ impl ShellMenus {
     }
 }
 
+mod chrome;
+pub use chrome::GC_FIXED_SHEETS;
 mod draw;
 mod hit;
 mod view;

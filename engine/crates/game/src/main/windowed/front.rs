@@ -1253,6 +1253,11 @@ impl App {
                 // One player here: no seat of its own to open a view-only menu.
                 front.menus.galactic.view_menus.clear();
                 let mut extra = galactic::gc_extra_input(edges);
+                // The wheel zooms the map, a notch at a time (L2 / R2).
+                if wheel.abs() >= 1.0 {
+                    extra.zoom_in |= wheel > 0.0;
+                    extra.zoom_out |= wheel < 0.0;
+                }
                 if let Some(target) = gc_target {
                     let p = ui::shell_ps2::galactic::press_for(
                         &mut front.menus.galactic,
@@ -1572,18 +1577,7 @@ impl App {
                     front.galaxy_view.as_mut(),
                     self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
                 ) {
-                    let mode = if front.menus.galactic.screen
-                        == ui::shell_ps2::galactic::GcScreen::BodyView
-                    {
-                        front
-                            .menus
-                            .galactic
-                            .current_body()
-                            .map(|b| galaxy::GalaxyCameraMode::Body(b.id.clone()))
-                            .unwrap_or(galaxy::GalaxyCameraMode::Overview)
-                    } else {
-                        galaxy::GalaxyCameraMode::Overview
-                    };
+                    let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);

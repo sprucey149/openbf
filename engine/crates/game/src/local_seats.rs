@@ -323,6 +323,9 @@ pub struct PartyPress {
     pub right: bool,
     pub l1: bool,
     pub r1: bool,
+    /// L2 / R2 (the keyboard's Minus / Equal): Galactic Conquest's map zoom.
+    pub l2: bool,
+    pub r2: bool,
     /// Select (Share, Create, View, Back) held for [`REMOVE_HOLD`] on a pad, or Tab on the
     /// keyboard: empty the lowest guest seat whose pad is gone ([`Party::step`]). Sent once per
     /// hold.
@@ -1542,6 +1545,8 @@ mod tests {
         right: false,
         l1: false,
         r1: false,
+        l2: false,
+        r2: false,
         remove: false,
     };
     const A: PartyPress = PartyPress { join: true, ..NONE };

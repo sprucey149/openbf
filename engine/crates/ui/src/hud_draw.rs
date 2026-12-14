@@ -96,6 +96,9 @@ pub struct HudArt {
     /// True on BF2-only builds where `common_bf1/ig_victory_defeat` is absent,
     /// so the round-end banner falls back to text (`DrawCtx::round_end_text`).
     pub no_bf1_victory_sheet: bool,
+    /// The optional Galactic Conquest shell sheets this bake holds (seals,
+    /// lock icon); an older bake lacks them and the screens skip them.
+    pub gc_sheets: std::collections::HashSet<String>,
 }
 
 impl HudArt {
