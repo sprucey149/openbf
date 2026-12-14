@@ -89,8 +89,9 @@ impl Renderer {
                 .create_surface(window.clone())
                 .map_err(|e| RenderError::Surface(e.to_string()))
                 .and_then(|surface| {
+                    let last = i + 1 == candidates.len();
                     let (adapter, device, queue) =
-                        request_device(&instance, Some(&surface), backends)?;
+                        request_device(&instance, Some(&surface), backends, last)?;
                     Ok((surface, adapter, device, queue))
                 });
             match attempt {
@@ -243,33 +244,15 @@ impl Renderer {
             )));
         }
         let turn = GpuTurn::take();
-        let candidates = backend_order(wgpu::Backends::from_env(), cfg!(target_os = "windows"));
-        let mut last_err = None;
-        let mut chosen = None;
-        for (i, backends) in candidates.iter().copied().enumerate() {
-            let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
-                backends,
-                ..Default::default()
-            });
-            match request_device(&instance, None, backends) {
-                Ok(parts) => {
-                    chosen = Some(parts);
-                    break;
-                }
-                Err(err) => {
-                    if i + 1 < candidates.len() {
-                        eprintln!(
-                            "display: {backends:?} unavailable ({err}), trying {:?}",
-                            candidates[i + 1]
-                        );
-                    }
-                    last_err = Some(err);
-                }
-            }
-        }
-        let (adapter, device, queue) = chosen.ok_or_else(|| {
-            last_err.unwrap_or_else(|| RenderError::Adapter("no graphics backends".into()))
-        })?;
+        // Headless keeps the primary order on every OS: it drives the
+        // goldens, the gallery and the capture tools, which are measured on
+        // that backend. The DirectX 12 preference is for the windowed game only.
+        let backends = headless_backends(wgpu::Backends::from_env());
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+            backends,
+            ..Default::default()
+        });
+        let (adapter, device, queue) = request_device(&instance, None, backends, true)?;
         let limit = device.limits().max_texture_dimension_2d;
         if width > limit || height > limit {
             return Err(RenderError::BadTexture(format!(
@@ -452,16 +435,23 @@ impl Renderer {
 /// anything else is matched as a case-insensitive substring of the adapter name.
 /// It is an env var rather than a flag because every entry point that builds a
 /// Renderer (the game, the gallery, the golden tests) needs it and none of them
-/// should grow a parameter for a measurement knob. A software adapter is never
-/// selected implicitly — measuring llvmpipe by accident is worse than failing.
+/// should grow a parameter for a measurement knob. While another backend is
+/// left to try (`last` false), a software adapter (WARP, llvmpipe) counts as
+/// a failure, so a broken DirectX 12 driver falls through to Vulkan instead
+/// of landing on WARP. On the last backend the old rule holds: wgpu's own
+/// choice, which prefers hardware. An `OPENBF_ADAPTER` pick is always kept.
 fn request_device(
     instance: &wgpu::Instance,
     surface: Option<&wgpu::Surface<'_>>,
     backends: wgpu::Backends,
+    last: bool,
 ) -> Result<(wgpu::Adapter, wgpu::Device, wgpu::Queue), RenderError> {
-    let adapter = match std::env::var("OPENBF_ADAPTER") {
-        Ok(want) if !want.is_empty() => pick_adapter(instance, &want, backends)?,
-        _ => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+    let explicit = std::env::var("OPENBF_ADAPTER")
+        .ok()
+        .filter(|w| !w.is_empty());
+    let adapter = match &explicit {
+        Some(want) => pick_adapter(instance, want, backends)?,
+        None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             // Prefer the discrete NVIDIA adapter over the Intel iGPU.
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: surface,
@@ -469,6 +459,13 @@ fn request_device(
         }))
         .map_err(|e| RenderError::Adapter(e.to_string()))?,
     };
+    let info = adapter.get_info();
+    if explicit.is_none() && !software_adapter_ok(info.device_type, last) {
+        return Err(RenderError::Adapter(format!(
+            "only a software adapter ({}) on {backends:?}",
+            info.name
+        )));
+    }
 
     let required_features = crate::gpu_timer::wanted_features(&adapter)
         | (adapter.features()
@@ -499,6 +496,18 @@ fn backend_order(env: Option<wgpu::Backends>, windows: bool) -> Vec<wgpu::Backen
     } else {
         vec![wgpu::Backends::PRIMARY]
     }
+}
+
+/// The graphics API for a headless renderer: `WGPU_BACKEND` when set, else
+/// the primary ones, on every OS.
+fn headless_backends(env: Option<wgpu::Backends>) -> wgpu::Backends {
+    env.unwrap_or(wgpu::Backends::PRIMARY)
+}
+
+/// Whether an adapter of `kind` may be used. A software one only when no
+/// other backend is left to try.
+fn software_adapter_ok(kind: wgpu::DeviceType, last: bool) -> bool {
+    last || kind != wgpu::DeviceType::Cpu
 }
 
 /// The window's present mode, from what the surface offers (`available`).
@@ -752,6 +761,25 @@ mod tests {
             backend_order(Some(wgpu::Backends::DX12), false),
             vec![wgpu::Backends::DX12]
         );
+    }
+
+    #[test]
+    fn headless_keeps_the_primary_backends_and_honours_env() {
+        assert_eq!(headless_backends(None), wgpu::Backends::PRIMARY);
+        assert_eq!(
+            headless_backends(Some(wgpu::Backends::DX12)),
+            wgpu::Backends::DX12
+        );
+    }
+
+    #[test]
+    fn a_software_adapter_falls_through_while_a_backend_is_left() {
+        use wgpu::DeviceType::*;
+        assert!(!software_adapter_ok(Cpu, false));
+        assert!(software_adapter_ok(Cpu, true));
+        for kind in [DiscreteGpu, IntegratedGpu, VirtualGpu, Other] {
+            assert!(software_adapter_ok(kind, false));
+        }
     }
 
     #[test]
