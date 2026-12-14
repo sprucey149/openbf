@@ -279,7 +279,16 @@ pub(crate) fn card_pick_chrome(gc: &GcUiState, icons: Icons) -> GcChrome {
         left_tab: None,
         right_tab: None,
         show_player_strip: true,
-        player_strip_override: Some((gc.card_pick_side, gc.card_pick_role_label.clone(), None)),
+        // The picking side's strip, as the PS2 shows the player's: its name,
+        // seal and credits (known here only for the side whose turn it is).
+        player_strip_override: Some((
+            gc.card_pick_side,
+            gc.side_names
+                .get(usize::from(gc.card_pick_side))
+                .cloned()
+                .unwrap_or_default(),
+            (gc.card_pick_side == gc.active_side).then_some(gc.credits),
+        )),
         info_box,
         left_prompts: [None, None],
         right_prompts: [

@@ -45,6 +45,12 @@ pub(super) const HELD_Z: f32 = -35.0;
 // script's 1-based i, y 0, z -25.
 pub(super) const PICK_STEP: f32 = 6.0;
 pub(super) const PICK_Z: f32 = -25.0;
+/// The vertical field of view the PS2 draws its shell models with, about
+/// 60 deg: a focal length of 380-420 shell units (of 448) measured from the
+/// held slots' spacing and the arc's cards (PCSX2 frames 06, 09). The scene
+/// camera's own fov differs per zoom. measure: trace the shell model pass's
+/// projection in the ELF.
+pub(super) const SHELL_FOV_Y: f32 = 60.0 * PI / 180.0;
 /// Half the card plate's width and height when the bake lacks
 /// gal_shell_empty (its bounds otherwise).
 pub(super) const CARD_HALF_FALLBACK: [f32; 2] = [2.902, 3.140_007];
@@ -107,6 +113,13 @@ pub(super) fn card_pick_row(n: usize, selected: usize) -> Vec<CardPlace> {
             shade: if i == selected { 1.0 } else { 0.5 },
         })
         .collect()
+}
+
+/// Camera space as the shell pass sees it under a camera of `fov_y`: x and
+/// y scaled so a point projects where SHELL_FOV_Y would put it.
+pub(super) fn shell_projection(fov_y: f32) -> Mat4 {
+    let k = (0.5 * fov_y).tan() / (0.5 * SHELL_FOV_Y).tan();
+    Mat4::from_scale(Vec3::new(k, k, 1.0))
 }
 
 /// A placed card's model matrix in camera space. The gal_shell plates lie
@@ -217,7 +230,7 @@ impl GalaxyView {
         places
             .iter()
             .filter_map(|p| {
-                let rect = card_rect(self.camera.fov_y, viewport, p, self.card_half)?;
+                let rect = card_rect(SHELL_FOV_Y, viewport, p, self.card_half)?;
                 Some(ui::shell_ps2::galactic::GcProjectedCard {
                     index: p.index,
                     rect,
@@ -238,10 +251,11 @@ impl GalaxyView {
             return Vec::new();
         }
         let cam_world = self.camera.view().inverse();
+        let shell = cam_world * shell_projection(self.camera.fov_y);
         let card = |draws: &mut Vec<DrawCmd>, key: &str, p: &CardPlace| {
             if let Some(tpl) = self.card_template(key) {
                 let s = p.shade;
-                self.push_xform_draws(tpl, cam_world * card_model(p), Some([s, s, s, 1.0]), draws);
+                self.push_xform_draws(tpl, shell * card_model(p), Some([s, s, s, 1.0]), draws);
             }
         };
         match &self.showcase {
@@ -274,7 +288,7 @@ impl GalaxyView {
                         * Mat4::from_rotation_x(0.28)
                         * Mat4::from_rotation_y(self.clock * 0.55 + 0.6)
                         * Mat4::from_scale(Vec3::splat(scale));
-                    self.push_xform_draws(tpl, cam_world * local, None, draws);
+                    self.push_xform_draws(tpl, shell * local, None, draws);
                 }
             }
             GalaxyShowcase::BattleCardPick { cards, selected } => {
