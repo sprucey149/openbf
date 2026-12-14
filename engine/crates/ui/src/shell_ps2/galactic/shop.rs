@@ -361,6 +361,7 @@ impl Ctx<'_> {
                     PURCHASE_FLEET_BAR,
                     0,
                     1,
+                    true,
                     0,
                     pulse,
                     &crate::typography::ITEM,

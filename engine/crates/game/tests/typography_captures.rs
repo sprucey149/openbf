@@ -77,20 +77,36 @@ fn typography_captures() {
     };
     // Shell stacks.
     for (name, page) in [
+        ("shell_title", ui::shell_ps2::Page::Title),
         ("shell_main", ui::shell_ps2::Page::Main),
         ("shell_single", ui::shell_ps2::Page::Singleplayer),
+        ("shell_ask_training", ui::shell_ps2::Page::AskTraining),
+        ("shell_rise_new_load", ui::shell_ps2::Page::RiseNewLoad),
+        ("shell_campaign_battle", ui::shell_ps2::Page::CampaignBattle),
+        ("shell_campaign_menu", ui::shell_ps2::Page::CampaignMenu),
         ("shell_options", ui::shell_ps2::Page::Options),
     ] {
         let mut m = base.clone();
-        m.page = page;
-        m.step(ui::menu::MenuInput::default(), false, 0.0);
+        m.open_page(page);
         m.on_page = 5.0;
         m.clock = 0.0;
-        let (rgba, w, h) = movie.frame_now(m.movie(), 0, 150).unwrap();
-        view.set_movie_frame(rgba, w, h);
-        view.update_shell(&m, true, size);
+        let has_movie = !m.movie().is_empty();
+        if has_movie {
+            let (rgba, w, h) = movie.frame_now(m.movie(), 0, 150).unwrap();
+            view.set_movie_frame(rgba, w, h);
+        }
+        view.update_shell(&m, has_movie, size);
         paint(&mut r, &mut view);
         save(&out, name, &r);
+    }
+    {
+        let mut m = base.clone();
+        m.open_page(ui::shell_ps2::Page::CampaignMenu);
+        m.campaign_quit_confirm = true;
+        m.on_page = 5.0;
+        view.update_shell(&m, false, size);
+        paint(&mut r, &mut view);
+        save(&out, "shell_campaign_quit", &r);
     }
     // Instant Action.
     let ia = game::shell_ia::instant_action(
@@ -144,6 +160,17 @@ fn typography_captures() {
     view.update_shell_profiles(&sm, false, &picker, size);
     paint(&mut r, &mut view);
     save(&out, "profiles", &r);
+    let mut picker_name = picker.clone();
+    picker_name.edit_name("Player 1".into());
+    view.update_shell_profiles(&sm, false, &picker_name, size);
+    paint(&mut r, &mut view);
+    save(&out, "profiles_name", &r);
+    let mut picker_diff = picker.clone();
+    picker_diff.page = ui::shell_ps2::profiles::Page::Difficulty("Player 1".into());
+    picker_diff.focus = ui::shell_ps2::profiles::Target::Difficulty(1);
+    view.update_shell_profiles(&sm, false, &picker_diff, size);
+    paint(&mut r, &mut view);
+    save(&out, "profiles_difficulty", &r);
 
     // Settings pages, battle and shell.
     let mut animation = ui::pause_draw::Animation::default();

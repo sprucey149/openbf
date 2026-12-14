@@ -362,7 +362,11 @@ pub fn resolve_pc_lvl_dir(root: &Path, game: GameId) -> Result<PathBuf> {
         }
     }
 
-    // Bounded breadth-first fallback up to depth 4.
+    // Bounded breadth-first fallback up to depth 4. Also note `.iso` disc
+    // images in the picked folder or one level below, so a user who pointed
+    // a PC source at a folder of console discs gets a clear hint instead of
+    // a generic missing `_LVL_PC` error.
+    let mut found_iso = false;
     let mut queue = std::collections::VecDeque::new();
     queue.push_back((root.to_path_buf(), 0usize));
     while let Some((dir, depth)) = queue.pop_front() {
@@ -372,11 +376,15 @@ pub fn resolve_pc_lvl_dir(root: &Path, game: GameId) -> Result<PathBuf> {
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
-        let mut subdirs: Vec<PathBuf> = rd
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.is_dir())
-            .collect();
+        let mut subdirs: Vec<PathBuf> = Vec::new();
+        for entry in rd.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                subdirs.push(p);
+            } else if !found_iso && depth <= 1 && is_iso_file(&p) {
+                found_iso = true;
+            }
+        }
         subdirs.sort();
         for sub in subdirs {
             if looks_like_pc_lvl_dir(&sub, game) {
@@ -386,11 +394,30 @@ pub fn resolve_pc_lvl_dir(root: &Path, game: GameId) -> Result<PathBuf> {
         }
     }
 
+    if found_iso {
+        bail!(
+            "{}: could not find PC _LVL_PC game data under {}. This folder holds \
+             .iso disc images. For a PS2 or Xbox disc, choose that platform and \
+             pick the .iso file. A PC disc must be installed (or mounted) first; \
+             then pick the installed game folder.",
+            game.title(),
+            root.display()
+        );
+    }
+
     bail!(
         "{}: could not find PC _LVL_PC game data under {}",
         game.title(),
         root.display()
     )
+}
+
+/// True for a regular file with an `.iso` extension (any case).
+fn is_iso_file(p: &Path) -> bool {
+    p.is_file()
+        && p.extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("iso"))
 }
 
 /// `lvl_dir` as the game's data, unless a 64-bit Classic Collection exe sits
@@ -683,6 +710,85 @@ mod tests {
         let resolved = resolve_pc_lvl_dir(&dir, GameId::Bf2).expect("resolve bf2 pc");
         assert_eq!(resolved, lvl);
         assert!(resolve_pc_lvl_dir(&dir, GameId::Bf1).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pc_source_pointing_at_iso_folder_hints_console_platform() {
+        let dir = std::env::temp_dir().join(format!(
+            "openbf_launcher_iso_hint_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SWBF2.ISO"), b"placeholder").unwrap();
+
+        let err = validate_game_source(GameId::Bf2, Platform::Pc, &dir)
+            .expect_err("ISO folder must be rejected for PC platform")
+            .to_string();
+        assert!(
+            err.contains("holds .iso disc images")
+                && err.contains("PS2 or Xbox")
+                && err.contains("PC disc must be installed")
+                && err.contains(&dir.display().to_string()),
+            "unexpected error: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn deep_iso_does_not_trigger_the_disc_hint() {
+        let dir = std::env::temp_dir().join(format!(
+            "openbf_launcher_deep_iso_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let deep = dir.join("a").join("b");
+        std::fs::create_dir_all(&deep).unwrap();
+        std::fs::write(deep.join("backup.iso"), b"placeholder").unwrap();
+        // One level down still counts.
+        let near = dir.join("discs");
+        std::fs::create_dir_all(&near).unwrap();
+
+        let err = validate_game_source(GameId::Bf2, Platform::Pc, &dir)
+            .expect_err("folder without _LVL_PC must be rejected")
+            .to_string();
+        assert!(
+            !err.contains("disc images"),
+            "an .iso two levels down must not give the disc hint: {err}"
+        );
+
+        std::fs::write(near.join("SWBF2.iso"), b"placeholder").unwrap();
+        let err = validate_game_source(GameId::Bf2, Platform::Pc, &dir)
+            .expect_err("folder without _LVL_PC must be rejected")
+            .to_string();
+        assert!(
+            err.contains("disc images"),
+            "an .iso one level down should give the disc hint: {err}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pc_source_without_isos_keeps_missing_lvl_pc_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "openbf_launcher_no_iso_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("readme.txt"), b"empty").unwrap();
+
+        let err = validate_game_source(GameId::Bf2, Platform::Pc, &dir)
+            .expect_err("empty folder must be rejected")
+            .to_string();
+        assert!(
+            err.contains("could not find PC _LVL_PC game data"),
+            "unexpected error: {err}"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
