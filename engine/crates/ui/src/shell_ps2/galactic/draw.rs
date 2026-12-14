@@ -4,17 +4,21 @@
 //! (`Ctx::segment`, `ring`, `dot`) in the HUD's own tints and map colours.
 
 use super::chrome::{
-    gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
+    gc_team_rgb, seal_sheet, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
+    SAFE_TOP,
 };
-use super::view::{self, beacon_label_boxes, site_list_name, waiting_line, GcPage};
-use super::{GcProjectedBody, GcScreen, GcUiState};
+use super::view::{
+    self, beacon_label_boxes, gc_credit_amount, gc_credits, result_panel, sides_half,
+    sides_seat_rect, site_list_name, waiting_line, GcPage, SIDES_CONFIRM_BAR, SIDES_NAME_Y, SIDES_SHOWN,
+};
+use super::{GcProjectedBody, GcResultPanel, GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
 use crate::hud_tree::HAlign;
 use crate::input_icons::{pad_sheet, IconSet, Icons, PadButton, Prompt};
 use crate::pause_draw::{draw_stack_in, Animation};
 use crate::shell_ps2::{players, ShellMenus, StackRow, ROW_REVEAL};
 use crate::spawn_draw::{screen_at, Anchor};
-use crate::typography::{tint, Tint, LIST};
+use crate::typography::{tint, Tint, BODY, ITEM, LIST, TITLE};
 
 /// The GC screens' animations: the value stack's (entrance, pulse, list
 /// view) and one per seat quarter for the view-only menus.
@@ -153,6 +157,9 @@ impl Ctx<'_> {
             }
             GcPage::Purchase => self.purchase_page(gc, size, m.on_page, pulse, &m.back),
             GcPage::CardPick => self.card_pick_page(gc, size),
+            GcPage::Sides => self.sides_page(gc, size, m.on_page, pulse, &m.back),
+            GcPage::BattleResult => self.battle_result_page(gc, size),
+            GcPage::CampaignEnd => self.campaign_end_page(gc, size),
         }
 
         self.gc_view_menus(gc, anims, size);
@@ -237,7 +244,9 @@ impl Ctx<'_> {
             if let Some(site) = body.sites.get(gc.selected_site).or_else(|| body.sites.first()) {
                 let credits = format!(
                     "+{}/{}/{} Credits",
-                    site.victory_credits, site.defeat_credits, site.turn_income
+                    gc_credit_amount(site.victory_credits),
+                    gc_credit_amount(site.defeat_credits),
+                    gc_credit_amount(site.turn_income)
                 );
                 let owner = if site.out_of_play {
                     "Captured Base".to_owned()
@@ -260,7 +269,6 @@ impl Ctx<'_> {
                 lines,
             }
         });
-        let (shop_sheet, shop_label) = shop_prompt(icons.set);
         let chrome = GcChrome {
             title: String::new(),
             left_tab: None,
@@ -273,10 +281,8 @@ impl Ctx<'_> {
                     sheet: Some(menu_sheet(icons)),
                     label: back.to_owned(),
                 }),
-                Some(GcPrompt {
-                    sheet: shop_sheet,
-                    label: shop_label,
-                }),
+                // The PS2 planet screen has no shop: the galaxy's tabs are it.
+                None,
             ],
             right_prompts: [
                 Some(GcPrompt {
@@ -287,6 +293,225 @@ impl Ctx<'_> {
             ],
         };
         self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// The sides screen (`ifs_freeform_sides` main pc 33-322, f0-f2): the
+    /// letterbox bars, "Please select a side." at the top, each side's name
+    /// (screen-relative y 0.2) and its 64x64 seal at alpha 0.25 centred in
+    /// its half, and the seats' rows from y 0.35, 0.1h apart, in the half of
+    /// the side each seat picked.
+    fn sides_page(&mut self, gc: &GcUiState, size: [f32; 2], on_page: f32, pulse: f32, back: &str) {
+        let px = pixel_screen(size);
+        let full_w = (size[0] / px.scale[0]).max(512.0);
+        let veil = color([0.0, 0.0, 0.0], 0.72);
+        self.fill(usize::MAX, &px, [0.0, 0.0, full_w, 448.0], veil);
+        let centre = screen_at(size, Anchor::Centre);
+        let icons = self.art.icons;
+
+        for side in 0..2u8 {
+            let [x0, x1] = sides_half(side);
+            let cx = (x0 + x1) * 0.5;
+            let rgb = gc_team_rgb(Some(side));
+            let code = gc
+                .side_codes
+                .get(usize::from(side))
+                .map(String::as_str)
+                .filter(|c| !c.is_empty())
+                .unwrap_or(if side == 0 { "rep" } else { "cis" });
+            // `[ours]` The seal's centre y (the script centres it in the
+            // half; its y is not traced). measure: a splitscreen capture.
+            let seal = seal_sheet(code).filter(|s| self.art.gc_sheets.contains(*s));
+            if let Some(seal) = seal {
+                let r = [cx - 32.0, 224.0 - 32.0, cx + 32.0, 224.0 + 32.0];
+                self.sheet_tinted(&centre, r, [0.0, 0.0, 1.0, 1.0], seal, (rgb, 0.25));
+            }
+            let name = gc
+                .side_names
+                .get(usize::from(side))
+                .map_or("", String::as_str);
+            let name = self.ellipsized(&TITLE, name, x1 - x0 - 16.0);
+            let at = (cx, SIDES_NAME_Y);
+            self.text(&centre, &TITLE, &name, at, HAlign::Center, (rgb, 1.0));
+        }
+
+        // `[ours]` The cursor box: one pad or the keyboard moves through
+        // the seats. replace: a row per pad, as the PS2 gives each its own.
+        let first = view::sides_first(gc.cursor, gc.seats.len());
+        let shown = gc.seats.iter().enumerate().skip(first).take(SIDES_SHOWN);
+        for (row, (i, seat)) in shown.enumerate() {
+            let rect = sides_seat_rect(row, seat.side);
+            let focused = gc.cursor == i;
+            if focused && seat.editable {
+                self.cursor_box(&centre, rect);
+            }
+            let fitted = self.ellipsized(&BODY, &seat.name, rect[2] - rect[0] - 8.0);
+            let style = if focused && seat.editable {
+                tint::TITLE
+            } else {
+                ([240.0; 3], 1.0)
+            };
+            let at = ((rect[0] + rect[2]) * 0.5, rect[1] + 4.0);
+            self.text(&centre, &BODY, &fitted, at, HAlign::Center, style);
+        }
+
+        let confirm_row = StackRow {
+            id: crate::shell_ps2::RowId::Galactic(gc.seats.len() as u8),
+            label: view::sides_confirm_label(gc).into(),
+            enabled: !gc.lan_guest,
+        };
+        let focus = usize::from(gc.cursor < gc.seats.len());
+        let bar = Ctx::flashy_row_from_stack(
+            &confirm_row,
+            SIDES_CONFIRM_BAR,
+            0,
+            1,
+            true,
+            focus,
+            pulse,
+            &ITEM,
+        );
+        self.flashy_row(&centre, &bar, on_page - ROW_REVEAL);
+
+        // Prompts: Change (the D-pad's left and right), Select, and the
+        // shell's Back (`[ours]`: the PS2's Back is Deselect; openbf's
+        // returns to the setup. replace: Deselect with per-seat ready).
+        let chrome = GcChrome {
+            title: String::new(),
+            left_tab: None,
+            right_tab: None,
+            show_player_strip: false,
+            player_strip_override: None,
+            info_box: None,
+            left_prompts: [
+                (!gc.lan_guest).then(|| GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Back)),
+                    label: back.to_owned(),
+                }),
+                None,
+            ],
+            right_prompts: [
+                (!gc.lan_guest).then(|| GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Accept)),
+                    label: "Select".into(),
+                }),
+                Some(GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::DPadLr)),
+                    label: "Change".into(),
+                }),
+            ],
+        };
+        self.gc_chrome(gc, size, &chrome);
+        // The title in gamefont_large at the top centre, over the bar.
+        let title = "Please select a side.";
+        let at = (256.0, SAFE_TOP);
+        self.text(&centre, &TITLE, title, at, HAlign::Center, tint::TITLE);
+    }
+
+    /// The battle's results (`ifs_freeform_result` f0 pc 20-61, main pc
+    /// 40-342, main.f1): title "Results", Accept "Done" and nothing else of
+    /// the chrome; the player's panel above, the enemy's below.
+    fn battle_result_page(&mut self, gc: &GcUiState, size: [f32; 2]) {
+        let centre = screen_at(size, Anchor::Centre);
+        let icons = self.art.icons;
+        if let Some(r) = &gc.battle_result {
+            for (k, panel) in r.panels.iter().enumerate() {
+                self.result_panel(&centre, result_panel(k == 1), panel);
+            }
+        }
+        let chrome = GcChrome {
+            title: "Results".into(),
+            left_tab: None,
+            right_tab: None,
+            show_player_strip: false,
+            player_strip_override: None,
+            info_box: None,
+            left_prompts: [None, None],
+            right_prompts: [
+                Some(GcPrompt {
+                    sheet: Some(icons.sheet(Prompt::Accept)),
+                    label: "Done".into(),
+                }),
+                None,
+            ],
+        };
+        self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// One result panel (main.f1): the side's name centred at the top in
+    /// its colour, then rows 15 apart from 25 down: Victory or Defeat with
+    /// the battle's credits, the planets held (only with a bonus) and the
+    /// total; labels 15 in from the left, values 15 in from the right.
+    fn result_panel(&mut self, s: &Screen, rect: [f32; 4], p: &GcResultPanel) {
+        self.bordered(s, rect);
+        let [x0, y0, x1, _] = rect;
+        let name = self.ellipsized(&BODY, &p.name, x1 - x0 - 30.0);
+        let rgb = gc_team_rgb(Some(p.side));
+        let at = ((x0 + x1) * 0.5, y0 + 5.0);
+        self.text(s, &BODY, &name, at, HAlign::Center, (rgb, 1.0));
+        let outcome = if p.won { "Victory" } else { "Defeat" };
+        let mut rows = vec![(outcome.to_owned(), p.battle_credits)];
+        if p.planet_credits > 0 {
+            rows.push((format!("{} Planets", p.planets), p.planet_credits));
+        }
+        rows.push(("TOTAL".to_owned(), p.total));
+        for (k, (label, credits)) in rows.iter().enumerate() {
+            let y = y0 + 25.0 + k as f32 * 15.0;
+            self.text(
+                s,
+                &BODY,
+                label,
+                (x0 + 15.0, y),
+                HAlign::Left,
+                tint::UNSELECTED,
+            );
+            let value = gc_credits(*credits);
+            self.text(s, &BODY, &value, (x1 - 15.0, y), HAlign::Right, tint::TITLE);
+        }
+    }
+
+    /// The campaign's end (`ifs_freeform_end` main pc 20-38, f0, f2, f3):
+    /// no chrome or prompts; the `ig_victory_defeat` banner (256x64 above
+    /// the screen centre, its top half when the player's side won, else its
+    /// bottom half) in the winner's colour, and the winner's line under it.
+    /// `[ours]` It stays until Accept (the PS2 plays the gcwin movie and
+    /// fades both out at 8 s). replace: the movie and its fade.
+    fn campaign_end_page(&mut self, gc: &GcUiState, size: [f32; 2]) {
+        let centre = screen_at(size, Anchor::Centre);
+        let Some(e) = &gc.campaign_end else {
+            return;
+        };
+        let rgb = gc_team_rgb(Some(e.winner_side));
+        if self.art.no_bf1_victory_sheet {
+            let word = if e.human_won { "VICTORY" } else { "DEFEAT" };
+            self.text(
+                &centre,
+                &TITLE,
+                word,
+                (256.0, 190.0),
+                HAlign::Center,
+                (rgb, 1.0),
+            );
+        } else {
+            let v = if e.human_won { [0.0, 0.5] } else { [0.5, 1.0] };
+            self.sheet_tinted(
+                &centre,
+                [128.0, 160.0, 384.0, 224.0],
+                [0.0, v[0], 1.0, v[1]],
+                "common_bf1/ig_victory_defeat",
+                (rgb, 1.0),
+            );
+        }
+        let code = gc.side_codes.get(usize::from(e.winner_side));
+        let line = victory_line(code.map_or("", String::as_str), &e.winner_label);
+        for (k, l) in self
+            .wrapped(&TITLE, &line, 300.0)
+            .iter()
+            .take(4)
+            .enumerate()
+        {
+            let at = (256.0, 224.0 + k as f32 * TITLE.line);
+            self.text(&centre, &TITLE, l, at, HAlign::Center, ([255.0; 3], 1.0));
+        }
     }
 
     /// A particle the map draws at a projected point (`DrawParticleAt`):
@@ -559,14 +784,14 @@ fn galaxy_info_box(gc: &GcUiState) -> Option<GcInfoBox> {
         (
             format!("Fleet over {}", body.name),
             price,
-            format!("{} Credits", gc.fleet_cost),
+            gc_credits(gc.fleet_cost),
             price,
         )
     } else {
         if body.owner_side.is_some() && body.hold_bonus > 0 {
             info(
                 &mut lines,
-                format!("Planetary Bonus: {} Credits", body.hold_bonus),
+                format!("Planetary Bonus: {}", gc_credits(body.hold_bonus)),
             );
         }
         let team = (gc_team_rgb(body.owner_side), 0.8);
@@ -596,7 +821,20 @@ pub(crate) fn menu_sheet(icons: Icons) -> &'static str {
     }
 }
 
-/// The shop prompt: pad Y (North), keyboard P (section 4.13).
+/// The winner's line on the end screen (`ifs.freeform.victory.<code>`);
+/// `[ours]` a mod side's line. replace: the mod's own victory text key.
+fn victory_line(code: &str, winner: &str) -> String {
+    match code {
+        "imp" => "The Empire has conquered the galaxy!".into(),
+        "all" => "The Rebel Alliance has liberated the galaxy!".into(),
+        "rep" => "The Republic has reclaimed the galaxy!".into(),
+        "cis" => "The CIS has conquered the galaxy!".into(),
+        _ => format!("{winner} has conquered the galaxy!"),
+    }
+}
+
+/// The shop key: pad Y (North), keyboard P (section 4.13).
+#[cfg(test)]
 pub(crate) fn shop_prompt(set: IconSet) -> (Option<&'static str>, String) {
     match set {
         IconSet::KeyboardMouse => (None, "[P]  Shop".into()),

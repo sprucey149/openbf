@@ -111,7 +111,7 @@ impl App {
         }
         self.sync_campaign_saves(front);
         if edges & game::kbm::MENU_SQUARE != 0 {
-            front.menus.campaign_save_delete();
+            front.menus.campaign_save_options();
         }
     }
 

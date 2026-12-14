@@ -874,3 +874,57 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
         }
     }
 }
+
+/// A fleet icon sits by its node (OneTimeInit's fixed offset), never at the
+/// authored model anchor: star17's lies about 36 units off, halfway to
+/// Mygeeto (bf2_gal1), which drew a fleet mid-lane.
+#[test]
+fn fleet_icons_sit_by_their_node() {
+    let star17 = Vec3::new(71.0, 2.0, -6.0);
+    for side in [0u8, 1] {
+        let at = fleet_icon_at(star17, side).w_axis.truncate();
+        assert!((at - star17).length() < 14.0, "side {side}: {at}");
+    }
+    let a = fleet_icon_at(star17, 0).w_axis.truncate();
+    let b = fleet_icon_at(star17, 1).w_axis.truncate();
+    // The two sides sit either side of the node.
+    assert!(a.x > star17.x && b.x < star17.x);
+    assert_eq!(a.z, b.z);
+}
+
+/// The Bonus screen darkens the scene behind its cards; Card Pick does not.
+#[test]
+fn only_the_bonus_screen_darkens_the_scene() {
+    use super::showcase::{dim_for_cards, CARD_BACKDROP};
+    use render::{ParticleDraw, ParticleShape};
+    let glow = || {
+        vec![ParticleDraw {
+            shape: ParticleShape::Cloud {
+                pos: Vec3::ZERO,
+                half: 1.0,
+                angle: 0.0,
+                gain: 1.0,
+            },
+            key: Vec3::ZERO,
+            color: [200, 200, 200, 255],
+            texture: None,
+            additive: true,
+        }]
+    };
+    let bonus = GalaxyShowcase::PurchaseCards {
+        cards: vec![],
+        selected: 0,
+        held: [None, None, None],
+    };
+    let mut p = glow();
+    dim_for_cards(&bonus, &mut [], &mut p);
+    let c = (200.0 * CARD_BACKDROP) as u8;
+    assert_eq!(p[0].color, [c, c, c, 255]);
+    let pick = GalaxyShowcase::BattleCardPick {
+        cards: vec![],
+        selected: 0,
+    };
+    let mut p = glow();
+    dim_for_cards(&pick, &mut [], &mut p);
+    assert_eq!(p[0].color, [200, 200, 200, 255]);
+}

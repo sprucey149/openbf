@@ -21,6 +21,10 @@ use std::cell::Cell;
 const STACK_VIEWPORT_WIDTH: f32 = 0.72;
 const STACK_Y: f32 = 221.0;
 const ARROW_W: f32 = ROW_H * 0.72;
+/// `[ours]` The right arrow keeps the same inset from the bar's end as the
+/// name has from its start, clear of the rounded cap. measure: the PS2's
+/// value rows at 4:3.
+const ARROW_INSET: f32 = ROW_H * 0.5;
 /// The least share of the bar the value and its arrows take.
 const VALUE_WIDTH_RATIO: f32 = 0.33;
 const PROMPT_ROOM: f32 = 72.0;
@@ -162,7 +166,7 @@ fn measure(font: &HudFont, title: &str, rows: &[ViewRow], s: &Screen, rect: Rect
         .iter()
         .filter_map(|r| r.value.as_deref().map(w))
         .fold(None, |m: Option<f32>, v| Some(m.map_or(v, |m| m.max(v))));
-    let value_room = value.map_or(0.0, |v| v + 2.0 * TEXT_INSET + 2.0 * ARROW_W);
+    let value_room = value.map_or(0.0, |v| v + 2.0 * TEXT_INSET + 2.0 * ARROW_W + ARROW_INSET);
     let name_room = name + 2.0 * TEXT_INSET + ROW_H * 0.5;
     let need = (typography::width(font, &TITLE, title) + BAR_PAD).max(if value.is_some() {
         // The names' column keeps at least its share when the values are
@@ -303,7 +307,9 @@ impl Layout {
     }
 
     fn arrows(&self, [_, y, right, bottom]: Rect) -> [Rect; 2] {
-        [right - self.widths.value, right - ARROW_W].map(|x| [x, y, x + ARROW_W, bottom])
+        let right = right - ARROW_INSET;
+        [right - self.widths.value + ARROW_INSET, right - ARROW_W]
+            .map(|x| [x, y, x + ARROW_W, bottom])
     }
 
     fn columns(&self, rect: Rect, has_value: bool) -> (Rect, Rect) {
@@ -419,6 +425,15 @@ pub fn target_in(
         return Some(Target::Row(i));
     }
     None
+}
+
+/// The row under the pointer, for hover focus: the row a click there
+/// would pick (none over a class tab).
+pub fn hover_row(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) -> Option<usize> {
+    match target(m, anim, point, size)? {
+        Target::Row(row) | Target::Step { row, .. } => Some(row),
+        Target::ClassTab(_) => None,
+    }
 }
 
 /// Keyboard and pad use `menu::navigate` directly. Pointer actions use the

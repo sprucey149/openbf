@@ -72,9 +72,9 @@ fn the_shop_tabs_and_words_are_the_ps2_screens() {
             vec!["Recruit".into()]
         )
     );
-    // An owned unit says "Recruited"; a price reads "N Credits".
+    // An owned unit says "Recruited"; a price reads "%s0 Credits".
     let info = c.info_box.unwrap();
-    assert_eq!(info.subcaption, "20 Credits");
+    assert_eq!(info.subcaption, "200 Credits");
     gc.shop_units[0].owned = true;
     let info = purchase_chrome(&gc, icons(), "Back").info_box.unwrap();
     assert_eq!(

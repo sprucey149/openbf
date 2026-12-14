@@ -38,6 +38,12 @@ pub(super) mod gc_voice_player;
 mod players;
 #[path = "front/profiles.rs"]
 mod profiles;
+#[path = "front/stall.rs"]
+mod stall;
+#[path = "front/gc_save_name.rs"]
+mod gc_save_name;
+#[path = "front/hover.rs"]
+pub(super) mod hover;
 
 // The binding editor is built in `windowed` (the pause / shell command path)
 // and its state travels with `App`, so keep the facade's names visible there.
@@ -53,8 +59,10 @@ pub(super) use controls::{
 pub(super) struct FrontShell {
     pub(super) menus: ui::shell_ps2::ShellMenus,
     picker: Option<ui::shell_ps2::profiles::Picker>,
-    /// The Rise of the Empire save's name keyboard.
+    /// The save name keyboard (Rise of the Empire, or GC: see below).
     save_name: Option<ui::shell_ps2::profiles::Picker>,
+    /// Some while the keyboard names a GC save (`gc_save_name.rs`).
+    gc_naming: Option<gc_save_name::GcNaming>,
     name_input: profiles::NameInput,
     pub(super) movie: Option<game::shell_movie::ShellMovie>,
     /// Built at the first frame with a renderer.
@@ -178,6 +186,7 @@ impl FrontShell {
             menus: Self::menus(assets_dir),
             picker: None,
             save_name: None,
+            gc_naming: None,
             name_input: Default::default(),
             movie,
             view: None,
@@ -1020,6 +1029,13 @@ impl App {
                 let (w, h) = r.size();
                 [w as f32, h as f32]
             });
+            let anim = &front.settings_animation;
+            let shown = controls_model.as_ref().filter(|_| native);
+            let row = hover::hovered(shown, anim, pointer, size);
+            if let Some(sound) = self.focus_control_row(row) {
+                front.cue(sound);
+                controls_model = self.controls_model(icons);
+            }
             let click = pointer.and_then(|(point, down)| down.then_some(point));
             if let Some(row) = game::pause::binding_list_frame(
                 controls_model.as_ref().filter(|_| !input.back && native),
@@ -1111,6 +1127,10 @@ impl App {
                         [w as f32, h as f32],
                     );
                 }
+            }
+            let size = self.renderer.as_ref().map(|r| [r.size().0 as f32, r.size().1 as f32]);
+            if native && hover::hover_menu(&mut model, &front.settings_animation, pointer, size) {
+                front.cue(MenuSound::Select);
             }
             let (cursor, acts) = if let Some(hit) = pointer_hit {
                 let result = ui::pause_draw::click(&mut model, &front.settings_animation, hit);
@@ -1336,10 +1356,26 @@ impl App {
                     front.settings = Some((PausePage::Options, 0));
                     front.settings_root = PausePage::Options;
                 }
+                Some(ui::shell_ps2::ShellCommand::Galactic(
+                    ui::shell_ps2::galactic::GcUiCommand::NameSave { replace },
+                )) => self.open_gc_save_name(&mut front, gc_save_name::GcNaming::Save { replace }),
+                Some(ui::shell_ps2::ShellCommand::Galactic(
+                    ui::shell_ps2::galactic::GcUiCommand::RenameSave { save_id },
+                )) => self.open_gc_save_name(&mut front, gc_save_name::GcNaming::Rename(save_id)),
                 Some(ui::shell_ps2::ShellCommand::Galactic(gc_cmd)) => {
                     launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
                 }
                 None => {}
+            }
+        }
+        // The AI's turn playing out on the map (front/gc_replay.rs).
+        if front.menus.page == ui::shell_ps2::Page::GalacticConquest && !front.menus.covered {
+            if let Some(gc) = self.active_gc.as_mut() {
+                let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+                launch_gc |= matches!(
+                    gc.tick_replay(&mut front.menus.galactic, dt, &save_dir),
+                    galactic::GcCommandResult::LaunchBattle
+                );
             }
         }
         if front.menus.page == ui::shell_ps2::Page::GalacticConquest
@@ -1473,7 +1509,7 @@ impl App {
                 // The galaxy's markers in the window's physical pixels, the HUD pass's own.
                 front.menus.galactic.overlay = match (
                     front.galaxy_view.as_ref(),
-                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                    self.active_gc.as_ref().and_then(|gc| gc.shown_state()),
                 ) {
                     (Some(gv), Some(state)) => {
                         gv.build_ui_overlay(state, &front.menus.galactic, [w as f32, h as f32])
@@ -1575,7 +1611,7 @@ impl App {
                 }
                 if let (Some(gv), Some(state)) = (
                     front.galaxy_view.as_mut(),
-                    self.active_gc.as_ref().and_then(|gc| gc.state.as_ref()),
+                    self.active_gc.as_ref().and_then(|gc| gc.shown_state()),
                 ) {
                     let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
@@ -1585,6 +1621,10 @@ impl App {
                     ));
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);
+                    // [ours] Mouse edge pan, on the galaxy map only (galaxy/pan.rs).
+                    if front.menus.galactic.screen == ui::shell_ps2::galactic::GcScreen::GalaxyOverview {
+                        gv.edge_pan(self.shell_pointer.pos().filter(|_| self.focused), dt);
+                    }
                     (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);
                     let frame = gv.advance_and_build(state, dt);
                     r.set_point_lights(frame.lights);
@@ -1740,6 +1780,7 @@ impl App {
                     .set_screen(ui::shell_ps2::galactic::GcScreen::ScenarioSelect);
                 front.menus.galactic.status_message = None;
                 session.sync_ui(&mut front.menus.galactic);
+                session.show_ai_turns = true;
                 self.active_gc = Some(session);
             }
             Err(e) => {

@@ -5,7 +5,10 @@
 
 use super::chrome::{shoulder_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP};
 use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
-use super::view::{self, purchase_unit_rect, GcPage, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE};
+use super::view::{
+    self, purchase_unit_rect, sides_seat_rect, GcPage, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
+    SIDES_CONFIRM_BAR,
+};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
@@ -253,7 +256,34 @@ pub fn gc_target_at(
             let card = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
             (card.index < gc.card_pick_choices.len()).then_some(GcTarget::Row(card.index))
         }
+        GcPage::Sides => {
+            let c = centre_units(point, size);
+            let first = view::sides_first(gc.cursor, gc.seats.len());
+            let shown = gc
+                .seats
+                .iter()
+                .enumerate()
+                .skip(first)
+                .take(view::SIDES_SHOWN);
+            for (row, (i, seat)) in shown.enumerate() {
+                if seat.editable && inside(sides_seat_rect(row, seat.side), c) {
+                    return Some(GcTarget::Row(i));
+                }
+            }
+            if !gc.lan_guest && inside(SIDES_CONFIRM_BAR, c) {
+                return Some(GcTarget::Row(gc.seats.len()));
+            }
+            None
+        }
+        // No bar on either: `[ours]` a click anywhere is the Accept prompt
+        // ("Done" / the PS2's Accept or Misc). replace: a clickable prompt.
+        GcPage::BattleResult | GcPage::CampaignEnd => Some(GcTarget::Popup(0)),
     }
+}
+
+/// Custom Setup's row count: three, a limit row, Mod Sites and Start.
+fn custom_rows(gc: &GcUiState) -> usize {
+    5 + usize::from(gc.custom.victory_type.has_limit())
 }
 
 /// A list window's target: a popup button, a row, or its Delete help line.
@@ -294,6 +324,12 @@ pub fn gc_scroll(m: &ShellMenus, anims: &GcAnimations, wheel: f32, size: [f32; 2
 pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointerPress {
     let mut p = GcPointerPress::default();
     match target {
+        // Accept starts a custom campaign from any row; a click on a value
+        // row steps it instead, and only Start Campaign starts.
+        GcTarget::Row(row) if gc.screen == GcScreen::CustomSetup && row + 1 < custom_rows(gc) => {
+            gc.cursor = row;
+            p.input.right = click;
+        }
         GcTarget::Row(row) => {
             gc.cursor = row;
             if gc.screen == GcScreen::Saves {
@@ -341,8 +377,8 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
             }
         }
         GcTarget::Popup(k) => {
-            if gc.delete_confirm.is_some() {
-                gc.delete_focus_yes = k == 0;
+            if gc.save_ask.is_some() {
+                gc.save_ask_focus = k;
             }
             p.input.confirm = click;
         }

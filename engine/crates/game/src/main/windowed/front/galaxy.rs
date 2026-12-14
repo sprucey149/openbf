@@ -26,6 +26,8 @@ use super::gal::{
 
 #[path = "galaxy/nav.rs"]
 mod nav;
+#[path = "galaxy/pan.rs"]
+pub(super) mod pan;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
 #[cfg(test)]
@@ -209,6 +211,8 @@ pub(super) struct GalaxyView {
     overview_camera: Camera,
     camera_mode: GalaxyCameraMode,
     camera: Camera,
+    /// The map camera's mouse edge pan (`pan.rs`), cleared on a new mode.
+    pan: Vec3,
     spin_angle: f32,
     galaxy_angle: f32,
     clock: f32,
@@ -318,6 +322,16 @@ pub(super) fn fleet_markers(
         }
     }
     out
+}
+
+/// A side's fleet icon place at a node at `pos` (OneTimeInit pc 121-135).
+pub(super) fn fleet_icon_at(pos: Vec3, side: u8) -> Mat4 {
+    let (offset, yaw) = if side == 0 {
+        (Vec3::new(10.0, 4.0, -8.0), -2.25_f32)
+    } else {
+        (Vec3::new(-10.0, 4.0, -8.0), 2.25_f32)
+    };
+    Mat4::from_translation(pos + offset) * Mat4::from_rotation_y(yaw)
 }
 
 /// Constructs a [`render::Camera`] positioned at `eye` looking toward `target`.
@@ -820,7 +834,7 @@ impl GalaxyView {
             })
             .unwrap_or(showcase::CARD_HALF_FALLBACK);
 
-        let gpu = match game::viewer::upload_scene(r, &scene) {
+        let mut gpu = match game::viewer::upload_scene(r, &scene) {
             Ok(gpu) => gpu,
             Err(e) => {
                 eprintln!("galactic conquest scene upload failed: {e:#}");
@@ -846,6 +860,7 @@ impl GalaxyView {
                 let dst = fleet_templates.entry(class_key.to_owned()).or_default();
                 collect_range(&gpu.draws, range.clone(), dst);
             } else if let Some(class_key) = key.strip_prefix(CARD_TPL_PREFIX) {
+                showcase::mark_additive(&scene, &inst.class, &mut gpu.draws[range.clone()]);
                 let dst = card_templates.entry(class_key.to_owned()).or_default();
                 collect_range(&gpu.draws, range.clone(), dst);
             } else if key == STANDIN_GLOBE_NAME {
@@ -905,6 +920,7 @@ impl GalaxyView {
             overview_camera,
             camera_mode: GalaxyCameraMode::Overview,
             camera: overview_camera,
+            pan: Vec3::ZERO,
             spin_angle: 0.0,
             galaxy_angle: 0.0,
             clock: 0.0,
@@ -914,13 +930,13 @@ impl GalaxyView {
     }
 
     /// Choose the PS2 camera mode for the current GC UI screen:
-    /// - `BodyView` / `CardPick` -> Zoom 2 (`<planet>_camera`)
+    /// - `BodyView` / `CardPick` / `BattleResult` -> Zoom 2 (`<planet>_camera`)
     /// - `GalaxyOverview` -> Zoom 1 tracking selected body (or Zoom 0 if zoomed out)
     /// - Other galaxy-backdrop screens -> Zoom 0 overview
     pub(super) fn mode_for_ui(gc: &ui::shell_ps2::galactic::GcUiState) -> GalaxyCameraMode {
         use ui::shell_ps2::galactic::GcScreen;
         match gc.screen {
-            GcScreen::BodyView | GcScreen::CardPick => gc
+            GcScreen::BodyView | GcScreen::CardPick | GcScreen::BattleResult => gc
                 .current_body()
                 .map(|b| GalaxyCameraMode::Body(b.id.clone()))
                 .unwrap_or(GalaxyCameraMode::Overview),
@@ -954,6 +970,9 @@ impl GalaxyView {
     }
 
     pub(super) fn set_camera_mode(&mut self, mode: GalaxyCameraMode) {
+        if mode != self.camera_mode {
+            self.pan = Vec3::ZERO;
+        }
         self.camera_mode = mode;
     }
 
@@ -1009,6 +1028,14 @@ impl GalaxyView {
     }
 
     fn target_camera(&self, state: &GcState) -> Camera {
+        let mut cam = self.mode_camera(state);
+        if !matches!(self.camera_mode, GalaxyCameraMode::Body(_)) {
+            cam.position += self.pan;
+        }
+        cam
+    }
+
+    fn mode_camera(&self, state: &GcState) -> Camera {
         match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_camera,
             GalaxyCameraMode::Zoom1(body_id) => {
@@ -1056,15 +1083,17 @@ impl GalaxyView {
                 return mat;
             }
         }
-        // PS2 `ifs_freeform_main` `OneTimeInit` (main.f37) fallback fleet
-        // offsets when a node lacks authored `_fleet1`/`_fleet2` instances.
-        let pos = self.body_world_pos(body);
-        let (offset, yaw) = if side == 0 {
-            (Vec3::new(10.0, 4.0, -8.0), -2.25_f32)
-        } else {
-            (Vec3::new(-10.0, 4.0, -8.0), 2.25_f32)
-        };
-        Mat4::from_translation(pos + offset) * Mat4::from_rotation_y(yaw)
+        // The model falls back to the icon's place (OneTimeInit pc 158-177).
+        self.fleet_icon_matrix(body, side)
+    }
+
+    /// Where a side's fleet icon draws at a body: the node plus a fixed
+    /// offset (`ifs_freeform_main` OneTimeInit, main.f37 pc 121-135, the
+    /// `planetMatrix` that DrawFleetIcons main.f28 uses). The authored
+    /// `_fleet1`/`_fleet2` entities place only the 3D model: some sit far
+    /// off their node (star17's lies halfway to Mygeeto).
+    fn fleet_icon_matrix(&self, body: &Body, side: u8) -> Mat4 {
+        fleet_icon_at(self.body_world_pos(body), side)
     }
 
     fn body_positions_map(&self, state: &GcState) -> BTreeMap<String, Vec3> {
@@ -1093,8 +1122,8 @@ impl GalaxyView {
         for &(idx, base_model) in entries {
             let mut cmd = self.gpu.draws[idx];
             cmd.model = xform * base_model;
-            if let Some(color) = tint {
-                cmd.color = color;
+            if let Some(t) = tint {
+                cmd.color = std::array::from_fn(|i| cmd.color[i] * t[i]);
             }
             cmd.cull = None;
             cmd.lod = None;
@@ -1212,7 +1241,8 @@ impl GalaxyView {
             }
         }
 
-        // The camera-space cards or ship over the scene.
+        // The camera-space cards or ship over the scene, dimmed behind cards.
+        let scene_draws = draws.len();
         let showcase_lights = self.push_showcase(&mut draws);
 
         let mut lights = match &self.camera_mode {
@@ -1260,7 +1290,7 @@ impl GalaxyView {
             lights = combined;
         }
 
-        let particles = self
+        let mut particles: Vec<ParticleDraw> = self
             .galaxy
             .as_ref()
             .map(|gal| {
@@ -1274,6 +1304,7 @@ impl GalaxyView {
                     .collect()
             })
             .unwrap_or_default();
+        showcase::dim_for_cards(&self.showcase, &mut draws[..scene_draws], &mut particles);
 
         GalaxyFrame {
             camera: self.camera,
@@ -1393,7 +1424,7 @@ impl GalaxyView {
                 state,
                 &self.camera,
                 viewport,
-                |body, side| self.fleet_anchor_matrix(body, side),
+                |body, side| self.fleet_icon_matrix(body, side),
                 |name| self.baked_sheet(name),
                 selected_fleet_body,
                 ghost_at,

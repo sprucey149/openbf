@@ -71,7 +71,7 @@ impl Shots {
         anims.advance(&menus.galactic, 2.0);
         menus.on_page = 5.0;
         let size = self.size.map(|v| v as f32);
-        let (cam, draws) = match session.state.as_ref() {
+        let (cam, draws) = match session.shown_state() {
             Some(state) if menus.galactic.uses_galaxy_scene() => {
                 let mode = GalaxyView::mode_for_ui(&menus.galactic);
                 self.galaxy.set_camera_mode(mode);
@@ -337,9 +337,21 @@ fn gc_shared_renderer_shots() {
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Cards;
     m.galactic.cursor = 0;
     s.gc("15b_gc_purchase_cards", &mut m, &session);
+    // Every card at the arc's centre, to check each model's look.
+    let ids: Vec<String> = m.galactic.shop_cards.iter().map(|c| c.id.clone()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        m.galactic.cursor = i;
+        s.gc(&format!("15e_gc_card_{i}_{id}"), &mut m, &session);
+    }
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Fleet;
     m.galactic.cursor = 0;
     s.gc("15c_gc_purchase_fleet", &mut m, &session);
+    // The Units tab with keyboard prompts: the PgUp / PgDn key caps.
+    use ui::input_icons::{IconSet, Icons};
+    s.view.set_icons(Icons::of(IconSet::KeyboardMouse));
+    m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Units;
+    s.gc("15d_gc_purchase_keyboard", &mut m, &session);
+    s.view.set_icons(Icons::of(IconSet::Ds2));
 
     // The GC menu (with its Options row) over the galaxy.
     m.galactic.set_screen(GcScreen::GcPause);
@@ -356,8 +368,14 @@ fn gc_shared_renderer_shots() {
     );
     match m.galactic.saves.first().map(|s| s.id.clone()) {
         Some(id) => {
-            m.galactic.ask_delete(&id);
+            use ui::shell_ps2::galactic::SaveAskKind;
+            m.galactic.ask_save(SaveAskKind::Options, &id);
+            s.gc("17_gc_saves_options", &mut m, &session);
+            m.galactic.ask_save(SaveAskKind::Delete, &id);
             s.gc("17_gc_saves_delete_question", &mut m, &session);
+            m.galactic.ask_save(SaveAskKind::Load, &id);
+            s.gc("17_gc_saves_load_question", &mut m, &session);
+            m.galactic.save_ask = None;
         }
         None => missing.push("Saves delete question (no save listed)".into()),
     }
@@ -416,6 +434,23 @@ fn gc_shared_renderer_shots() {
             } else {
                 missing.push(format!("BattleResult (went to {:?})", m.galactic.screen));
             }
+            // Campaign Victory / End screen (`ifs_freeform_end`).
+            m.galactic.campaign_end = Some(ui::shell_ps2::galactic::GcEndSummary {
+                winner_label: "Rebels".into(),
+                winner_side: 0,
+                human_won: true,
+                victory_reason: "Total Conquest achieved across the galaxy.".into(),
+                turns_played: 12,
+                battles_fought: 8,
+                battles_won: 7,
+                battle_log: vec![
+                    "Turn 1: Rebels captured Yavin 4 (Temple)".into(),
+                    "Turn 6: Rebels destroyed Imperial fleet at Mustafar".into(),
+                    "Turn 12: Rebels secured Coruscant".into(),
+                ],
+            });
+            m.galactic.set_screen(GcScreen::CampaignEnd);
+            s.gc("19b_gc_campaign_end", &mut m, &session);
         } else {
             missing.push(format!("BattleResult (PickCard gave {res:?})"));
         }
@@ -457,6 +492,33 @@ fn gc_shared_renderer_shots() {
             "split view-only menu (ConfirmSides went to {:?})",
             sm.galactic.screen
         ));
+    }
+
+    // The AI's turn on the map (gc_replay.rs): a fresh campaign, the turn
+    // ended, each held step captured.
+    let mut ai =
+        GcSession::load_from_assets_with_data_dir(&assets, &data_dir, false).expect("galaxy.ron");
+    ai.show_ai_turns = true;
+    let mut am = gc_menus(&text, &[(0, "Pilot")]);
+    ai.sync_ui(&mut am.galactic);
+    let scenario = am.galactic.scenarios[0].id.clone();
+    let start = GcUiCommand::StartScenario {
+        scenario_id: scenario,
+        difficulty: 2,
+    };
+    command(&mut ai, &mut am, &save_dir, start);
+    command(&mut ai, &mut am, &save_dir, GcUiCommand::SkipTurn);
+    let mut step = 0;
+    while am.galactic.replaying && step < 12 {
+        ai.tick_replay(&mut am.galactic, 0.0, &save_dir);
+        if am.galactic.replaying {
+            s.gc(&format!("21_gc_ai_turn_{step:02}"), &mut am, &ai);
+        }
+        command(&mut ai, &mut am, &save_dir, GcUiCommand::HurryReplay);
+        step += 1;
+    }
+    if step == 0 {
+        missing.push("AI turn (no replay after the turn ended)".into());
     }
 
     let _ = std::fs::remove_dir_all(&tmp);
