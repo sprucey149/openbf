@@ -235,7 +235,9 @@ impl App {
             NameKeyAction::None | NameKeyAction::Symbols => {}
             NameKeyAction::Cancel => {
                 front.save_name = None;
-                front.menus.campaign_save_name_cancelled();
+                if front.gc_save_replace.take().is_none() {
+                    front.menus.campaign_save_name_cancelled();
+                }
                 front.menus.cues.play(MenuSound::Exit);
             }
             NameKeyAction::Target(Target::Accept) => {
@@ -250,7 +252,9 @@ impl App {
                 }
                 front.save_name = None;
                 front.menus.cues.play(MenuSound::Accept);
-                if let Some(cmd) = front.menus.campaign_save_named(name) {
+                if front.gc_save_replace.is_some() {
+                    self.gc_save_named(front, &name);
+                } else if let Some(cmd) = front.menus.campaign_save_named(name) {
                     self.campaign_save_command(front, cmd);
                 }
             }

@@ -38,6 +38,8 @@ pub(super) mod gc_voice_player;
 mod players;
 #[path = "front/profiles.rs"]
 mod profiles;
+#[path = "front/gc_save_name.rs"]
+mod gc_save_name;
 
 // The binding editor is built in `windowed` (the pause / shell command path)
 // and its state travels with `App`, so keep the facade's names visible there.
@@ -53,8 +55,10 @@ pub(super) use controls::{
 pub(super) struct FrontShell {
     pub(super) menus: ui::shell_ps2::ShellMenus,
     picker: Option<ui::shell_ps2::profiles::Picker>,
-    /// The Rise of the Empire save's name keyboard.
+    /// The save name keyboard (Rise of the Empire, or GC: see below).
     save_name: Option<ui::shell_ps2::profiles::Picker>,
+    /// Some while the keyboard names a GC save: the save written over.
+    gc_save_replace: Option<Option<String>>,
     name_input: profiles::NameInput,
     pub(super) movie: Option<game::shell_movie::ShellMovie>,
     /// Built at the first frame with a renderer.
@@ -178,6 +182,7 @@ impl FrontShell {
             menus: Self::menus(assets_dir),
             picker: None,
             save_name: None,
+            gc_save_replace: None,
             name_input: Default::default(),
             movie,
             view: None,
@@ -1336,6 +1341,9 @@ impl App {
                     front.settings = Some((PausePage::Options, 0));
                     front.settings_root = PausePage::Options;
                 }
+                Some(ui::shell_ps2::ShellCommand::Galactic(
+                    ui::shell_ps2::galactic::GcUiCommand::NameSave { replace },
+                )) => self.open_gc_save_name(&mut front, replace),
                 Some(ui::shell_ps2::ShellCommand::Galactic(gc_cmd)) => {
                     launch_gc |= self.dispatch_gc_command(&mut front, gc_cmd);
                 }

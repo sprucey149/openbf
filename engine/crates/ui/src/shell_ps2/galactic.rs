@@ -371,6 +371,8 @@ pub enum GcUiCommand {
     SaveGame {
         save_id: Option<String>,
     },
+    /// The save name keyboard, then a save over `replace` (None: a new one).
+    NameSave { replace: Option<String> },
     LoadGame {
         save_id: String,
     },
@@ -1393,7 +1395,7 @@ fn step_gc_pause(
             )
         }
         3 => (
-            Some(GcUiCommand::SaveGame { save_id: None }),
+            Some(GcUiCommand::NameSave { replace: None }),
             false,
             Some(MenuSound::Accept),
         ),
@@ -1540,33 +1542,20 @@ fn step_saves(
     if !input.confirm {
         return (None, false, None);
     }
-    if gc.saves_mode_save {
-        if gc.cursor == 0 {
-            return (
-                Some(GcUiCommand::SaveGame { save_id: None }),
-                false,
-                Some(MenuSound::Accept),
-            );
-        }
-        if let Some(save) = save_idx.and_then(|i| gc.saves.get(i)) {
-            return (
-                Some(GcUiCommand::SaveGame {
-                    save_id: Some(save.id.clone()),
-                }),
-                false,
-                Some(MenuSound::Accept),
-            );
-        }
-    } else if let Some(save) = save_idx.and_then(|i| gc.saves.get(i)) {
-        return (
-            Some(GcUiCommand::LoadGame {
-                save_id: save.id.clone(),
-            }),
+    // A save row asks for a name first (ifs_freeform_load proto 0.35 pc 132-186).
+    let replace = save_idx.and_then(|i| gc.saves.get(i)).map(|s| s.id.clone());
+    if gc.saves_mode_save && (gc.cursor == 0 || replace.is_some()) {
+        let cmd = GcUiCommand::NameSave { replace };
+        return (Some(cmd), false, Some(MenuSound::Accept));
+    }
+    match replace {
+        Some(save_id) if !gc.saves_mode_save => (
+            Some(GcUiCommand::LoadGame { save_id }),
             false,
             Some(MenuSound::Accept),
-        );
+        ),
+        _ => (None, false, None),
     }
-    (None, false, None)
 }
 
 impl ShellMenus {

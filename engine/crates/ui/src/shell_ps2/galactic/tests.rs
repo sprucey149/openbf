@@ -423,6 +423,28 @@ fn saves_page(m: &mut ShellMenus) {
 }
 
 #[test]
+fn saving_asks_for_a_name_first() {
+    let mut m = menus();
+    saves_page(&mut m);
+    m.galactic.saves_mode_save = true;
+    let accept = |m: &mut ShellMenus| m.step_galactic(key(|i| i.confirm = true), false);
+    let named = |replace: Option<&str>| {
+        Some(ShellCommand::Galactic(GcUiCommand::NameSave {
+            replace: replace.map(str::to_owned),
+        }))
+    };
+    // Row 0 is Save As New; the rows under it are the saves.
+    assert_eq!(accept(&mut m), named(None));
+    m.galactic.cursor = 2;
+    assert_eq!(accept(&mut m), named(Some("P1_1")));
+    // Load mode loads the row as before.
+    m.galactic.saves_mode_save = false;
+    m.galactic.cursor = 1;
+    let load = GcUiCommand::LoadGame { save_id: "P1_1".into() };
+    assert_eq!(accept(&mut m), Some(ShellCommand::Galactic(load)));
+}
+
+#[test]
 fn deleting_a_save_with_the_pad_asks_first() {
     let mut m = menus();
     saves_page(&mut m);

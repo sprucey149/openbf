@@ -2063,7 +2063,9 @@ impl GcSession {
                 self.ask_launch(res)
             }
             // The shell opens the shared Options pages over the GC screens.
-            GcUiCommand::OpenOptions | GcUiCommand::HurryReplay => GcCommandResult::Stay,
+            GcUiCommand::OpenOptions | GcUiCommand::HurryReplay | GcUiCommand::NameSave { .. } => {
+                GcCommandResult::Stay
+            }
             GcUiCommand::ReturnToShell | GcUiCommand::QuitToShell => {
                 if !self.is_lan_peer() {
                     self.autosave(save_dir);
@@ -3038,7 +3040,7 @@ mod lan_tests;
 mod key_tests;
 
 #[cfg(test)]
-mod tests {
+pub(in super::super) mod tests {
     use super::*;
     use manifest::galactic::{
         AiTuning, Anchor, Body, BonusDef, Card, CardHint, Economy, EraDef, Lane, LaneEras,
@@ -3046,7 +3048,7 @@ mod tests {
     };
     use ui::menu::MenuInput;
 
-    pub(super) fn test_galaxy_def() -> GalaxyDef {
+    pub(in super::super) fn test_galaxy_def() -> GalaxyDef {
         let mut bodies = BTreeMap::new();
         let make_site = |code: &str| Site {
             map: MapRef {
@@ -3220,7 +3222,7 @@ mod tests {
         }
     }
 
-    pub(super) fn test_installed_maps() -> BTreeSet<MapRef> {
+    pub(in super::super) fn test_installed_maps() -> BTreeSet<MapRef> {
         BTreeSet::from([
             MapRef {
                 game: "bf2".into(),
