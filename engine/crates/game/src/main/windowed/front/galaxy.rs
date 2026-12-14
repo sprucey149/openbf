@@ -26,6 +26,8 @@ use super::gal::{
 
 #[path = "galaxy/nav.rs"]
 mod nav;
+#[path = "galaxy/pan.rs"]
+pub(super) mod pan;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
 #[cfg(test)]
@@ -209,6 +211,8 @@ pub(super) struct GalaxyView {
     overview_camera: Camera,
     camera_mode: GalaxyCameraMode,
     camera: Camera,
+    /// The map camera's mouse edge pan (`pan.rs`), cleared on a new mode.
+    pan: Vec3,
     spin_angle: f32,
     galaxy_angle: f32,
     clock: f32,
@@ -905,6 +909,7 @@ impl GalaxyView {
             overview_camera,
             camera_mode: GalaxyCameraMode::Overview,
             camera: overview_camera,
+            pan: Vec3::ZERO,
             spin_angle: 0.0,
             galaxy_angle: 0.0,
             clock: 0.0,
@@ -954,6 +959,9 @@ impl GalaxyView {
     }
 
     pub(super) fn set_camera_mode(&mut self, mode: GalaxyCameraMode) {
+        if mode != self.camera_mode {
+            self.pan = Vec3::ZERO;
+        }
         self.camera_mode = mode;
     }
 
@@ -1009,6 +1017,14 @@ impl GalaxyView {
     }
 
     fn target_camera(&self, state: &GcState) -> Camera {
+        let mut cam = self.mode_camera(state);
+        if !matches!(self.camera_mode, GalaxyCameraMode::Body(_)) {
+            cam.position += self.pan;
+        }
+        cam
+    }
+
+    fn mode_camera(&self, state: &GcState) -> Camera {
         match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_camera,
             GalaxyCameraMode::Zoom1(body_id) => {
