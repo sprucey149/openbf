@@ -12,7 +12,7 @@
 //! a PS2 galaxy capture at 640 x 480 ([M] below).
 
 use super::draw::pixel_screen;
-use super::view::side_with_commander;
+use super::view::{gc_credits, side_with_commander};
 use super::GcUiState;
 use crate::hud_draw::{color, Ctx, Screen};
 use crate::hud_tree::HAlign;
@@ -65,7 +65,7 @@ const TAB_ICON: f32 = 32.0;
 /// credits from 0.55w, 40 below the safe top; seal and name at alpha 0.7.
 /// `[ours]` 6 lower, so the seal clears the title tab (our tabs reach the
 /// bar's edge). replace: 40 once the tab art matches the PS2's height.
-const STRIP_Y: [f32; 2] = [SAFE_TOP + 46.0, SAFE_TOP + 78.0];
+pub(crate) const STRIP_Y: [f32; 2] = [SAFE_TOP + 46.0, SAFE_TOP + 78.0];
 const STRIP_NAME_X: f32 = SAFE_X[0] + 0.45 * 460.8;
 const STRIP_CREDITS_X: f32 = SAFE_X[0] + 0.55 * 460.8;
 
@@ -267,7 +267,7 @@ impl Ctx<'_> {
             let at = (STRIP_NAME_X, y);
             self.text(&centre, &BODY, &name, at, HAlign::Right, (team_rgb, 0.7));
             if let Some(cr) = credits {
-                let credits = format!("{cr} Credits");
+                let credits = gc_credits(cr);
                 let at = (STRIP_CREDITS_X, y);
                 self.text(&centre, &BODY, &credits, at, HAlign::Left, tint::TITLE);
             }
@@ -330,10 +330,6 @@ impl Ctx<'_> {
     /// An L1 / R1 tab: its button icon in the safe corner (a keyboard shows
     /// the key in the label instead) and the flipped bar beside the title.
     fn gc_shoulder_tab(&mut self, s: &Screen, tab: &GcTab, set: IconSet, on_right: bool) {
-        let label = match set {
-            IconSet::KeyboardMouse => format!("[{}] {}", tab.kb_key, tab.label),
-            _ => tab.label.clone(),
-        };
         let centre = if on_right { R1_CENTRE } else { L1_CENTRE };
         let rect = [
             centre - TAB_W * 0.5,
@@ -342,7 +338,7 @@ impl Ctx<'_> {
             TAB_Y[1],
         ];
         self.bar_flipped(s, rect, TAB_PIECES);
-        let label = self.ellipsized(&HELP, &label, TAB_W - 20.0);
+        let label = self.ellipsized(&HELP, &tab.label, TAB_W - 20.0);
         let y = (TAB_Y[0] + TAB_Y[1] - HELP.size) * 0.5;
         self.text(
             s,
@@ -352,7 +348,9 @@ impl Ctx<'_> {
             HAlign::Center,
             tint::UNSELECTED,
         );
-        if set != IconSet::KeyboardMouse {
+        if set == IconSet::KeyboardMouse {
+            self.gc_key_cap(s, tab.kb_key, on_right);
+        } else {
             let x0 = if on_right {
                 SAFE_X[1] - TAB_ICON
             } else {
@@ -361,6 +359,26 @@ impl Ctx<'_> {
             let icon = [x0, LETTERBOX_TOP - TAB_ICON, x0 + TAB_ICON, LETTERBOX_TOP];
             self.sheet(s, icon, [0.0, 0.0, 1.0, 1.0], pad_sheet(set, tab.pad), 1.0);
         }
+    }
+
+    /// `[ours]` A keyboard key drawn as a cap with its name, in the slot the
+    /// pad's L1 / R1 icon takes; the icon set has no PgUp / PgDn art.
+    /// replace: key-cap sheets for those keys.
+    fn gc_key_cap(&mut self, s: &Screen, key: &str, on_right: bool) {
+        let h = 22.0;
+        let w = (self.text_width(&LIST, key) + 8.0).max(h);
+        let x0 = if on_right { SAFE_X[1] - w } else { SAFE_X[0] };
+        let yc = (TAB_Y[0] + TAB_Y[1]) * 0.5;
+        let r = [x0, yc - h * 0.5, x0 + w, yc + h * 0.5];
+        self.fill(usize::MAX, s, r, color([16.0, 18.0, 22.0], 0.95));
+        let edge = color([235.0, 235.0, 235.0], 0.9);
+        let [a, b, c, d] = [[r[0], r[1]], [r[2], r[1]], [r[2], r[3]], [r[0], r[3]]];
+        for (p, q) in [(a, b), (b, c), (c, d), (d, a)] {
+            self.segment(s, p, q, 1.5, edge);
+        }
+        let ty = yc - LIST.size * 0.5;
+        let at = ((r[0] + r[2]) * 0.5, ty);
+        self.text(s, &LIST, key, at, HAlign::Center, ([235.0; 3], 1.0));
     }
 
     /// A corner prompt centred on line `y`: the button icon at the safe

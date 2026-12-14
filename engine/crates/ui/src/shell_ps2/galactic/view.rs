@@ -20,6 +20,24 @@ use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
 /// extra y in shell units.
 pub(crate) const SCENARIO_Y_ADD: f32 = (0.5 - 0.6) * 448.0;
 
+/// A GC credits amount as the PS2 prints it: "%s0 Credits", a literal
+/// trailing 0, so 100 shows "1000 Credits" (CORE Locl; PCSX2 frames 02, 06,
+/// 15). Internal amounts stay as the scripts keep them. [ours] Zero shows
+/// "0 Credits" where the PS2 string gives "00 Credits".
+/// measure: a zero-cost fleet on a PCSX2 frame.
+pub fn gc_credits(amount: u32) -> String {
+    format!("{} Credits", gc_credit_amount(amount))
+}
+
+/// The number part of [`gc_credits`], for lines that join several amounts.
+pub(crate) fn gc_credit_amount(amount: u32) -> String {
+    if amount == 0 {
+        "0".to_owned()
+    } else {
+        format!("{amount}0")
+    }
+}
+
 /// `[ours]` The body view's multi-site list (openbf BF1+BF2/mod extension;
 /// single-site planets hide the list to match PS2 `ifs_freeform_focus`):
 /// placed right of the globe between the top letterbox bar and bottom
@@ -103,13 +121,18 @@ fn site_owner_line(site: &super::GcSiteSummary) -> String {
 /// units. replace: the PS2's soldier carousel (purchase_unit f20-f24).
 pub(crate) const PURCHASE_UNIT_PAGE: usize = 8;
 
-/// [ours] The Units grid box for `slot` (0..8). replace: the carousel.
+/// [ours] The Units grid box for `slot` (0..8): two columns across the
+/// safe width, four rows between the player strip and the info window.
+/// replace: the carousel.
 pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
-    let col = (slot % 2) as f32;
-    let row = (slot / 2) as f32;
-    let x0 = 26.0 + col * 232.0;
-    let y0 = 88.0 + row * 54.0;
-    [x0, y0, x0 + 228.0, y0 + 48.0]
+    use super::chrome::{INFO_WINDOW, STRIP_Y};
+    let (gap, inset) = (6.0, 4.0);
+    let top = STRIP_Y[1] + inset;
+    let pitch = (INFO_WINDOW[1] - inset - top) / 4.0;
+    let w = (SAFE_X[1] - SAFE_X[0] - gap) * 0.5;
+    let x0 = SAFE_X[0] + (slot % 2) as f32 * (w + gap);
+    let y0 = top + (slot / 2) as f32 * pitch;
+    [x0, y0, x0 + w, y0 + pitch - gap]
 }
 
 /// [ours] The Build Fleet bar above the info window. replace: the inline
@@ -230,9 +253,9 @@ pub(crate) fn side_with_commander(gc: &GcUiState) -> String {
 /// The campaign at a glance, as the overview's bar shows it.
 pub(crate) fn campaign_status(gc: &GcUiState) -> String {
     format!(
-        "{}  |  Credits: {}  |  Turn {}  |  {}",
+        "{}  |  {}  |  Turn {}  |  {}",
         side_with_commander(gc),
-        gc.credits,
+        gc_credits(gc.credits),
         gc.turn,
         gc.victory_goal
     )
@@ -330,7 +353,7 @@ fn custom_setup(gc: &GcUiState) -> StackView {
         GcVictoryType::CreditsLimit => {
             rows.push(value_row(
                 "Credits Limit",
-                format!("{} credits", c.victory_limit),
+                format!("{} credits", gc_credit_amount(c.victory_limit)),
             ));
         }
         _ => {}
