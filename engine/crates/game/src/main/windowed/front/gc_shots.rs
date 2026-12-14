@@ -337,9 +337,21 @@ fn gc_shared_renderer_shots() {
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Cards;
     m.galactic.cursor = 0;
     s.gc("15b_gc_purchase_cards", &mut m, &session);
+    // Every card at the arc's centre, to check each model's look.
+    let ids: Vec<String> = m.galactic.shop_cards.iter().map(|c| c.id.clone()).collect();
+    for (i, id) in ids.iter().enumerate() {
+        m.galactic.cursor = i;
+        s.gc(&format!("15e_gc_card_{i}_{id}"), &mut m, &session);
+    }
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Fleet;
     m.galactic.cursor = 0;
     s.gc("15c_gc_purchase_fleet", &mut m, &session);
+    // The Units tab with keyboard prompts: the PgUp / PgDn key caps.
+    use ui::input_icons::{IconSet, Icons};
+    s.view.set_icons(Icons::of(IconSet::KeyboardMouse));
+    m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Units;
+    s.gc("15d_gc_purchase_keyboard", &mut m, &session);
+    s.view.set_icons(Icons::of(IconSet::Ds2));
 
     // The GC menu (with its Options row) over the galaxy.
     m.galactic.set_screen(GcScreen::GcPause);

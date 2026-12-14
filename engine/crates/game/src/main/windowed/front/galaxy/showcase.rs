@@ -55,6 +55,32 @@ pub(super) const SHELL_FOV_Y: f32 = 60.0 * PI / 180.0;
 /// gal_shell_empty (its bounds otherwise).
 pub(super) const CARD_HALF_FALLBACK: [f32; 2] = [2.902, 3.140_007];
 
+/// BF2 material bit 0x40: the segment adds to the frame (GS ALPHA 0x48).
+const BF2_ADDITIVE: u32 = 0x40;
+
+/// Draw a card template's 0x40 segments additively. The card models carry
+/// flags 0x44 over the plate's 0x10004, and BF2 picks the additive path from
+/// bit 0x40 (`FUN_0058ed70`, analysis/re-ctf.md 5). As plain blends they draw
+/// with no depth write in mesh order, so far faces cover near ones and the
+/// models look inside out. `draws` is the template's range of the upload.
+pub(super) fn mark_additive(scene: &game::assets::Scene, class: &str, draws: &mut [DrawCmd]) {
+    let Some(mesh) = scene.resolve_model(class).and_then(|m| scene.meshes.get(m)) else {
+        return;
+    };
+    let mut base: Vec<&mut DrawCmd> = draws
+        .iter_mut()
+        .filter(|d| d.layer != render::DrawLayer::Spec)
+        .collect();
+    if base.len() != mesh.submeshes.len() {
+        return;
+    }
+    for (d, sub) in base.iter_mut().zip(&mesh.submeshes) {
+        if d.layer == render::DrawLayer::Blend && sub.4 & BF2_ADDITIVE != 0 {
+            d.additive = true;
+        }
+    }
+}
+
 /// One card placed in camera space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct CardPlace {
