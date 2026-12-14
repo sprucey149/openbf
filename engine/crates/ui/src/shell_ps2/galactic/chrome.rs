@@ -63,7 +63,9 @@ const TAB_ICON: f32 = 32.0;
 /// The player strip under the top bar (main.f40 pc 71-112): the 32 x 32
 /// seal centred on the screen, the name right-aligned to 0.45w and the
 /// credits from 0.55w, 40 below the safe top; seal and name at alpha 0.7.
-const STRIP_Y: [f32; 2] = [SAFE_TOP + 40.0, SAFE_TOP + 72.0];
+/// `[ours]` 6 lower, so the seal clears the title tab (our tabs reach the
+/// bar's edge). replace: 40 once the tab art matches the PS2's height.
+const STRIP_Y: [f32; 2] = [SAFE_TOP + 46.0, SAFE_TOP + 78.0];
 const STRIP_NAME_X: f32 = SAFE_X[0] + 0.45 * 460.8;
 const STRIP_CREDITS_X: f32 = SAFE_X[0] + 0.55 * 460.8;
 
