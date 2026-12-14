@@ -262,6 +262,21 @@ fn every_screen_draws_inside_the_window() {
     }
 }
 
+/// A long mod scenario name never pushes the left-justified Scenario Select
+/// stack off a 4:3 window: its bars stop inside the 512-unit box.
+#[test]
+fn a_long_scenario_name_stays_inside_a_4_3_window() {
+    let size = [1024.0, 768.0];
+    let mut m = menus_on(GcScreen::ScenarioSelect);
+    m.galactic.scenarios[0].label =
+        "Sith Empire - The Very Long Mod Era Name Of The Old Republic Wars".into();
+    let f = frame(&m, &settled(&m), size);
+    assert!(!f.verts.is_empty());
+    for v in &f.verts {
+        assert!((-1.0..=size[0] + 1.0).contains(&v.pos[0]), "x {}", v.pos[0]);
+    }
+}
+
 /// On the galaxy screens North is Shop, so their Menu / Back prompt draws
 /// the button that really opens the menu: never the Shop glyph, in every
 /// icon set.
