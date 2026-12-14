@@ -746,6 +746,15 @@ impl winit::application::ApplicationHandler for App {
                         let (w, h) = r.size();
                         [w as f32, h as f32]
                     });
+                    let anim = &self.pause_menu.animation;
+                    let row = super::front::hover::hovered(model.as_ref(), anim, pointer, size);
+                    let hover = self.focus_control_row(row);
+                    sound = hover.or(sound);
+                    let model = if hover.is_some() {
+                        self.controls_model(icons).filter(|_| !input.back && native_pause)
+                    } else {
+                        model
+                    };
                     let click = pointer.and_then(|(point, down)| down.then_some(point));
                     if let Some(row) = game::pause::binding_list_frame(
                         model.as_ref(),
@@ -1204,6 +1213,13 @@ impl winit::application::ApplicationHandler for App {
                                     [point[0] - at[0], point[1] - at[1]],
                                     size,
                                 ),
+                                // A moved pointer selects the row under it.
+                                (Some(([x, y], false)), Some((at, size))) => {
+                                    let moved = Some(([x - at[0], y - at[1]], false));
+                                    let anim = &self.pause_menu.animation;
+                                    super::front::hover::hover_menu(&mut model, anim, moved, Some(size));
+                                    None
+                                }
                                 _ => None,
                             };
                             if target.is_none() && wheel != 0.0 {

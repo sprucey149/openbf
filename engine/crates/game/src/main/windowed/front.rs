@@ -42,6 +42,8 @@ mod profiles;
 mod stall;
 #[path = "front/gc_save_name.rs"]
 mod gc_save_name;
+#[path = "front/hover.rs"]
+pub(super) mod hover;
 
 // The binding editor is built in `windowed` (the pause / shell command path)
 // and its state travels with `App`, so keep the facade's names visible there.
@@ -1027,6 +1029,13 @@ impl App {
                 let (w, h) = r.size();
                 [w as f32, h as f32]
             });
+            let anim = &front.settings_animation;
+            let shown = controls_model.as_ref().filter(|_| native);
+            let row = hover::hovered(shown, anim, pointer, size);
+            if let Some(sound) = self.focus_control_row(row) {
+                front.cue(sound);
+                controls_model = self.controls_model(icons);
+            }
             let click = pointer.and_then(|(point, down)| down.then_some(point));
             if let Some(row) = game::pause::binding_list_frame(
                 controls_model.as_ref().filter(|_| !input.back && native),
@@ -1118,6 +1127,10 @@ impl App {
                         [w as f32, h as f32],
                     );
                 }
+            }
+            let size = self.renderer.as_ref().map(|r| [r.size().0 as f32, r.size().1 as f32]);
+            if native && hover::hover_menu(&mut model, &front.settings_animation, pointer, size) {
+                front.cue(MenuSound::Select);
             }
             let (cursor, acts) = if let Some(hit) = pointer_hit {
                 let result = ui::pause_draw::click(&mut model, &front.settings_animation, hit);

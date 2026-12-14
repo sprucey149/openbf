@@ -427,6 +427,15 @@ pub fn target_in(
     None
 }
 
+/// The row under the pointer, for hover focus: the row a click there
+/// would pick (none over a class tab).
+pub fn hover_row(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) -> Option<usize> {
+    match target(m, anim, point, size)? {
+        Target::Row(row) | Target::Step { row, .. } => Some(row),
+        Target::ClassTab(_) => None,
+    }
+}
+
 /// Keyboard and pad use `menu::navigate` directly. Pointer actions use the
 /// same navigation after selecting the hit row, which leaves the list's view
 /// where it is ([`crate::scroll`]).
