@@ -620,8 +620,8 @@ fn a_lan_watcher_browses_but_every_action_input_is_disabled() {
         m.step_galactic_with_extra(key(|i| i.confirm = true), false, GcExtraInput::default()),
         Some(ShellCommand::Galactic(GcUiCommand::OpenBody(_)))
     ));
-    // The body view offers only Back: no attack, land or move.
-    assert_eq!(m.galactic.body_actions(), vec![BodyAction::Back]);
+    // The body view offers no attack, land or move.
+    assert!(m.galactic.body_actions().is_empty());
     // The shop opens to look, but buys nothing.
     m.galactic.set_screen(GcScreen::Purchase);
     m.galactic.shop_units = vec![GcShopItem {

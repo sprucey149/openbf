@@ -388,7 +388,6 @@ pub enum BodyAction {
     Push(String),
     MoveFleet,
     BuildFleet,
-    Back,
 }
 
 impl BodyAction {
@@ -399,7 +398,6 @@ impl BodyAction {
             Self::Push(_) => "Push",
             Self::MoveFleet => "Move Fleet",
             Self::BuildFleet => "Build Fleet",
-            Self::Back => "Back",
         }
     }
 }
@@ -765,12 +763,12 @@ impl GcUiState {
         self.current_body()?.sites.get(self.selected_site)
     }
 
-    /// Context-sensitive action list for `GcScreen::BodyView`.
+    /// Context-sensitive action list for `GcScreen::BodyView`. Back is not
+    /// one: it has its own button (Triangle / Backspace).
     pub fn body_actions(&self) -> Vec<BodyAction> {
         let mut actions = Vec::new();
         if !self.can_act {
             // A watcher browses the body; it does not act.
-            actions.push(BodyAction::Back);
             return actions;
         }
         if let Some(site) = self.current_site() {
@@ -794,7 +792,6 @@ impl GcUiState {
                 actions.push(BodyAction::BuildFleet);
             }
         }
-        actions.push(BodyAction::Back);
         actions
     }
 
@@ -1222,6 +1219,21 @@ fn step_galaxy_overview(
     if input.confirm {
         if let Some(body) = gc.current_body() {
             let id = body.id.clone();
+            // A star has no sites, so nothing to pick on a planet screen:
+            // Select on the map (or a second click) moves the fleet there.
+            if body.kind == "Star" {
+                if !(gc.can_act && body.can_move_here) {
+                    return (None, false, None);
+                }
+                return (
+                    Some(GcUiCommand::MoveFleet {
+                        to_body: id,
+                        land_site: None,
+                    }),
+                    false,
+                    Some(MenuSound::Accept),
+                );
+            }
             gc.selected_site = 0;
             gc.secondary_cursor = 0;
             gc.screen = GcScreen::BodyView;
@@ -1267,11 +1279,10 @@ fn step_body_view(
     if !input.confirm {
         return (None, false, None);
     }
-    let action = actions
-        .get(gc.secondary_cursor)
-        .cloned()
-        .unwrap_or(BodyAction::Back);
-    execute_body_action(gc, action)
+    match actions.get(gc.secondary_cursor).cloned() {
+        Some(action) => execute_body_action(gc, action),
+        None => (None, false, None),
+    }
 }
 
 fn execute_body_action(
@@ -1318,10 +1329,6 @@ fn execute_body_action(
             false,
             Some(MenuSound::Accept),
         ),
-        BodyAction::Back => {
-            gc.screen = GcScreen::GalaxyOverview;
-            (Some(GcUiCommand::CloseBody), false, Some(MenuSound::Exit))
-        }
     }
 }
 

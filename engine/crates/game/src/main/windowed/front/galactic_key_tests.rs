@@ -92,6 +92,11 @@ fn enter_accepts_and_escape_pauses_on_the_galaxy_screens() {
     let mut acted = 0;
     for i in 0..r.menus.galactic.bodies.len() {
         r.menus.galactic.selected_body = i;
+        // A star has no planet screen: Enter moves a fleet there or does
+        // nothing.
+        if r.menus.galactic.bodies[i].kind == "Star" {
+            continue;
+        }
         assert!(matches!(r.key(KeyCode::Enter), Some(GcUiCommand::OpenBody(_))), "body {i}");
         assert_eq!(r.screen(), GcScreen::BodyView, "body {i}");
         r.key(KeyCode::Escape);
@@ -99,8 +104,7 @@ fn enter_accepts_and_escape_pauses_on_the_galaxy_screens() {
         r.key(KeyCode::Escape);
         assert_eq!(r.screen(), GcScreen::BodyView, "body {i}");
         let actions = r.menus.galactic.body_actions();
-        assert_eq!(actions.last(), Some(&BodyAction::Back), "body {i}");
-        if actions.len() > 1 && acted == 0 {
+        if !actions.is_empty() && acted == 0 {
             let cmd = r.key(KeyCode::Enter);
             assert!(
                 !matches!(cmd, None | Some(GcUiCommand::CloseBody)),
@@ -144,7 +148,14 @@ fn a_new_fleet_can_move_with_the_keyboard() {
     let mut built = false;
     for i in 0..r.menus.galactic.bodies.len() {
         r.menus.galactic.selected_body = i;
-        r.key(KeyCode::Enter);
+        // A star moves straight from the map.
+        if matches!(r.key(KeyCode::Enter), Some(GcUiCommand::MoveFleet { .. })) {
+            assert_eq!(r.menus.galactic.bodies[i].kind, "Star");
+            return;
+        }
+        if r.screen() != GcScreen::BodyView {
+            continue;
+        }
         if let Some(k) =
             r.menus.galactic.body_actions().iter().position(|a| *a == BodyAction::BuildFleet)
         {
@@ -167,7 +178,14 @@ fn a_new_fleet_can_move_with_the_keyboard() {
     assert_eq!(r.screen(), GcScreen::GalaxyOverview);
     for i in 0..r.menus.galactic.bodies.len() {
         r.menus.galactic.selected_body = i;
-        r.key(KeyCode::Enter);
+        // A star moves straight from the map.
+        if matches!(r.key(KeyCode::Enter), Some(GcUiCommand::MoveFleet { .. })) {
+            assert_eq!(r.menus.galactic.bodies[i].kind, "Star");
+            return;
+        }
+        if r.screen() != GcScreen::BodyView {
+            continue;
+        }
         if let Some(k) =
             r.menus.galactic.body_actions().iter().position(|a| *a == BodyAction::MoveFleet)
         {

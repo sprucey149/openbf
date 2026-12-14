@@ -45,9 +45,9 @@ pub(crate) fn gc_credit_amount(amount: u32) -> String {
 /// measure: the GC body-view captures at 16:9, 3:2, and 4:3.
 pub(crate) const BODY_X: [f32; 2] = [156.0, SAFE_X[1]];
 /// `[ours]` Top of the multi-site list box in shell units: its title bar
-/// (28 above) sits under the top letterbox bar. measure: the list against
-/// the bars on a GC planet capture.
-const BODY_LIST_TOP: f32 = 92.0;
+/// (28 tall, 4 above it) sits a little under the top letterbox bar. measure:
+/// the list against the bars on a GC planet capture.
+const BODY_LIST_TOP: f32 = 98.0;
 /// `[ours]` The most site rows the body view shows before it scrolls: its
 /// action bar stays clear of the bottom `INFO_WINDOW`. measure: the list on
 /// a GC planet capture with four sites.
@@ -556,10 +556,9 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
     let count = rows.len();
     let selected = gc.selected_site.min(count.saturating_sub(1));
     let actions = gc.body_actions();
-    // No bar when Back is all that is left: Back has its own prompt.
+    // No bar when there is nothing to do: Back has its own prompt.
     let action = actions
         .get(gc.secondary_cursor)
-        .filter(|_| actions.len() > 1)
         .map(|a| format!("<  {}  >", a.label()));
     let multi_site = count > 1;
     let window = multi_site.then(|| body_window(count));

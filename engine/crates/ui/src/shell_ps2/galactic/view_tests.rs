@@ -769,8 +769,9 @@ fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
             bar[1] > w[3] && bar[3] < super::chrome::INFO_WINDOW[1],
             "{n}: {bar:?}"
         );
-        // The list's title bar (28 above it) sits under the top letterbox bar.
-        assert!(w[1] - 28.0 >= super::chrome::LETTERBOX_TOP, "{n}: {w:?}");
+        // The list's title bar (28 tall, 4 above it) sits under the top
+        // letterbox bar.
+        assert!(w[1] - 32.0 >= super::chrome::LETTERBOX_TOP, "{n}: {w:?}");
     }
     // Six sites: the window follows the selection.
     let mut m = menus_on(GcScreen::BodyView);
