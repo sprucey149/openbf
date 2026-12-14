@@ -359,9 +359,22 @@ pub fn class_role_for_name(class_name: &str) -> &'static str {
     {
         return "special";
     }
-    // Default infantry trooper / rifleman / droid -> "soldier" (always unlocked).
-    "soldier"
+    // Only a class that reads as the basic trooper is the free "soldier".
+    // Anything else (a BF1-only, mod or unknown class) is sold as "special",
+    // so GC never hands out a unit the side did not buy.
+    if BASIC_INFANTRY.iter().any(|k| lower.contains(k)) {
+        "soldier"
+    } else {
+        "special"
+    }
 }
+
+/// Name parts of the basic trooper classes (BF1 and BF2 sides and natives),
+/// the free GC "soldier" (cost 0 on the PS2, purchase_unit main pc 38).
+const BASIC_INFANTRY: &[&str] = &[
+    "basic", "rifleman", "soldier", "trooper", "battledroid", "defender", "rider",
+    "geonosian", "gamorrean", "jawa", "tusken", "wampa", "wok_inf", "ewk_inf",
+];
 
 /// Filter a `MissionDef`'s team class rosters by each team's unlocked GC unit roles (§4.6).
 ///
@@ -420,6 +433,10 @@ mod tests {
         assert_eq!(class_role_for_name("rep_inf_ep3_jettrooper"), "special");
         assert_eq!(class_role_for_name("all_inf_pilot"), "pilot");
         assert_eq!(class_role_for_name("imp_inf_marine"), "marine");
+        // Only the basic trooper is free: an unknown class is sold.
+        assert_eq!(class_role_for_name("rep_inf_clone_trooper"), "soldier");
+        assert_eq!(class_role_for_name("imp_inf_storm_trooper"), "soldier");
+        assert_eq!(class_role_for_name("mod_inf_bounty_hunter"), "special");
     }
 
     #[test]
