@@ -832,7 +832,10 @@ fn the_bonus_arc_and_card_rows_sit_at_the_ps2_places() {
 
 #[test]
 fn a_cards_pointer_box_is_the_box_it_draws_in() {
-    use super::showcase::{bonus_arc, card_model, card_pick_row, card_rect, CARD_HALF_FALLBACK};
+    use super::showcase::{
+        bonus_arc, card_model, card_pick_row, card_rect, shell_projection, CARD_HALF_FALLBACK,
+        SHELL_FOV_Y,
+    };
     let half = CARD_HALF_FALLBACK;
     let camera = Camera {
         position: Vec3::new(30.0, 12.0, -40.0),
@@ -842,7 +845,9 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
         fov_y: 0.6,
         ..Camera::default()
     };
-    let cam_world = camera.view().inverse();
+    // Drawn as push_showcase draws it: the shell pass's projection under the
+    // scene camera.
+    let cam_world = camera.view().inverse() * shell_projection(camera.fov_y);
     for viewport in [[1280.0, 720.0], [1024.0, 768.0], [2560.0, 1080.0]] {
         for place in bonus_arc(9, 4).into_iter().chain(card_pick_row(3, 1)) {
             // The plate's corners as drawn (on XZ in the mesh), projected
@@ -859,7 +864,7 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
                     drawn[3].max(sy),
                 ];
             }
-            let hit = card_rect(camera.fov_y, viewport, &place, half).unwrap();
+            let hit = card_rect(SHELL_FOV_Y, viewport, &place, half).unwrap();
             for k in 0..4 {
                 assert!(
                     (hit[k] - drawn[k]).abs() < 0.5,

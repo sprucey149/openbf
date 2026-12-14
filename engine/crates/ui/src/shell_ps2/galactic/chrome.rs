@@ -216,23 +216,22 @@ impl Ctx<'_> {
 
         // The title tab (`bf2_buttons_top*`, gamefont_small in the title colour).
         if !chrome.title.is_empty() {
-            let rect = [
-                256.0 - TITLE_W * 0.5,
-                TAB_Y[0],
-                256.0 + TITLE_W * 0.5,
-                TAB_Y[1],
-            ];
+            // A title too long for the tab wraps to two lines and the tab
+            // grows upward ("Choose Bonus" on the PS2's Card Pick, frame 13).
+            let room = TITLE_W - 24.0;
+            let mut lines = self.wrapped(&HELP, &chrome.title, room);
+            lines.truncate(2);
+            let rows = lines.len().max(1) as f32;
+            let top = TAB_Y[0].min(TAB_Y[1] - rows * HELP.line - 8.0);
+            let rect = [256.0 - TITLE_W * 0.5, top, 256.0 + TITLE_W * 0.5, TAB_Y[1]];
             self.bar(&centre, rect, TITLE_PIECES);
-            let title = self.ellipsized(&HELP, &chrome.title, TITLE_W - 24.0);
-            let y = (TAB_Y[0] + TAB_Y[1] - HELP.size) * 0.5;
-            self.text(
-                &centre,
-                &HELP,
-                &title,
-                (256.0, y),
-                HAlign::Center,
-                tint::TITLE,
-            );
+            let mut y = (top + TAB_Y[1] - rows * HELP.line) * 0.5 + (HELP.line - HELP.size) * 0.5;
+            for line in &lines {
+                let fitted = self.ellipsized(&HELP, line, room);
+                let at = (256.0, y);
+                self.text(&centre, &HELP, &fitted, at, HAlign::Center, tint::TITLE);
+                y += HELP.line;
+            }
         }
 
         let icon_set = self.art.icons.set;
