@@ -1253,6 +1253,11 @@ impl App {
                 // One player here: no seat of its own to open a view-only menu.
                 front.menus.galactic.view_menus.clear();
                 let mut extra = galactic::gc_extra_input(edges);
+                // The wheel zooms the map, a notch at a time (L2 / R2).
+                if wheel.abs() >= 1.0 {
+                    extra.zoom_in |= wheel > 0.0;
+                    extra.zoom_out |= wheel < 0.0;
+                }
                 if let Some(target) = gc_target {
                     let p = ui::shell_ps2::galactic::press_for(
                         &mut front.menus.galactic,

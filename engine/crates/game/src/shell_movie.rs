@@ -20,6 +20,17 @@ pub fn shell_dir(assets_dir: &Path) -> PathBuf {
     assets_dir.join("common_bf2").join("shell")
 }
 
+/// Whether a shell sheet `name` was baked: in an active mod's icon folder or
+/// the shell's own textures. An older bake lacks the optional GC sheets, and
+/// the HUD draws a missing sheet as a plain square, so callers skip it.
+pub fn shell_sheet_exists(assets_dir: &Path, name: &str) -> bool {
+    let file = format!("{name}.ktx2");
+    crate::mods_runtime::active_shell_icon_dirs()
+        .into_iter()
+        .chain([shell_dir(assets_dir).join("textures")])
+        .any(|d| pak::is_file(d.join(&file)))
+}
+
 /// The bake's index; `None` before the card's bake.
 pub fn load_index(assets_dir: &Path) -> Option<ShellIndex> {
     let text = pak::read_to_string(shell_dir(assets_dir).join("shell.ron")).ok()?;
