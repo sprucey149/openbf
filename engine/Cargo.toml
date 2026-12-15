@@ -17,6 +17,7 @@ members = [
     "crates/launcher",
     "crates/extensions",
     "crates/openbf_vr",
+    "xtask",
 ]
 exclude = ["vendor"]
 

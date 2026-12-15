@@ -941,8 +941,8 @@ fn difficulty_from_tier(tier: u8) -> GcDifficulty {
 fn victory_from_custom(custom: &GcCustomSetup) -> VictoryRule {
     match custom.victory_type {
         GcVictoryType::TotalConquest => VictoryRule::TotalConquest,
-        GcVictoryType::TurnLimit => VictoryRule::TurnLimit(custom.victory_limit.max(1)),
-        GcVictoryType::CreditsLimit => VictoryRule::CreditLimit(custom.victory_limit.max(100)),
+        GcVictoryType::TurnLimit => VictoryRule::TurnLimit(custom.turn_limit),
+        GcVictoryType::CreditsLimit => VictoryRule::CreditLimit(custom.credit_limit),
         GcVictoryType::BaseConquest => VictoryRule::BaseConquest,
     }
 }
@@ -1524,7 +1524,6 @@ impl GcSession {
                 owner_label,
                 owner_side: held_by,
                 held_by,
-                hold_bonus: state.galaxy.body_hold_bonus(body_id),
                 has_own_fleet: state.has_fleet(body_id, active),
                 has_enemy_fleet: state.has_fleet(body_id, enemy),
                 can_move_here,
@@ -1653,9 +1652,8 @@ impl GcSession {
                     won: side == res.winner,
                     battle_credits: res.income.battle_credits[i],
                     planets,
-                    // `[ours]` openbf's per-site income joins the planets'
-                    // bonus. replace: its own row if the PS2 one is found.
-                    planet_credits: res.income.site_income[i] + res.income.hold_income[i],
+                    // The turn income of every site held, as the PS2's planet credits.
+                    planet_credits: res.income.site_income[i],
                     total: res.income.total(side),
                 }
             };
@@ -3089,7 +3087,7 @@ pub(in super::super) mod tests {
                 anchor: Anchor::Entity("nab".into()),
                 model: None,
                 sky_world: "nab".into(),
-                hold_bonus: None,
+                retired_hold_bonus: Default::default(),
                 sites: nab_sites,
             },
         );
@@ -3105,7 +3103,7 @@ pub(in super::super) mod tests {
                 anchor: Anchor::Entity("tat".into()),
                 model: None,
                 sky_world: "tat".into(),
-                hold_bonus: None,
+                retired_hold_bonus: Default::default(),
                 sites: tat_sites,
             },
         );
@@ -3137,6 +3135,7 @@ pub(in super::super) mod tests {
                 side_defs,
                 bases,
                 starts,
+                site_values: BTreeMap::new(),
             },
         );
 
@@ -3211,8 +3210,8 @@ pub(in super::super) mod tests {
                     defeat: 10,
                     turn: 0,
                 },
-                hold_bonus: 20,
-                base_hold_bonus: 40,
+                retired_hold_bonus: Default::default(),
+                retired_base_hold_bonus: Default::default(),
             },
             bonuses,
             ai: AiTuning {
@@ -3517,7 +3516,7 @@ pub(in super::super) mod tests {
                 anchor: Anchor::Entity("kas".into()),
                 model: None,
                 sky_world: "kas".into(),
-                hold_bonus: None,
+                retired_hold_bonus: Default::default(),
                 sites: BTreeMap::from([(
                     "bf2.kas2".into(),
                     Site {

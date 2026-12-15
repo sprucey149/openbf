@@ -1,0 +1,3 @@
+# cargo xtask <cmd>: the repo's developer, CI and release tools, run from engine/.
+[alias]
+xtask = "run -q --locked -p xtask --release --"

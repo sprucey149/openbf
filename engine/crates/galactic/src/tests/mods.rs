@@ -56,7 +56,6 @@ fn explicit_overlay_places_mod_map_on_chosen_body_without_duplicating() {
             anchor: None,
             model: None,
             sky_world: None,
-            hold_bonus: None,
             sites,
         },
     );
@@ -336,7 +335,7 @@ fn custom_era_with_invalid_graph_warns_instead_of_failing_galaxy() {
             anchor: Anchor::Entity("star03".into()),
             model: None,
             sky_world: "spa".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: BTreeMap::new(),
         },
     );

@@ -400,7 +400,7 @@ fn galaxy() -> GalaxyDef {
     };
     let body = |id: &str, code: &str| {
         format!(
-            "\"{id}\": (kind: Planet, name: \"{id}\", name_key: None, anchor: Entity(\"{id}\"), model: None, sky_world: \"{id}\", hold_bonus: None, sites: {{ {} }})",
+            "\"{id}\": (kind: Planet, name: \"{id}\", name_key: None, anchor: Entity(\"{id}\"), model: None, sky_world: \"{id}\", sites: {{ {} }})",
             site("bf2", code)
         )
     };
@@ -409,11 +409,11 @@ fn galaxy() -> GalaxyDef {
         format!("(sides: (\"{a}\", \"{b}\"), side_defs: {{}}, bases: {{}}, starts: {{}})")
     };
     let text = format!(
-        "(format: 1, scene: \"bf2_gal1\", bodies: {{ {}, {}, {} }}, \
+        "(format: 2, scene: \"bf2_gal1\", bodies: {{ {}, {}, {} }}, \
          lanes: [(a: \"kas\", b: \"nab\", eras: All), (a: \"kas\", b: \"tat\", eras: All), (a: \"nab\", b: \"tat\", eras: All)], \
          eras: {{ \"cw\": {}, \"gcw\": {} }}, scenarios: {{}}, \
          economy: (start_credits: 0, fleet_cost_step: 1, units: {{}}, cards: {{}}, card_slots: 3, \
-           site_values: {values}, base_values: {values}, space_values: {values}, hold_bonus: 0, base_hold_bonus: 0), \
+           site_values: {values}, base_values: {values}, space_values: {values}), \
          bonuses: {{}}, ai: (turn_count: 1, fleet_score: 1, enemy_value_scale_permille: 1, threat_scale_permille: 1, aggression_permille: 1))",
         body("kas", "kas2"),
         body("nab", "nab2"),

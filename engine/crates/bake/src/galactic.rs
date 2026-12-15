@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use manifest::galactic::{
     apply_layer_bodies, union_lanes, AiTuning, Anchor, Body, Card, CardHint, EraDef, GalaxyDef,
-    GalaxyLayer, Lane, LaneEras, Scenario, SideDef, SiteMarker, SiteRole, SiteValues,
+    GalaxyLayer, Lane, LaneEras, Retired, Scenario, SideDef, SiteMarker, SiteRole, SiteValues,
     GALAXY_FORMAT,
 };
 pub use manifest::galactic::{era_lanes, era_nodes, hops, validate};
@@ -88,7 +88,7 @@ pub const PINNED_LANES: (usize, usize, usize, &str) = (
 /// cost that differs, which a corrupted byte can also cause) is refused, so every player who
 /// has Galactic Conquest has the same galaxy. Raised with the openbf layer or the schema, in
 /// one commit (`known_copies_bake_the_pinned_graph` prints the new value).
-pub const PINNED_GALAXY: &str = "0f1b9612a4f17c480284c1b84fb270759ffcc506ade3a7447671294146980a18";
+pub const PINNED_GALAXY: &str = "402e5919f867737e2384c04581f03082ccc5a85e9862032c1fd3b3a3f25a9882";
 
 /// Base-to-base hops the originals have, kept for every copy: `(era, from, to, hops)`.
 pub const PINNED_HOPS: [(&str, &str, &str, usize); 2] =
@@ -1139,15 +1139,18 @@ pub fn merge(stock: &Stock, layer: &GalaxyLayer) -> Result<GalaxyDef, String> {
                     .collect(),
             );
         }
-        // Every stock mission plays one of the layer's sites on its own body.
+        // Every stock mission plays one of the layer's sites on its own body, and that site
+        // takes the planet's credits from this era's table (issue 215).
+        let mut site_values = BTreeMap::new();
         for (planet, mission) in &e.planet_missions {
             let code = mission_code(mission)
                 .ok_or_else(|| format!("{era_id}: mission {mission} has no map code"))?;
-            if bf2_site(&bodies[renamed(layer, planet)], code).is_none() {
+            let Some(site) = bf2_site(&bodies[renamed(layer, planet)], code) else {
                 return Err(format!(
                     "{era_id}: {planet}'s mission {mission} has no site there"
                 ));
-            }
+            };
+            site_values.insert(site.clone(), e.planet_values[planet]);
         }
         for mission in &e.space_missions {
             let code = mission_code(mission)
@@ -1169,6 +1172,7 @@ pub fn merge(stock: &Stock, layer: &GalaxyLayer) -> Result<GalaxyDef, String> {
                 side_defs,
                 bases,
                 starts,
+                site_values,
             },
         );
     }
@@ -1276,8 +1280,8 @@ pub fn merge(stock: &Stock, layer: &GalaxyLayer) -> Result<GalaxyDef, String> {
             defeat: space_defeat,
             turn: 0,
         },
-        hold_bonus: le.hold_bonus,
-        base_hold_bonus: le.base_hold_bonus,
+        retired_hold_bonus: Retired::ABSENT,
+        retired_base_hold_bonus: Retired::ABSENT,
     };
 
     Ok(GalaxyDef {

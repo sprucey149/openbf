@@ -556,7 +556,7 @@ def stage_release(
         else:
             _pack_tar_gz(stage_parent, lay["top_dir"], out_archive)
 
-        # Export standalone per-file delta binaries matching release_manifest.py.
+        # Export standalone per-file delta binaries matching cargo xtask release manifest.
         delta_dir.mkdir(parents=True, exist_ok=True)
         _copy_file(launcher_dst, delta_dir / f"openbf-{platform_id}-OpenBF{sfx}", executable=True)
         _copy_file(

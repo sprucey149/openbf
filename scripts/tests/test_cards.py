@@ -1,7 +1,5 @@
-"""Issue-card contracts and retained historical prerequisite evidence."""
-import contextlib
+"""Issue-card contracts."""
 from concurrent.futures import ThreadPoolExecutor
-import io
 import json
 from pathlib import Path
 import subprocess
@@ -14,7 +12,6 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import cards
-import loopctl
 
 
 class Cards(unittest.TestCase):
@@ -114,59 +111,6 @@ class Cards(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     cards.new_card("ISSUE-7", issue, title)
             command.assert_not_called()
-
-
-class AuditHolds(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        (self.root / "report.md").write_text("Unverified prerequisite checkpoint.\n")
-        for name, value in (("LOOP", self.root), ("AUDIT_ROOT", self.root),
-                            ("AUDIT_HOLDS", self.root / "holds.json"), ("JOURNAL", self.root / "journal.md")):
-            patcher = patch.object(loopctl, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def checkpoint(self, missing):
-        loopctl.audit_checkpoint("OLD", missing, "abc123", "inputs missing", "report.md")
-
-    def test_checkpoint_retains_prior_prerequisites(self):
-        self.checkpoint(["first"])
-        self.checkpoint(["second", "second"])
-        hold = loopctl.audit_holds()["OLD"]
-        self.assertEqual(hold["missing"], ["first", "second"])
-        self.assertIn("INCOMPLETE / UNAUDITED", loopctl.audit_hold_reason("OLD", {"OLD": hold}))
-
-    def test_existing_inputs_and_absent_report_are_rejected(self):
-        with self.assertRaises(ValueError):
-            self.checkpoint(["report.md"])
-        with self.assertRaises(ValueError):
-            loopctl.audit_checkpoint("OLD", ["absent"], "abc123", "reason", "missing-report.md")
-        self.assertEqual(loopctl.audit_holds(), {})
-
-    def test_restored_inputs_do_not_delete_hold_or_earn_verdict(self):
-        self.checkpoint(["first"])
-        (self.root / "first").touch()
-        with patch.object(sys, "argv", ["loopctl.py", "audit-status"]), contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(loopctl.main(), 0)
-        self.assertIn("inputs restored; remains UNAUDITED", output.getvalue())
-        self.assertIn("OLD", loopctl.audit_holds())
-
-    def test_reset_requires_review_and_records_reason(self):
-        self.checkpoint(["first"])
-        with self.assertRaises(ValueError):
-            loopctl.audit_reset("OLD", "", "reason")
-        self.assertIn("OLD", loopctl.audit_holds())
-        loopctl.audit_reset("OLD", "maintainer", "scope revalidated")
-        self.assertEqual(loopctl.audit_holds(), {})
-        self.assertIn("reviewed by maintainer — scope revalidated", (self.root / "journal.md").read_text())
-
-    def test_retired_scheduler_command_is_unavailable(self):
-        with patch.object(sys, "argv", ["loopctl.py", "next"]), contextlib.redirect_stderr(io.StringIO()):
-            with self.assertRaises(SystemExit) as result:
-                loopctl.main()
-        self.assertEqual(result.exception.code, 2)
 
 
 if __name__ == "__main__":

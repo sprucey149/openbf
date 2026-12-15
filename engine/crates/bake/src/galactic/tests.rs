@@ -340,6 +340,54 @@ fn merged_galaxy_has_every_map_once_and_the_planned_lanes() {
     assert_eq!(def.economy.fleet_cost_step, 100);
     assert_eq!(def.economy.cards["adrenaline"].order, 0);
     assert_eq!(def.economy.cards["leadership"].order, 8);
+
+    // Credits (issue 215): each era values its stock planets' mission sites as its table
+    // does; other sites take the ordinary planet and base values. No hold bonus.
+    let sv = |era: &str, site: &str| {
+        let s = def.eras[era].site_values[site];
+        (s.victory, s.defeat, s.turn)
+    };
+    assert_eq!(sv("cw", "bf2.kam1"), (100, 35, 10));
+    assert_eq!(sv("gcw", "bf2.hot1"), (100, 35, 10));
+    assert_eq!(sv("cw", "bf2.uta1"), (60, 20, 3));
+    assert_eq!(sv("gcw", "bf2.uta1"), (50, 20, 3));
+    assert_eq!(sv("gcw", "bf2.tat2"), (50, 20, 3));
+    let sixty = |era: &str| {
+        let e = &def.eras[era];
+        e.site_values
+            .iter()
+            .filter(|(_, v)| v.victory == 60)
+            .map(|(s, _)| s.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        sixty("cw"),
+        ["bf2.cor1", "bf2.mus1", "bf2.nab2", "bf2.uta1"]
+    );
+    assert_eq!(
+        sixty("gcw"),
+        ["bf2.cor1", "bf2.dag1", "bf2.mus1", "bf2.yav1"]
+    );
+    assert_eq!(def.eras["cw"].site_values.len(), 13);
+    let ordinary = SiteValues {
+        victory: 50,
+        defeat: 20,
+        turn: 3,
+    };
+    assert_eq!(def.economy.site_values, ordinary);
+    assert_eq!(
+        def.economy.base_values,
+        SiteValues {
+            victory: 100,
+            defeat: 35,
+            turn: 10
+        }
+    );
+    assert!(def.economy.retired_hold_bonus.is_absent());
+    assert!(def
+        .bodies
+        .values()
+        .all(|b| b.retired_hold_bonus.is_absent()));
 }
 
 #[test]

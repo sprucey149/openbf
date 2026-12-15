@@ -24,6 +24,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
       - name: Validate tag format, workspace version, main ancestry, and curated notes
         env:
           RELEASE_TAG: ${{ github.ref_name }}
@@ -37,7 +42,7 @@ jobs:
           fi
 
           # Verify tag == "v" + workspace version in engine/Cargo.toml.
-          WORKSPACE_VER="$(python3 -I -c 'import tomllib, pathlib; print(tomllib.loads(pathlib.Path("engine/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"])')"
+          WORKSPACE_VER="$(cd engine && cargo xtask release version)"
           if [ "$RELEASE_TAG" != "v${WORKSPACE_VER}" ]; then
             echo "::error::tag '$RELEASE_TAG' does not match engine/Cargo.toml version 'v${WORKSPACE_VER}'"
             exit 1
@@ -64,16 +69,17 @@ jobs:
         run: |
           python3 -I -m unittest discover -s scripts/tests -p 'test_release_*.py' -v
 
+      - name: Run release-tool tests
+        working-directory: engine
+        run: |
+          cargo test --locked -p xtask
+
       - name: Require the launcher's embedded update signing keys
+        working-directory: engine
         run: |
           # The launcher only accepts updates signed by a key it embeds. Refuse a
           # release whose launcher embeds fewer than the release key and the spare.
-          python3 -I scripts/release_keys.py check --min 2
-
-      - name: Install pinned Rust toolchain
-        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
-        with:
-          toolchain: "1.100.0"
+          cargo xtask release keys check --min 2
 
       - name: Cross-check workspace version via cargo metadata
         working-directory: engine
@@ -81,7 +87,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          META_VER="$(cargo metadata --locked --no-deps --format-version 1 | python3 -I -c 'import json, sys; pkgs = json.load(sys.stdin)["packages"]; print(next(p["version"] for p in pkgs if p["name"] == "launcher"))')"
+          META_VER="$(cargo xtask release version --crate launcher)"
           if [ "$RELEASE_TAG" != "v${META_VER}" ]; then
             echo "::error::tag '$RELEASE_TAG' does not match launcher crate version 'v${META_VER}'"
             exit 1
@@ -466,6 +472,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+
       - name: Download all platform archives and delta binaries
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
@@ -489,23 +500,17 @@ jobs:
           fi
 
       - name: Generate release-manifest.json
+        working-directory: engine
         env:
           RELEASE_TAG: ${{ github.ref_name }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           # Every platform must carry bin/ffmpeg and its delta asset.
-          python3 -I scripts/release_manifest.py dist "$RELEASE_TAG" "$REPO"
+          cargo xtask release manifest ../dist "$RELEASE_TAG" "$REPO"
 
           # Ensure all three platform archives made it into the manifest.
-          python3 -I -c '
-          import json, pathlib, sys
-          m = json.loads(pathlib.Path("dist/release-manifest.json").read_text(encoding="utf-8"))
-          want = {"windows-x64", "linux-x64", "macos-arm64"}
-          got = set(m.get("platforms", {}))
-          if got != want:
-              sys.exit(f"manifest platforms {sorted(got)} != expected {sorted(want)}")
-          '
+          cargo xtask release check-manifest ../dist/release-manifest.json
 
       - name: Generate SHA256SUMS.txt
         working-directory: dist
@@ -545,7 +550,7 @@ jobs:
           set -euo pipefail
           # The first key in EMBEDDED_SIGNING_PUBKEYS is the release key. If the
           # secret is any other key, the launcher built here could never update.
-          RELEASE_PUBKEY="$(python3 -I ../scripts/release_keys.py key --index 0 --verify-rs ../engine/crates/launcher/src/updater/verify.rs)"
+          RELEASE_PUBKEY="$(cd ../engine && cargo xtask release keys key --index 0)"
           if ! TRUSTED="$(minisign -V -Q -P "$RELEASE_PUBKEY" -m SHA256SUMS.txt -x SHA256SUMS.txt.minisig)"; then
             echo "::error::SHA256SUMS.txt.minisig does not verify with the launcher's release key (first EMBEDDED_SIGNING_PUBKEYS entry). MINISIGN_SECRET_KEY holds a different key."
             exit 1

@@ -214,3 +214,67 @@ fn apply_mutable_refuses_out_of_range_sides_and_leaves_state_alone() {
     state.apply_mutable(m).expect("valid snapshot");
     assert_eq!(state.turn, before.turn + 1);
 }
+
+/// A save made before issue 215 still loads: its frozen galaxy holds the retired hold
+/// bonus fields, which read back and encode the same, so its galaxy digest still matches.
+#[test]
+fn a_save_with_the_retired_hold_bonus_still_loads() {
+    use sha2::{Digest, Sha256};
+    let def = synthetic_def();
+    let maps = all_maps(&def);
+    let setup = GcSetup {
+        kind: GcSetupKind::Scenario("all".into()),
+        victory: VictoryRule::TotalConquest,
+        difficulty: GcDifficulty::Normal,
+        seed: 77,
+        mods: Vec::new(),
+        era_mod: None,
+        splitscreen: false,
+    };
+    let mut state = new_game(&def, &maps, setup, "test").expect("new_game");
+    // The old layout: the economy's two fields after space_values, each body's after its
+    // sky world.
+    let legacy = |galaxy: &str| {
+        let mut out = galaxy.replace(
+            "space_values:(victory:30,defeat:10,turn:0)",
+            "space_values:(victory:30,defeat:10,turn:0),hold_bonus:2,base_hold_bonus:4",
+        );
+        let skies: std::collections::BTreeSet<_> =
+            state.galaxy.bodies.values().map(|b| &b.sky_world).collect();
+        for sky in skies {
+            let sky = format!("sky_world:\"{sky}\",");
+            out = out.replace(&sky, &format!("{sky}hold_bonus:None,"));
+        }
+        out
+    };
+    state.galaxy.digest.clear();
+    let plain = ron::to_string(&state.galaxy).unwrap();
+    let old = legacy(&plain);
+    assert!(old.contains("hold_bonus:2") && old.contains("hold_bonus:None"));
+    let digest: String = Sha256::digest(old.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    state.galaxy.digest = digest.clone();
+    state.header.galaxy_digest = digest.clone();
+    let galaxy_now = ron::to_string(&state.galaxy).unwrap();
+    let text = ron::to_string(&state).unwrap();
+    assert!(text.contains(&galaxy_now));
+    let text = text.replace(&galaxy_now, &legacy(&galaxy_now));
+
+    // Framed as encode_save frames it.
+    let payload = zstd::bulk::compress(text.as_bytes(), 3).unwrap();
+    let mut bytes = b"OBGC".to_vec();
+    bytes.extend_from_slice(&crate::STATE_FORMAT_VERSION.to_le_bytes());
+    bytes.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    bytes.extend_from_slice(&crc32fast::hash(&payload).to_le_bytes());
+    let loaded = decode_save(&bytes).expect("an old save loads");
+    assert_eq!(loaded.galaxy.digest, digest);
+    assert!(!loaded.galaxy.economy.retired_hold_bonus.is_absent());
+    // A new save leaves the fields out.
+    let fresh = new_game(&def, &maps, loaded.setup.clone(), "test").unwrap();
+    assert!(!ron::to_string(&fresh.galaxy)
+        .unwrap()
+        .contains("hold_bonus"));
+}

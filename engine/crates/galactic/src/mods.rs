@@ -7,8 +7,8 @@ use std::path::Path;
 
 use manifest::galactic::{
     apply_layer_bodies, mod_site_id, union_lanes, validate, validate_era, Anchor, Body, BodyKind,
-    EraDef, GalaxyDef, GalaxyLayer, Lane, LaneEras, MapRef, SideDef, Site, SiteMarker, SiteRole,
-    BF1_ONLY_BODIES, DEFAULT_SKY_WORLD,
+    EraDef, GalaxyDef, GalaxyLayer, Lane, LaneEras, MapRef, Retired, SideDef, Site, SiteMarker,
+    SiteRole, BF1_ONLY_BODIES, DEFAULT_SKY_WORLD,
 };
 
 use serde::Deserialize;
@@ -158,7 +158,7 @@ pub fn apply_mod_content(
                 anchor,
                 model: None,
                 sky_world: DEFAULT_SKY_WORLD.into(),
-                hold_bonus: None,
+                retired_hold_bonus: Retired::ABSENT,
                 sites,
             },
         );
@@ -578,5 +578,6 @@ fn build_mod_era_def(input: &ModEraInput, fallback_era: Option<&EraDef>) -> EraD
         side_defs,
         bases: BTreeMap::new(),
         starts: BTreeMap::new(),
+        site_values: BTreeMap::new(),
     }
 }

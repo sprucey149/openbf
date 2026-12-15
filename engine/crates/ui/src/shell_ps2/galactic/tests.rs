@@ -21,7 +21,6 @@ pub(super) fn sample_bodies() -> Vec<GcBodySummary> {
             owner_label: "Contested".into(),
             owner_side: None,
             held_by: None,
-            hold_bonus: 2,
             has_own_fleet: true,
             has_enemy_fleet: false,
             can_move_here: false,
@@ -75,7 +74,6 @@ pub(super) fn sample_bodies() -> Vec<GcBodySummary> {
             owner_label: "CIS".into(),
             owner_side: Some(1),
             held_by: Some(1),
-            hold_bonus: 2,
             has_own_fleet: false,
             has_enemy_fleet: false,
             can_move_here: true,
@@ -774,7 +772,6 @@ fn overview_arrows_follow_lanes_by_screen_direction() {
         owner_label: String::new(),
         owner_side: None,
         held_by: None,
-        hold_bonus: 0,
         has_own_fleet: false,
         has_enemy_fleet: false,
         can_move_here: false,
@@ -949,13 +946,51 @@ fn the_mod_sites_row_follows_the_limit_row() {
     assert_eq!(m.galactic.custom.mod_sites, !on);
     // Turn Limit: the limit row is 3, Mod Sites moves to 4.
     m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
-    let limit = m.galactic.custom.victory_limit;
+    let limit = m.galactic.custom.turn_limit;
     m.step(key(|i| i.right = true), false, 0.1);
-    assert_eq!(m.galactic.custom.victory_limit, limit + 5);
+    assert_eq!(m.galactic.custom.turn_limit, limit + 1);
     assert_eq!(m.galactic.custom.mod_sites, !on);
     m.galactic.cursor = 4;
     m.step(key(|i| i.right = true), false, 0.1);
     assert_eq!(m.galactic.custom.mod_sites, on);
+}
+
+/// The limits start, step and stop where the original's Custom Setup does (issue 215):
+/// turns 5-100 from 10 by 1, credits 40-1000 from 200 by 10, each kept apart.
+#[test]
+fn custom_limits_match_the_original_ranges_and_steps() {
+    let mut m = menus();
+    m.open_page(Page::GalacticConquest);
+    m.galactic.set_screen(GcScreen::CustomSetup);
+    assert_eq!(m.galactic.custom.turn_limit, 10);
+    assert_eq!(m.galactic.custom.credit_limit, 200);
+    m.galactic.cursor = 3;
+    let press = |m: &mut ShellMenus, right: bool, n: usize| {
+        for _ in 0..n {
+            let input = key(|i| {
+                i.right = right;
+                i.left = !right;
+            });
+            m.step(input, false, 0.1);
+        }
+    };
+    m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
+    press(&mut m, false, 1);
+    assert_eq!(m.galactic.custom.turn_limit, 9);
+    press(&mut m, false, 10);
+    assert_eq!(m.galactic.custom.turn_limit, 5);
+    press(&mut m, true, 200);
+    assert_eq!(m.galactic.custom.turn_limit, 100);
+    m.galactic.custom.victory_type = GcVictoryType::CreditsLimit;
+    assert_eq!(m.galactic.custom.credit_limit, 200);
+    press(&mut m, true, 1);
+    assert_eq!(m.galactic.custom.credit_limit, 210);
+    press(&mut m, false, 100);
+    assert_eq!(m.galactic.custom.credit_limit, 40);
+    press(&mut m, true, 200);
+    assert_eq!(m.galactic.custom.credit_limit, 1000);
+    // The turn limit kept its own value.
+    assert_eq!(m.galactic.custom.turn_limit, 100);
 }
 
 #[test]

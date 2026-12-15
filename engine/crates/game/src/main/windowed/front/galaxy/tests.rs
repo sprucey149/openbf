@@ -48,7 +48,7 @@ fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
             anchor: Anchor::Entity("tat".into()),
             model: Some("gal_prp_tatooine".into()),
             sky_world: "tat".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: tat_sites,
         },
     );
@@ -67,7 +67,7 @@ fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
             anchor: Anchor::Entity("nab".into()),
             model: Some("gal_prp_naboo".into()),
             sky_world: "nab".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: nab_sites,
         },
     );
@@ -86,7 +86,7 @@ fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
             anchor: Anchor::Slot("star01".into()),
             model: None,
             sky_world: DEFAULT_SKY_WORLD.into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: bes_sites,
         },
     );
@@ -125,6 +125,7 @@ fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
             side_defs,
             bases: BTreeMap::new(),
             starts: BTreeMap::new(),
+            site_values: BTreeMap::new(),
         },
         bodies,
         lanes: vec![
@@ -152,8 +153,8 @@ fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
                 defeat: 10,
                 turn: 0,
             },
-            hold_bonus: 2,
-            base_hold_bonus: 4,
+            retired_hold_bonus: Default::default(),
+            retired_base_hold_bonus: Default::default(),
         },
         bonuses: BTreeMap::new(),
         ai: AiTuning {
@@ -685,7 +686,6 @@ fn zoom1_tracks_selected_planet_and_mode_for_ui_maps_zoom_toggle() {
             owner_side: Some(0),
             owner_label: "Rebels".into(),
             held_by: Some(0),
-            hold_bonus: 500,
             has_own_fleet: true,
             has_enemy_fleet: false,
             can_move_here: false,

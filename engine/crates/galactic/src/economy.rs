@@ -9,13 +9,12 @@ use crate::state::{GcState, SiteOwner};
 pub struct IncomeBreakdown {
     pub battle_credits: [u32; 2],
     pub site_income: [u32; 2],
-    pub hold_income: [u32; 2],
 }
 
 impl IncomeBreakdown {
     pub fn total(&self, side: u8) -> u32 {
         let i = side as usize;
-        self.battle_credits[i] + self.site_income[i] + self.hold_income[i]
+        self.battle_credits[i] + self.site_income[i]
     }
 }
 
@@ -121,11 +120,12 @@ pub fn apply_space_income(state: &mut GcState, winner: u8, loser: u8) -> IncomeB
     IncomeBreakdown {
         battle_credits,
         site_income: [0, 0],
-        hold_income: [0, 0],
     }
 }
 
-/// Planet battle payout + per-site turn income + held-body hold bonuses (§2.6, §4.3).
+/// Planet battle payout + per-site turn income (plan 2.6, 4.3). BF2 pays nothing else: no
+/// hold bonus, no income per turn [V `ifs_freeform_main` f13 pc 45-86, the same in the
+/// original game's Xbox and PC scripts].
 pub fn apply_planet_income(
     state: &mut GcState,
     site_id: &str,
@@ -155,26 +155,13 @@ pub fn apply_planet_income(
         }
     }
 
-    let mut hold_income = [0u32; 2];
-    for body_id in state.galaxy.bodies.keys() {
-        for side in 0u8..2 {
-            if state.side_holds_body(body_id, side) {
-                hold_income[side as usize] = hold_income[side as usize]
-                    .saturating_add(state.galaxy.body_hold_bonus(body_id));
-            }
-        }
-    }
-
     for side in 0usize..2 {
-        let add = battle_credits[side]
-            .saturating_add(site_income[side])
-            .saturating_add(hold_income[side]);
+        let add = battle_credits[side].saturating_add(site_income[side]);
         state.sides[side].credits = state.sides[side].credits.saturating_add(add);
     }
 
     IncomeBreakdown {
         battle_credits,
         site_income,
-        hold_income,
     }
 }

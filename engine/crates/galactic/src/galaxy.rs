@@ -119,6 +119,8 @@ impl Galaxy {
 
         // Filter era bases and starts to what survived.
         era.bases.retain(|_, site_id| kept_sites.contains(site_id));
+        era.site_values
+            .retain(|site_id, _| kept_sites.contains(site_id));
         for starts in era.starts.values_mut() {
             starts.retain(|b| bodies.contains_key(b));
         }
@@ -186,13 +188,17 @@ impl Galaxy {
         None
     }
 
-    /// Effective site values (site override > base default > site/space default).
+    /// Effective site values (site override > the era's value > base default > site/space
+    /// default).
     pub fn site_values(&self, site_id: &str) -> SiteValues {
         let Some((_, _, site)) = self.find_site(site_id) else {
             return self.economy.site_values;
         };
         if let Some(v) = site.values {
             return v;
+        }
+        if let Some(v) = self.era.site_values.get(site_id) {
+            return *v;
         }
         if site.role == SiteRole::Space {
             return self.economy.space_values;
@@ -210,22 +216,6 @@ impl Galaxy {
     pub fn base_site_for_side(&self, side_idx: u8) -> Option<&str> {
         let code = self.era.sides.get(side_idx as usize)?;
         self.era.bases.get(code).map(String::as_str)
-    }
-
-    /// Effective hold bonus for a body.
-    pub fn body_hold_bonus(&self, body_id: &str) -> u32 {
-        let Some(body) = self.bodies.get(body_id) else {
-            return 0;
-        };
-        if let Some(v) = body.hold_bonus {
-            return v;
-        }
-        let has_base = body.sites.keys().any(|s| self.is_base_site(s));
-        if has_base {
-            self.economy.base_hold_bonus
-        } else {
-            self.economy.hold_bonus
-        }
     }
 
     /// Links for a site on its body (delegates to shared `manifest::galactic::site_links`).

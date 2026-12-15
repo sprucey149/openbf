@@ -82,8 +82,8 @@ fn test_economy() -> Economy {
             defeat: 10,
             turn: 0,
         },
-        hold_bonus: 2,
-        base_hold_bonus: 4,
+        retired_hold_bonus: Default::default(),
+        retired_base_hold_bonus: Default::default(),
     }
 }
 
@@ -135,7 +135,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Entity("hot".into()),
             model: Some("gal_prp_hoth".into()),
             sky_world: "hot".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: hot_sites,
         },
     );
@@ -164,7 +164,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Entity("tat".into()),
             model: Some("gal_prp_tatooine".into()),
             sky_world: "tat".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: tat_sites,
         },
     );
@@ -188,7 +188,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Entity("end".into()),
             model: Some("gal_prp_endormoon".into()),
             sky_world: "end".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: end_sites,
         },
     );
@@ -213,7 +213,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Entity("yav".into()),
             model: Some("gal_prp_yavin".into()),
             sky_world: "yav".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: yav_sites,
         },
     );
@@ -237,7 +237,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Slot("star01".into()),
             model: None,
             sky_world: DEFAULT_SKY_WORLD.into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: bes_sites,
         },
     );
@@ -261,7 +261,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Slot("star16".into()),
             model: None,
             sky_world: DEFAULT_SKY_WORLD.into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: rhn_sites,
         },
     );
@@ -276,7 +276,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             anchor: Anchor::Entity("star02".into()),
             model: None,
             sky_world: DEFAULT_SKY_WORLD.into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: BTreeMap::new(),
         },
     );
@@ -354,6 +354,7 @@ fn bf1_bf2_galaxy_def() -> GalaxyDef {
             side_defs,
             bases,
             starts,
+            site_values: BTreeMap::new(),
         },
     );
 
@@ -538,7 +539,7 @@ fn max_galaxy_state() -> GcState {
                 anchor: Anchor::Pos([i as f32 * 2.0, 0.0, 1.0]),
                 model: Some(format!("gal_prp_stk{i:02}")),
                 sky_world: DEFAULT_SKY_WORLD.into(),
-                hold_bonus: None,
+                retired_hold_bonus: Default::default(),
                 sites,
             },
         );
@@ -583,7 +584,7 @@ fn max_galaxy_state() -> GcState {
                 ]),
                 model: None,
                 sky_world: DEFAULT_SKY_WORLD.into(),
-                hold_bonus: None,
+                retired_hold_bonus: Default::default(),
                 sites,
             },
         );

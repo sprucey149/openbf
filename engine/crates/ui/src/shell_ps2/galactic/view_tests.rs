@@ -136,7 +136,7 @@ fn every_screen_is_a_shared_component_view() {
     assert_eq!(v.rows[4].value, None);
     assert_eq!(v.title, "Custom Campaign");
     m.galactic.custom.victory_type = GcVictoryType::TurnLimit;
-    m.galactic.custom.victory_limit = 30;
+    m.galactic.custom.turn_limit = 30;
     let v = values(&m);
     let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
     assert_eq!(
@@ -968,7 +968,7 @@ fn credits_print_with_the_ps2_trailing_zero() {
     assert_eq!(gc_credits(0), "0 Credits");
     let mut m = menus_on(GcScreen::CustomSetup);
     m.galactic.custom.victory_type = GcVictoryType::CreditsLimit;
-    m.galactic.custom.victory_limit = 100;
+    m.galactic.custom.credit_limit = 100;
     assert_eq!(values(&m).rows[3].value.as_deref(), Some("1000 credits"));
 }
 

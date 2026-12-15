@@ -488,7 +488,6 @@ fn import_gc(
                             anchor: None,
                             model: None,
                             sky_world: None,
-                            hold_bonus: None,
                             sites: BTreeMap::new(),
                         })
                         .sites

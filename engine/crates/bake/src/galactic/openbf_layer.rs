@@ -219,12 +219,12 @@ pub const OPENBF_LAYER: &str = r##"
         "adrenaline", "reinforcement", "defense_grid", "bacta_refinery", "supply_cache",
         "advanced_armor", "espionage", "blaster_amplification", "leadership",
     ],
-    // PROVISIONAL site economy (4.3, decision D5), replace: economy tuning pass (SPECS item 7).
+    // Credits for sites the stock tables do not value (BF1 maps, new bodies, a mod era's
+    // bases): the original's ordinary planet and base values, the same in both eras' tables.
+    // Each stock planet's mission site takes its own era's entry (some planets pay 60).
     economy: Some((
-        site_values: (victory: 50, defeat: 20, turn: 2),
-        base_values: (victory: 100, defeat: 35, turn: 6),
-        hold_bonus: 2,
-        base_hold_bonus: 4,
+        site_values: (victory: 50, defeat: 20, turn: 3),
+        base_values: (victory: 100, defeat: 35, turn: 10),
     )),
     // Effect sizes of the engine's ten team bonuses (2.5), as integers. The values are the
     // original's, checked against the original game (PC); measure: GC battle parity once P4

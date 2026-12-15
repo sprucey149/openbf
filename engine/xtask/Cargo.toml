@@ -1,0 +1,20 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+# Developer, CI and release tools: cargo xtask <cmd> from engine/.
+# Tool-only dependencies stay here, out of the crates that ship to players.
+[dependencies]
+anyhow = { workspace = true }
+flate2 = { workspace = true }
+regex = "1"
+serde_json = { workspace = true }
+sha2 = "0.10"
+tar = "0.4"
+zip = { version = "0.6", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

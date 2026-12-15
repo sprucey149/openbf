@@ -412,7 +412,7 @@ fn custom_setup(gc: &GcUiState) -> StackView {
     match c.victory_type {
         GcVictoryType::TurnLimit => {
             rows.push(helped(
-                value_row("Turn Limit", format!("{} turns", c.victory_limit)),
+                value_row("Turn Limit", format!("{} turns", c.turn_limit)),
                 "How many turns each side plays before the campaign ends.",
             ));
         }
@@ -420,7 +420,7 @@ fn custom_setup(gc: &GcUiState) -> StackView {
             rows.push(helped(
                 value_row(
                     "Credits Limit",
-                    format!("{} credits", gc_credit_amount(c.victory_limit)),
+                    format!("{} credits", gc_credit_amount(c.credit_limit)),
                 ),
                 "The credits a side must reach to win.",
             ));

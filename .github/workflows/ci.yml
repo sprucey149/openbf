@@ -74,6 +74,7 @@ jobs:
           cargo test --locked -p core
           cargo test --locked -p launcher --lib
           cargo test --locked -p extensions --lib
+          cargo test --locked -p xtask
 
       - name: Run launch smoke checks
         run: |

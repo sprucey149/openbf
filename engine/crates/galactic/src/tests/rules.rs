@@ -184,9 +184,63 @@ fn space_then_ground_in_same_turn_and_loser_fleet_destroyed() {
     let r2 = apply_outcome(&mut s, GcOutcome { winner: 0 }).unwrap();
     assert_eq!(s.sites["bf2.tat2"].owner, SiteOwner::Side(0));
     assert!(r2.income.site_income[0] > 0);
-    assert!(r2.income.hold_income[0] > 0);
     assert_eq!(s.turn, turn_before + 1);
     assert_eq!(s.active_side, 1);
+}
+
+/// A planet battle pays the site's victory and defeat credits, then each side the turn income
+/// of every site it holds, and nothing else: BF2 has no hold bonus (issue 215).
+#[test]
+fn planet_income_is_battle_credits_and_turn_income_only() {
+    let mut s = test_state(VictoryRule::TotalConquest, 4);
+    // The era's own value for a site comes before the economy's defaults.
+    let sixty = manifest::galactic::SiteValues {
+        victory: 60,
+        defeat: 20,
+        turn: 3,
+    };
+    s.galaxy.era.site_values.insert("bf2.tat2".into(), sixty);
+    assert_eq!(s.galaxy.site_values("bf2.tat2"), sixty);
+    assert_eq!(
+        s.galaxy.site_values("bf2.tat3"),
+        s.galaxy.economy.site_values
+    );
+    assert_eq!(
+        s.galaxy.site_values("bf2.hot1"),
+        s.galaxy.economy.base_values
+    );
+    apply(
+        &mut s,
+        GcAction::Move {
+            from: "hot".into(),
+            to: "tat".into(),
+            land: Some("bf2.tat2".into()),
+        },
+    )
+    .unwrap();
+    assert_eq!(next_battle(&s).unwrap().kind, BattleKind::Ground);
+    let before = [s.sides[0].credits, s.sides[1].credits];
+    let r = apply_outcome(&mut s, GcOutcome { winner: 0 }).unwrap();
+    assert_eq!(s.sites["bf2.tat2"].owner, SiteOwner::Side(0));
+    let turn_income = |side: u8| -> u32 {
+        s.galaxy
+            .bodies
+            .values()
+            .flat_map(|b| b.sites.keys())
+            .filter(|id| {
+                s.sites
+                    .get(*id)
+                    .is_some_and(|st| !st.dormant && st.owner == SiteOwner::Side(side))
+            })
+            .map(|id| s.galaxy.site_values(id).turn)
+            .sum()
+    };
+    let income = [turn_income(0), turn_income(1)];
+    assert!(income[0] > 0 && income[1] > 0);
+    assert_eq!(r.income.battle_credits, [60, 20]);
+    assert_eq!(r.income.site_income, income);
+    assert_eq!(s.sides[0].credits, before[0] + 60 + income[0]);
+    assert_eq!(s.sides[1].credits, before[1] + 20 + income[1]);
 }
 
 #[test]

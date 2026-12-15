@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::{
-    Body, BodyKind, GalaxyDef, GalaxyLayer, Lane, LaneEras, Site, SiteMarker, SiteRole,
+    Body, BodyKind, GalaxyDef, GalaxyLayer, Lane, LaneEras, Retired, Site, SiteMarker, SiteRole,
     DEFAULT_SKY_WORLD, GALAXY_FORMAT,
 };
 
@@ -100,7 +100,7 @@ pub fn apply_layer_bodies(
                     anchor,
                     model: None,
                     sky_world: DEFAULT_SKY_WORLD.into(),
-                    hold_bonus: None,
+                    retired_hold_bonus: Retired::ABSENT,
                     sites: BTreeMap::new(),
                 },
             );
@@ -128,9 +128,6 @@ pub fn apply_layer_bodies(
         }
         if let Some(sky) = &lb.sky_world {
             body.sky_world = sky.clone();
-        }
-        if lb.hold_bonus.is_some() {
-            body.hold_bonus = lb.hold_bonus;
         }
         for (site_id, ls) in &lb.sites {
             let mut tags = ls.tags.clone();
@@ -345,6 +342,7 @@ pub fn validate_era(def: &GalaxyDef, era: &str) -> Result<(), String> {
 /// `validate_era`, and scenarios name eras and bodies that exist.
 pub fn validate(def: &GalaxyDef) -> Result<(), String> {
     let mut site_ids = BTreeSet::new();
+    let mut space_sites = BTreeSet::new();
     for (body_id, body) in &def.bodies {
         if body.kind == BodyKind::Star && !body.sites.is_empty() {
             return Err(format!("star node {body_id} has sites"));
@@ -365,6 +363,9 @@ pub fn validate(def: &GalaxyDef) -> Result<(), String> {
             }
             if !site_ids.insert(id.clone()) {
                 return Err(format!("site {id} is on two bodies"));
+            }
+            if site.role == SiteRole::Space {
+                space_sites.insert(id.clone());
             }
             for link in site_links(body, id) {
                 let Some(other) = body.sites.get(&link) else {
@@ -391,6 +392,12 @@ pub fn validate(def: &GalaxyDef) -> Result<(), String> {
             if !site_ids.contains(site) {
                 return Err(format!("{era_id}: base {site} is not a site"));
             }
+        }
+        if let Some(site) = era.site_values.keys().find(|s| !site_ids.contains(*s)) {
+            return Err(format!("{era_id}: values for {site}, not a site"));
+        }
+        if let Some(site) = era.site_values.keys().find(|s| space_sites.contains(*s)) {
+            return Err(format!("{era_id}: values for space site {site}"));
         }
         for (side, starts) in &era.starts {
             if let Some(b) = starts.iter().find(|b| !def.bodies.contains_key(*b)) {

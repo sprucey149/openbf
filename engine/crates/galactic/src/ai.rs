@@ -70,7 +70,7 @@ impl Graph {
 }
 
 /// A body's value to `side` before spreading, x1000, as `(defend, attack)`: what `side` holds
-/// there and what it could take. The site formula, fleets, hold bonus and the recent-battle
+/// there and what it could take. The site formula, fleets and the recent-battle
 /// discount follow the original's `CalculateWeights` (§2.7), site by site (§4.8).
 fn body_base_values(state: &GcState, side: u8, body_id: &str) -> (i64, i64) {
     let tuning = state.galaxy.ai;
@@ -80,7 +80,7 @@ fn body_base_values(state: &GcState, side: u8, body_id: &str) -> (i64, i64) {
     let fs = tuning.fleet_score as i64;
     let tc = tuning.turn_count as i64;
     // Sites: 0.5*(victory + turn*turncount) + 0.5*(defeat - fleetscore) each.
-    let (mut own, mut attack, mut active) = (0i64, 0i64, false);
+    let (mut own, mut attack) = (0i64, 0i64);
     for (site_id, site) in &body.sites {
         if site.role == SiteRole::Space {
             continue;
@@ -91,22 +91,12 @@ fn body_base_values(state: &GcState, side: u8, body_id: &str) -> (i64, i64) {
         if st.dormant || st.owner == SiteOwner::OutOfPlay {
             continue;
         }
-        active = true;
         let sv = state.galaxy.site_values(site_id);
         let v = (sv.victory as i64 + sv.turn as i64 * tc) * 500 + (sv.defeat as i64 - fs) * 500;
         if st.owner == SiteOwner::Side(side) {
             own += v;
         } else {
             attack += v;
-        }
-    }
-    // Holding every site pays the hold bonus like a site's turn income.
-    if active {
-        let hold = state.galaxy.body_hold_bonus(body_id) as i64 * tc * 500;
-        if state.side_holds_body(body_id, side) {
-            own += hold;
-        } else {
-            attack += hold;
         }
     }
     // A fleet makes the body a space battle, all counted for the fleet's side:

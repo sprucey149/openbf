@@ -788,12 +788,6 @@ fn galaxy_info_box(gc: &GcUiState) -> Option<GcInfoBox> {
             price,
         )
     } else {
-        if body.owner_side.is_some() && body.hold_bonus > 0 {
-            info(
-                &mut lines,
-                format!("Planetary Bonus: {}", gc_credits(body.hold_bonus)),
-            );
-        }
         let team = (gc_team_rgb(body.owner_side), 0.8);
         (body.name.clone(), team, String::new(), tint::UNSELECTED)
     };

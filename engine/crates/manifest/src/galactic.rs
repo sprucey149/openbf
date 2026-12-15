@@ -14,8 +14,10 @@
 //!   saves and links name ids, never indexes.
 //! * Effect sizes are integers (per-mille, seconds), so every peer computes the same.
 //! * `GalaxyDef` has no `serde(default)`: it is written whole by one bake version and read
-//!   by the same build. A reader treats a missing `galaxy.ron`, one that does not parse, or
-//!   one `check_loaded` refuses as "Galactic Conquest unavailable", never as a panic.
+//!   by the same build. The exceptions are fields a save's frozen copy (`galactic::Galaxy`)
+//!   needs to read and write back unchanged: `Retired` fields and `EraDef::site_values`.
+//!   A reader treats a missing `galaxy.ron`, one that does not parse, or one `check_loaded`
+//!   refuses as "Galactic Conquest unavailable", never as a panic.
 //! * Merge and graph rules (`rules.rs`) are pure functions here, so the bake, the runtime
 //!   `Galaxy` and mod overlays (plan P8) apply one rule set. `GalaxyLayer` is hand-written (openbf's layer, later mod overlays)
 //!   and defaults its optional fields for authoring, not for compatibility.
@@ -27,7 +29,7 @@ use serde::{Deserialize, Serialize};
 /// `GalaxyDef::format`. Raised when the meaning of the file changes, in the same commit as
 /// a `common` bake group bump (`scripts/bake_versions.py bump common`): `galaxy.ron` is written
 /// by the common group, so the bump is what makes players' cached bakes write it again.
-pub const GALAXY_FORMAT: u32 = 1;
+pub const GALAXY_FORMAT: u32 = 2;
 
 /// The sky world a body without its own uses (star nodes, the new bodies): what the
 /// original passes for a space battle at a star node.
@@ -85,9 +87,13 @@ pub struct Body {
     pub model: Option<String>,
     /// The `world` a battle here passes to the mission (space maps load that world's sky).
     pub sky_world: String,
-    /// Credits per planet battle for holding every in-play site here; `None` uses the
-    /// economy's default (`hold_bonus`, or `base_hold_bonus` on a body with a base site).
-    pub hold_bonus: Option<u32>,
+    /// The hold bonus BF2 never had (issue 215), kept only for saves made before.
+    #[serde(
+        rename = "hold_bonus",
+        default,
+        skip_serializing_if = "Retired::is_absent"
+    )]
+    pub retired_hold_bonus: Retired<Option<u32>>,
     /// Battle sites on or around this body, by site id.
     pub sites: BTreeMap<String, Site>,
 }
@@ -137,8 +143,9 @@ pub struct Site {
     pub map: MapRef,
     pub role: SiteRole,
     pub marker: SiteMarker,
-    /// `None` uses the economy's defaults (`site_values`, `base_values` for an era's base
-    /// site, `space_values` for a space site).
+    /// `None` uses the era's value for the site (`EraDef::site_values`), else the economy's
+    /// defaults (`site_values`, `base_values` for an era's base site, `space_values` for a
+    /// space site).
     pub values: Option<SiteValues>,
     /// Sorted tags beyond the derived ones. `site_tags` adds the derived tags: `con`
     /// (Conquest) or `ass` (space Assault), `space`, and `code:<first three letters of the map
@@ -200,6 +207,11 @@ pub struct EraDef {
     pub bases: BTreeMap<String, String>,
     /// The bodies each side's fleets and random layouts start from, by side code.
     pub starts: BTreeMap<String, Vec<String>>,
+    /// This era's own values for some sites, by site id: the stock planet tables value
+    /// each stock planet's mission site per era. Before `Site::values` defaults, after a
+    /// site's own. Absent in saves made before issue 215.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub site_values: BTreeMap<String, SiteValues>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -252,8 +264,54 @@ pub struct Economy {
     pub base_values: SiteValues,
     /// `turn` is unused: space sites are never held.
     pub space_values: SiteValues,
-    pub hold_bonus: u32,
-    pub base_hold_bonus: u32,
+    /// The hold bonus BF2 never had (issue 215), kept only for saves made before.
+    #[serde(
+        rename = "hold_bonus",
+        default,
+        skip_serializing_if = "Retired::is_absent"
+    )]
+    pub retired_hold_bonus: Retired<u32>,
+    #[serde(
+        rename = "base_hold_bonus",
+        default,
+        skip_serializing_if = "Retired::is_absent"
+    )]
+    pub retired_base_hold_bonus: Retired<u32>,
+}
+
+/// A field a retired rule left in saved data. Read and written back unchanged, so a save
+/// made before the rule went keeps its galaxy digest; nothing uses the value. New data
+/// leaves it out (absent).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Retired<T>(Option<T>);
+
+impl<T> Retired<T> {
+    pub const ABSENT: Self = Self(None);
+
+    pub fn is_absent(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+impl<T> Default for Retired<T> {
+    fn default() -> Self {
+        Self::ABSENT
+    }
+}
+
+impl<T: Serialize> Serialize for Retired<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match &self.0 {
+            Some(v) => v.serialize(s),
+            None => s.serialize_unit(),
+        }
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Retired<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(d).map(|v| Self(Some(v)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -345,8 +403,6 @@ pub struct LayerBody {
     #[serde(default)]
     pub sky_world: Option<String>,
     #[serde(default)]
-    pub hold_bonus: Option<u32>,
-    #[serde(default)]
     pub sites: BTreeMap<String, LayerSite>,
 }
 
@@ -372,8 +428,6 @@ pub struct LayerSite {
 pub struct LayerEconomy {
     pub site_values: SiteValues,
     pub base_values: SiteValues,
-    pub hold_bonus: u32,
-    pub base_hold_bonus: u32,
 }
 
 mod rules;

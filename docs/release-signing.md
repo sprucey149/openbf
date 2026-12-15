@@ -51,7 +51,7 @@ Every published GitHub Release on `sprucey149/openbf` must include:
    - `openbf-linux-x64.tar.gz`
    - `openbf-macos-arm64.tar.gz`
 2. `release-manifest.json` (mandatory; updates fail closed if absent), written
-   by `scripts/release_manifest.py` from the platform archives:
+   by `cargo xtask release manifest` (engine/xtask) from the platform archives:
    - `version`: must equal the exact release tag (e.g. `"v0.2.0"`).
    - `full_tree`: `true`. Each platform list names every file of the install
      tree. Manifests without it are never used for delta updates; the
@@ -131,7 +131,7 @@ unsigned release.
 
 Two checks stop a release whose launcher could never update:
 
-- The `verify` job runs `scripts/release_keys.py check --min 2`, which fails
+- The `verify` job runs `cargo xtask release keys check --min 2`, which fails
   unless `EMBEDDED_SIGNING_PUBKEYS` holds at least the release key and the
   spare.
 - After signing, the `publish` job verifies `SHA256SUMS.txt.minisig` with

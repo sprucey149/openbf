@@ -59,7 +59,7 @@ pub fn synthetic_def() -> GalaxyDef {
             anchor: Anchor::Entity("hot".into()),
             model: Some("gal_prp_hoth".into()),
             sky_world: "hot".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: a_sites,
         },
     );
@@ -88,7 +88,7 @@ pub fn synthetic_def() -> GalaxyDef {
             anchor: Anchor::Entity("tat".into()),
             model: Some("gal_prp_tatooine".into()),
             sky_world: "tat".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: b_sites,
         },
     );
@@ -112,7 +112,7 @@ pub fn synthetic_def() -> GalaxyDef {
             anchor: Anchor::Entity("end".into()),
             model: Some("gal_prp_endor".into()),
             sky_world: "end".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: c_sites,
         },
     );
@@ -136,7 +136,7 @@ pub fn synthetic_def() -> GalaxyDef {
             anchor: Anchor::Slot("star01".into()),
             model: None,
             sky_world: "spa".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: d_sites,
         },
     );
@@ -151,7 +151,7 @@ pub fn synthetic_def() -> GalaxyDef {
             anchor: Anchor::Entity("star02".into()),
             model: None,
             sky_world: "spa".into(),
-            hold_bonus: None,
+            retired_hold_bonus: Default::default(),
             sites: BTreeMap::new(),
         },
     );
@@ -221,6 +221,7 @@ pub fn synthetic_def() -> GalaxyDef {
                 ("all".into(), vec!["hot".into()]),
                 ("imp".into(), vec!["end".into()]),
             ]),
+            site_values: BTreeMap::new(),
         },
     );
 
@@ -331,20 +332,20 @@ pub fn synthetic_def() -> GalaxyDef {
             site_values: SiteValues {
                 victory: 50,
                 defeat: 20,
-                turn: 2,
+                turn: 3,
             },
             base_values: SiteValues {
                 victory: 100,
                 defeat: 35,
-                turn: 6,
+                turn: 10,
             },
             space_values: SiteValues {
                 victory: 30,
                 defeat: 10,
                 turn: 0,
             },
-            hold_bonus: 2,
-            base_hold_bonus: 4,
+            retired_hold_bonus: Default::default(),
+            retired_base_hold_bonus: Default::default(),
         },
         bonuses,
         ai: AiTuning {

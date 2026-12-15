@@ -127,7 +127,8 @@ pub struct GcCustomSetup {
     pub era_index: usize,
     pub random_layout: bool,
     pub victory_type: GcVictoryType,
-    pub victory_limit: u32,
+    pub turn_limit: u32,
+    pub credit_limit: u32,
     pub difficulty: u8,
     pub mod_sites: bool,
     pub versus: bool,
@@ -140,7 +141,8 @@ impl Default for GcCustomSetup {
             era_index: 0,
             random_layout: false,
             victory_type: GcVictoryType::TotalConquest,
-            victory_limit: 20,
+            turn_limit: custom::TURN_LIMIT.default,
+            credit_limit: custom::CREDIT_LIMIT.default,
             difficulty: 2,
             mod_sites: true,
             versus: false,
@@ -202,7 +204,6 @@ pub struct GcBodySummary {
     pub owner_label: String,
     pub owner_side: Option<u8>,
     pub held_by: Option<u8>,
-    pub hold_bonus: u32,
     pub has_own_fleet: bool,
     pub has_enemy_fleet: bool,
     pub can_move_here: bool,
@@ -976,16 +977,7 @@ fn step_custom_setup(
         } else if gc.cursor == 2 {
             gc.custom.victory_type = gc.custom.victory_type.step(delta);
         } else if has_limit && gc.cursor == 3 {
-            let step = match gc.custom.victory_type {
-                GcVictoryType::CreditsLimit => 100i32,
-                _ => 5i32,
-            };
-            let min_v = match gc.custom.victory_type {
-                GcVictoryType::CreditsLimit => 200,
-                _ => 5,
-            };
-            let next = (gc.custom.victory_limit as i32 + step * delta as i32).max(min_v);
-            gc.custom.victory_limit = next as u32;
+            gc.custom.step_limit(delta as i32);
         } else if gc.cursor == mod_row {
             gc.custom.mod_sites = !gc.custom.mod_sites;
         }
@@ -1575,6 +1567,7 @@ impl ShellMenus {
 }
 
 mod chrome;
+pub mod custom;
 pub use chrome::GC_FIXED_SHEETS;
 mod draw;
 mod hit;
