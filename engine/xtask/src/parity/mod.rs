@@ -147,7 +147,8 @@ pub fn acquire_exclusive_lock(path: &Path) -> Result<LockGuard> {
     }
     let f = OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(false)
         .open(path)
         .with_context(|| format!("opening lock {}", path.display()))?;
     f.lock()
@@ -914,7 +915,11 @@ pub fn publish(
     fs::copy(out.join("scores.csv"), paths.cache_path(head, bake))?;
     let hp = paths.pub_dir.join("history.csv");
     let is_new = !hp.exists();
-    let mut f = OpenOptions::new().create(true).append(true).open(&hp)?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&hp)?;
     use std::io::Write;
     if is_new {
         write!(f, "date,sha,pairs,all_maps,per_map\r\n")?;

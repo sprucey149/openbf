@@ -200,7 +200,11 @@ pub fn run(bake: &Path, bf1: Option<&Path>, bf2: &Path, out: &Path) -> Result<i3
         .context("--out needs a parent folder")?
         .to_path_buf();
     std::fs::create_dir_all(&staging)?;
-    let lock = File::options().create(true).append(true).open(&lock_path)?;
+    let lock = File::options()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
     if lock.try_lock().is_err() {
         bail!("another build is writing this output; retry after it finishes");
     }

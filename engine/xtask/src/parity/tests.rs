@@ -213,7 +213,8 @@ fn rebake_waits_across_tree_and_main_and_publication() {
     let probe_locked = |lock_path: &Path| -> bool {
         let f = OpenOptions::new()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(false)
             .open(lock_path)
             .unwrap();
         f.try_lock().is_err()

@@ -259,7 +259,8 @@ where
     fs::create_dir_all(&ctx.cards_dir)?;
     let lock = OpenOptions::new()
         .create(true)
-        .append(true)
+        .write(true)
+        .truncate(false)
         .open(ctx.cards_dir.join(".new.lock"))?;
     lock.lock()?;
     let records = load_cards(ctx)?;

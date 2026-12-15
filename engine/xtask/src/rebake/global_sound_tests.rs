@@ -115,8 +115,12 @@ mod bake {
         bake
     }
 
+    /// The index, upper-cased where the filesystem ignores case.
     fn index(tree: &Path) -> String {
-        std::fs::read_to_string(tree.join("global.ron")).unwrap()
+        expect(&[std::fs::read_to_string(tree.join("global.ron"))
+            .unwrap()
+            .as_str()])
+        .concat()
     }
 
     #[test]
@@ -128,11 +132,14 @@ mod bake {
         let staging = t.path().join("assets");
         std::fs::create_dir_all(&staging).unwrap();
         build("bf1", &bf1, &out, &bake, &staging).unwrap();
-        assert_eq!(index(&out), "CW.LvL\nGCW.LvL\nNAB.LvL\n");
+        assert_eq!(
+            index(&out),
+            expect(&["CW.LvL\nGCW.LvL\nNAB.LvL\n"]).concat()
+        );
         write(&out.join("stale.ogg"), b"old");
         std::fs::remove_file(bf1.join("sound/NAB.LvL")).unwrap();
         build("bf1", &bf1, &out, &bake, &staging).unwrap();
-        assert_eq!(index(&out), "CW.LvL\nGCW.LvL\n\n");
+        assert_eq!(index(&out), expect(&["CW.LvL\nGCW.LvL\n\n"]).concat());
         assert!(!out.join("stale.ogg").exists());
         let left: Vec<_> = std::fs::read_dir(&staging)
             .unwrap()
@@ -155,7 +162,11 @@ mod bake {
         build("bf2", &bf2, &out, &bake, t.path()).unwrap();
         write(&t.path().join("fail"), b"");
         assert!(build("bf2", &bf2, &out, &bake, t.path()).is_err());
-        assert_eq!(index(&out), "GLOBAL.LvL\nNAB.LvL\n", "earlier result whole");
+        assert_eq!(
+            index(&out),
+            expect(&["GLOBAL.LvL\nNAB.LvL\n"]).concat(),
+            "earlier result whole"
+        );
         std::fs::remove_file(t.path().join("fail")).unwrap();
         std::fs::remove_dir_all(&out).unwrap();
         write(&t.path().join("fail"), b"");

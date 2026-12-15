@@ -49,6 +49,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Trust the checkout for git (container runs as another user)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+
       - name: Install pinned Rust toolchain
         uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:

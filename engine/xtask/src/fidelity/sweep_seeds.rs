@@ -803,7 +803,8 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         }
         let lk = OpenOptions::new()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(false)
             .open(&lock_path)
             .with_context(|| format!("opening lock {}", lock_path.display()))?;
         println!("[sweep_seeds] waiting for {}", lock_path.display());
