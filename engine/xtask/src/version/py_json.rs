@@ -88,6 +88,18 @@ impl PyJson {
         }
     }
 
+    /// Like json.loads: objects keep their key order (ObjOrd).
+    pub fn parse_ordered(input: &str) -> Result<Self> {
+        let mut p = Parser::new(input);
+        p.ordered = true;
+        let val = p.parse_value()?;
+        p.skip_ws();
+        if p.pos != p.bytes.len() {
+            bail!("trailing JSON bytes at {}", p.pos);
+        }
+        Ok(val)
+    }
+
     pub fn parse(input: &str) -> Result<Self> {
         let mut p = Parser::new(input);
         let val = p.parse_value()?;
@@ -143,6 +155,23 @@ impl PyJson {
         }
     }
 
+    /// Python d[key] = value: replaces in place or appends.
+    pub fn set(&mut self, key: &str, value: PyJson) {
+        match self {
+            PyJson::Obj(m) => {
+                m.insert(key.to_string(), value);
+            }
+            PyJson::ObjOrd(v) => {
+                if let Some((_, slot)) = v.iter_mut().find(|(k, _)| k == key) {
+                    *slot = value;
+                } else {
+                    v.push((key.to_string(), value));
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn get(&self, key: &str) -> Option<&PyJson> {
         match self {
             PyJson::Obj(m) => m.get(key),
@@ -159,31 +188,54 @@ impl PyJson {
     /// Format matching Python json.dumps(value, indent=n, sort_keys=True, allow_nan=False).
     pub fn dumps_sorted_indent(&self, indent: usize) -> Result<String> {
         let mut out = String::new();
-        self.write_fmt(&mut out, 0, Some(indent), true, ": ", ", ")?;
+        self.write_fmt(&mut out, 0, Some(indent), true, ": ", ", ", false)?;
         Ok(out)
     }
 
     /// Format matching Python json.dumps(value, indent=n, allow_nan=False) preserving ObjOrd order.
     pub fn dumps_indent(&self, indent: usize) -> Result<String> {
         let mut out = String::new();
-        self.write_fmt(&mut out, 0, Some(indent), false, ": ", ", ")?;
+        self.write_fmt(&mut out, 0, Some(indent), false, ": ", ", ", false)?;
+        Ok(out)
+    }
+
+    /// Format matching Python json.dumps(value, indent=n) with its default
+    /// allow_nan=True: NaN, Infinity and -Infinity are written as Python does.
+    pub fn dumps_indent_allow_nan(&self, indent: usize) -> Result<String> {
+        let mut out = String::new();
+        self.write_fmt(&mut out, 0, Some(indent), false, ": ", ", ", true)?;
         Ok(out)
     }
 
     /// Format matching Python json.dumps(value, separators=(",", ":"), allow_nan=False).
     pub fn dumps_compact(&self) -> Result<String> {
         let mut out = String::new();
-        self.write_fmt(&mut out, 0, None, false, ":", ",")?;
+        self.write_fmt(&mut out, 0, None, false, ":", ",", false)?;
+        Ok(out)
+    }
+
+    /// Format matching Python json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).
+    pub fn dumps_sorted_compact(&self) -> Result<String> {
+        let mut out = String::new();
+        self.write_fmt(&mut out, 0, None, true, ":", ",", false)?;
+        Ok(out)
+    }
+
+    /// Format matching Python json.dumps(value) preserving ObjOrd order.
+    pub fn dumps_default(&self) -> Result<String> {
+        let mut out = String::new();
+        self.write_fmt(&mut out, 0, None, false, ": ", ", ", false)?;
         Ok(out)
     }
 
     /// Format matching Python json.dumps(value, sort_keys=True, allow_nan=False).
     pub fn dumps_sorted_default(&self) -> Result<String> {
         let mut out = String::new();
-        self.write_fmt(&mut out, 0, None, true, ": ", ", ")?;
+        self.write_fmt(&mut out, 0, None, true, ": ", ", ", false)?;
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)] // one flag per json.dumps option
     fn write_fmt(
         &self,
         out: &mut String,
@@ -192,6 +244,7 @@ impl PyJson {
         sort_keys: bool,
         key_sep: &str,
         item_sep: &str,
+        allow_nan: bool,
     ) -> Result<()> {
         match self {
             PyJson::Null => out.push_str("null"),
@@ -199,10 +252,15 @@ impl PyJson {
             PyJson::Int(n) => out.push_str(&n.to_string()),
             PyJson::BigInt(s) => out.push_str(s),
             PyJson::Float(f) => {
-                if !f.is_finite() {
+                if f.is_nan() && allow_nan {
+                    out.push_str("NaN");
+                } else if f.is_infinite() && allow_nan {
+                    out.push_str(if *f > 0.0 { "Infinity" } else { "-Infinity" });
+                } else if !f.is_finite() {
                     bail!("out of range float values are not JSON compliant");
+                } else {
+                    out.push_str(&py_float_repr(*f));
                 }
-                out.push_str(&py_float_repr(*f));
             }
             PyJson::Str(s) => write_json_str(out, s),
             PyJson::Arr(items) => {
@@ -222,7 +280,15 @@ impl PyJson {
                     if let Some(w) = indent {
                         push_indent_w(out, depth + 1, w);
                     }
-                    item.write_fmt(out, depth + 1, indent, sort_keys, key_sep, item_sep)?;
+                    item.write_fmt(
+                        out,
+                        depth + 1,
+                        indent,
+                        sort_keys,
+                        key_sep,
+                        item_sep,
+                        allow_nan,
+                    )?;
                 }
                 if let Some(w) = indent {
                     push_indent_w(out, depth, w);
@@ -248,7 +314,15 @@ impl PyJson {
                     }
                     write_json_str(out, k);
                     out.push_str(key_sep);
-                    v.write_fmt(out, depth + 1, indent, sort_keys, key_sep, item_sep)?;
+                    v.write_fmt(
+                        out,
+                        depth + 1,
+                        indent,
+                        sort_keys,
+                        key_sep,
+                        item_sep,
+                        allow_nan,
+                    )?;
                 }
                 if let Some(w) = indent {
                     push_indent_w(out, depth, w);
@@ -264,7 +338,19 @@ impl PyJson {
                 if sort_keys {
                     let mut sorted: Vec<(&str, &PyJson)> =
                         entries.iter().map(|(k, v)| (k.as_str(), v)).collect();
-                    sorted.sort_by(|a, b| a.0.cmp(b.0));
+                    let all_float_keys = !sorted.is_empty()
+                        && sorted
+                            .iter()
+                            .all(|(k, _)| k.contains('.') && k.parse::<f64>().is_ok());
+                    if all_float_keys {
+                        sorted.sort_by(|a, b| {
+                            a.0.parse::<f64>()
+                                .unwrap()
+                                .total_cmp(&b.0.parse::<f64>().unwrap())
+                        });
+                    } else {
+                        sorted.sort_by(|a, b| a.0.cmp(b.0));
+                    }
                     for (i, (k, v)) in sorted.iter().enumerate() {
                         if i > 0 {
                             if indent.is_some() {
@@ -278,7 +364,15 @@ impl PyJson {
                         }
                         write_json_str(out, k);
                         out.push_str(key_sep);
-                        v.write_fmt(out, depth + 1, indent, sort_keys, key_sep, item_sep)?;
+                        v.write_fmt(
+                            out,
+                            depth + 1,
+                            indent,
+                            sort_keys,
+                            key_sep,
+                            item_sep,
+                            allow_nan,
+                        )?;
                     }
                 } else {
                     for (i, (k, v)) in entries.iter().enumerate() {
@@ -294,7 +388,15 @@ impl PyJson {
                         }
                         write_json_str(out, k);
                         out.push_str(key_sep);
-                        v.write_fmt(out, depth + 1, indent, sort_keys, key_sep, item_sep)?;
+                        v.write_fmt(
+                            out,
+                            depth + 1,
+                            indent,
+                            sort_keys,
+                            key_sep,
+                            item_sep,
+                            allow_nan,
+                        )?;
                     }
                 }
                 if let Some(w) = indent {
@@ -545,6 +647,7 @@ struct Parser<'a> {
     src: &'a str,
     bytes: &'a [u8],
     pos: usize,
+    ordered: bool,
 }
 
 impl<'a> Parser<'a> {
@@ -553,6 +656,7 @@ impl<'a> Parser<'a> {
             src,
             bytes: src.as_bytes(),
             pos: 0,
+            ordered: false,
         }
     }
 
@@ -745,6 +849,9 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_object(&mut self) -> Result<PyJson> {
+        if self.ordered {
+            return self.parse_object_ordered();
+        }
         self.pos += 1; // '{'
         let mut map = BTreeMap::new();
         self.skip_ws();
@@ -774,6 +881,47 @@ impl<'a> Parser<'a> {
                 b'}' => {
                     self.pos += 1;
                     return Ok(PyJson::Obj(map));
+                }
+                c => bail!("expected ',' or '}}' in object, got {}", c as char),
+            }
+        }
+    }
+
+    fn parse_object_ordered(&mut self) -> Result<PyJson> {
+        self.pos += 1; // '{'
+        let mut entries: Vec<(String, PyJson)> = Vec::new();
+        self.skip_ws();
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'}' {
+            self.pos += 1;
+            return Ok(PyJson::ObjOrd(entries));
+        }
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() || self.bytes[self.pos] != b'"' {
+                bail!("expected object key string at {}", self.pos);
+            }
+            let key = self.parse_string()?;
+            self.skip_ws();
+            if self.pos >= self.bytes.len() || self.bytes[self.pos] != b':' {
+                bail!("expected ':' at {}", self.pos);
+            }
+            self.pos += 1;
+            let val = self.parse_value()?;
+            // A repeated key keeps its first place and its last value.
+            if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| *k == key) {
+                *slot = val;
+            } else {
+                entries.push((key, val));
+            }
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                bail!("unterminated object");
+            }
+            match self.bytes[self.pos] {
+                b',' => self.pos += 1,
+                b'}' => {
+                    self.pos += 1;
+                    return Ok(PyJson::ObjOrd(entries));
                 }
                 c => bail!("expected ',' or '}}' in object, got {}", c as char),
             }

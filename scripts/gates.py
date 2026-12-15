@@ -202,24 +202,28 @@ class Gates:
         reference = getattr(s, "alignment_reference", None)
         cases = getattr(s, "alignment_cases", None) or []
         if not reference or not cases:
-            s.row("alignment", "render_collision_check.py", 2, "reference and source bakes required",
+            s.row("alignment", "cargo xtask alignment check", 2, "reference and source bakes required",
                   "--alignment-reference ASSETS --alignment-case NAME=ASSETS", "FAIL")
             return
-        cmd = [sys.executable, os.path.join(s.tree, "scripts/render_collision_check.py"),
-               "--reference", reference, "--out", s.p("alignment.json"), "--table", s.p("alignment.csv")]
-        for case in cases:
-            cmd += ["--case", case]
+        xtask = ["cargo", "run", "-q", "--locked", "--manifest-path",
+                 os.path.join(s.tree, "engine/Cargo.toml"), "-p", "xtask", "--release", "--", "alignment"]
+        case_args = [arg for case in cases for arg in ("--case", case)]
+        cmd = xtask + ["check", "--reference", reference,
+                       "--out", s.p("alignment.json"), "--table", s.p("alignment.csv")] + case_args
         if os.path.isfile(s.p("alignment.json")):
             os.remove(s.p("alignment.json"))
         rc = sh(shlex.join(cmd), s.tree, s.env, s.p("alignment.log"))
         value, valid, clean = "missing alignment report", False, False
         try:
-            from render_collision_check import report_problems
             with open(s.p("alignment.json")) as receipt:
                 report = json.load(receipt)
-            problems = report_problems(report, reference, cases)
-            if problems:
-                value = "invalid report: " + "; ".join(problems[:3])
+            # The independent receipt validator is the Rust one; it prints one problem per line.
+            check = xtask + ["validate-report", "--report", s.p("alignment.json"), "--reference", reference] + case_args
+            vrc = sh(shlex.join(check), s.tree, s.env, s.p("alignment_validate.log"))
+            with open(s.p("alignment_validate.log"), errors="replace") as f:
+                problems = [line.strip() for line in f if line.strip()]
+            if vrc:
+                value = "invalid report: " + "; ".join(problems[:3] or [f"validator exit {vrc}"])
             else:
                 valid = True
                 offenders = sum(row["counts"].get("offender", 0) for row in report["maps"])
@@ -229,7 +233,7 @@ class Gates:
                                  for row in report['maps'] for name in ('terrain', 'attachment'))
                 clean = not (offenders or missing or extras or incomplete or any(row.get("error") for row in report["maps"]))
                 value = f"{len(report['maps'])} source/maps, {offenders} offending placements, {missing} unmeasured, {extras} extra, {incomplete} terrain/attachment gaps"
-        except (OSError, ValueError, TypeError, KeyError) as exc:
+        except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
             value = "invalid/missing alignment report: " + str(exc)
         s.row("alignment", shlex.join(cmd), rc, value, "complete report; 0 offenders; 0 unmeasured; 0 extras",
               "PASS" if rc == 0 and valid and clean else "FAIL")
@@ -1353,7 +1357,7 @@ def auto_groups(tree, base):
         g += ["rounds"]
     if touches_bake(files):
         g += ["bake"]
-    if touches_bake(files) or any(re.match(r"engine/.*\.(rs|wgsl|toml|lock|json)$|scripts/(render_|version_|gameplay_|data/|world_fingerprint\.py|gates\.py)",f) for f in files):
+    if touches_bake(files) or any(re.match(r"engine/.*\.(rs|wgsl|toml|lock|json)$|scripts/(version_|gameplay_|data/|gates\.py)",f) for f in files):
         g += ["alignment"]
     if any(re.match(r"engine/crates/(render|game)/", f) for f in files):
         g += ["parity"]

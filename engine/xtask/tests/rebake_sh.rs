@@ -9,7 +9,7 @@
 mod testing;
 
 use std::collections::HashMap;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use testing::*;
@@ -21,11 +21,9 @@ fn repo() -> PathBuf {
         .unwrap()
 }
 
-/// Write an executable script.
+/// Write an executable script (see testing::write_exe).
 fn exe(path: &Path, text: &str) -> PathBuf {
-    write(path, text.as_bytes());
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path.to_path_buf()
+    write_exe(path, text.as_bytes())
 }
 
 fn real(path: &Path) -> PathBuf {
@@ -1020,7 +1018,11 @@ fn a_pc_bf1_without_ps2_bf1_data_is_refused() {
     std::fs::remove_dir_all(c.at("extracted/bf1")).unwrap();
     let out = c.run(&["maps"], &[("PC1", &lvl)]);
     assert!(!out.status.success());
-    assert!(text(&out.stderr).contains("needs verified BF1 PS2"), "{}", text(&out.stderr));
+    assert!(
+        text(&out.stderr).contains("needs verified BF1 PS2"),
+        "{}",
+        text(&out.stderr)
+    );
     assert!(c.calls().is_empty(), "{:?}", c.calls());
 }
 
@@ -1051,14 +1053,19 @@ fn without_a_named_binary_it_builds_xtask_locked_under_a_relative_target() {
     );
     c.env.remove("OPENBF_XTASK_BIN");
     c.env.insert("CARGO_TARGET_DIR".into(), "tgt".into());
-    c.env.insert("CARGO_LOG".into(), cargo_log.display().to_string());
-    c.env.insert("REAL_XTASK".into(), env!("CARGO_BIN_EXE_xtask").into());
+    c.env
+        .insert("CARGO_LOG".into(), cargo_log.display().to_string());
+    c.env
+        .insert("REAL_XTASK".into(), env!("CARGO_BIN_EXE_xtask").into());
     let stub = c.at("target/release/bake").display().to_string();
     c.env.insert("STUB_BAKE".into(), stub);
     // The bake runs from another folder, so its path is made whole too.
     let (_, _, calls) = c.rebake(&["maps"], &[]);
     assert!(!starting(&calls, "map").is_empty(), "{calls:?}");
     let args = std::fs::read_to_string(&cargo_log).unwrap();
-    assert_eq!(args.lines().next(), Some("build --locked -p xtask --release"));
+    assert_eq!(
+        args.lines().next(),
+        Some("build --locked -p xtask --release")
+    );
     assert!(c.at("engine/tgt/release/xtask").is_file());
 }

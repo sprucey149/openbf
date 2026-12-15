@@ -1,6 +1,7 @@
 //! Baked world compatibility identity for a future multiplayer handshake.
 //!
-//! `scripts/world_fingerprint.py` computes this from baked gameplay inputs.
+//! `cargo xtask alignment fingerprint` (engine/xtask/src/alignment/fingerprint.rs)
+//! computes this from baked gameplay inputs.
 //! A match is meaningful only for the same fingerprint schema/coverage and
 //! engine revision; the simulation build identity remains a separate check.
 //! This is a compatibility check, not authentication of another player's data.

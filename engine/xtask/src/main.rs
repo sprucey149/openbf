@@ -6,6 +6,7 @@
 //! Private-only commands live in src/private/, which the public export
 //! drops; build.rs sets cfg xtask_private only when that folder exists.
 
+mod alignment;
 mod check_provisional;
 mod parity;
 mod fidelity;
@@ -54,6 +55,9 @@ fn print_help() {
     for line in sim::HELP.lines() {
         println!("{line}");
     }
+    for line in alignment::HELP.lines() {
+        println!("{line}");
+    }
     #[cfg(xtask_private)]
     for (cmd, help) in private::HELP {
         println!("{cmd:<50}{help}");
@@ -77,6 +81,7 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
         "sim" => sim::run(args),
         "version" => version::run(args),
         "gameplay" => gameplay::run(args),
+        "alignment" => alignment::run(args),
         _ => {
             #[cfg(xtask_private)]
             if let Some(res) = private::run(&cmd, args) {

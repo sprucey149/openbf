@@ -168,10 +168,7 @@ mod bake {
              exit 0\n",
             log = log.display()
         );
-        let bake = write(&dir.join("bake"), script.as_bytes());
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bake
+        write_exe(&dir.join("bake"), script.as_bytes())
     }
 
     fn calls(dir: &Path) -> Vec<String> {

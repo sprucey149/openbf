@@ -80,8 +80,18 @@ fn xtask(args: &[&str]) -> std::process::Output {
         .unwrap()
 }
 
+/// A child cp writes the script, so no handle of this process is open for
+/// writing when a test runs it (else ETXTBSY under parallel tests).
 fn write_exe(path: &Path, text: &str) {
-    std::fs::write(path, text).unwrap();
+    let src = path.with_extension("src");
+    std::fs::write(&src, text).unwrap();
+    assert!(Command::new("cp")
+        .arg(&src)
+        .arg(path)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::remove_file(&src).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 

@@ -550,32 +550,11 @@ fn run_once(g: &Golden, workdir: &Path, tree: &Path, n: usize) -> Result<RunSamp
 }
 
 fn compute_fingerprint(assets: &Path, missions: &Path, game_map: &str) -> (Option<String>, String) {
-    let script = repo_root().join("scripts/world_fingerprint.py");
-    let out = Command::new("python3")
-        .arg(&script)
-        .arg(assets)
-        .arg(missions)
-        .arg(game_map)
-        .output();
-    match out {
-        Ok(o) if o.status.success() => {
-            let txt = String::from_utf8_lossy(&o.stdout);
-            match serde_json::from_str::<Value>(&txt)
-                .ok()
-                .and_then(|v| v.get("sha256").and_then(Value::as_str).map(str::to_owned))
-            {
-                Some(sha) => (Some(sha), String::new()),
-                None => (None, "invalid world_fingerprint output".into()),
-            }
-        }
-        Ok(o) => {
-            let msg = if !o.stderr.is_empty() {
-                String::from_utf8_lossy(&o.stderr).trim().to_owned()
-            } else {
-                String::from_utf8_lossy(&o.stdout).trim().to_owned()
-            };
-            (None, msg)
-        }
+    match crate::alignment::fingerprint::fingerprint(assets, missions, game_map) {
+        Ok(v) => match v.get("sha256").and_then(|s| s.as_str()) {
+            Some(sha) => (Some(sha.to_owned()), String::new()),
+            None => (None, "invalid world_fingerprint output".into()),
+        },
         Err(e) => (None, e.to_string()),
     }
 }

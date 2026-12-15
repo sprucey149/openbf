@@ -60,6 +60,27 @@ pub fn lvl(platform: &str) -> Vec<u8> {
     ])
 }
 
+/// Write an executable script at `path`. A child cp writes it, so this
+/// process never holds it open for writing. Otherwise a fork by another
+/// test thread can inherit that handle, and running the script then fails
+/// with "text file busy" (ETXTBSY).
+#[cfg(unix)]
+pub fn write_exe(path: &Path, data: &[u8]) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let name = path.file_name().unwrap().to_string_lossy();
+    let src = write(&path.with_file_name(format!(".{name}.src")), data);
+    let ok = std::process::Command::new("cp")
+        .arg(&src)
+        .arg(path)
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok, "cp {}", path.display());
+    std::fs::remove_file(&src).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_path_buf()
+}
+
 /// Write `data` at `path`, making its folders.
 pub fn write(path: &Path, data: &[u8]) -> PathBuf {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();

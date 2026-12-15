@@ -109,10 +109,7 @@ mod bake {
              mkdir \"$3/nested\" && echo voice > \"$3/nested/voice.ogg\"\n",
             fail = dir.join("fail").display()
         );
-        let bake = write(&dir.join("stub bake"), script.as_bytes());
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bake, std::fs::Permissions::from_mode(0o755)).unwrap();
-        bake
+        write_exe(&dir.join("stub bake"), script.as_bytes())
     }
 
     /// The index, upper-cased where the filesystem ignores case.
