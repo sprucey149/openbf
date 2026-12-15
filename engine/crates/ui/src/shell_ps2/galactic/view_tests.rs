@@ -9,7 +9,7 @@ use crate::shell_ps2::{Page, ShellMenus};
 use crate::typography::{BODY, ITEM};
 use manifest::hud::HudLayout;
 
-fn hud() -> Hud {
+pub(super) fn hud() -> Hud {
     let empty = HudLayout {
         name: "t".into(),
         nodes: Vec::new(),
@@ -970,24 +970,6 @@ fn credits_print_with_the_ps2_trailing_zero() {
     m.galactic.custom.victory_type = GcVictoryType::CreditsLimit;
     m.galactic.custom.credit_limit = 100;
     assert_eq!(values(&m).rows[3].value.as_deref(), Some("1000 credits"));
-}
-
-/// The Units grid fits between the player strip and the info window, inside
-/// the safe width, and its boxes never overlap.
-#[test]
-fn the_units_grid_sits_between_the_strip_and_the_info_window() {
-    use super::chrome::{INFO_WINDOW, STRIP_Y};
-    use super::view::purchase_unit_rect;
-    use crate::spawn_draw::SAFE_X;
-    let rects: Vec<[f32; 4]> = (0..8).map(purchase_unit_rect).collect();
-    for (i, r) in rects.iter().enumerate() {
-        assert!(r[0] >= SAFE_X[0] && r[2] <= SAFE_X[1], "slot {i} {r:?}");
-        assert!(r[1] >= STRIP_Y[1] && r[3] <= INFO_WINDOW[1], "slot {i} {r:?}");
-        for (j, q) in rects.iter().enumerate().skip(i + 1) {
-            let apart = r[2] <= q[0] || q[2] <= r[0] || r[3] <= q[1] || q[3] <= r[1];
-            assert!(apart, "slots {i} and {j} overlap");
-        }
-    }
 }
 
 /// The shop with eight units and keyboard prompts (key caps in the L1 / R1

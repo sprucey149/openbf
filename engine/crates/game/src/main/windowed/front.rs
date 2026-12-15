@@ -1596,7 +1596,7 @@ impl App {
             if let Some(keep) = name_done {
                 pending_name = Some(keep);
             }
-            let (cam, planet_draws) = if front.menus.page == ui::shell_ps2::Page::GalacticConquest
+            let (cam, planet_draws, planet_skinned) = if front.menus.page == ui::shell_ps2::Page::GalacticConquest
                 && front.menus.galactic.uses_galaxy_scene()
                 && !front.menus.covered
             {
@@ -1615,10 +1615,11 @@ impl App {
                 ) {
                     let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
-                    gv.set_showcase(galaxy::GalaxyView::showcase_for_ui(
-                        &front.menus.galactic,
-                        state,
-                    ));
+                    gv.preload_player_units(state, r);
+                    gv.set_showcase(
+                        galaxy::GalaxyView::showcase_for_ui(&front.menus.galactic, state),
+                        r,
+                    );
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);
                     // [ours] Mouse edge pan, on the galaxy map only (galaxy/pan.rs).
@@ -1629,9 +1630,9 @@ impl App {
                     let frame = gv.advance_and_build(state, dt);
                     r.set_point_lights(frame.lights);
                     r.set_particles(frame.particles);
-                    (frame.camera, frame.draws)
+                    (frame.camera, frame.draws, frame.skinned)
                 } else {
-                    (Camera::default(), Vec::new())
+                    (Camera::default(), Vec::new(), Vec::new())
                 }
             } else {
                 front.galaxy_load_failed = false;
@@ -1639,12 +1640,14 @@ impl App {
                     r.clear_scene();
                     r.set_particles(Vec::new());
                 }
-                campaign::planet_for_frame(&mut front, &self.assets_dir, r, dt)
+                let (cam, draws) = campaign::planet_for_frame(&mut front, &self.assets_dir, r, dt);
+                (cam, draws, Vec::new())
             };
             let view = &mut front.view;
-            if let Err(e) = r.render_with_overlay(
+            if let Err(e) = r.render_frame(
                 &cam,
                 &planet_draws,
+                &planet_skinned,
                 [0.0, 0.0, 0.0, 1.0],
                 Some(&mut |dev, q, enc, target, size| {
                     if let Some(v) = view.as_mut() {

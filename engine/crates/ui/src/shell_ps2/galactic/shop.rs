@@ -4,7 +4,7 @@
 //! parts. The 3D cards and ship are the game's (front/galaxy/showcase.rs).
 
 use super::chrome::{gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, GcTab, UNAFFORDABLE_TINT};
-use super::view::{gc_credits, purchase_unit_rect, waiting_line, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE};
+use super::view::{gc_credits, waiting_line, PURCHASE_FLEET_BAR};
 use super::GcExtraInput;
 use super::{wrap_step, GcPurchaseTab, GcUiCommand, GcUiState};
 use crate::hud_draw::Ctx;
@@ -34,6 +34,24 @@ fn shoulder_label(to: Option<GcPurchaseTab>) -> &'static str {
     to.map_or("Move", GcPurchaseTab::label)
 }
 
+/// The Units carousel's order (purchase_unit main pc 18: the
+/// `ifs_purchase_unit_types` list). A unit not in it (a mod's) comes after.
+pub const UNIT_ORDER: [&str; 8] = [
+    "soldier", "assault", "sniper", "engineer", "officer", "special", "pilot", "marine",
+];
+
+/// Put the shop's units in the carousel's order; units the PS2 list does not
+/// name follow in their own order.
+pub fn sort_units(units: &mut [super::GcShopItem]) {
+    let rank = |id: &str| {
+        UNIT_ORDER
+            .iter()
+            .position(|u| *u == id)
+            .unwrap_or(UNIT_ORDER.len())
+    };
+    units.sort_by_key(|u| rank(&u.id));
+}
+
 pub(super) fn step_purchase(gc: &mut GcUiState, input: MenuInput, extra: GcExtraInput) -> Step {
     if input.back {
         gc.screen = gc.return_screen;
@@ -49,17 +67,15 @@ pub(super) fn step_purchase(gc: &mut GcUiState, input: MenuInput, extra: GcExtra
         }
         return (None, false, Some(MenuSound::Select));
     }
-    // Bonus: the arc runs left to right and stops at its ends. [ours] The
-    // Units grid: left / right one box, up / down one row (two boxes).
-    // replace: the PS2's soldier carousel.
+    // Bonus: the arc runs left to right and stops at its ends. Units: the
+    // carousel turns one soldier left or right (purchase_unit Input_GeneralLeft
+    // / Right). [ours] It wraps at its ends, and up / down do nothing.
+    // trace: purchase_unit Input_GeneralLeft / Right / Up / Down.
     let step = match gc.purchase_tab {
         GcPurchaseTab::Cards => {
             isize::from(input.right || input.down) - isize::from(input.left || input.up)
         }
-        GcPurchaseTab::Units => {
-            isize::from(input.right) - isize::from(input.left)
-                + 2 * (isize::from(input.down) - isize::from(input.up))
-        }
+        GcPurchaseTab::Units => isize::from(input.right) - isize::from(input.left),
         GcPurchaseTab::Fleet => 0,
     };
     let count = gc.purchase_row_count();
@@ -321,7 +337,7 @@ pub(crate) fn card_pick_chrome(gc: &GcUiState, icons: Icons) -> GcChrome {
 }
 
 impl Ctx<'_> {
-    /// The purchase screens: the Units grid or the Build Fleet bar (the
+    /// The purchase screens: the Units boxes or the Build Fleet bar (the
     /// cards and ship are 3D, drawn by the game), then the chrome.
     pub(super) fn purchase_page(
         &mut self,
@@ -333,46 +349,20 @@ impl Ctx<'_> {
     ) {
         let centre = screen_at(size, Anchor::Centre);
         match gc.purchase_tab {
-            // [ours] A 2 x 4 grid of boxes; owned and unaffordable shown by
-            // colour as on the PS2 (no lock icon). replace: the PS2's 3D
-            // soldier carousel (purchase_unit f20-f24).
+            // The soldiers are 3D (the game's). [ours] A unit with no model
+            // (a mod side's, the droideka) is a named box where it stands.
+            // replace: its own model.
             GcPurchaseTab::Units => {
-                let first = (gc.cursor / PURCHASE_UNIT_PAGE) * PURCHASE_UNIT_PAGE;
-                let last = (first + PURCHASE_UNIT_PAGE).min(gc.shop_units.len());
-                for (slot, i) in (first..last).enumerate() {
-                    let item = &gc.shop_units[i];
-                    let rect = purchase_unit_rect(slot);
-                    self.bordered(&centre, rect);
-                    let focused = i == gc.cursor;
-                    if focused {
-                        let inner = [rect[0] + 4.0, rect[1] + 4.0, rect[2] - 4.0, rect[3] - 4.0];
-                        self.cursor_box(&centre, inner);
-                    }
-                    let usable = item.affordable && gc.can_act;
-                    let name_tint = if item.owned {
-                        (gc_team_rgb(Some(gc.active_side)), 0.92)
-                    } else if focused {
-                        tint::TITLE
-                    } else if usable {
-                        tint::BODY
-                    } else {
-                        tint::UNSELECTED
+                let bare = gc
+                    .overlay
+                    .cards
+                    .iter()
+                    .filter(|c| gc.overlay.bare_units.contains(&c.index));
+                for card in bare.rev() {
+                    let Some(item) = gc.shop_units.get(card.index) else {
+                        continue;
                     };
-                    // The name on the box's first line, its price or
-                    // "Recruited" on the second, so neither cuts the other.
-                    let room = rect[2] - rect[0] - 20.0;
-                    let name = self.ellipsized(&LIST, &item.name, room);
-                    let at = (rect[0] + 10.0, rect[1] + 9.0);
-                    self.text(&centre, &LIST, &name, at, HAlign::Left, name_tint);
-                    let (value, value_tint) = if item.owned {
-                        ("Recruited".to_owned(), tint::UNSELECTED)
-                    } else if usable {
-                        (gc_credits(item.cost), tint::TITLE)
-                    } else {
-                        (gc_credits(item.cost), UNAFFORDABLE_TINT)
-                    };
-                    let at = (rect[2] - 10.0, rect[3] - 9.0 - LIST.size);
-                    self.text(&centre, &LIST, &value, at, HAlign::Right, value_tint);
+                    self.bare_unit(gc, &centre, size, card.rect, item, card.index == gc.cursor);
                 }
             }
             GcPurchaseTab::Cards => {}
@@ -399,6 +389,58 @@ impl Ctx<'_> {
         }
         let chrome = purchase_chrome(gc, self.art.icons, back);
         self.gc_chrome(gc, size, &chrome);
+    }
+
+    /// A unit with no model: a box over its place (`rect`, window pixels)
+    /// with its name, and its price or "Recruited", coloured as the PS2
+    /// colours its words (no lock icon).
+    fn bare_unit(
+        &mut self,
+        gc: &GcUiState,
+        centre: &crate::hud_draw::Screen,
+        size: [f32; 2],
+        rect: [f32; 4],
+        item: &super::GcShopItem,
+        focused: bool,
+    ) {
+        let a = super::hit::centre_units([rect[0], rect[1]], size);
+        let b = super::hit::centre_units([rect[2], rect[3]], size);
+        let rect = [a[0], a[1], b[0], b[1]];
+        self.bordered(centre, rect);
+        if focused {
+            let inner = [rect[0] + 4.0, rect[1] + 4.0, rect[2] - 4.0, rect[3] - 4.0];
+            self.cursor_box(centre, inner);
+        }
+        let usable = item.affordable && gc.can_act;
+        let name_tint = if item.owned {
+            (gc_team_rgb(Some(gc.active_side)), 0.92)
+        } else if focused {
+            tint::TITLE
+        } else if usable {
+            tint::BODY
+        } else {
+            tint::UNSELECTED
+        };
+        let room = (rect[2] - rect[0] - 8.0).max(0.0);
+        let name = self.ellipsized(&LIST, &item.name, room);
+        let mid = 0.5 * (rect[0] + rect[2]);
+        self.text(
+            centre,
+            &LIST,
+            &name,
+            (mid, rect[1] + 6.0),
+            HAlign::Center,
+            name_tint,
+        );
+        let (value, value_tint) = if item.owned {
+            ("Recruited".to_owned(), tint::UNSELECTED)
+        } else if usable {
+            (gc_credits(item.cost), tint::TITLE)
+        } else {
+            (gc_credits(item.cost), UNAFFORDABLE_TINT)
+        };
+        let at = (mid, rect[3] - 6.0 - LIST.size);
+        self.text(centre, &LIST, &value, at, HAlign::Center, value_tint);
     }
 
     /// Card Pick: the cards are 3D (the game's); this is the chrome.

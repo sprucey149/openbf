@@ -5,10 +5,7 @@
 
 use super::chrome::{shoulder_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP};
 use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
-use super::view::{
-    self, purchase_unit_rect, sides_seat_rect, GcPage, PURCHASE_FLEET_BAR, PURCHASE_UNIT_PAGE,
-    SIDES_CONFIRM_BAR,
-};
+use super::view::{self, sides_seat_rect, GcPage, PURCHASE_FLEET_BAR, SIDES_CONFIRM_BAR};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
@@ -91,7 +88,7 @@ fn inside([x0, y0, x1, y1]: [f32; 4], [x, y]: [f32; 2]) -> bool {
 }
 
 /// A window point in the centred 4:3 shell screen's units.
-fn centre_units(point: [f32; 2], size: [f32; 2]) -> [f32; 2] {
+pub(super) fn centre_units(point: [f32; 2], size: [f32; 2]) -> [f32; 2] {
     let box_w = 4.0 / 3.0 * size[1];
     [
         (point[0] - (size[0] - box_w) * 0.5) / (box_w / 512.0),
@@ -224,12 +221,15 @@ pub fn gc_target_at(
             let c = centre_units(point, size);
             let buyable = |owned: bool, affordable: bool| !owned && affordable && gc.can_act;
             match gc.purchase_tab {
+                // The drawn soldiers, nearest first: the focused one
+                // recruits, another turns the carousel to it.
                 GcPurchaseTab::Units => {
-                    let first = (gc.cursor / PURCHASE_UNIT_PAGE) * PURCHASE_UNIT_PAGE;
-                    let last = (first + PURCHASE_UNIT_PAGE).min(gc.shop_units.len());
-                    let i = (first..last).find(|&i| inside(purchase_unit_rect(i - first), c))?;
-                    let item = &gc.shop_units[i];
-                    buyable(item.owned, item.affordable).then_some(GcTarget::Row(i))
+                    let unit = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
+                    let item = gc.shop_units.get(unit.index)?;
+                    if unit.index != gc.cursor {
+                        return Some(GcTarget::Card(unit.index));
+                    }
+                    buyable(item.owned, item.affordable).then_some(GcTarget::Row(unit.index))
                 }
                 // The drawn cards, nearest first: the focused one buys,
                 // another turns the arc to it.

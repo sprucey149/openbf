@@ -30,6 +30,8 @@ mod nav;
 pub(super) mod pan;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
+#[path = "galaxy/units.rs"]
+mod units;
 #[cfg(test)]
 #[path = "galaxy/tests.rs"]
 mod tests;
@@ -121,6 +123,8 @@ pub(super) struct GalaxyFrame {
     pub(super) draws: Vec<DrawCmd>,
     pub(super) lights: Vec<PointLight>,
     pub(super) particles: Vec<ParticleDraw>,
+    /// The Units carousel's soldiers.
+    pub(super) skinned: Vec<render::SkinnedDrawCmd>,
 }
 
 /// Visual state of a projected site beacon (§4.3, §4.10).
@@ -190,6 +194,7 @@ pub(super) struct GalaxyView {
     card_templates: HashMap<String, Vec<(usize, Mat4)>>,
     standin_globe: Vec<(usize, Mat4)>,
     showcase: GalaxyShowcase,
+    units: units::UnitShowcase,
     /// Half the card plate's width and height (gal_shell_empty's bounds).
     card_half: [f32; 2],
     /// `<node>_camera` poses (keyed by lowercase node stem).
@@ -906,6 +911,7 @@ impl GalaxyView {
             card_templates,
             standin_globe,
             showcase: GalaxyShowcase::None,
+            units: Default::default(),
             card_half,
             cameras,
             globe_radii,
@@ -1243,7 +1249,9 @@ impl GalaxyView {
 
         // The camera-space cards or ship over the scene, dimmed behind cards.
         let scene_draws = draws.len();
-        let showcase_lights = self.push_showcase(&mut draws);
+        self.step_units(dt);
+        let mut skinned = Vec::new();
+        let showcase_lights = self.push_showcase(&mut draws, &mut skinned);
 
         let mut lights = match &self.camera_mode {
             GalaxyCameraMode::Overview => self.overview_lights.clone(),
@@ -1311,6 +1319,7 @@ impl GalaxyView {
             draws,
             lights,
             particles,
+            skinned,
         }
     }
 
@@ -1431,6 +1440,7 @@ impl GalaxyView {
             );
         } else if matches!(gc_ui.screen, GcScreen::Purchase | GcScreen::CardPick) {
             overlay.cards = self.showcase_cards(gc_ui, state, viewport);
+            overlay.bare_units = self.bare_units();
         } else if gc_ui.screen == GcScreen::BodyView {
             if let Some(body) = gc_ui.current_body() {
                 for bcn in self.project_site_beacons(state, &body.id, viewport) {

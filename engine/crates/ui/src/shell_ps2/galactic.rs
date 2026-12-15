@@ -463,8 +463,10 @@ pub struct GcViewportOverlay {
     pub bodies: Vec<GcProjectedBody>,
     pub fleets: Vec<GcProjectedFleet>,
     pub beacons: Vec<GcProjectedBeacon>,
-    /// The 3D cards on the Bonus and Card Pick screens, nearest first.
+    /// The 3D cards (Bonus, Card Pick) or soldiers (Units), nearest first.
     pub cards: Vec<GcProjectedCard>,
+    /// Units with no model, drawn as named boxes at their `cards` place.
+    pub bare_units: Vec<usize>,
     /// Elapsed animation clock in seconds (drives cursor/fleet pulse and lane scroll).
     pub clock: f32,
 }
@@ -1578,6 +1580,7 @@ pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
 pub use saves::{SaveAsk, SaveAskKind};
 use saves::step_saves;
+pub use shop::{sort_units, UNIT_ORDER};
 use shop::{step_card_pick, step_purchase};
 pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
 

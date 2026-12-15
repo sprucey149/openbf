@@ -901,6 +901,7 @@ mod water;
 pub use water::WaterFeet;
 mod saber;
 mod saber_trail;
+pub mod shell;
 mod tracked;
 pub use tracked::TrackedGun;
 

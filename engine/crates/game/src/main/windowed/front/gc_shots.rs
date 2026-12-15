@@ -71,12 +71,15 @@ impl Shots {
         anims.advance(&menus.galactic, 2.0);
         menus.on_page = 5.0;
         let size = self.size.map(|v| v as f32);
-        let (cam, draws) = match session.shown_state() {
+        let (cam, draws, skinned) = match session.shown_state() {
             Some(state) if menus.galactic.uses_galaxy_scene() => {
                 let mode = GalaxyView::mode_for_ui(&menus.galactic);
                 self.galaxy.set_camera_mode(mode);
-                self.galaxy
-                    .set_showcase(GalaxyView::showcase_for_ui(&menus.galactic, state));
+                self.galaxy.preload_player_units(state, &mut self.r);
+                self.galaxy.set_showcase(
+                    GalaxyView::showcase_for_ui(&menus.galactic, state),
+                    &mut self.r,
+                );
                 self.galaxy.set_viewport(size);
                 self.galaxy.snap_camera(state);
                 let mut frame = self.galaxy.advance_and_build(state, 1.0 / 60.0);
@@ -88,18 +91,18 @@ impl Shots {
                 self.r.set_point_lights(frame.lights);
                 self.r.set_particles(frame.particles);
                 menus.galactic.overlay = self.galaxy.build_ui_overlay(state, &menus.galactic, size);
-                (frame.camera, frame.draws)
+                (frame.camera, frame.draws, frame.skinned)
             }
             _ => {
                 self.r.set_particles(Vec::new());
                 menus.galactic.overlay = Default::default();
-                (render::Camera::default(), Vec::new())
+                (render::Camera::default(), Vec::new(), Vec::new())
             }
         };
         let movie = !menus.galactic.uses_galaxy_scene() && self.movie_frame(menus);
         self.view
             .update_shell_galactic(menus, movie, &anims, self.size);
-        self.paint(&cam, &draws);
+        self.paint_with(&cam, &draws, &skinned);
         save(&self.out, name, &self.r);
     }
 
@@ -118,11 +121,21 @@ impl Shots {
     }
 
     fn paint(&mut self, cam: &render::Camera, draws: &[render::DrawCmd]) {
+        self.paint_with(cam, draws, &[]);
+    }
+
+    fn paint_with(
+        &mut self,
+        cam: &render::Camera,
+        draws: &[render::DrawCmd],
+        skinned: &[render::SkinnedDrawCmd],
+    ) {
         let view = &mut self.view;
         self.r
-            .render_with_overlay(
+            .render_frame(
                 cam,
                 draws,
+                skinned,
                 [0.0, 0.0, 0.0, 1.0],
                 Some(&mut |dev, q, enc, target, size| view.paint(dev, q, enc, target, size)),
             )

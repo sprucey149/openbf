@@ -140,24 +140,6 @@ fn site_owner_line(site: &super::GcSiteSummary) -> String {
     }
 }
 
-/// [ours] The Units grid: 2 columns x 4 rows of boxes, in centred shell
-/// units. replace: the PS2's soldier carousel (purchase_unit f20-f24).
-pub(crate) const PURCHASE_UNIT_PAGE: usize = 8;
-
-/// [ours] The Units grid box for `slot` (0..8): two columns across the
-/// safe width, four rows between the player strip and the info window.
-/// replace: the carousel.
-pub(crate) fn purchase_unit_rect(slot: usize) -> [f32; 4] {
-    use super::chrome::{INFO_WINDOW, STRIP_Y};
-    let (gap, inset) = (6.0, 4.0);
-    let top = STRIP_Y[1] + inset;
-    let pitch = (INFO_WINDOW[1] - inset - top) / 4.0;
-    let w = (SAFE_X[1] - SAFE_X[0] - gap) * 0.5;
-    let x0 = SAFE_X[0] + (slot % 2) as f32 * (w + gap);
-    let y0 = top + (slot / 2) as f32 * pitch;
-    [x0, y0, x0 + w, y0 + pitch - gap]
-}
-
 /// [ours] The Build Fleet bar above the info window. replace: the inline
 /// build on the galaxy screen (fleet main.f8).
 pub(crate) const PURCHASE_FLEET_BAR: [f32; 4] = [106.0, 288.0, 406.0, 288.0 + ROW_H];

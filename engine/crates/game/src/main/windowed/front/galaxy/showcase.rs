@@ -8,7 +8,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use core::fmath::FloatExt;
 use galactic::GcState;
 use glam::{Mat4, Vec3};
-use render::{DrawCmd, PointLight};
+use render::{DrawCmd, PointLight, Renderer};
 
 use super::GalaxyView;
 
@@ -27,6 +27,11 @@ pub(in super::super) enum GalaxyShowcase {
     PurchaseFleet { fleet_class: String },
     /// Card Pick: the side's held cards in a row.
     BattleCardPick { cards: Vec<String>, selected: usize },
+    /// The Units screen: the side's soldiers on a carousel (units.rs).
+    PurchaseUnits {
+        units: Vec<super::units::ShowcaseUnit>,
+        selected: usize,
+    },
 }
 
 // Bonus arc (purchase_tech main pc 1-12, f29, f30 pc 62): card i at angle
@@ -321,6 +326,27 @@ impl GalaxyView {
                     .unwrap_or_else(|| "gal_prp_moncalamaricruiser".to_owned());
                 GalaxyShowcase::PurchaseFleet { fleet_class }
             }
+            GcScreen::Purchase if gc.purchase_tab == GcPurchaseTab::Units => {
+                let side = state
+                    .galaxy
+                    .era
+                    .sides
+                    .get(usize::from(gc.active_side))
+                    .map(|s| s.to_ascii_lowercase())
+                    .unwrap_or_default();
+                let units = gc
+                    .shop_units
+                    .iter()
+                    .map(|u| super::units::ShowcaseUnit {
+                        model: super::units::shell_model(&side, &u.id),
+                        owned: u.owned,
+                    })
+                    .collect();
+                GalaxyShowcase::PurchaseUnits {
+                    units,
+                    selected: gc.cursor,
+                }
+            }
             GcScreen::CardPick => {
                 let cards = gc
                     .card_pick_choices
@@ -336,8 +362,10 @@ impl GalaxyView {
         }
     }
 
-    pub(in super::super) fn set_showcase(&mut self, showcase: GalaxyShowcase) {
+    /// Show `showcase`, loading any soldier it stands into `r`.
+    pub(in super::super) fn set_showcase(&mut self, showcase: GalaxyShowcase, r: &mut Renderer) {
         self.showcase = showcase;
+        self.load_unit_models(r);
     }
 
     /// The pointer's boxes for the cards `gc` shows, nearest first, in the
@@ -355,6 +383,7 @@ impl GalaxyView {
             GalaxyShowcase::BattleCardPick { cards, selected } => {
                 card_pick_row(cards.len(), selected)
             }
+            GalaxyShowcase::PurchaseUnits { .. } => return self.unit_boxes(viewport),
             _ => Vec::new(),
         };
         places
@@ -376,7 +405,15 @@ impl GalaxyView {
     }
 
     /// Push the showcase's draws; returns its lights (none when empty).
-    pub(super) fn push_showcase(&self, draws: &mut Vec<DrawCmd>) -> Vec<PointLight> {
+    pub(super) fn push_showcase(
+        &self,
+        draws: &mut Vec<DrawCmd>,
+        skinned: &mut Vec<render::SkinnedDrawCmd>,
+    ) -> Vec<PointLight> {
+        if let GalaxyShowcase::PurchaseUnits { .. } = self.showcase {
+            self.push_units(draws, skinned);
+            return Vec::new();
+        }
         if self.showcase == GalaxyShowcase::None {
             return Vec::new();
         }
@@ -427,7 +464,7 @@ impl GalaxyView {
                     card(draws, &cards[p.index], &p);
                 }
             }
-            GalaxyShowcase::None => {}
+            GalaxyShowcase::None | GalaxyShowcase::PurchaseUnits { .. } => {}
         }
         // [ours] A key and a fill light on the camera. The PS2 uses
         // ifs_purchase_lighting (ambient 0.25 grey, a white directional

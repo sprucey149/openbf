@@ -1570,6 +1570,7 @@ impl GcSession {
                 }
             })
             .collect();
+        ui::shell_ps2::galactic::sort_units(&mut ui.shop_units);
 
         // Shop cards (sorted by Card::order then id)
         let mut cards: Vec<(&String, &manifest::galactic::Card)> =
