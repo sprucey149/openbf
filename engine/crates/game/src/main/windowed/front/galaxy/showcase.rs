@@ -37,20 +37,53 @@ pub(super) const ARC_RADIUS_SELECTED: f32 = 29.0;
 pub(super) const ARC_STEP: f32 = 0.25;
 pub(super) const ARC_Y: f32 = -2.0;
 pub(super) const ARC_Z: f32 = -55.0;
-// Held slots (purchase_tech main pc 14-23, f30 pc 73-94).
+/// The arc's container: ScreenRelative (0.5, 0.5), model depth 0.01
+/// (purchase_tech f30 pc 43-51, main pc 30).
+const ARC_ANCHOR: [f32; 2] = [0.5, 0.5];
+const ARC_DEPTH: f32 = 0.01;
+// Held slots (purchase_tech main pc 14-23, f26, f30 pc 66-94): x, y, z go
+// to both the model's translation and its element position.
 pub(super) const HELD_X: [f32; 3] = [-8.625, -2.875, 2.875];
 pub(super) const HELD_Y: f32 = 4.5;
 pub(super) const HELD_Z: f32 = -35.0;
+/// The slots' container: ScreenRelative (1, 0), model depth 0.015.
+const HELD_ANCHOR: [f32; 2] = [1.0, 0.0];
+const HELD_DEPTH: f32 = 0.015;
 // Card Pick row (battle_card f0 pc 111-121): x = (i - n / 2) * 6 with the
-// script's 1-based i, y 0, z -25.
+// script's 1-based i, y 0, z -25. The models sit straight on the screen
+// (no container, anchor (0, 0)), depth 0.01 (main pc 67).
 pub(super) const PICK_STEP: f32 = 6.0;
 pub(super) const PICK_Z: f32 = -25.0;
-/// The vertical field of view the PS2 draws its shell models with, about
-/// 60 deg: a focal length of 380-420 shell units (of 448) measured from the
-/// held slots' spacing and the arc's cards (PCSX2 frames 06, 09). The scene
-/// camera's own fov differs per zoom. measure: trace the shell model pass's
-/// projection in the ELF.
-pub(super) const SHELL_FOV_Y: f32 = 60.0 * PI / 180.0;
+const PICK_DEPTH: f32 = 0.01;
+
+// The PS2 shell's model pass, checked against the original game
+// (SWBFRNT2.ELF): the scene draw FUN_005a3d40 (0x5a3d40) puts each
+// top-level element at its ScreenRelative anchor on a 512 x 448 screen,
+// mapped through the safe area (0.05 + 0.9 a), at (512 (x - 0.5),
+// -384 (y - 0.5), -443.4) with axes diag(1.0221, -0.857, 1). The model
+// draw FUN_0059f6c8 (0x59f6c8, via FUN_0059fdb0) flips that y axis and
+// multiplies the whole parent translation by the model's depth, then
+// places the model at its own translation in those axes. The camera sees
+// 30 deg either side across the 512 units.
+
+/// The shell screen's width in its own units.
+const SHELL_W: f32 = 512.0;
+/// The plane the anchors sit on: 256 / tan 30 deg (FUN_005a3d40).
+const SHELL_PLANE: f32 = 443.405_4;
+/// Model axes in the shell camera: x by 0x3f443fe6 (DAT_007c56e8) x 4/3,
+/// y by 384 / 448 (FUN_005a3d40).
+pub(super) const SHELL_AXES: [f32; 2] = [1.022_133, 384.0 / 448.0];
+/// The safe area the anchors map through: 0.05 + 0.9 a on both axes
+/// (top-level containers set UseSafezone, FUN_001809a0; the safe area is
+/// 460.8 x 403.2 from (25.6, 22.4)).
+const SAFE_OFFSET: f32 = 0.05;
+const SAFE_SCALE: f32 = 0.9;
+/// The shell camera's vertical field of view: tan(fov / 2) = 0.75 tan 30
+/// deg, a 4:3 frustum 60 deg across (FUN_005a3d40).
+pub(super) const SHELL_FOV_Y: f32 = 0.817_275_7;
+/// `[ours]` The Build Fleet ship's projection, kept from before the shell
+/// pass was traced. replace: the inline build on the galaxy screen.
+const FLEET_FOV_Y: f32 = 60.0 * PI / 180.0;
 /// Half the card plate's width and height when the bake lacks
 /// gal_shell_empty (its bounds otherwise).
 pub(super) const CARD_HALF_FALLBACK: [f32; 2] = [2.902, 3.140_007];
@@ -124,16 +157,32 @@ pub(super) fn dim_for_cards(
     }
 }
 
-/// One card placed in camera space.
+/// One card placed in the shell camera's space.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct CardPlace {
     pub index: usize,
+    /// The model's origin in the shell camera (shell_place).
     pub pos: Vec3,
     /// Turn about the camera's up axis.
     pub yaw: f32,
     /// The PS2's alpha for the card. [ours] Drawn as a darkening.
     /// replace: blended card draws.
     pub shade: f32,
+}
+
+/// Where the shell pass puts a model's origin in its camera: `anchor` is
+/// its top-level container's ScreenRelative, `elem` the element positions
+/// down to the model (screen units, y down), `depth` the model's depth and
+/// `t` its own translation.
+pub(super) fn shell_place(anchor: [f32; 2], elem: Vec3, depth: f32, t: Vec3) -> Vec3 {
+    let [ax, ay] = anchor.map(|a| SAFE_OFFSET + SAFE_SCALE * a);
+    let [kx, ky] = SHELL_AXES;
+    let parent = Vec3::new(
+        SHELL_W * (ax - 0.5) + kx * elem.x,
+        -0.75 * SHELL_W * (ay - 0.5) - ky * elem.y,
+        -SHELL_PLANE + elem.z,
+    );
+    depth * parent + Vec3::new(kx * t.x, ky * t.y, t.z)
 }
 
 /// The Bonus arc's visible cards, nearest first. [ours] They jump to
@@ -151,9 +200,10 @@ pub(super) fn bonus_arc(n: usize, selected: usize) -> Vec<CardPlace> {
             } else {
                 ARC_RADIUS
             };
+            let t = Vec3::new(r * a.sin(), ARC_Y, ARC_Z + r * c);
             Some(CardPlace {
                 index: i,
-                pos: Vec3::new(r * a.sin(), ARC_Y, ARC_Z + r * c),
+                pos: shell_place(ARC_ANCHOR, Vec3::ZERO, ARC_DEPTH, t),
                 // [ours] Faces out from the arc's centre.
                 // trace: the ifs_purchase_tech_rotate quaternion (f8 pc 46-76).
                 yaw: a,
@@ -166,29 +216,40 @@ pub(super) fn bonus_arc(n: usize, selected: usize) -> Vec<CardPlace> {
     out
 }
 
-/// A held slot's centre.
+/// A held slot's centre. The script gives the slot's x, y, z to the model
+/// both as its translation and as its element position.
 pub(super) fn held_slot(slot: usize) -> Vec3 {
-    Vec3::new(HELD_X[slot.min(2)], HELD_Y, HELD_Z)
+    let t = Vec3::new(HELD_X[slot.min(2)], HELD_Y, HELD_Z);
+    shell_place(HELD_ANCHOR, t, HELD_DEPTH, t)
 }
 
 /// The Card Pick row: alpha 1 for the selected card, 0.5 for the others
 /// (every held card is usable here). The selected card does not move.
 pub(super) fn card_pick_row(n: usize, selected: usize) -> Vec<CardPlace> {
     (0..n)
-        .map(|i| CardPlace {
-            index: i,
-            pos: Vec3::new((i as f32 + 1.0 - n as f32 * 0.5) * PICK_STEP, 0.0, PICK_Z),
-            yaw: 0.0,
-            shade: if i == selected { 1.0 } else { 0.5 },
+        .map(|i| {
+            let x = (i as f32 + 1.0 - n as f32 * 0.5) * PICK_STEP;
+            let t = Vec3::new(x, 0.0, PICK_Z);
+            CardPlace {
+                index: i,
+                pos: shell_place([0.0, 0.0], Vec3::ZERO, PICK_DEPTH, t),
+                yaw: 0.0,
+                shade: if i == selected { 1.0 } else { 0.5 },
+            }
         })
         .collect()
 }
 
-/// Camera space as the shell pass sees it under a camera of `fov_y`: x and
-/// y scaled so a point projects where SHELL_FOV_Y would put it.
-pub(super) fn shell_projection(fov_y: f32) -> Mat4 {
-    let k = (0.5 * fov_y).tan() / (0.5 * SHELL_FOV_Y).tan();
+/// Camera space as a pass of `shell_fov` sees it under a camera of
+/// `fov_y`: x and y scaled so a point projects where `shell_fov` puts it.
+pub(super) fn shell_projection(fov_y: f32, shell_fov: f32) -> Mat4 {
+    let k = (0.5 * fov_y).tan() / (0.5 * shell_fov).tan();
     Mat4::from_scale(Vec3::new(k, k, 1.0))
+}
+
+/// The model's own axes in the shell camera (SHELL_AXES).
+fn shell_axes() -> Mat4 {
+    Mat4::from_scale(Vec3::new(SHELL_AXES[0], SHELL_AXES[1], 1.0))
 }
 
 /// A placed card's model matrix in camera space. The gal_shell plates lie
@@ -196,7 +257,7 @@ pub(super) fn shell_projection(fov_y: f32) -> Mat4 {
 /// Z stands them up facing the camera.
 pub(super) fn card_model(p: &CardPlace) -> Mat4 {
     let upright = Mat4::from_rotation_z(PI) * Mat4::from_rotation_x(-FRAC_PI_2);
-    Mat4::from_translation(p.pos) * Mat4::from_rotation_y(p.yaw) * upright
+    Mat4::from_translation(p.pos) * shell_axes() * Mat4::from_rotation_y(p.yaw) * upright
 }
 
 /// The window box (pixels) a camera-space card covers, or None behind the eye.
@@ -207,7 +268,7 @@ pub(super) fn card_rect(
     half: [f32; 2],
 ) -> Option<[f32; 4]> {
     let focal = 0.5 * viewport[1] / (0.5 * fov_y).tan();
-    let turn = Mat4::from_rotation_y(p.yaw);
+    let turn = shell_axes() * Mat4::from_rotation_y(p.yaw);
     let mut r = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
         let q = p.pos + turn.transform_vector3(Vec3::new(sx * half[0], sy * half[1], 0.0));
@@ -320,7 +381,7 @@ impl GalaxyView {
             return Vec::new();
         }
         let cam_world = self.camera.view().inverse();
-        let shell = cam_world * shell_projection(self.camera.fov_y);
+        let shell = cam_world * shell_projection(self.camera.fov_y, SHELL_FOV_Y);
         let card = |draws: &mut Vec<DrawCmd>, key: &str, p: &CardPlace| {
             if let Some(tpl) = self.card_template(key) {
                 let s = p.shade;
@@ -357,7 +418,8 @@ impl GalaxyView {
                         * Mat4::from_rotation_x(0.28)
                         * Mat4::from_rotation_y(self.clock * 0.55 + 0.6)
                         * Mat4::from_scale(Vec3::splat(scale));
-                    self.push_xform_draws(tpl, shell * local, None, draws);
+                    let fleet = cam_world * shell_projection(self.camera.fov_y, FLEET_FOV_Y);
+                    self.push_xform_draws(tpl, fleet * local, None, draws);
                 }
             }
             GalaxyShowcase::BattleCardPick { cards, selected } => {

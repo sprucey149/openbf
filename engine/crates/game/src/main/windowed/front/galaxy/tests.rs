@@ -793,15 +793,18 @@ fn a_space_site_does_not_count_toward_the_site_list() {
 
 #[test]
 fn the_bonus_arc_and_card_rows_sit_at_the_ps2_places() {
-    use super::showcase::{bonus_arc, card_pick_row, held_slot};
+    use super::showcase::{bonus_arc, card_pick_row, held_slot, shell_place, SHELL_AXES};
+    let [kx, ky] = SHELL_AXES;
     // The selected card on the radius-29 arc in front, its neighbours on
-    // radius 25 at 0.25 rad steps, nearest first; cos <= 0 is culled.
+    // radius 25 at 0.25 rad steps, nearest first; cos <= 0 is culled. The
+    // arc's container sits at the screen centre: depth 0.01 pushes it back
+    // by 4.434.
     let arc = bonus_arc(20, 2);
     assert_eq!(arc[0].index, 2);
-    assert!((arc[0].pos - Vec3::new(0.0, -2.0, -26.0)).length() < 1e-4);
+    assert!((arc[0].pos - Vec3::new(0.0, -2.0 * ky, -26.0 - 4.434)).length() < 1e-3);
     let next = arc.iter().find(|p| p.index == 3).unwrap();
-    let want = Vec3::new(25.0 * 0.25f32.sin(), -2.0, -55.0 + 25.0 * 0.25f32.cos());
-    assert!((next.pos - want).length() < 1e-4);
+    let t = Vec3::new(25.0 * 0.25f32.sin(), -2.0, -55.0 + 25.0 * 0.25f32.cos());
+    assert!((next.pos - shell_place([0.5, 0.5], Vec3::ZERO, 0.01, t)).length() < 1e-4);
     assert!(arc
         .iter()
         .all(|p| (p.index as f32 - 2.0).abs() * 0.25 < FRAC_PI_2));
@@ -810,24 +813,85 @@ fn the_bonus_arc_and_card_rows_sit_at_the_ps2_places() {
         9,
         "cards 0..=8: 2 behind, 6 ahead before cos turns <= 0"
     );
-    // Held slots: x -8.625 / -2.875 / 2.875, y 4.5, z -35.
-    assert_eq!(held_slot(0), Vec3::new(-8.625, 4.5, -35.0));
-    assert_eq!(held_slot(2), Vec3::new(2.875, 4.5, -35.0));
+    // Held slots: x -8.625 / -2.875 / 2.875, y 4.5, z -35 as translation
+    // and as element position, under the top-right container, depth 0.015.
+    let t = Vec3::new(-8.625, 4.5, -35.0);
+    assert_eq!(held_slot(0), shell_place([1.0, 0.0], t, 0.015, t));
+    let step = held_slot(1) - held_slot(0);
+    assert!((step - Vec3::new(5.75 * kx * 1.015, 0.0, 0.0)).length() < 1e-4);
     // Card Pick: x = (i - n / 2) * 6 with the script's 1-based i, z -25,
-    // and the selected card does not move.
+    // straight on the screen (anchor 0, 0); the selected card does not move.
     let xs = |n, sel| {
         card_pick_row(n, sel)
             .iter()
             .map(|p| p.pos.x)
             .collect::<Vec<_>>()
     };
-    assert_eq!(xs(1, 0), [3.0]);
-    assert_eq!(xs(3, 0), [-3.0, 3.0, 9.0]);
+    let at = |x: f32| shell_place([0.0, 0.0], Vec3::ZERO, 0.01, Vec3::new(x, 0.0, -25.0));
+    assert_eq!(xs(1, 0), [at(3.0).x]);
+    assert_eq!(xs(3, 0), [at(-3.0).x, at(3.0).x, at(9.0).x]);
     assert_eq!(xs(3, 2), xs(3, 0));
     let row = card_pick_row(3, 1);
-    assert!(row.iter().all(|p| p.pos.y == 0.0 && p.pos.z == -25.0));
+    assert!(row
+        .iter()
+        .all(|p| p.pos.y == at(0.0).y && p.pos.z == at(0.0).z));
     let shades: Vec<f32> = row.iter().map(|p| p.shade).collect();
     assert_eq!(shades, [0.5, 1.0, 0.5]);
+}
+
+/// The cards' boxes at 640 x 480 against the PS2's frames (PCSX2 frames
+/// 06 and 09 for the Bonus screen, 13 for Card Pick; the box of each
+/// card's bright frame): centres within 3 pixels. Sizes: the plate's
+/// outer rim against the frames' rim (25% of the crop's range), within
+/// 5%; on the PS2 Card Pick's rim is lost in the models behind it.
+#[test]
+fn the_cards_land_where_the_ps2_draws_them() {
+    use super::showcase::{bonus_arc, card_pick_row, card_rect, held_slot, CardPlace};
+    use super::showcase::{CARD_HALF_FALLBACK, SHELL_FOV_Y};
+    let rect =
+        |p: &CardPlace| card_rect(SHELL_FOV_Y, [640.0, 480.0], p, CARD_HALF_FALLBACK).unwrap();
+    let centre = |p: &CardPlace| {
+        let r = rect(p);
+        [0.5 * (r[0] + r[2]), 0.5 * (r[1] + r[3])]
+    };
+    let size = |p: &CardPlace| {
+        let r = rect(p);
+        [r[2] - r[0], r[3] - r[1]]
+    };
+    let slot = |i| CardPlace {
+        index: i,
+        pos: held_slot(i),
+        yaw: 0.0,
+        shade: 1.0,
+    };
+    let cases = [
+        (centre(&slot(0)), [248.0, 156.5]),
+        (centre(&slot(1)), [326.5, 156.5]),
+        (centre(&slot(2)), [404.5, 156.5]),
+        (centre(&bonus_arc(9, 0)[0]), [320.0, 272.0]),
+        (centre(&card_pick_row(1, 0)[0]), [334.5, 208.5]),
+    ];
+    for (k, (got, ps2)) in cases.iter().enumerate() {
+        for a in 0..2 {
+            assert!(
+                (got[a] - ps2[a]).abs() < 3.0,
+                "case {k}: {got:?} vs {ps2:?}"
+            );
+        }
+    }
+    let sizes = [
+        (size(&slot(1)), [76.0, 70.0]),
+        (size(&slot(2)), [76.0, 70.0]),
+        (size(&bonus_arc(9, 0)[0]), [104.0, 96.0]),
+    ];
+    for (k, (got, ps2)) in sizes.iter().enumerate() {
+        for a in 0..2 {
+            assert!(
+                (got[a] / ps2[a] - 1.0).abs() < 0.05,
+                "size {k}: {got:?} vs {ps2:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -847,7 +911,7 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
     };
     // Drawn as push_showcase draws it: the shell pass's projection under the
     // scene camera.
-    let cam_world = camera.view().inverse() * shell_projection(camera.fov_y);
+    let cam_world = camera.view().inverse() * shell_projection(camera.fov_y, SHELL_FOV_Y);
     for viewport in [[1280.0, 720.0], [1024.0, 768.0], [2560.0, 1080.0]] {
         for place in bonus_arc(9, 4).into_iter().chain(card_pick_row(3, 1)) {
             // The plate's corners as drawn (on XZ in the mesh), projected
