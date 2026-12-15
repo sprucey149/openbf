@@ -103,3 +103,92 @@ fn update_from_v020_to_a_release_without_python() {
     assert!(!new.join("bin/python").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// A fresh v0.2.0 download: the archive unpacked as is, bin/python beside
+// the launcher, no versions/ and no current.json. The update lands in
+// versions/ without python, and the old tree is left alone and unused.
+#[cfg(not(windows))]
+#[test]
+fn update_from_a_plain_v020_unpack_ignores_its_python() {
+    let dir = std::env::temp_dir().join(format!("openbf_root_nopy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write_tree(&dir, &linux_tree_v1());
+    assert!(read_active_version(&dir).is_none());
+    let url = |f: &str| {
+        Some(
+            format!("https://github.com/sprucey149/openbf/releases/download/v0.3.0/{f}").leak()
+                as &str,
+        )
+    };
+    let files = manifest_files(
+        &[
+            ("OpenBF", b"v3-launcher", url("l")),
+            ("bin/openbf-engine", b"v3-engine", url("e")),
+            ("bin/openbf-bake", b"same-bake", url("b")),
+            ("bin/ffmpeg", b"same-ffmpeg", url("f")),
+        ],
+        true,
+    );
+    let paths = LauncherPaths::from_exe(&dir.join("OpenBF"), None);
+    assert_eq!(paths.install_root(), dir);
+    let cancel = AtomicBool::new(false);
+    let promoting = AtomicBool::new(false);
+    let fetch = fake_fetch(vec![("/l", b"v3-launcher"), ("/e", b"v3-engine")]);
+    let outcome = apply_delta_with_fetcher(
+        &paths,
+        "v0.3.0",
+        &files,
+        false,
+        &cancel,
+        &promoting,
+        &|_| {},
+        &fetch,
+    )
+    .unwrap();
+    assert_eq!(outcome, Some(UpdateOutcome::Updated("v0.3.0".into())));
+    let new = dir.join("versions").join("v0.3.0");
+    // Unchanged files came from the plain unpack; python did not.
+    assert_eq!(
+        std::fs::read(new.join("bin/openbf-bake")).unwrap(),
+        b"same-bake"
+    );
+    assert!(!new.join("bin/python").exists());
+    assert_eq!(read_active_version(&dir).as_deref(), Some("v0.3.0"));
+    // The new launcher finds its own runtime, never the old python.
+    let new_paths = LauncherPaths::from_exe(&new.join("OpenBF"), None);
+    assert_eq!(new_paths.install_root(), dir);
+    assert!(!new_paths.exe_dir.join("bin/python").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// A v0.2.0 that is itself a versions/ entry is deleted, python and all,
+// once it is neither the current nor the previous version.
+#[cfg(not(windows))]
+#[test]
+fn stale_v020_version_with_python_is_swept() {
+    let dir = std::env::temp_dir().join(format!("openbf_sweep_nopy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    write_tree(&dir.join("versions/v0.2.0"), &linux_tree_v1());
+    for v in ["v0.3.0", "v0.4.0"] {
+        write_tree(
+            &dir.join("versions").join(v),
+            &[("OpenBF", b"launcher", true), ("bin/ffmpeg", b"ff", true)],
+        );
+    }
+    VersionPointer {
+        current: "v0.4.0".to_owned(),
+        previous: Some("v0.3.0".to_owned()),
+        pending_health: false,
+        boot_attempts: 0,
+    }
+    .save_atomic(&dir)
+    .unwrap();
+    sweep_unreferenced_versions(&dir, None);
+    assert!(
+        !dir.join("versions/v0.2.0").exists(),
+        "the python tree is gone"
+    );
+    assert!(dir.join("versions/v0.3.0/OpenBF").is_file());
+    assert!(dir.join("versions/v0.4.0/OpenBF").is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

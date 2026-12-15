@@ -32,13 +32,13 @@ fn install_files(plat: &str, ffmpeg: bool, seal: bool) -> Vec<(String, Vec<u8>, 
             false,
         ),
         (
-            format!("{res}LICENSES/python.txt"),
-            b"psf\n".to_vec(),
+            format!("{res}LICENSES/extra.txt"),
+            b"extra\n".to_vec(),
             false,
         ),
         (
-            format!("{res}bin/python/lib/os.py"),
-            b"import sys\n".to_vec(),
+            format!("{res}bin/data/notes.txt"),
+            b"notes\n".to_vec(),
             false,
         ),
     ];
@@ -317,7 +317,7 @@ fn signed_macos_bundle_seal_gets_its_own_url() {
     // THIRD_PARTY_LICENSES.txt lists our crate versions, so it has its own
     // url too; the other licence files stay url-less.
     assert!(url_of("OpenBF.app/Contents/Resources/THIRD_PARTY_LICENSES.txt").is_some());
-    assert!(url_of("OpenBF.app/Contents/Resources/LICENSES/python.txt").is_none());
+    assert!(url_of("OpenBF.app/Contents/Resources/LICENSES/extra.txt").is_none());
 
     // The seal is in the archive but its asset was not uploaded: refuse.
     std::fs::remove_file(tmp.path().join("openbf-macos-arm64-CodeResources")).unwrap();
@@ -345,4 +345,39 @@ fn missing_archive_leaves_its_platform_out() {
     std::fs::write(&path, m.dumps()).unwrap();
     let arg = vec![path.to_str().unwrap().to_string()];
     assert_eq!(check(arg).unwrap(), 1);
+}
+
+#[test]
+fn a_bundled_python_is_refused() {
+    for rel in [
+        "bin/python/bin/python3",
+        "Contents/Resources/bin/python/lib/os.py",
+        "licenses/cpython/LICENSE.txt",
+        "licenses/CPYTHON_LICENSE.txt",
+    ] {
+        assert!(bundles_python(rel), "{rel}");
+    }
+    for rel in [
+        "bin/ffmpeg",
+        "bin/pythonic.txt",
+        "licenses/FFMPEG_NOTICE.txt",
+    ] {
+        assert!(!bundles_python(rel), "{rel}");
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let arc = std::fs::File::create(tmp.path().join("openbf-linux-x64.tar.gz")).unwrap();
+    let gz = flate2::write::GzEncoder::new(arc, flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    for name in ["OpenBF/OpenBF", "OpenBF/bin/python/bin/python3"] {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(1);
+        h.set_mode(0o755);
+        tar.append_data(&mut h, name, &b"x"[..]).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF"), b"x").unwrap();
+    let err = build(tmp.path(), "v0.3.0", REPO, &opts(true))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("releases ship no Python"), "{err}");
 }

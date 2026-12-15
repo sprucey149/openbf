@@ -79,10 +79,10 @@ Every published GitHub Release on `sprucey149/openbf` must include:
      also appended to `THIRD_PARTY_LICENSES.txt`).
    - Every platform bundles `bin/ffmpeg(.exe)`, so players install nothing for
      setup. It is a small LGPL 2.1+ FFmpeg with libvorbis that
-     `scripts/build_ffmpeg.py` builds from pinned, hash-checked source: the
+     `cargo xtask release ffmpeg build` builds from pinned, hash-checked source: the
      `build-ffmpeg` job builds linux-x64 and cross-builds windows-x64 with
      mingw-w64; the macOS job builds macos-arm64 for macOS 11 and later and
-     checks that with `otool`. `build_ffmpeg.py check` runs each binary (LGPL
+     checks that with `otool`. `cargo xtask release ffmpeg check` runs each binary (LGPL
      licence, no GPL, version 3 or nonfree switches, every component the bake
      uses, real encodes and a real MPEG-PS movie decode) before staging, staging and
      smoke-check refuse an FFmpeg without its licence and source notice, and
@@ -91,7 +91,7 @@ Every published GitHub Release on `sprucey149/openbf` must include:
    - On macOS, paths live under `OpenBF.app/Contents/...` (the updater also
      accepts legacy `Contents/...` entries).
    - Archives must hold only regular files and folders. The launcher does not
-     unpack links, so `scripts/release_stage.py` refuses links, enforces a
+     unpack links, so `cargo xtask release stage` refuses links, enforces a
      forbidden-extension asset guard, and the manifest generator fails on any
      link.
    - Releases after v0.2.0 bundle no Python: setup makes the missions in the
@@ -189,7 +189,7 @@ Installed releases live in immutable per-version folders under `<install_root>`:
       bin/                  # Or OpenBF.app/Contents/Resources/bin/ on macOS
         openbf-engine(.exe)
         openbf-bake(.exe)
-        ffmpeg(.exe)        # the LGPL FFmpeg setup uses (scripts/build_ffmpeg.py)
+        ffmpeg(.exe)        # the LGPL FFmpeg setup uses (cargo xtask release ffmpeg)
       .healthy              # Written only after the first presented UI frame
   openbf_data/              # Portable player data, saves, mods, built game/pak
 ```

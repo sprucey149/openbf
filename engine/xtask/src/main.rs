@@ -25,7 +25,7 @@ check-provisional [--selftest | GIT_DIFF_ARGS...]
 fn print_help() {
     println!("{HELP}");
     println!("{}", pack::HELP);
-    for line in release::HELP.lines() {
+    for line in release::help().lines() {
         println!("{line}");
     }
     #[cfg(xtask_private)]

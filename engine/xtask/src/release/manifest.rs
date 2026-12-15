@@ -291,6 +291,13 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json>
             if rel.is_empty() || !seen.insert(rel.clone()) {
                 bail!("{}: bad or duplicate entry {}", plat.archive, m.name);
             }
+            if bundles_python(&rel) {
+                bail!(
+                    "{}: releases ship no Python, found {}",
+                    plat.archive,
+                    m.name
+                );
+            }
             let sha = sha256_hex(&m.data);
             let mut entry = vec![
                 ("rel_path".to_string(), Json::Str(rel.clone())),
@@ -345,6 +352,15 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json>
         ));
     }
     Ok(Json::Obj(manifest))
+}
+
+/// A CPython file as v0.2.0 bundled them: bin/python/... or its licences.
+/// Releases after v0.2.0 ship none, so the manifest never lists one.
+pub fn bundles_python(rel: &str) -> bool {
+    let parts: Vec<&str> = rel.split('/').collect();
+    parts.windows(2).any(|w| w == ["bin", "python"])
+        || parts.windows(2).any(|w| w == ["licenses", "cpython"])
+        || parts.last() == Some(&"CPYTHON_LICENSE.txt")
 }
 
 /// cargo xtask release manifest DIST TAG REPO [options]

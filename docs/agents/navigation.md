@@ -81,7 +81,7 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 
 ### 6. Packaging & Distribution
 - **Player-Visible Scope**: The launcher release (`.github/workflows/release.yml`, `docs/release-signing.md`), its updater (`engine/crates/launcher/src/updater/`) and the standalone game package (`openbf` / `openbf.pak`).
-- **Entry Points**: `engine/crates/launcher/src/pipeline/mod.rs`, `scripts/release_stage.py`, `cargo xtask pack`, `scripts/pack_profiles.sh`
+- **Entry Points**: `engine/crates/launcher/src/pipeline/mod.rs`, `cargo xtask release stage`, `cargo xtask pack`, `scripts/pack_profiles.sh`
 - **Core Implementation**:
   - Archive format: `engine/crates/pak/src/lib.rs`
   - Package writer CLI: `engine/crates/game/src/main.rs` (`--write-pack`)

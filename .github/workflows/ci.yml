@@ -35,7 +35,6 @@ jobs:
             build-essential \
             pkg-config \
             cmake \
-            python3 \
             libasound2-dev \
             libudev-dev \
             libwayland-dev \
@@ -82,10 +81,6 @@ jobs:
           engine/target/dist/game --list-extensions
           engine/target/dist/bake format-versions
 
-      - name: Run release-script unit tests
-        run: |
-          python3 -I -m unittest discover -s scripts/tests -p 'test_release_*.py' -v
-
   clippy:
     # Public openbf repository only - never run on private mirrors or forks.
     # Same gate as engine/ci.sh: the whole workspace, every target, no warnings.
@@ -97,7 +92,7 @@ jobs:
         run: |
           apt-get update
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            ca-certificates curl git build-essential pkg-config cmake python3 \
+            ca-certificates curl git build-essential pkg-config cmake \
             libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev \
             libx11-dev libxcursor-dev libxi-dev libxrandr-dev
 
@@ -182,6 +177,8 @@ jobs:
           cargo test --locked -p core
           cargo test --locked -p launcher --lib
           cargo test --locked -p extensions --lib
+          # The release tools run on these runners at tag time (stage, smoke-check).
+          cargo test --locked -p xtask
 
       - name: Run launch smoke checks (Windows)
         if: runner.os == 'Windows'

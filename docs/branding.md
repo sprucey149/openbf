@@ -28,7 +28,7 @@ There are two icons.
   (released as `OpenBF.exe`) through `build_icon.rs`, on every Windows build. The
   launcher ignores `OPENBF_ICON`, which only the game takes.
 - **macOS.** The release workflow runs `openbf-launcher --write-app-icon app_icon`,
-  and `scripts/release_stage.py stage --icns app_icon/OpenBF.icns` puts it in
+  and `cargo xtask release stage --icns app_icon/OpenBF.icns` puts it in
   `OpenBF.app/Contents/Resources/` and names it `CFBundleIconFile` in `Info.plist`,
   before the ad-hoc signature. `smoke-check --require-icon` checks both.
 - **Every OS.** The launcher window sets the logo as its window icon. X11 and Windows

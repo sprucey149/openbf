@@ -4,9 +4,19 @@
 //!     cargo xtask release manifest DIST TAG REPO [--allow-no-ffmpeg] ...
 //!     cargo xtask release check-manifest PATH
 //!     cargo xtask release version [--crate NAME]
+//!     cargo xtask release stage ... | smoke-check ...   (stage.rs, smoke.rs)
+//!     cargo xtask release ffmpeg fetch|build|check|notice  (ffmpeg.rs)
 
+pub mod ffmpeg;
+pub mod ffmpeg_check;
+#[cfg(test)]
+mod ffmpeg_tests;
 pub mod keys;
 pub mod manifest;
+pub mod smoke;
+pub mod stage;
+#[cfg(test)]
+mod stage_tests;
 
 use crate::util::{repo_root, usage, Args};
 use anyhow::{bail, Context, Result};
@@ -21,6 +31,11 @@ release manifest DIST TAG REPO [--allow-no-ffmpeg] [--min-launcher-version V] [-
 release check-manifest PATH                       fail unless the manifest lists all three platforms
 release version [--crate NAME]                    print the workspace version, or one crate's
                                                   version from cargo metadata --locked";
+
+/// Every release subcommand's help, for cargo xtask --help.
+pub fn help() -> String {
+    format!("{HELP}\n{}\n{}", stage::HELP, ffmpeg::HELP)
+}
 
 /// [workspace.package].version from a Cargo.toml text.
 pub fn workspace_version(text: &str, where_: &str) -> Result<String> {
@@ -90,7 +105,7 @@ fn version(args: Vec<String>) -> Result<i32> {
 /// cargo xtask release <cmd> ...
 pub fn run(mut args: Vec<String>) -> Result<i32> {
     if args.is_empty() {
-        return usage(format!("usage:\n{HELP}"));
+        return usage(format!("usage:\n{}", help()));
     }
     let cmd = args.remove(0);
     match cmd.as_str() {
@@ -98,7 +113,10 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
         "manifest" => manifest::run(args),
         "check-manifest" => manifest::check(args),
         "version" => version(args),
-        _ => usage(format!("unknown release command {cmd}\nusage:\n{HELP}")),
+        "stage" => stage::run(args),
+        "smoke-check" => smoke::run(args),
+        "ffmpeg" => ffmpeg::run_cmd(args),
+        _ => usage(format!("unknown release command {cmd}\nusage:\n{}", help())),
     }
 }
 

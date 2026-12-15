@@ -11,7 +11,7 @@ on a change.
 |---|---|---|
 | Rust | [rustup](https://rustup.rs). `engine/rust-toolchain.toml` pins the version. | |
 | Python | 3.10 or newer on `PATH`, only for some developer scripts (`scripts/rebake.sh` by hand, the gate tools). Building, packing and setup do not use it. | |
-| ffmpeg | With the Vorbis encoder, on `PATH` (or `OPENBF_FFMPEG`). Release downloads carry their own; `scripts/build_ffmpeg.py` builds the same one (its header has the commands). | |
+| ffmpeg | With the Vorbis encoder, on `PATH` (or `OPENBF_FFMPEG`). Release downloads carry their own; `cargo xtask release ffmpeg` builds the same one (`engine/xtask/src/release/ffmpeg.rs` has the commands). | |
 | Linux | | ALSA and udev headers: `alsa-lib-devel systemd-devel` (Fedora), `libasound2-dev libudev-dev` (Debian, Ubuntu) |
 | Windows | | Visual Studio C++ Build Tools (rustup offers them), and CMake for VR (`winget install Kitware.CMake`) |
 | macOS | | `xcode-select --install`. The game builds without VR (below). |
@@ -47,10 +47,10 @@ cargo build --release -p game --no-default-features
 ## Checks
 
 ```sh
-cd engine && ./ci.sh                                  # fmt, clippy -D warnings, build, tests, doctests
+(cd engine && ./ci.sh)                                # fmt, clippy -D warnings, build, tests, doctests
 python3 -m unittest discover -s scripts/tests         # script tests, from the repository root
 scripts/gpu_tests.sh                                  # GPU tests, one at a time
-python3 -I -m unittest discover -s scripts/tests -p 'test_release_*.py'   # release scripts
+(cd engine && cargo test --locked -p xtask)           # release and other xtask tools
 ```
 
 Many tests need baked assets and skip without them. Some script tests (the gate

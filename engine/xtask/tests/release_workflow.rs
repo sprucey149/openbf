@@ -1,6 +1,8 @@
 //! release.yml's key and signature checks, and the xtask release CLI.
 //! Ported from scripts/tests/test_release_keys.py.
 
+#![cfg(unix)]
+
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -298,4 +300,190 @@ fn about_template_never_html_escapes() {
         double_brace_values("{{#each x}}{{name}}{{{ok}}}{{/each}}{{count}}"),
         ["name", "count"]
     );
+}
+
+// Ported from scripts/tests/test_release_stage.py and test_release_ffmpeg.py.
+
+fn workflow(name: &str) -> String {
+    read(&format!(".github/workflows/{name}"))
+}
+
+#[test]
+fn workflow_security_and_hygiene_invariants() {
+    let sha_pin = regex::Regex::new(r"uses:\s*[^@\s]+@[0-9a-f]{40}\b").unwrap();
+    let uses = regex::Regex::new(r"^\s*-?\s*uses:\s*").unwrap();
+    let persist_re = regex::Regex::new(r"persist-credentials:\s*false").unwrap();
+    for name in ["ci.yml", "release.yml"] {
+        let text = workflow(name);
+        // Every external action is pinned to a 40-char commit SHA.
+        let lines: Vec<&str> = text.lines().filter(|l| uses.is_match(l)).collect();
+        assert!(!lines.is_empty(), "no uses: lines in {name}");
+        for l in lines {
+            assert!(
+                sha_pin.is_match(l),
+                "unpinned action in {name}: {}",
+                l.trim()
+            );
+        }
+        // Every checkout disables persisted credentials.
+        let checkouts = text.matches("uses: actions/checkout@").count();
+        let persist = persist_re.find_iter(&text).count();
+        assert!(checkouts > 0);
+        assert_eq!(
+            checkouts, persist,
+            "checkout missing persist-credentials: false in {name}"
+        );
+        // No release without ffmpeg, no third-party ffmpeg binaries.
+        assert!(!text.contains("--allow-no-ffmpeg"), "{name}");
+        for bad in ["gyan.dev", "johnvansickle.com", "osxexperts.net"] {
+            assert!(!text.contains(bad), "{bad} in {name}");
+        }
+        for l in text.lines() {
+            if l.contains("cargo build ") || l.contains("cargo test ") {
+                assert!(
+                    l.contains("--locked"),
+                    "cargo command missing --locked in {name}: {l}"
+                );
+            }
+        }
+        // Nobody building or releasing needs Python.
+        assert!(
+            !text.to_lowercase().contains("python"),
+            "{name} mentions python"
+        );
+    }
+
+    let text = release_yml();
+    assert!(!text.contains("workflow_dispatch"));
+    assert!(!text.contains("generate_release_notes: true"));
+    for want in [
+        "generate_release_notes: false",
+        "draft: false",
+        "make_latest: true",
+        "environment: release",
+        "ubuntu:22.04",
+        "+crt-static",
+        "libudev-dev",
+    ] {
+        assert!(text.contains(want), "{want}");
+    }
+    // Every platform bundles the CI-built LGPL ffmpeg with its notices.
+    assert_eq!(text.matches("cargo xtask release stage").count(), 3);
+    for flag in ["--ffmpeg ", "--ffmpeg-license ", "--ffmpeg-notice "] {
+        assert_eq!(
+            text.matches(flag).count(),
+            3,
+            "stage calls missing {}",
+            flag.trim()
+        );
+    }
+    assert_eq!(text.matches("cargo xtask release smoke-check").count(), 3);
+    assert_eq!(text.matches("--require-ffmpeg").count(), 3);
+    for plat in ["linux-x64", "windows-x64", "macos-arm64"] {
+        assert!(text.contains(&format!(
+            "cargo xtask release ffmpeg build --platform {plat}"
+        )));
+    }
+    assert!(text.matches("cargo xtask release ffmpeg check").count() >= 3);
+    assert!(text.contains("cargo xtask release ffmpeg fetch"));
+    // Releases bundle no CPython.
+    for gone in [
+        "python-info",
+        "--python-archive",
+        "python-build-standalone",
+        "py.tar.gz",
+    ] {
+        assert!(!text.contains(gone), "{gone}");
+    }
+    // Workflow scope is read-only; contents: write only in publish.
+    let top: Vec<&str> = text
+        .split("jobs:")
+        .next()
+        .unwrap()
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .collect();
+    let top = top.join("\n");
+    assert!(top.contains("contents: read"));
+    assert!(!top.contains("contents: write"));
+}
+
+#[test]
+fn release_workflow_stages_and_requires_the_icon() {
+    let text = release_yml();
+    assert!(text.contains("openbf-launcher --write-app-icon app_icon"));
+    assert!(text.contains("--icns ../app_icon/OpenBF.icns"));
+    assert!(text.contains("--require-icon"));
+}
+
+#[test]
+fn workflow_checks_macos_ffmpeg_links_and_minos() {
+    let wf = release_yml();
+    // otool runs on its own line, so its failure fails the step under set -e.
+    assert!(wf.contains("libs=\"$(otool -L ffmpeg_out/ffmpeg)\""));
+    assert!(!wf.contains("if otool"));
+    assert!(wf.contains("loads=\"$(otool -l ffmpeg_out/ffmpeg)\""));
+    assert!(wf.contains("\"$minos\" != \"11.0\""));
+}
+
+#[test]
+fn cli_stage_then_smoke_check() {
+    let tmp = tempfile::tempdir().unwrap();
+    let t = tmp.path();
+    for (name, body) in [
+        ("launcher", "#!/bin/sh\necho 'openbf-launcher 9.9.9'\n"),
+        ("game", "#!/bin/sh\necho '[]'\n"),
+        ("bake", "#!/bin/sh\necho '{\"groups\":{}}'\n"),
+    ] {
+        write_exe(&t.join(name), body);
+    }
+    std::fs::write(t.join("LICENSES.txt"), "MIT\n").unwrap();
+    let p = |n: &str| t.join(n).to_string_lossy().into_owned();
+    let out = xtask(&[
+        "release",
+        "stage",
+        "--platform",
+        "linux-x64",
+        "--launcher",
+        &p("launcher"),
+        "--engine",
+        &p("game"),
+        "--bake",
+        &p("bake"),
+        "--licenses",
+        &p("LICENSES.txt"),
+        "--out-archive",
+        &p("openbf-linux-x64.tar.gz"),
+        "--delta-dir",
+        &p("delta"),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let out = xtask(&[
+        "release",
+        "smoke-check",
+        "--platform",
+        "linux-x64",
+        "--archive",
+        &p("openbf-linux-x64.tar.gz"),
+        "--run-binaries",
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "smoke-check OK: linux-x64 (4 files, ffmpeg=no)\n"
+    );
+    let out = xtask(&["release", "stage", "--platform", "bsd-x64"]);
+    assert_eq!(out.status.code(), Some(2));
+    let out = xtask(&["release", "ffmpeg", "notice", "--out", &p("NOTICE.txt")]);
+    assert!(out.status.success());
+    let notice = std::fs::read_to_string(t.join("NOTICE.txt")).unwrap();
+    assert!(notice.contains("https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz"));
 }
