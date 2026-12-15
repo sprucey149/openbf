@@ -304,8 +304,10 @@ pub fn configure_args(platform: &str, prefix: &Path) -> Result<Vec<String>> {
         "--pkg-config-flags=--static".into(),
     ]
     .to_vec();
-    let mut cflags = vec![format!("-I{}", prefix.join("include").display())];
-    let mut ldflags = vec![format!("-L{}", prefix.join("lib").display())];
+    // Always '/': configure runs in a Unix shell (Linux, macOS, MSYS-style
+    // cross build), and the line must hash the same on every host.
+    let mut cflags = vec![format!("-I{}/include", prefix.display())];
+    let mut ldflags = vec![format!("-L{}/lib", prefix.display())];
     if platform == "windows-x64" {
         args.extend([
             "--target-os=mingw32".into(),

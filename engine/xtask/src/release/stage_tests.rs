@@ -131,6 +131,11 @@ fn repack_with(good: &Path, out: &Path, extra: &str, mode: u32) {
 #[test]
 fn stage_and_smoke_all_three_platforms() {
     for plat in ["windows-x64", "linux-x64", "macos-arm64"] {
+        // A Windows host has no exec bits, so it stages only the zip (the
+        // release stages each archive on its own OS).
+        if cfg!(windows) && plat != "windows-x64" {
+            continue;
+        }
         let tmp = tempfile::tempdir().unwrap();
         let tmp = tmp.path();
         let arc = stage(tmp, plat, Extra::default()).unwrap();
@@ -155,6 +160,8 @@ fn stage_and_smoke_all_three_platforms() {
     }
 }
 
+// Unix-only: a Windows host has no exec bits to stage (as release_stage.py).
+#[cfg(unix)]
 #[test]
 fn stage_with_ffmpeg_and_notices() {
     let tmp = tempfile::tempdir().unwrap();
@@ -237,6 +244,8 @@ fn ffmpeg_without_licence_or_source_notice_fails_staging() {
     }
 }
 
+// Unix-only: a Windows host has no exec bits to stage (as release_stage.py).
+#[cfg(unix)]
 #[test]
 fn smoke_check_rejects_ffmpeg_without_notices() {
     let tmp = tempfile::tempdir().unwrap();
@@ -497,6 +506,8 @@ fn fake_icns(dest: &Path) -> PathBuf {
     dest.to_path_buf()
 }
 
+// Unix-only: a Windows host has no exec bits to stage (as release_stage.py).
+#[cfg(unix)]
 #[test]
 fn icns_is_staged_named_in_plist_and_sealed() {
     let tmp = tempfile::tempdir().unwrap();
@@ -537,6 +548,8 @@ fn icns_is_staged_named_in_plist_and_sealed() {
     );
 }
 
+// Unix-only: a Windows host has no exec bits to stage (as release_stage.py).
+#[cfg(unix)]
 #[test]
 fn bundle_without_icns_has_no_icon_key_and_fails_require_icon() {
     let tmp = tempfile::tempdir().unwrap();
