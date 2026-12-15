@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 const LEVEL: i32 = 19;
 
 fn main() {
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../manifest/data/gameplay/corrections-v1");
+    // Read the crate path at run time: a build folder shared by several
+    // checkouts may reuse this script compiled in another one.
+    let dir = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+        .join("../manifest/data/gameplay/corrections-v1");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={}", dir.display());
 

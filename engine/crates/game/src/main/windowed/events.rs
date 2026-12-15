@@ -1071,7 +1071,7 @@ impl winit::application::ApplicationHandler for App {
                             // A guest's battle size is the host's (issue #168).
                             team_size_off: walk.conquest_defaults.is_none()
                                 || self.netplay.as_ref().is_some_and(|n| !n.is_host()),
-                            fov_scale: walk.fov_scale,
+                            fov: walk.fov,
                             base_fov_deg: game::walk::chase_fov_y().to_degrees(),
                             music_volume: walk
                                 .music
@@ -1396,7 +1396,7 @@ impl winit::application::ApplicationHandler for App {
                                 ),
                                 team_size_off: walk.conquest_defaults.is_none()
                                     || self.netplay.as_ref().is_some_and(|n| !n.is_host()),
-                                fov_scale: walk.fov_scale,
+                                fov: walk.fov,
                                 base_fov_deg: game::walk::chase_fov_y().to_degrees(),
                                 music_volume: walk
                                     .music

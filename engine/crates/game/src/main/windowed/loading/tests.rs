@@ -1217,3 +1217,41 @@ fn heartbeat_reports_worker_frames_and_phase_and_stops_on_drop() {
     std::thread::sleep(Duration::from_millis(60));
     assert!(rx.try_recv().is_err(), "no beat after drop");
 }
+
+#[test]
+fn cues_load_falls_back_to_wav_when_ogg_is_absent() {
+    let f = Fixture::new();
+    let audio_dir = f.0.join("audio");
+    std::fs::create_dir_all(&audio_dir).unwrap();
+    let pcm: Vec<i16> = (0..256)
+        .map(|i| ((i as f32 * 0.25).sin() * 12000.0) as i16)
+        .collect();
+    std::fs::write(
+        audio_dir.join("load_xtracking.wav"),
+        bake::adpcm::wav_mono_s16(7571, &pcm),
+    )
+    .unwrap();
+    std::fs::write(
+        audio_dir.join("load_ytracking.wav"),
+        bake::adpcm::wav_mono_s16(6489, &pcm),
+    )
+    .unwrap();
+    assert!(!audio_dir.join("load_xtracking.ogg").exists());
+    assert!(!audio_dir.join("load_ytracking.ogg").exists());
+
+    let cues = Cues::load(&f.0);
+    let horiz = cues
+        .horizontal
+        .expect("horizontal tracking cue must fall back to wav");
+    let vert = cues
+        .vertical
+        .expect("vertical tracking cue must fall back to wav");
+    if audio::Audio::backend_compiled() {
+        assert_eq!(horiz.frames(), pcm.len());
+        assert_eq!(horiz.sample_rate(), 7571);
+        assert!(horiz.has_signal());
+        assert_eq!(vert.frames(), pcm.len());
+        assert_eq!(vert.sample_rate(), 6489);
+        assert!(vert.has_signal());
+    }
+}

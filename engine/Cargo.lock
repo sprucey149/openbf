@@ -2374,6 +2374,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e53debba6bda7a793e5f99b8dacf19e626084f525f7829104ba9898f367d85ff"
 
 [[package]]
+name = "missiongen"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "mungefs",
+ "serde",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "moxcms"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

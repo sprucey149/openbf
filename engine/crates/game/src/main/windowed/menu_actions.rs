@@ -22,7 +22,7 @@ pub(super) fn persist_player(
                 .intensity
         }
         MenuAction::SetAssist(_) => profile.settings.assist_intensity = walk.sim.assist_intensity,
-        MenuAction::SetFov(_) => profile.settings.fov_scale = walk.fov_scale,
+        MenuAction::SetFov(..) => profile.settings.set_fov_scales(walk.fov),
         MenuAction::SetCareerAwards(on) => profile.settings.career_awards = on,
         MenuAction::SetRumble(v) => profile.settings.rumble_strength = v.clamp(0.0, 1.0),
         MenuAction::ToggleRumbleOnFire => {
@@ -171,7 +171,7 @@ pub(super) fn opener_model(
     }
     let slot = usize::from(walk.local_slot_of(opener));
     model.assist_intensity = walk.sim.assist_profile(slot).intensity;
-    model.fov_scale = walk.with_local(opener, |w| w.fov_scale);
+    model.fov = walk.with_local(opener, |w| w.fov);
     model.mouse_sensitivity = settings.mouse_sensitivity;
     model.pad_look_sensitivity = settings.pad_look_sensitivity;
     model.rumble_strength = settings.rumble_strength;
@@ -324,14 +324,15 @@ pub(super) fn apply_pause_action<Id: Copy + PartialEq>(
         _ if a == ui::menu::MenuAction::ResetGraphics && opener > 0 => {
             let defaults = game::profile::Settings::default();
             let s = &mut profile.settings;
-            let (fov, view) = (s.fov_scale, s.viewpoint);
+            let (fov, view) = (s.fov_scales(), s.viewpoint);
             s.reset_graphics();
-            (s.fov_scale, s.viewpoint) = (fov, view);
+            s.viewpoint = view;
+            s.set_fov_scales(fov);
             if let Err(e) = profile.save() {
                 eprintln!("profile autosave failed: {e:#}");
             }
             if let Some(own) = opener_profile(profile, seat_profiles, seats, opener) {
-                own.settings.fov_scale = defaults.fov_scale;
+                own.settings.set_fov_scales(Default::default());
                 own.settings.viewpoint = defaults.viewpoint;
                 if let Err(e) = own.save() {
                     eprintln!("profile autosave failed: {e:#}");
@@ -695,11 +696,12 @@ mod tests {
     #[test]
     fn p2s_fov_and_viewpoint_are_their_own() {
         let mut t = two();
-        let p1_fov = t.walk.fov_scale;
-        t.act(1, ui::menu::MenuAction::SetFov(1.2));
-        assert_eq!(t.walk.fov_scale, p1_fov, "P1's FOV stays");
-        assert_eq!(t.walk.with_local(1, |w| w.fov_scale), 1.2);
-        assert_eq!(t.han().settings.fov_scale, 1.2);
+        let p1_fov = t.walk.fov;
+        let vehicle = ui::menu::FovKind::Vehicle;
+        t.act(1, ui::menu::MenuAction::SetFov(vehicle, 1.2));
+        assert_eq!(t.walk.fov, p1_fov, "P1's FOV stays");
+        assert_eq!(t.walk.with_local(1, |w| w.fov.vehicle), 1.2);
+        assert_eq!(t.han().settings.vehicle_fov_scale, 1.2);
         t.act(1, ui::menu::MenuAction::ToggleViewpoint);
         assert!(t.han().settings.viewpoint.is_first());
         assert!(t.inputs[1].viewpoint().is_first());
@@ -825,23 +827,24 @@ mod tests {
     fn p2s_reset_graphics_resets_their_own_fov_and_view() {
         let defaults = game::profile::Settings::default();
         let mut t = two();
-        t.walk.fov_scale = 1.3;
-        t.host.settings.fov_scale = 1.3;
+        t.walk.fov.starfighter = 1.3;
+        t.host.settings.starfighter_fov_scale = 1.3;
         t.host.settings.viewpoint = defaults.viewpoint.toggled();
         t.inputs[0].set_viewpoint(defaults.viewpoint.toggled());
         t.host.settings.network_meter = !defaults.network_meter;
-        t.act(1, ui::menu::MenuAction::SetFov(1.2));
+        let starfighter = ui::menu::FovKind::Starfighter;
+        t.act(1, ui::menu::MenuAction::SetFov(starfighter, 1.2));
         t.act(1, ui::menu::MenuAction::ToggleViewpoint);
         assert_ne!(t.inputs[1].viewpoint(), defaults.viewpoint);
         t.act(1, ui::menu::MenuAction::ResetGraphics);
         assert_eq!(t.host.settings.network_meter, defaults.network_meter);
-        assert_eq!(t.host.settings.fov_scale, 1.3, "P1's FOV stays");
+        assert_eq!(t.host.settings.starfighter_fov_scale, 1.3, "P1's FOV stays");
         assert_eq!(t.host.settings.viewpoint, defaults.viewpoint.toggled());
-        assert_eq!(t.walk.fov_scale, 1.3);
+        assert_eq!(t.walk.fov.starfighter, 1.3);
         assert_eq!(t.inputs[0].viewpoint(), defaults.viewpoint.toggled());
-        assert_eq!(t.han().settings.fov_scale, defaults.fov_scale);
+        assert_eq!(t.han().settings.fov_scales(), defaults.fov_scales());
         assert_eq!(t.han().settings.viewpoint, defaults.viewpoint);
-        assert_eq!(t.walk.with_local(1, |w| w.fov_scale), defaults.fov_scale);
+        assert_eq!(t.walk.with_local(1, |w| w.fov), defaults.fov_scales());
         assert_eq!(t.inputs[1].viewpoint(), defaults.viewpoint);
     }
 

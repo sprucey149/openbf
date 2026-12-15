@@ -92,7 +92,7 @@ fn model(walk: &WalkSim) -> HudModel {
 }
 
 fn verify_graphics(out: &std::path::Path) {
-    use ui::menu::{MenuAction, MenuModel, PausePage, Row, SettingsPage};
+    use ui::menu::{FovKind, FovScales, MenuAction, MenuModel, PausePage, Row, SettingsPage};
     let base = game::walk::chase_fov_y().to_degrees();
     let cap = game::walk::clamp_fov_scale(2.0);
     for in_shell in [None, Some(String::new())] {
@@ -100,20 +100,23 @@ fn verify_graphics(out: &std::path::Path) {
             page: Some(PausePage::Settings(SettingsPage::Graphics)),
             in_shell,
             base_fov_deg: base,
-            fov_scale: cap,
+            fov: FovScales {
+                on_foot: cap,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let row = ui::menu::rows(&menu)
             .iter()
-            .position(|r| *r == Row::Fov)
+            .position(|r| *r == Row::Fov(FovKind::OnFoot))
             .unwrap();
         assert_eq!(ui::menu::step(&menu, row, true), vec![MenuAction::Denied]);
         let reverse = ui::menu::step(&menu, row, false);
-        assert!(matches!(reverse.as_slice(), [MenuAction::SetFov(v)] if *v < cap));
-        menu.fov_scale = ui::menu::FOV_SCALE_RANGE.0;
+        assert!(matches!(reverse.as_slice(), [MenuAction::SetFov(FovKind::OnFoot, v)] if *v < cap));
+        menu.fov.on_foot = ui::menu::FOV_SCALE_RANGE.0;
         assert_eq!(ui::menu::step(&menu, row, false), vec![MenuAction::Denied]);
         assert!(
-            matches!(ui::menu::step(&menu, row, true).as_slice(), [MenuAction::SetFov(v)] if *v > menu.fov_scale)
+            matches!(ui::menu::step(&menu, row, true).as_slice(), [MenuAction::SetFov(FovKind::OnFoot, v)] if *v > menu.fov.on_foot)
         );
         assert_eq!(
             ui::menu::press(&menu, Row::ResetGraphics),
@@ -157,8 +160,13 @@ fn verify_graphics(out: &std::path::Path) {
     let mut walk = WalkSim::new(42, glam::Vec3::ZERO, None);
     let mut paused = true;
     let mut pause = game::pause::PauseMenu::default();
-    game::pause::apply_menu_action(&mut walk, MenuAction::SetFov(2.0), &mut paused, &mut pause);
-    assert_eq!(walk.fov_scale, cap);
+    game::pause::apply_menu_action(
+        &mut walk,
+        MenuAction::SetFov(FovKind::OnFoot, 2.0),
+        &mut paused,
+        &mut pause,
+    );
+    assert_eq!(walk.fov.on_foot, cap);
     assert!((walk.camera().fov_y.to_degrees() - 100.0).abs() < 0.001);
     game::pause::apply_menu_action(
         &mut walk,
@@ -166,7 +174,7 @@ fn verify_graphics(out: &std::path::Path) {
         &mut paused,
         &mut pause,
     );
-    assert_eq!(walk.fov_scale, defaults.fov_scale);
+    assert_eq!(walk.fov, defaults.fov_scales());
     println!("Graphics: shell/pause cap, denied actions, reverse, 3 legacy profile loads and scoped reset verified");
 }
 

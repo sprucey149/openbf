@@ -215,7 +215,7 @@ fn gc_shared_renderer_shots() {
             effects_volume: 0.8,
             dialogue_volume: 0.8,
             difficulty: 2,
-            fov_scale: 1.0,
+            fov: Default::default(),
             base_fov_deg: 60.0,
             mouse_sensitivity: 1.0,
             pad_look_sensitivity: 1.0,

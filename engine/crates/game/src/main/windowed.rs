@@ -2276,7 +2276,7 @@ impl App {
             walk.sim.pad_look_sensitivity =
                 walk.pad_look_for_battle(self.profile.settings.pad_look_sensitivity);
         }
-        walk.fov_scale = self.profile.settings.fov_scale;
+        walk.fov = self.profile.settings.fov_scales();
         if let Some(m) = walk.music.as_mut() {
             m.volume = game::music::volume_from_env(self.profile.settings.music_volume);
         }

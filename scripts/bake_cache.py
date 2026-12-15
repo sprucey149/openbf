@@ -66,7 +66,7 @@ OUTPUTS = {
     "classes": ("classes/bf1_all.ron", "classes/bf2_rep.ron"),
     "sounds": ("core_bf1/sounds", "core_bf2/sounds"),
     "load": ("common_bf2/load",),
-    "beep": ("audio/*.ogg",),
+    "beep": ("audio/*.wav",),
     "catalog": ("catalog/stock_bake.ron", "catalog/bf1_*.ron", "catalog/bf2_*.ron"),
 }
 

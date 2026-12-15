@@ -55,7 +55,7 @@ fn files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn main() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let crates = Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("crates dir")
         .to_path_buf();
@@ -69,7 +69,10 @@ fn main() {
             println!("cargo:rerun-if-changed={}", dir.display());
             files(&dir, &mut list);
         }
-        println!("cargo:rerun-if-changed={}", root.join("Cargo.toml").display());
+        println!(
+            "cargo:rerun-if-changed={}",
+            root.join("Cargo.toml").display()
+        );
         let mut rel: Vec<(String, PathBuf)> = list
             .into_iter()
             .map(|p| {
@@ -104,7 +107,10 @@ fn main() {
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").expect("OUT_DIR"));
     for (name, h) in [("converter_id", h), ("asset_id", assets)] {
-        let id: String = h.finalize()[..8].iter().map(|b| format!("{b:02x}")).collect();
+        let id: String = h.finalize()[..8]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
         std::fs::write(out.join(name), id).expect("write the id");
     }
 }

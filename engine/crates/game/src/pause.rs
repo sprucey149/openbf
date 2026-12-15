@@ -209,8 +209,8 @@ pub fn apply_menu_action(
                 m.volume = v.clamp(crate::music::VOLUME_RANGE.0, crate::music::VOLUME_RANGE.1);
             }
         }
-        MenuAction::SetFov(k) => walk.fov_scale = crate::walk::clamp_fov_scale(k),
-        MenuAction::ResetGraphics => walk.fov_scale = crate::profile::Settings::default().fov_scale,
+        MenuAction::SetFov(kind, k) => walk.fov.set(kind, crate::walk::clamp_fov(kind, k)),
+        MenuAction::ResetGraphics => walk.fov = Default::default(),
         // The pad sampler takes the profile's value; the aim assist reads
         // the push before it. Space battles keep 1.0.
         MenuAction::SetPadLookSensitivity(v) => {
@@ -272,7 +272,7 @@ pub fn apply_opener_action(
 /// (`walk.local_slot`): aim assist and pad look through `Sim::set_slot_assist`, the award
 /// bonuses through `Sim::set_slot_career_award_bonuses`, and the slot's installed profile
 /// (`walk.netplay.profiles`) kept in step. True when `a` was one of them. The FOV needs nothing
-/// here: `WalkSim::fov_scale` is swapped per player (`LocalView`).
+/// here: `WalkSim::fov` is swapped per player (`LocalView`).
 pub fn apply_slot_setting(walk: &mut WalkSim, a: ui::menu::MenuAction) -> bool {
     use ui::menu::MenuAction;
     let slot = walk.local_slot;
@@ -572,10 +572,11 @@ mod tests {
             ..Default::default()
         };
         let rows = ui::menu::rows(&model);
-        let fov = rows.iter().position(|r| *r == ui::menu::Row::Fov).unwrap();
+        let on_foot = ui::menu::Row::Fov(ui::menu::FovKind::OnFoot);
+        let fov = rows.iter().position(|r| *r == on_foot).unwrap();
         let at_fov = ui::menu::MenuModel {
             cursor: fov,
-            fov_scale: 1.0,
+            fov: Default::default(),
             ..model.clone()
         };
         for (left, right) in [(true, false), (false, true)] {
@@ -787,8 +788,8 @@ mod tests {
 
         m.page = Some(PausePage::Settings(SettingsPage::Graphics));
         m.base_fov_deg = 60.0;
-        m.fov_scale = 100.0 / 60.0;
-        let fov = at(&mut m, Row::Fov);
+        m.fov.on_foot = 100.0 / 60.0;
+        let fov = at(&mut m, Row::Fov(ui::menu::FovKind::OnFoot));
         let (_, actions) = navigate(&mut m, idle, None, Some(true), &Default::default());
         assert_eq!(actions, [MenuAction::Denied]);
         assert_eq!(
@@ -797,7 +798,7 @@ mod tests {
         );
         assert_eq!(
             navigate(&mut m, idle, None, Some(false), &Default::default()).1,
-            [MenuAction::SetFov(1.2)]
+            [MenuAction::SetFov(ui::menu::FovKind::OnFoot, 1.2)]
         );
         at(&mut m, Row::ResetGraphics);
         assert!(
@@ -1041,9 +1042,10 @@ mod tests {
         assert_eq!(walk.sim.assist_profile(1).intensity, 0.25);
         // Anything else is the plain action, the opener's own player swapped in.
         walk.with_local(1, |w| {
-            apply_opener_action(w, MenuAction::SetFov(1.2), &mut paused, &mut menu, 1)
+            let fov = MenuAction::SetFov(ui::menu::FovKind::OnFoot, 1.2);
+            apply_opener_action(w, fov, &mut paused, &mut menu, 1)
         });
-        assert_eq!(walk.with_local(1, |w| w.fov_scale), 1.2);
-        assert_ne!(walk.fov_scale, 1.2);
+        assert_eq!(walk.with_local(1, |w| w.fov.on_foot), 1.2);
+        assert_ne!(walk.fov.on_foot, 1.2);
     }
 }

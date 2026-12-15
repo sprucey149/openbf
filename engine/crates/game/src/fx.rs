@@ -996,6 +996,8 @@ pub struct Fx {
     more_shakes: Vec<crate::camera_shake::CameraShake>,
     /// This tick's blasts with a shake, and where, until [`Fx::ingest`].
     shake_blasts: Vec<(Vec3, core::impact::Shake)>,
+    /// This tick's blasts that make a sound: (where, damage radius) ([`Fx::blasts`]).
+    blasts: Vec<(Vec3, f32)>,
     /// The shells' rim sheet and specular table, once uploaded ([`shield`]).
     shell_sheets: Option<shield::Sheets>,
     /// BF1 Naboo Plains' lavender dome (card FAMB-4): its sheets and on / off clock.
@@ -1233,9 +1235,7 @@ impl Fx {
     /// way (B2:287993-288244). False when no effect spawned.
     pub fn explode(&mut self, look: &ExplosionLook, pos: Vec3, water: Option<f32>) -> bool {
         self.chunks.blast(&look.class, pos, self.library.as_ref());
-        if look.shake.outer > 0.0 {
-            self.shake_blasts.push((pos, look.shake));
-        }
+        self.note_blast(look, pos);
         let (spawned, pos) = match water.filter(|w| pos.y <= w + WATER_BLAST_DEPTH) {
             Some(w) => {
                 if look.radius_outer <= 0.0 {

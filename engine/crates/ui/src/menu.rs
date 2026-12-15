@@ -29,10 +29,14 @@ pub enum PausePage {
     Cheats,
 }
 
+mod fov;
 mod settings;
+pub use fov::{
+    clamp_fov, clamp_fov_scale, FovKind, FovScales, FOV_SCALE_RANGE, MAX_FOV_DEG, VEHICLE_FOV_RANGE,
+};
 pub use settings::{
-    clamp_fov_scale, draw_fps_counter, draw_fps_counter_note, rumble_level, ControlContext,
-    FpsCounter, SettingsPage, WindowMode, FOV_SCALE_RANGE, MAX_FOV_DEG, RUMBLE_LEVELS,
+    draw_fps_counter, draw_fps_counter_note, rumble_level, ControlContext, FpsCounter,
+    SettingsPage, WindowMode, RUMBLE_LEVELS,
 };
 
 /// A Yes/No popup over the menu; it opens on No (both games' pause menus).
@@ -159,8 +163,8 @@ pub struct MenuModel {
     /// Team size row would do nothing there, so it is shown greyed with the
     /// reason ([`row_locked`]).
     pub team_size_off: bool,
-    /// The FOV multiplier and the unzoomed chase camera angle in degrees.
-    pub fov_scale: f32,
+    /// The Field of View multipliers and the unzoomed chase camera angle in degrees.
+    pub fov: FovScales,
     pub base_fov_deg: f32,
     /// The music volume, 0..1 (1 = the disc record's own gain, 0 = off).
     pub music_volume: f32,
@@ -326,7 +330,7 @@ pub enum MenuAction {
     /// Map-relative team size percentage, 10..=[`crate::population::MAX_TEAM_PCT`].
     SetAiCap(u32),
     SetReinforcements(u32),
-    SetFov(f32),
+    SetFov(FovKind, f32),
     ResetGraphics,
     Denied,
     SetMusic(f32),
@@ -492,7 +496,7 @@ pub enum Row {
     AiCap,
     Reinforcements,
     Viewpoint,
-    Fov,
+    Fov(FovKind),
     Music,
     Rumble,
     RumbleOnFire,
@@ -538,12 +542,14 @@ fn split_rows(m: &MenuModel) -> Vec<Row> {
 
 /// The settings rows, in order: the shell's settings page and the Game
 /// Menu's Options page alike.
-pub fn settings_rows() -> [Row; 14] {
+pub fn settings_rows() -> [Row; 16] {
     [
         Row::Assist,
         Row::AiCap,
         Row::Reinforcements,
-        Row::Fov,
+        Row::Fov(FovKind::OnFoot),
+        Row::Fov(FovKind::Vehicle),
+        Row::Fov(FovKind::Starfighter),
         Row::Music,
         Row::MouseSensitivity,
         Row::PadLookSensitivity,
@@ -772,6 +778,7 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
                 .to_owned(),
         ),
         Row::GraphicsQuality => Some(graphics_quality_help(m.graphics_quality)),
+        Row::Fov(kind) => fov::help(kind),
         Row::CareerAwards => Some(
             "Use earned weapons and stat bonuses. Medals and career stats still count when off."
                 .to_owned(),
@@ -835,7 +842,7 @@ pub fn row_scope(row: Row) -> Option<RowScope> {
     Some(match row {
         Row::Assist
         | Row::Viewpoint
-        | Row::Fov
+        | Row::Fov(_)
         | Row::Rumble
         | Row::RumbleOnFire
         | Row::CareerAwards
@@ -895,7 +902,7 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
     use RowScope::{Host, Player};
     Some(match a {
         MenuAction::SetAssist(_)
-        | MenuAction::SetFov(_)
+        | MenuAction::SetFov(..)
         | MenuAction::SetRumble(_)
         | MenuAction::ToggleRumbleOnFire
         | MenuAction::SetCareerAwards(_)
@@ -972,7 +979,7 @@ pub(crate) fn is_value_row(row: Row) -> bool {
         Row::Assist
             | Row::AiCap
             | Row::Reinforcements
-            | Row::Fov
+            | Row::Fov(_)
             | Row::Music
             | Row::Difficulty
             | Row::EffectsVolume
@@ -1132,22 +1139,7 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
             };
             actions.push(MenuAction::SetReinforcements(pct));
         }
-        Row::Fov if adjust => {
-            let current = clamp_fov_scale(m.base_fov_deg, m.fov_scale);
-            // Step along the existing 5% grid, with a partial step at the cap.
-            let ticks = current * 20.0;
-            let next_tick = if input.right {
-                (ticks + 1e-5).floor() + delta
-            } else {
-                (ticks - 1e-5).ceil() + delta
-            };
-            let next = clamp_fov_scale(m.base_fov_deg, next_tick / 20.0);
-            actions.push(if next == current {
-                MenuAction::Denied
-            } else {
-                MenuAction::SetFov(next)
-            });
-        }
+        Row::Fov(kind) if adjust => actions.push(fov::step(m, kind, input.right, delta)),
         Row::Difficulty if single && adjust => {
             let d = if input.right { 1 } else { -1 };
             actions.push(MenuAction::SetDifficulty((m.difficulty + d).clamp(1, 4)));
@@ -1695,13 +1687,7 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
                 .into(),
             ),
         ),
-        Row::Fov => (
-            "Field of View".into(),
-            Some(format!(
-                "{:.0}°",
-                (m.base_fov_deg * clamp_fov_scale(m.base_fov_deg, m.fov_scale)).min(MAX_FOV_DEG)
-            )),
-        ),
+        Row::Fov(kind) => (kind.label().into(), Some(fov::value_text(m, kind))),
         Row::ResetGraphics => ("Reset to Defaults".into(), None),
         Row::Music => (
             "Music Volume".into(),

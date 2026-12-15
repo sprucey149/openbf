@@ -1067,7 +1067,7 @@ impl App {
                     settings.team_size_pct,
                     settings.reinforcement_pct,
                 ),
-                fov_scale: settings.fov_scale,
+                fov: settings.fov_scales(),
                 base_fov_deg: game::walk::chase_fov_y().to_degrees(),
                 music_volume: settings.music_volume,
                 rumble_strength: settings.rumble_strength,
@@ -1173,7 +1173,7 @@ impl App {
                         career_awards_disabled: !self.profile.settings.career_awards,
                         rc_flight_controls: self.profile.settings.flight_controls
                             == input::FlightControls::RcMode2,
-                        fov_scale: self.profile.settings.fov_scale,
+                        fov: self.profile.settings.fov_scales(),
                         first_person: self.profile.settings.viewpoint.is_first(),
                         graphics_quality: game::graphics_tier::menu_quality(&self.profile.settings),
                         hard_shadows: self.profile.settings.hard_shadows,
@@ -2011,7 +2011,7 @@ impl App {
             }
             MenuAction::SetAiCap(c) => s.team_size_pct = c,
             MenuAction::SetReinforcements(c) => s.reinforcement_pct = c,
-            MenuAction::SetFov(k) => s.fov_scale = game::walk::clamp_fov_scale(k),
+            MenuAction::SetFov(kind, k) => s.set_fov(kind, k),
             MenuAction::ResetGraphics => s.reset_graphics(),
             MenuAction::Denied => return,
             MenuAction::SetCareerAwards(on) => s.career_awards = on,

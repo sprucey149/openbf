@@ -11,6 +11,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
+mod bounds_tests;
+mod fov;
 mod splitscreen;
 mod store;
 pub use splitscreen::{
@@ -158,6 +161,11 @@ pub struct Settings {
     /// the PS2's framing; `game::walk::FOV_SCALE_RANGE`). Hor+ either way.
     #[serde(default = "one")]
     pub fov_scale: f32,
+    /// The vehicle and starfighter options, as `fov_scale` (`profile::fov`).
+    #[serde(default = "one")]
+    pub vehicle_fov_scale: f32,
+    #[serde(default = "one")]
+    pub starfighter_fov_scale: f32,
     /// The music volume (card MUSV): a factor on the disc record's own gain,
     /// `game::music::VOLUME_RANGE`; 0 = no music.
     #[serde(default = "one")]
@@ -325,7 +333,7 @@ impl Settings {
 
     pub fn reset_graphics(&mut self) {
         let defaults = Self::default();
-        self.fov_scale = defaults.fov_scale;
+        self.set_fov_scales(ui::menu::FovScales::default());
         self.viewpoint = defaults.viewpoint;
         self.fps_counter = defaults.fps_counter;
         self.network_meter = defaults.network_meter;
@@ -355,6 +363,8 @@ impl Default for Settings {
             team_handicap_on: true,
             career_awards: true,
             fov_scale: 1.0,
+            vehicle_fov_scale: 1.0,
+            starfighter_fov_scale: 1.0,
             music_volume: 1.0,
             effects_volume: 1.0,
             dialogue_volume: 1.0,
@@ -609,7 +619,7 @@ impl Profile {
     fn normalize(&mut self) {
         self.settings.migrate();
         self.settings.mouse_sensitivity = clamp_mouse_sensitivity(self.settings.mouse_sensitivity);
-        self.settings.fov_scale = crate::walk::clamp_fov_scale(self.settings.fov_scale);
+        self.settings.set_fov_scales(self.settings.fov_scales());
         self.settings.free_fullscreen_key();
         self.settings.splitscreen.normalize();
         self.campaign.unlocked = self
@@ -939,15 +949,6 @@ mod tests {
     }
 
     #[test]
-    fn loaded_aim_assist_intensity_stays_in_range() {
-        for (value, expected) in [("1.5", 1.0), ("-0.1", 0.0), ("0.7", 0.7), ("NaN", 1.0)] {
-            let settings: Settings =
-                ron::from_str(&format!("(assist_intensity: {value})")).unwrap();
-            assert_eq!(settings.assist_intensity, expected);
-        }
-    }
-
-    #[test]
     fn an_older_profile_keeps_aggregate_stats_and_starts_with_no_class_kills() {
         let profile: Profile = ron::from_str(
             r#"(name:"legacy", settings:(assist_intensity:0.7),
@@ -1117,26 +1118,6 @@ mod tests {
         assert_eq!(back.difficulty, Difficulty::Elite);
     }
 
-    /// Issue #142: a profile from before the setting reads 1; a value out of
-    /// range is held to it; a saved value comes back.
-    #[test]
-    fn the_pad_look_sensitivity_loads_in_range() {
-        let old: Settings = ron::from_str("(assist_intensity: 0.5)").unwrap();
-        assert_eq!(old.pad_look_sensitivity, 1.0);
-        let high: Settings =
-            ron::from_str("(assist_intensity: 0.5, pad_look_sensitivity: 99.0)").unwrap();
-        assert_eq!(high.pad_look_sensitivity, 1.5);
-        let low: Settings =
-            ron::from_str("(assist_intensity: 0.5, pad_look_sensitivity: 0.0)").unwrap();
-        assert_eq!(low.pad_look_sensitivity, 0.5);
-        let s = Settings {
-            pad_look_sensitivity: 0.7,
-            ..Default::default()
-        };
-        let back: Settings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
-        assert_eq!(back.pad_look_sensitivity, 0.7);
-    }
-
     #[test]
     fn an_older_profile_reads_the_mouse_defaults() {
         let s: Settings = ron::from_str("(assist_intensity: 0.5, fov_scale: 1.1)").unwrap();
@@ -1148,30 +1129,6 @@ mod tests {
 
     /// `settings` as a build from before [`SETTINGS_VERSION`] saved it, read
     /// back as the game loads a profile.
-    #[test]
-    fn a_loaded_mouse_sensitivity_stays_on_the_slider() {
-        let (lo, hi) = crate::kbm::SENSITIVITY_RANGE;
-        for (saved, want) in [
-            (2.8, hi),
-            (9.0, hi),
-            (0.0, lo),
-            (-1.0, lo),
-            (f32::NAN, 1.0),
-            (0.65, 0.65),
-        ] {
-            let mut p = Profile {
-                name: "p".into(),
-                settings: Settings {
-                    mouse_sensitivity: saved,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            p.normalize();
-            assert_eq!(p.settings.mouse_sensitivity, want, "saved {saved}");
-        }
-    }
-
     fn saved_by_an_older_build(settings: Settings) -> Profile {
         let profile = Profile {
             name: "p".into(),
@@ -1503,21 +1460,6 @@ mod tests {
         assert_eq!(loaded, super::Settings::default());
         assert!(!ron::to_string(&loaded).unwrap().contains("last_map"));
     }
-    #[test]
-    fn saved_percentages_are_bounded_before_the_menu_reads_them() {
-        let serialized = ron::to_string(&super::Settings::default()).unwrap();
-        assert!(serialized.contains("team_size_pct:100,"));
-        assert!(serialized.contains("reinforcement_pct:100,"));
-        let extreme = serialized
-            .replace("team_size_pct:100", "team_size_pct:0")
-            .replace("reinforcement_pct:100", "reinforcement_pct:4294967295");
-        let loaded: super::Settings = ron::from_str(&extreme).unwrap();
-        assert_eq!((loaded.team_size_pct, loaded.reinforcement_pct), (10, 500));
-        let high = serialized.replace("team_size_pct:100", "team_size_pct:500");
-        let loaded: super::Settings = ron::from_str(&high).unwrap();
-        assert_eq!(loaded.team_size_pct, ui::population::MAX_TEAM_PCT);
-    }
-
     /// Issue #168: the recent LAN hosts and the player name survive a save
     /// and a load; a profile from before them loads with none.
     #[test]

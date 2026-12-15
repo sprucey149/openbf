@@ -32,29 +32,22 @@ fn beep_decodes_to_traced_reference() {
     // as-played renders present with pitched rates
     assert_eq!(b.outputs[1].1, 7571); // 3605 * 2.1 rounded
     assert_eq!(b.outputs[2].1, 6489); // 3605 * 1.8
-    assert!(out.join("ui_load_lp.wav").exists());
-
-    // M-B4: the OGGs must be byte-identical between two bakes of the same
-    // input. ffmpeg draws the Ogg stream serial at random; bake::beep pins it
-    // to a hash of the file name and recomputes the page checksums, so a
-    // rebake stops showing 24 changed bytes per file for no reason.
-    if b.ogg_written {
-        let out2 =
-            std::env::temp_dir().join(format!("openbf-bake-test-beep-{}-b", std::process::id()));
-        let _ = std::fs::remove_dir_all(&out2);
-        bake::beep::bake_beep(&core, out2.to_str().unwrap()).expect("beep bakes twice");
-        for (stem, _, _) in &b.outputs {
-            let one = std::fs::read(out.join(format!("{stem}.ogg"))).unwrap();
-            let two = std::fs::read(out2.join(format!("{stem}.ogg"))).unwrap();
-            assert_eq!(one, two, "{stem}.ogg differs between two bakes");
-            // The pinned serial is the same in every page of one file.
-            assert_eq!(
-                &one[14..18],
-                &one[58 + 14..58 + 18],
-                "{stem}.ogg page serials"
-            );
-        }
-        let _ = std::fs::remove_dir_all(&out2);
+    assert!(!b.ogg_written);
+    for (stem, _, _) in &b.outputs {
+        assert!(out.join(format!("{stem}.wav")).exists());
+        assert!(!out.join(format!("{stem}.ogg")).exists());
     }
+
+    // Two bakes of the same input must produce byte-identical WAVs.
+    let out2 =
+        std::env::temp_dir().join(format!("openbf-bake-test-beep-{}-b", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out2);
+    bake::beep::bake_beep(&core, out2.to_str().unwrap()).expect("beep bakes twice");
+    for (stem, _, _) in &b.outputs {
+        let one = std::fs::read(out.join(format!("{stem}.wav"))).unwrap();
+        let two = std::fs::read(out2.join(format!("{stem}.wav"))).unwrap();
+        assert_eq!(one, two, "{stem}.wav differs between two bakes");
+    }
+    let _ = std::fs::remove_dir_all(&out2);
     let _ = std::fs::remove_dir_all(&out);
 }

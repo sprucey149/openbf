@@ -82,7 +82,6 @@ fn keys_are_stable_and_follow_versions_inputs_and_reads() {
             "sounds",
             "sound-names",
             "global-sound",
-            "beep",
             "catalog"
         ]
     );

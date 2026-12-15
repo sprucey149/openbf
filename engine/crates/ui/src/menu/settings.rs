@@ -1,6 +1,6 @@
 //! Shared Options page tree and the frame-rate overlay.
 
-use super::{PausePage, Row};
+use super::{FovKind, PausePage, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlContext {
@@ -68,7 +68,9 @@ impl SettingsPage {
             Self::Graphics => &[
                 WindowMode,
                 Viewpoint,
-                Fov,
+                Fov(FovKind::OnFoot),
+                Fov(FovKind::Vehicle),
+                Fov(FovKind::Starfighter),
                 GraphicsQuality,
                 AutoQuality,
                 TerrainLod,
@@ -185,23 +187,6 @@ impl WindowMode {
             (Self::Windowed, _) => Self::Borderless,
             _ => Self::Windowed,
         }
-    }
-}
-
-pub const FOV_SCALE_RANGE: (f32, f32) = (0.75, 2.0);
-pub const MAX_FOV_DEG: f32 = 100.0;
-
-pub fn clamp_fov_scale(base_degrees: f32, scale: f32) -> f32 {
-    let (min, max) = FOV_SCALE_RANGE;
-    let max = if base_degrees > 0.0 {
-        (MAX_FOV_DEG / base_degrees).clamp(min, max)
-    } else {
-        max
-    };
-    if scale.is_finite() {
-        scale.clamp(min, max)
-    } else {
-        1.0_f32.clamp(min, max)
     }
 }
 

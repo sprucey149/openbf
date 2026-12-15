@@ -337,7 +337,10 @@ pub fn step_one_shot_movie(
         *voice = None;
         if volume > 0.0 {
             if let (Some(path), Some(a)) = (movie.audio_path(clip), audio) {
-                match audio::decode(path) {
+                // As decoded: the clips are 48 kHz stereo already, and
+                // converting a 98 s clip for a 44.1 kHz device held this
+                // frame about 0.3 s (Enhanced sound's load conversion).
+                match audio::decode_at(path, 0) {
                     Ok(sound) => {
                         *voice = a
                             .play_menu_shot(&sound, crate::sounds::level_db(volume))

@@ -131,7 +131,7 @@ fn model() -> MenuModel {
         class_picker_available: true,
         team_size_pct: 100,
         reinforcements_pct: 100,
-        fov_scale: 1.0,
+        fov: Default::default(),
         base_fov_deg: 60.0,
         difficulty: 2,
         input_icons_label: "Auto",

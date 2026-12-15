@@ -364,7 +364,7 @@ pub fn restored_has_signal(take: &StreamTake) -> anyhow::Result<bool> {
     #[cfg(feature = "backend")]
     {
         restored_data(take)?;
-        let data = crate::decode(&take.path)?;
+        let data = crate::decode_at(&take.path, 0)?;
         anyhow::ensure!(
             data.frames() == take.frames() && data.sample_rate() == take.frequency,
             "restored music {} decodes to other timing than its cue",
@@ -444,13 +444,20 @@ impl crate::Audio {
         {
             use kira::sound::streaming::StreamingSoundData;
             let volume_db = crate::sane(volume_db, 1.0, 0.0).0;
+            self.lift_stale_duck();
+            // Under Enhanced sound music and ambient streams play on the
+            // bed, which blasts duck; off, on the game bus as before.
+            let track = if crate::enhanced() {
+                &mut self.bed
+            } else {
+                &mut self.game
+            };
             if take.is_restored() {
                 let mut data = restored_data(&take)?.volume(volume_db);
                 if looping {
                     data = data.loop_region(..);
                 }
-                let inner = self
-                    .game
+                let inner = track
                     .play(data)
                     .map_err(|e| anyhow::anyhow!("music stream: {e}"))?;
                 return Ok(MusicVoice {
@@ -462,8 +469,7 @@ impl crate::Audio {
             if looping {
                 data = data.loop_region(..);
             }
-            let inner = self
-                .game
+            let inner = track
                 .play(data)
                 .map_err(|e| anyhow::anyhow!("music stream: {e}"))?;
             Ok(MusicVoice {

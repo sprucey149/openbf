@@ -45,10 +45,10 @@ mod campaign;
 mod test_support;
 mod visual;
 pub use camera_math::{
-    chase_fov_y, chase_fovs, clamp_fov_scale, droid_camera, look_camera, ps2_fov_y, ps2_reticle_y,
-    ps2_soldier_fovs, team_color, turret_scope_camera, vehicle_camera, vehicle_pull_height,
-    DROID_CHASE, FOV_SCALE_RANGE, MAX_FOV_Y, PS2_FOV_TAN_SCALE, PS2_TAN_HALF_FOV_Y_BF1,
-    PS2_TAN_HALF_FOV_Y_BF2, TEAM_COLORS, ZOOM_EASE_RATE,
+    chase_fov_y, chase_fovs, clamp_fov, clamp_fov_scale, droid_camera, horizontal_fov, look_camera,
+    ps2_fov_y, ps2_reticle_y, ps2_soldier_fovs, team_color, turret_scope_camera, vehicle_camera,
+    vehicle_pull_height, DROID_CHASE, FOV_SCALE_RANGE, MAX_FOV_Y, PS2_FOV_TAN_SCALE,
+    PS2_TAN_HALF_FOV_Y_BF1, PS2_TAN_HALF_FOV_Y_BF2, TEAM_COLORS, ZOOM_EASE_RATE,
 };
 pub(crate) use camera_math::{
     ease_camera_place, CAMERA_SNAP_SQUARED, CAMERA_TERRAIN_GAP, VIEW_SETTLE_EPSILON,
@@ -226,9 +226,9 @@ pub struct WalkSim {
     /// the last tick: another camera, or a point moved over 80 m, starts
     /// from its own fraction (the PS2 snaps past 80 m, B1:59356).
     cam_pull_track: Option<(CamKind, Vec3)>,
-    /// The player's FOV option (profile `Settings::fov_scale`), clamped to
-    /// [`FOV_SCALE_RANGE`]; 1.0 = the PS2's framing.
-    pub fov_scale: f32,
+    /// The player's Field of View options (profile `Settings::fov_scales`),
+    /// clamped by [`clamp_fov`]; 1.0 = the PS2's framing.
+    pub fov: ui::menu::FovScales,
     /// The commander's voice-overs (card ANNC; presentation only — the sim
     /// never reads it). None without a mission: the lines are the script's.
     pub voice: Option<crate::announce::Commander>,
@@ -479,7 +479,7 @@ impl WalkSim {
             seat_view: None,
             cam_pull: 1.0,
             cam_pull_track: None,
-            fov_scale: 1.0,
+            fov: Default::default(),
             voice: None,
             music: None,
             sound_levels: Vec::new(),
@@ -1044,7 +1044,7 @@ impl WalkSim {
             seat_view: self.seat_view,
             cam_pull: self.cam_pull,
             cam_pull_track: self.cam_pull_track,
-            fov_scale: self.fov_scale,
+            fov: self.fov,
             voice: None,
             music: None,
             sound_levels: Vec::new(),
@@ -1136,7 +1136,7 @@ impl WalkSim {
             seat_view: _,
             cam_pull: _,
             cam_pull_track: _,
-            fov_scale: _,
+            fov: _,
             voice: _,
             music: _,
             sound_levels: _,

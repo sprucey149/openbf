@@ -754,12 +754,14 @@ impl WalkSim {
             .fold(1.0, core::fmath::FloatExt::fmin)
     }
 
-    /// The chase camera's vertical FOV: the PS2's, times the player's option.
+    /// The chase camera's vertical FOV: the PS2's, times the player's option
+    /// for this view ([`Self::fov_kind`]); zoom and scopes scale with it.
     /// The PS2's is 2 atan(tan(FOV / 2) x 0.7666 / S) (`re-zoom.md` §5):
     /// [`chase_fov_y`] is it for the third-person FOV at S = 1, on every map.
     /// The seat cameras take it too (card VSEAT, PROVISIONAL).
     pub fn fov_y(&self) -> f32 {
-        let k = clamp_fov_scale(self.fov_scale);
+        let kind = self.fov_kind();
+        let k = clamp_fov(kind, self.fov.get(kind));
         if let Some(degrees) = self.guided_fov().or_else(|| self.flyer_fov()) {
             let (s, c) = core::fmath::sin_cos(degrees.to_radians() * 0.5);
             return (2.0 * core::fmath::atan2(PS2_FOV_TAN_SCALE * s / c, 1.0) * k).fmin(MAX_FOV_Y);
@@ -779,6 +781,26 @@ impl WalkSim {
             fov = 2.0 * core::fmath::atan2(half(fov) * eased, self.zoom_s);
         }
         (fov * k).fmin(MAX_FOV_Y)
+    }
+
+    /// Which Field of View option this view takes: a flyer's pilot the
+    /// starfighter one, any other seat the vehicle one (as the controls
+    /// pages, `control_layout::current`); on foot, a droid or a guided
+    /// rocket the on-foot one.
+    pub fn fov_kind(&self) -> ui::menu::FovKind {
+        use ui::menu::FovKind;
+        let remote = self.sim.controlled_guided(self.player).is_some()
+            || self.sim.controlled_droid(self.player).is_some();
+        let mounted = self.sim.unit(self.player).and_then(|u| u.mount).is_some();
+        if remote {
+            FovKind::OnFoot
+        } else if self.player_pilots_flyer() {
+            FovKind::Starfighter
+        } else if mounted {
+            FovKind::Vehicle
+        } else {
+            FovKind::OnFoot
+        }
     }
 
     /// The (third-person, zoomed) FOVs in degrees the zoom eases between:
@@ -888,3 +910,6 @@ pub(crate) fn camera_rotation(yaw: f32, pitch: f32, roll: f32) -> Quat {
         * core::vehicle::hover::quat_x(pitch)
         * core::vehicle::hover::quat_z(-roll)
 }
+
+#[cfg(test)]
+mod fov_tests;

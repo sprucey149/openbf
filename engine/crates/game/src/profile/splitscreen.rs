@@ -159,6 +159,8 @@ pub const SETTING_SCOPES: &[(&str, SettingScope)] = {
         ("aim_assist", Player),
         ("career_awards", Player),
         ("fov_scale", Player),
+        ("vehicle_fov_scale", Player),
+        ("starfighter_fov_scale", Player),
         ("mouse_sensitivity", Player),
         ("pad_look_sensitivity", Player),
         ("invert_y", Player),

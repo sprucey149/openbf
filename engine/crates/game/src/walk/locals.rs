@@ -46,9 +46,9 @@ pub struct LocalView {
     pub(super) pending_class_kills: std::collections::BTreeMap<String, u32>,
     /// What this player's earlier soldiers scored before their controller dropped.
     pub(super) round_carry: RoundCarry,
-    /// This player's own FOV multiplier (`WalkSim::fov_scale`): their profile's, set from the
+    /// This player's own Field of View options (`WalkSim::fov`): their profile's, set from the
     /// Game Menu they open (issue #194 B10).
-    pub(super) fov_scale: f32,
+    pub(super) fov: ui::menu::FovScales,
 }
 
 /// What a local player scored this round before their controller last dropped
@@ -91,7 +91,7 @@ impl Default for LocalView {
             respawn_requested: false,
             pending_class_kills: Default::default(),
             round_carry: RoundCarry::default(),
-            fov_scale: 1.0,
+            fov: Default::default(),
         }
     }
 }
@@ -140,7 +140,7 @@ impl WalkSim {
         let player = self.sim.join_human(usize::from(slot), team)?;
         // Until their own profile's FOV is installed, the first player's.
         let view = LocalView {
-            fov_scale: self.fov_scale,
+            fov: self.fov,
             ..LocalView::default()
         };
         self.locals.push(LocalPlayer {
@@ -164,7 +164,7 @@ impl WalkSim {
         }
         let held = self.sim.players.get(usize::from(slot)).copied().flatten();
         let view = LocalView {
-            fov_scale: self.fov_scale,
+            fov: self.fov,
             ..LocalView::default()
         };
         self.locals.push(LocalPlayer {
@@ -569,7 +569,7 @@ impl WalkSim {
         swap(&mut self.respawn_requested, &mut v.respawn_requested);
         swap(&mut self.pending_class_kills, &mut v.pending_class_kills);
         swap(&mut self.round_carry, &mut v.round_carry);
-        swap(&mut self.fov_scale, &mut v.fov_scale);
+        swap(&mut self.fov, &mut v.fov);
     }
 
     /// Each further local player's reads before the sim steps.

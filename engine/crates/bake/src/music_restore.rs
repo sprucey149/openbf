@@ -5,9 +5,7 @@ use crate::audio_restore::AudioRestore;
 use crate::global_sound::StreamRon;
 use anyhow::{ensure, Context, Result};
 use audio::{StreamTake, TakeReader};
-use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 pub(crate) fn stream(out: &Path, index: &mut StreamRon, worker: &mut AudioRestore) -> Result<()> {
     let body = out.join(manifest::music_body(
@@ -67,57 +65,12 @@ fn restore_take(take: StreamTake, path: PathBuf, worker: &mut AudioRestore) -> R
 fn write_flac(path: PathBuf, rate: u32, pcm: &[i16]) -> Result<u64> {
     std::fs::create_dir_all(path.parent().context("music output path has no parent")?)?;
     let scratch = path.with_extension("flac.tmp");
-    let mut encoder = Command::new(crate::ogg::ffmpeg_bin())
-        .args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-f",
-            "s16le",
-            "-ar",
-        ])
-        .arg(rate.to_string())
-        .args([
-            "-ac",
-            "2",
-            "-i",
-            "pipe:0",
-            "-map_metadata",
-            "-1",
-            "-fflags",
-            "+bitexact",
-            "-c:a",
-            "flac",
-            "-compression_level",
-            "3",
-            "-f",
-            "flac",
-        ])
-        .arg(&scratch)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()?;
-    let mut input = encoder.stdin.take().context("music encoder has no input")?;
-    // Feed bounded writes and close stdin before waiting, including on error.
-    let result = (|| -> std::io::Result<()> {
-        let mut bytes = Vec::with_capacity(32 * 1024);
-        for block in pcm.chunks(16 * 1024) {
-            bytes.clear();
-            bytes.extend(block.iter().flat_map(|value| value.to_le_bytes()));
-            input.write_all(&bytes)?;
-        }
-        Ok(())
-    })();
-    drop(input);
-    let status = encoder.wait()?;
-    if result.is_err() || !status.success() {
-        crate::remove_optional_file(&scratch)?;
-        result?;
-        anyhow::bail!("FLAC encoder exited with {status}");
+    let encoded = crate::flac::encode_s16(pcm, rate, 2)?;
+    if let Err(err) = std::fs::write(&scratch, &encoded) {
+        let _ = crate::remove_optional_file(&scratch);
+        return Err(err.into());
     }
-    let bytes = std::fs::metadata(&scratch)?.len();
+    let bytes = encoded.len() as u64;
     std::fs::rename(scratch, path)?;
     Ok(bytes)
 }

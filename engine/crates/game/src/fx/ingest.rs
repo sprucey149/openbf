@@ -4,11 +4,29 @@ use super::*;
 use core::fmath::FloatExt;
 
 impl Fx {
+    /// An explosion went off at `pos`: its shake for the cameras and, when
+    /// it makes a sound, its place for the sound duck ([`Fx::blasts`]).
+    pub(super) fn note_blast(&mut self, look: &core::impact::ExplosionLook, pos: Vec3) {
+        if look.shake.outer > 0.0 {
+            self.shake_blasts.push((pos, look.shake));
+        }
+        if look.sound.is_some() {
+            self.blasts.push((pos, look.radius_outer));
+        }
+    }
+
+    /// This tick's explosions that make a sound, as (where, damage radius):
+    /// what ducks the music and ambience (`audio::duck`). Presentation only.
+    pub fn blasts(&self) -> &[(Vec3, f32)] {
+        &self.blasts
+    }
+
     /// [`Fx::ingest`] over the sim itself.
     pub fn ingest_sim(&mut self, sim: &Sim) {
         use core::sim::Event;
         self.tick = sim.tick;
         self.shake_blasts.clear();
+        self.blasts.clear();
         self.follow_turrets(sim);
         self.follow_station_damage(sim);
         self.follow_vehicle_damage(sim);

@@ -29,7 +29,7 @@ fn model() -> MenuModel {
         restart_available: true,
         team_size_pct: 100,
         reinforcements_pct: 100,
-        fov_scale: 1.0,
+        fov: Default::default(),
         base_fov_deg: 60.0,
         music_volume: 0.6,
         effects_volume: 0.8,

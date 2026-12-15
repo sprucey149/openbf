@@ -26,6 +26,7 @@ pub mod effects;
 pub mod entity_light;
 pub mod envmap;
 pub mod far_lowd;
+pub mod flac;
 pub mod foley;
 pub mod foliage;
 pub mod fpm;

@@ -984,7 +984,7 @@ impl SoundLib {
         let (mut n, mut bytes) = (0, 0u64);
         for (path, data) in decode_all(paths) {
             n += 1;
-            bytes += data.frames() as u64 * 8;
+            bytes += data.bytes();
             self.cache.insert(path, data);
         }
         (n, bytes, t0.elapsed().as_secs_f32() * 1000.0)
@@ -2034,13 +2034,10 @@ impl SoundLib {
             let pitch = self.one_shot_pitch(s);
             let ears = s.ears(listener);
             let (db, pan) = mixer_pair(ears);
-            let bus = if s.menu {
-                audio::Bus::Menu
-            } else {
-                audio::Bus::Game
-            };
-            audio.play_oneshot_on(bus, &self.cache[&s.path], db, f64::from(pitch), pan);
-            let dist = listener.dist(s.pos);
+            let (bus, dist) = (mixing::bus_of_start(s), listener.dist(s.pos));
+            // Enhanced sound's air absorption takes a 3-D sound's distance.
+            let air = (!s.flat).then_some(dist);
+            audio.play_oneshot_at(bus, &self.cache[&s.path], db, f64::from(pitch), pan, air);
             self.note(s.hash, &s.path, s.gain, ears, pitch, dist);
             self.played += 1;
             any = true;
@@ -2077,7 +2074,7 @@ fn decode_noted(path: &Path) -> anyhow::Result<audio::SoundData> {
         render::made::note(
             "sound",
             name.as_deref(),
-            data.frames() as u64 * 8,
+            data.bytes(),
             t0.elapsed().as_secs_f32() * 1000.0,
         );
     }

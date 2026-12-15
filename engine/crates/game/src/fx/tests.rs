@@ -1203,3 +1203,23 @@ fn a_falling_post_blasts_its_kill_region() {
     );
     assert_eq!(a, run(bf1_common().unwrap()));
 }
+
+/// Enhanced sound's blast duck: an explosion that makes a sound is kept for
+/// this tick with its damage radius, a silent one is not, and the shake
+/// still goes only to blasts with a shake radius; the next tick clears it.
+#[test]
+fn blasts_with_a_sound_are_kept_for_the_duck() {
+    use core::impact::ExplosionLook;
+    let mut fx = Fx::default();
+    let loud = ExplosionLook {
+        sound: Some("com_sfx_explosion".into()),
+        radius_outer: 6.0,
+        ..ExplosionLook::default()
+    };
+    fx.explode(&loud, Vec3::new(1.0, 2.0, 3.0), None);
+    fx.explode(&ExplosionLook::default(), Vec3::ZERO, None);
+    assert_eq!(fx.blasts(), &[(Vec3::new(1.0, 2.0, 3.0), 6.0)]);
+    assert!(fx.shake_blasts.is_empty());
+    fx.ingest_sim(&Sim::empty(1));
+    assert!(fx.blasts().is_empty());
+}

@@ -277,24 +277,26 @@ pub(crate) fn saves_digest(size: [f32; 2]) -> u64 {
 ///   (`pause_draw::ARROW_INSET`), clear of the rounded cap.
 /// The save list column changed again for the save Options: the help line
 /// reads Options and shows in Load mode too.
+/// The pause column moved when Graphics Options gained the vehicle and starfighter
+/// Field of View rows (2026-12-14); the shell and save columns did not.
 const PINS: [[u64; 3]; 4] = [
     [
-        0x77eb_26e2_5abc_4a49,
+        0xf9cc_1737_72b3_5289,
         0x7e7e_53d0_8345_6fa1,
         0x3cdc_1aef_3734_4edc,
     ],
     [
-        0xd452_7a87_e8db_7278,
+        0x9191_3a72_2074_783a,
         0xe9dd_5da2_80c4_76cf,
         0x86cc_fa10_a7d9_bdf6,
     ],
     [
-        0x2f3e_fe21_796a_44b0,
+        0x5607_2098_fa32_893d,
         0xf9e5_c810_ebf5_86fc,
         0x097d_874f_c7b4_e5d8,
     ],
     [
-        0x50f3_ec38_2011_1963,
+        0x9dca_6b17_faf4_aa6f,
         0x8d81_c92c_ef76_a6d5,
         0x2684_d99b_fc27_88bf,
     ],

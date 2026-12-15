@@ -1034,8 +1034,8 @@ impl App {
                     input.viewpoint = p.settings.viewpoint;
                 }
                 // Their own FOV (issue #194 B10: the Game Menu's FOV row is theirs).
-                let fov = game::walk::clamp_fov_scale(p.settings.fov_scale);
-                walk.with_local(k, |w| w.fov_scale = fov);
+                let fov = p.settings.fov_scales();
+                walk.with_local(k, |w| w.fov = fov);
             }
             if let Some(f) = self.split_feeds.get_mut(k - 1) {
                 walk.with_local(k, |w| f.set_opening_medals(w));

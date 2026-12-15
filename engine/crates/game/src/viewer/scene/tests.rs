@@ -543,7 +543,7 @@ fn render_options_switch_live_without_reuploading_the_scene() {
                 page: Some(ui::menu::PausePage::Settings(
                     ui::menu::SettingsPage::Graphics,
                 )),
-                fov_scale: 1.0,
+                fov: Default::default(),
                 base_fov_deg: 52.0,
                 assist_intensity: 1.0,
                 team_size_pct: 100,

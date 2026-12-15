@@ -204,7 +204,7 @@ fn every_settings_row_and_its_actions_share_one_scope() {
         let mut m = page(p, Some(split(&[0, 1])));
         m.cheats = vec![("c", "C", false)];
         m.base_fov_deg = 60.0;
-        m.fov_scale = 1.0;
+        m.fov = Default::default();
         m.music_volume = 0.5;
         m.mouse_sensitivity = 1.0;
         m.pad_look_sensitivity = 1.0;

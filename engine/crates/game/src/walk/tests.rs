@@ -112,11 +112,11 @@ fn chase_camera_takes_bf2s_vertical_fov_on_every_map() {
         let mut w = WalkSim::new(1, Vec3::ZERO, Some(flat_ground()));
         w.sim.ground_rules = rules;
         assert_eq!(w.camera().fov_y, chase_fov_y());
-        w.fov_scale = 1.5;
+        w.fov.on_foot = 1.5;
         assert!((w.camera().fov_y - 1.5 * chase_fov_y()).abs() < 1e-6);
-        w.fov_scale = 9.0;
+        w.fov.on_foot = 9.0;
         assert_eq!(w.camera().fov_y, MAX_FOV_Y);
-        w.fov_scale = 0.0;
+        w.fov.on_foot = 0.0;
         assert!((w.camera().fov_y - FOV_SCALE_RANGE.0 * chase_fov_y()).abs() < 1e-6);
     }
 }
@@ -225,7 +225,7 @@ fn the_reticle_sits_where_the_aim_ray_goes_on_screen() {
             let y = w.reticle_y() * 480.0;
             assert!((y - line).abs() < 0.5, "{game} pitch {pitch}: line {y}");
         }
-        w.fov_scale = 1.3;
+        w.fov.on_foot = 1.3;
         assert!(w.reticle_y() * 480.0 > line + 5.0);
     }
 }

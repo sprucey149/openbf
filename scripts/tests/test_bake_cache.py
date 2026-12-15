@@ -212,6 +212,14 @@ class GroupKeys(unittest.TestCase):
         self.assertIn(("side", "bake", "no BF1 vehicle shadows"), rows)
         self.assertIn(("dlc", "with side", "baked again by side"), rows)
 
+    def test_the_beeps_wav_only_output_counts_as_present(self):
+        # bake beep writes only audio/<stem>.wav (no .ogg since beep 3); that must count as its output.
+        audio = self.baked / "audio"
+        audio.mkdir(parents=True, exist_ok=True)
+        for stem in ("ui_load_lp", "load_xtracking", "load_ytracking"):
+            (audio / f"{stem}.wav").write_bytes(b"RIFF")
+        self.assertTrue(bake_cache.outputs_present(self.baked, "beep"))
+
     def test_sound_names_follow_the_dlc_classes(self):
         # sound-names reads classes/bf2_dlc.ron, which the dlc group writes: a DLC change reaches sounds.
         self.bake(self.keys())

@@ -5,10 +5,13 @@ fn graphics_fov_uses_degrees_and_fps_is_a_toggle() {
     let mut menu = MenuModel {
         page: Some(PausePage::Settings(SettingsPage::Graphics)),
         base_fov_deg: 51.8,
-        fov_scale: 1.0,
+        fov: Default::default(),
         ..Default::default()
     };
-    assert_eq!(row_text(&menu, Row::Fov).1.as_deref(), Some("52°"));
+    assert_eq!(
+        row_text(&menu, Row::Fov(FovKind::OnFoot)).1.as_deref(),
+        Some("52°")
+    );
     assert_eq!(row_text(&menu, Row::FpsCounter).1.as_deref(), Some("Off"));
     assert_eq!(
         press(&menu, Row::FpsCounter),
@@ -32,25 +35,49 @@ fn graphics_fov_caps_old_values_and_reverses_in_one_step() {
     let menu = MenuModel {
         page: Some(PausePage::Settings(SettingsPage::Graphics)),
         base_fov_deg: 52.06,
-        fov_scale: 2.0,
+        fov: FovScales {
+            on_foot: 2.0,
+            ..Default::default()
+        },
         ..Default::default()
     };
-    let row = rows(&menu).iter().position(|r| *r == Row::Fov).unwrap();
-    let cap = clamp_fov_scale(menu.base_fov_deg, menu.fov_scale);
-    assert_eq!(row_text(&menu, Row::Fov).1.as_deref(), Some("100°"));
+    let row = rows(&menu)
+        .iter()
+        .position(|r| *r == Row::Fov(FovKind::OnFoot))
+        .unwrap();
+    let cap = clamp_fov_scale(menu.base_fov_deg, menu.fov.on_foot);
+    assert_eq!(
+        row_text(&menu, Row::Fov(FovKind::OnFoot)).1.as_deref(),
+        Some("100°")
+    );
     assert_eq!(step(&menu, row, true), vec![MenuAction::Denied]);
-    assert_eq!(step(&menu, row, false), vec![MenuAction::SetFov(1.9)]);
+    assert_eq!(
+        step(&menu, row, false),
+        vec![MenuAction::SetFov(FovKind::OnFoot, 1.9)]
+    );
     let below_cap = MenuModel {
-        fov_scale: 1.9,
+        fov: FovScales {
+            on_foot: 1.9,
+            ..Default::default()
+        },
         ..menu.clone()
     };
-    assert_eq!(step(&below_cap, row, true), vec![MenuAction::SetFov(cap)]);
+    assert_eq!(
+        step(&below_cap, row, true),
+        vec![MenuAction::SetFov(FovKind::OnFoot, cap)]
+    );
     let minimum = MenuModel {
-        fov_scale: FOV_SCALE_RANGE.0,
+        fov: FovScales {
+            on_foot: FOV_SCALE_RANGE.0,
+            ..Default::default()
+        },
         ..menu
     };
     assert_eq!(step(&minimum, row, false), vec![MenuAction::Denied]);
-    assert_eq!(step(&minimum, row, true), vec![MenuAction::SetFov(0.8)]);
+    assert_eq!(
+        step(&minimum, row, true),
+        vec![MenuAction::SetFov(FovKind::OnFoot, 0.8)]
+    );
     assert_eq!(
         press(&minimum, Row::ResetGraphics),
         Some(MenuAction::ResetGraphics)
@@ -234,7 +261,7 @@ fn model() -> MenuModel {
         reinforcements_pct: 100,
         population_note: Default::default(),
         team_size_off: false,
-        fov_scale: 1.0,
+        fov: Default::default(),
         base_fov_deg: 37.7,
         music_volume: 1.0,
         mouse_sensitivity: 1.0,
@@ -469,7 +496,7 @@ fn team_size_row_explains_averages_and_greys_where_it_cannot_act() {
         row_help(&m, Row::Reinforcements).as_deref(),
         Some("R\nL\nChanges apply from the next round.")
     );
-    assert_eq!(row_help(&m, Row::Fov), None);
+    assert_eq!(row_help(&m, Row::Fov(FovKind::OnFoot)), None);
     assert_eq!(
         population_row(&m, Row::AiCap),
         Some(("Team Size", "100%".into()))
@@ -735,7 +762,11 @@ fn navigation_wraps_toggles_and_adjusts() {
     );
     assert_eq!(a, vec![MenuAction::SetAiCap(10)]);
     m.cursor = 6; // Fov
-    assert_eq!(rows(&m)[6], Row::Fov);
+    assert_eq!(rows(&m)[6], Row::Fov(FovKind::OnFoot));
+    assert_eq!(
+        rows(&m)[7..9],
+        [Row::Fov(FovKind::Vehicle), Row::Fov(FovKind::Starfighter)]
+    );
     let (_, a) = navigate(
         &m,
         MenuInput {
@@ -743,10 +774,10 @@ fn navigation_wraps_toggles_and_adjusts() {
             ..Default::default()
         },
     );
-    assert_eq!(a, vec![MenuAction::SetFov(1.05)]);
+    assert_eq!(a, vec![MenuAction::SetFov(FovKind::OnFoot, 1.05)]);
     // The music volume: tenths, held in 0..1.
-    m.cursor = 7;
-    assert_eq!(rows(&m)[7], Row::Music);
+    m.cursor = 9;
+    assert_eq!(rows(&m)[9], Row::Music);
     let step = |m: &MenuModel, right: bool| {
         let input = MenuInput {
             left: !right,
@@ -803,7 +834,11 @@ fn back_resumes_from_every_pause_row() {
 fn the_value_arrows_clear_their_labels() {
     let mut m = model();
     m.base_fov_deg = 80.0;
-    m.fov_scale = 1.25;
+    m.fov = FovScales {
+        on_foot: 1.25,
+        vehicle: 1.5,
+        starfighter: 0.75,
+    };
     // Each value its own text.
     (m.mouse_sensitivity, m.pad_look_sensitivity) = (1.5, 0.7);
     m.reinforcements_pct = 150;

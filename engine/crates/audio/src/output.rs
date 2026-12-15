@@ -180,6 +180,7 @@ impl Shared {
             if *at != rate {
                 r.on_change_sample_rate(rate);
                 *at = rate;
+                crate::resample::set_device_rate(rate);
             }
             r.on_start_processing();
             r.process(out, channels);
@@ -261,6 +262,7 @@ impl<O: Output> Backend for Watched<O> {
     fn setup(settings: Settings<O>, _internal_buffer_size: usize) -> Result<(Self, u32), String> {
         let mut output = settings.output;
         let (_, sample_rate) = output.probe()?;
+        crate::resample::set_device_rate(sample_rate);
         Ok((
             Watched {
                 output: Some(output),

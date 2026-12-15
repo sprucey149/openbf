@@ -324,18 +324,241 @@ pub fn keyboard_name(t: Trigger) -> String {
             MouseButton::Left => "Left mouse".into(),
             MouseButton::Right => "Right mouse".into(),
             MouseButton::Middle => "Middle mouse".into(),
-            MouseButton::Back => "Mouse back".into(),
-            MouseButton::Forward => "Mouse forward".into(),
-            MouseButton::Other(i) => format!("Mouse {i}"),
+            MouseButton::Back => "Mouse 4".into(),
+            MouseButton::Forward => "Mouse 5".into(),
+            MouseButton::Other(i) => format!("Mouse {}", other_mouse_number(i, crate::kbm::MAC)),
         },
-        Trigger::Key(k) => {
-            let name = format!("{k:?}");
-            name.strip_prefix("Key")
-                .or_else(|| name.strip_prefix("Digit"))
-                .unwrap_or(&name)
-                .into()
-        }
+        Trigger::Key(k) => key_name(k),
     }
+}
+
+// macOS counts mouse buttons from 0 and gives 3 and 4 to Back and Forward, so
+// its Other(5) is the sixth button. Add one there so it never reads "Mouse 5"
+// like Forward. Linux sends Other only for X11 buttons 10 and up or evdev codes.
+fn other_mouse_number(i: u16, mac: bool) -> u32 {
+    u32::from(i) + u32::from(mac)
+}
+
+// Human-friendly display label for a physical key. Saved bindings still store
+// raw winit KeyCode variants unchanged.
+fn key_name(k: winit::keyboard::KeyCode) -> String {
+    use winit::keyboard::KeyCode as K;
+    let label = match k {
+        K::KeyA => "A",
+        K::KeyB => "B",
+        K::KeyC => "C",
+        K::KeyD => "D",
+        K::KeyE => "E",
+        K::KeyF => "F",
+        K::KeyG => "G",
+        K::KeyH => "H",
+        K::KeyI => "I",
+        K::KeyJ => "J",
+        K::KeyK => "K",
+        K::KeyL => "L",
+        K::KeyM => "M",
+        K::KeyN => "N",
+        K::KeyO => "O",
+        K::KeyP => "P",
+        K::KeyQ => "Q",
+        K::KeyR => "R",
+        K::KeyS => "S",
+        K::KeyT => "T",
+        K::KeyU => "U",
+        K::KeyV => "V",
+        K::KeyW => "W",
+        K::KeyX => "X",
+        K::KeyY => "Y",
+        K::KeyZ => "Z",
+        K::Digit0 => "0",
+        K::Digit1 => "1",
+        K::Digit2 => "2",
+        K::Digit3 => "3",
+        K::Digit4 => "4",
+        K::Digit5 => "5",
+        K::Digit6 => "6",
+        K::Digit7 => "7",
+        K::Digit8 => "8",
+        K::Digit9 => "9",
+        K::Backquote => "Grave",
+        K::Minus => "Minus",
+        K::Equal => "Equals",
+        K::BracketLeft => "Left Bracket",
+        K::BracketRight => "Right Bracket",
+        K::Backslash => "Backslash",
+        K::Semicolon => "Semicolon",
+        K::Quote => "Quote",
+        K::Comma => "Comma",
+        K::Period => "Period",
+        K::Slash => "Slash",
+        K::IntlBackslash => "Intl Backslash",
+        K::IntlRo => "Intl Ro",
+        K::IntlYen => "Intl Yen",
+        K::AltLeft => "Left Alt",
+        K::AltRight => "Right Alt",
+        K::Backspace => "Backspace",
+        K::CapsLock => "Caps Lock",
+        K::ContextMenu => "Menu",
+        K::ControlLeft => "Left Ctrl",
+        K::ControlRight => "Right Ctrl",
+        K::Enter => "Enter",
+        K::SuperLeft => "Left Super",
+        K::SuperRight => "Right Super",
+        K::ShiftLeft => "Left Shift",
+        K::ShiftRight => "Right Shift",
+        K::Space => "Space",
+        K::Tab => "Tab",
+        K::Convert => "Convert",
+        K::KanaMode => "Kana Mode",
+        K::Lang1 => "Lang 1",
+        K::Lang2 => "Lang 2",
+        K::Lang3 => "Lang 3",
+        K::Lang4 => "Lang 4",
+        K::Lang5 => "Lang 5",
+        K::NonConvert => "Non-Convert",
+        K::Delete => "Delete",
+        K::End => "End",
+        K::Help => "Help",
+        K::Home => "Home",
+        K::Insert => "Insert",
+        K::PageDown => "Page Down",
+        K::PageUp => "Page Up",
+        K::ArrowDown => "Down",
+        K::ArrowLeft => "Left",
+        K::ArrowRight => "Right",
+        K::ArrowUp => "Up",
+        K::NumLock => "Num Lock",
+        K::Numpad0 => "Numpad 0",
+        K::Numpad1 => "Numpad 1",
+        K::Numpad2 => "Numpad 2",
+        K::Numpad3 => "Numpad 3",
+        K::Numpad4 => "Numpad 4",
+        K::Numpad5 => "Numpad 5",
+        K::Numpad6 => "Numpad 6",
+        K::Numpad7 => "Numpad 7",
+        K::Numpad8 => "Numpad 8",
+        K::Numpad9 => "Numpad 9",
+        K::NumpadAdd => "Numpad +",
+        K::NumpadBackspace => "Numpad Backspace",
+        K::NumpadClear => "Numpad Clear",
+        K::NumpadClearEntry => "Numpad Clear Entry",
+        K::NumpadComma => "Numpad ,",
+        K::NumpadDecimal => "Numpad .",
+        K::NumpadDivide => "Numpad /",
+        K::NumpadEnter => "Numpad Enter",
+        K::NumpadEqual => "Numpad =",
+        K::NumpadHash => "Numpad #",
+        K::NumpadMemoryAdd => "Numpad Mem +",
+        K::NumpadMemoryClear => "Numpad Mem Clear",
+        K::NumpadMemoryRecall => "Numpad Mem Recall",
+        K::NumpadMemoryStore => "Numpad Mem Store",
+        K::NumpadMemorySubtract => "Numpad Mem -",
+        K::NumpadMultiply => "Numpad *",
+        K::NumpadParenLeft => "Numpad (",
+        K::NumpadParenRight => "Numpad )",
+        K::NumpadStar => "Numpad Star",
+        K::NumpadSubtract => "Numpad -",
+        K::Escape => "Esc",
+        K::Fn => "Fn",
+        K::FnLock => "Fn Lock",
+        K::PrintScreen => "Print Screen",
+        K::ScrollLock => "Scroll Lock",
+        K::Pause => "Pause",
+        K::BrowserBack => "Browser Back",
+        K::BrowserFavorites => "Browser Favorites",
+        K::BrowserForward => "Browser Forward",
+        K::BrowserHome => "Browser Home",
+        K::BrowserRefresh => "Browser Refresh",
+        K::BrowserSearch => "Browser Search",
+        K::BrowserStop => "Browser Stop",
+        K::Eject => "Eject",
+        K::LaunchApp1 => "Launch App 1",
+        K::LaunchApp2 => "Launch App 2",
+        K::LaunchMail => "Launch Mail",
+        K::MediaPlayPause => "Play / Pause",
+        K::MediaSelect => "Media Select",
+        K::MediaStop => "Media Stop",
+        K::MediaTrackNext => "Next Track",
+        K::MediaTrackPrevious => "Previous Track",
+        K::Power => "Power",
+        K::Sleep => "Sleep",
+        K::AudioVolumeDown => "Volume Down",
+        K::AudioVolumeMute => "Mute",
+        K::AudioVolumeUp => "Volume Up",
+        K::WakeUp => "Wake Up",
+        K::Meta => "Meta",
+        K::Hyper => "Hyper",
+        K::Turbo => "Turbo",
+        K::Abort => "Abort",
+        K::Resume => "Resume",
+        K::Suspend => "Suspend",
+        K::Again => "Again",
+        K::Copy => "Copy",
+        K::Cut => "Cut",
+        K::Find => "Find",
+        K::Open => "Open",
+        K::Paste => "Paste",
+        K::Props => "Props",
+        K::Select => "Select",
+        K::Undo => "Undo",
+        K::Hiragana => "Hiragana",
+        K::Katakana => "Katakana",
+        K::F1 => "F1",
+        K::F2 => "F2",
+        K::F3 => "F3",
+        K::F4 => "F4",
+        K::F5 => "F5",
+        K::F6 => "F6",
+        K::F7 => "F7",
+        K::F8 => "F8",
+        K::F9 => "F9",
+        K::F10 => "F10",
+        K::F11 => "F11",
+        K::F12 => "F12",
+        K::F13 => "F13",
+        K::F14 => "F14",
+        K::F15 => "F15",
+        K::F16 => "F16",
+        K::F17 => "F17",
+        K::F18 => "F18",
+        K::F19 => "F19",
+        K::F20 => "F20",
+        K::F21 => "F21",
+        K::F22 => "F22",
+        K::F23 => "F23",
+        K::F24 => "F24",
+        K::F25 => "F25",
+        K::F26 => "F26",
+        K::F27 => "F27",
+        K::F28 => "F28",
+        K::F29 => "F29",
+        K::F30 => "F30",
+        K::F31 => "F31",
+        K::F32 => "F32",
+        K::F33 => "F33",
+        K::F34 => "F34",
+        K::F35 => "F35",
+        _ => return split_camel_case(&format!("{k:?}")),
+    };
+    label.into()
+}
+
+fn split_camel_case(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    let mut prev: Option<char> = None;
+    for ch in raw.chars() {
+        if let Some(p) = prev {
+            let new_word = (p.is_ascii_lowercase()
+                && (ch.is_ascii_uppercase() || ch.is_ascii_digit()))
+                || (p.is_ascii_digit() && ch.is_ascii_uppercase());
+            if new_word {
+                out.push(' ');
+            }
+        }
+        out.push(ch);
+        prev = Some(ch);
+    }
+    out
 }
 
 pub fn gamepad_name(button: Button, set: IconSet) -> String {
@@ -446,16 +669,16 @@ mod tests {
             ("Secondary fire", "Middle mouse"),
             ("Zoom", "Right mouse"),
             ("Jump", "Space"),
-            ("Roll / Stance", "ControlLeft"),
-            ("Sprint", "ShiftLeft"),
+            ("Roll / Stance", "Left Ctrl"),
+            ("Sprint", "Left Shift"),
             ("Reload", "R"),
             ("Use / Enter vehicle", "E"),
             ("Next primary weapon", "Mouse wheel down"),
             ("Next secondary weapon", "G"),
-            ("Squad move out", "ArrowUp"),
-            ("Squad hold", "ArrowDown"),
-            ("Squad at ease / Accept hero", "ArrowLeft"),
-            ("Squad follow / Decline hero", "ArrowRight"),
+            ("Squad move out", "Up"),
+            ("Squad hold", "Down"),
+            ("Squad at ease / Accept hero", "Left"),
+            ("Squad follow / Decline hero", "Right"),
             ("Viewpoint", "V"),
         ];
         let vehicle = [
@@ -466,7 +689,7 @@ mod tests {
             ("Fire", "Left mouse"),
             ("Secondary fire", "Right mouse"),
             ("Zoom", "Middle mouse"),
-            ("Boost", "ShiftLeft"),
+            ("Boost", "Left Shift"),
             ("Jump", "Space"),
             ("Exit vehicle", "E"),
             ("Viewpoint", "V"),
@@ -479,12 +702,12 @@ mod tests {
             ("Fire", "Left mouse"),
             ("Secondary fire", "Right mouse"),
             ("Zoom", "Middle mouse"),
-            ("Boost", "ShiftLeft"),
+            ("Boost", "Left Shift"),
             ("Take off / Land", "Space"),
             ("Exit starfighter", "E"),
             ("Viewpoint", "V"),
-            ("Stunt", "AltLeft"),
-            ("Reverse direction", "CapsLock"),
+            ("Stunt", "Left Alt"),
+            ("Reverse direction", "Caps Lock"),
         ];
         for (context, want) in [
             (ControlContext::Infantry, &infantry[..]),
@@ -669,5 +892,302 @@ mod tests {
             .table
             .iter()
             .all(|(_, bind)| bind.bits & b::SPAWN_ACCEPT == 0));
+    }
+
+    #[test]
+    fn every_bindable_key_has_a_friendly_name() {
+        use winit::event::MouseButton as M;
+        use KeyCode as K;
+
+        let all_keys: &[KeyCode] = &[
+            K::Backquote,
+            K::Backslash,
+            K::BracketLeft,
+            K::BracketRight,
+            K::Comma,
+            K::Digit0,
+            K::Digit1,
+            K::Digit2,
+            K::Digit3,
+            K::Digit4,
+            K::Digit5,
+            K::Digit6,
+            K::Digit7,
+            K::Digit8,
+            K::Digit9,
+            K::Equal,
+            K::IntlBackslash,
+            K::IntlRo,
+            K::IntlYen,
+            K::KeyA,
+            K::KeyB,
+            K::KeyC,
+            K::KeyD,
+            K::KeyE,
+            K::KeyF,
+            K::KeyG,
+            K::KeyH,
+            K::KeyI,
+            K::KeyJ,
+            K::KeyK,
+            K::KeyL,
+            K::KeyM,
+            K::KeyN,
+            K::KeyO,
+            K::KeyP,
+            K::KeyQ,
+            K::KeyR,
+            K::KeyS,
+            K::KeyT,
+            K::KeyU,
+            K::KeyV,
+            K::KeyW,
+            K::KeyX,
+            K::KeyY,
+            K::KeyZ,
+            K::Minus,
+            K::Period,
+            K::Quote,
+            K::Semicolon,
+            K::Slash,
+            K::AltLeft,
+            K::AltRight,
+            K::Backspace,
+            K::CapsLock,
+            K::ContextMenu,
+            K::ControlLeft,
+            K::ControlRight,
+            K::Enter,
+            K::SuperLeft,
+            K::SuperRight,
+            K::ShiftLeft,
+            K::ShiftRight,
+            K::Space,
+            K::Tab,
+            K::Convert,
+            K::KanaMode,
+            K::Lang1,
+            K::Lang2,
+            K::Lang3,
+            K::Lang4,
+            K::Lang5,
+            K::NonConvert,
+            K::Delete,
+            K::End,
+            K::Help,
+            K::Home,
+            K::Insert,
+            K::PageDown,
+            K::PageUp,
+            K::ArrowDown,
+            K::ArrowLeft,
+            K::ArrowRight,
+            K::ArrowUp,
+            K::NumLock,
+            K::Numpad0,
+            K::Numpad1,
+            K::Numpad2,
+            K::Numpad3,
+            K::Numpad4,
+            K::Numpad5,
+            K::Numpad6,
+            K::Numpad7,
+            K::Numpad8,
+            K::Numpad9,
+            K::NumpadAdd,
+            K::NumpadBackspace,
+            K::NumpadClear,
+            K::NumpadClearEntry,
+            K::NumpadComma,
+            K::NumpadDecimal,
+            K::NumpadDivide,
+            K::NumpadEnter,
+            K::NumpadEqual,
+            K::NumpadHash,
+            K::NumpadMemoryAdd,
+            K::NumpadMemoryClear,
+            K::NumpadMemoryRecall,
+            K::NumpadMemoryStore,
+            K::NumpadMemorySubtract,
+            K::NumpadMultiply,
+            K::NumpadParenLeft,
+            K::NumpadParenRight,
+            K::NumpadStar,
+            K::NumpadSubtract,
+            K::Escape,
+            K::Fn,
+            K::FnLock,
+            K::PrintScreen,
+            K::ScrollLock,
+            K::Pause,
+            K::BrowserBack,
+            K::BrowserFavorites,
+            K::BrowserForward,
+            K::BrowserHome,
+            K::BrowserRefresh,
+            K::BrowserSearch,
+            K::BrowserStop,
+            K::Eject,
+            K::LaunchApp1,
+            K::LaunchApp2,
+            K::LaunchMail,
+            K::MediaPlayPause,
+            K::MediaSelect,
+            K::MediaStop,
+            K::MediaTrackNext,
+            K::MediaTrackPrevious,
+            K::Power,
+            K::Sleep,
+            K::AudioVolumeDown,
+            K::AudioVolumeMute,
+            K::AudioVolumeUp,
+            K::WakeUp,
+            K::Meta,
+            K::Hyper,
+            K::Turbo,
+            K::Abort,
+            K::Resume,
+            K::Suspend,
+            K::Again,
+            K::Copy,
+            K::Cut,
+            K::Find,
+            K::Open,
+            K::Paste,
+            K::Props,
+            K::Select,
+            K::Undo,
+            K::Hiragana,
+            K::Katakana,
+            K::F1,
+            K::F2,
+            K::F3,
+            K::F4,
+            K::F5,
+            K::F6,
+            K::F7,
+            K::F8,
+            K::F9,
+            K::F10,
+            K::F11,
+            K::F12,
+            K::F13,
+            K::F14,
+            K::F15,
+            K::F16,
+            K::F17,
+            K::F18,
+            K::F19,
+            K::F20,
+            K::F21,
+            K::F22,
+            K::F23,
+            K::F24,
+            K::F25,
+            K::F26,
+            K::F27,
+            K::F28,
+            K::F29,
+            K::F30,
+            K::F31,
+            K::F32,
+            K::F33,
+            K::F34,
+            K::F35,
+        ];
+        assert_eq!(all_keys.len(), 194);
+
+        // No two keys may share a label, or the page could not tell them apart.
+        let mut seen = std::collections::HashMap::new();
+        for &key in all_keys {
+            let label = keyboard_name(Trigger::Key(key));
+            if let Some(other) = seen.insert(label.clone(), key) {
+                panic!("{other:?} and {key:?} both read {label:?}");
+            }
+        }
+        // Nor may a mouse button read like Back (Mouse 4) or Forward (Mouse 5).
+        // macOS sends Other from 5 up, X11 from 10 up, Wayland evdev codes.
+        for i in 5..=31 {
+            assert!(other_mouse_number(i, true) > 5, "macOS Other({i})");
+        }
+        for i in (10..=31).chain(0x110..=0x11f) {
+            assert!(other_mouse_number(i, false) > 5, "Linux Other({i})");
+        }
+        assert_eq!(other_mouse_number(5, true), 6);
+
+        for &key in all_keys {
+            let label = keyboard_name(Trigger::Key(key));
+            assert!(!label.is_empty(), "{key:?} produced an empty label");
+            assert!(
+                label.bytes().all(|b| b.is_ascii_graphic() || b == b' '),
+                "{key:?} -> {label:?} is not printable ASCII"
+            );
+            // Must fit inside ui::input_icons::KeyLabel (48 bytes including brackets).
+            assert!(
+                label.len() <= 46,
+                "{key:?} -> {label:?} exceeds KeyLabel capacity"
+            );
+            // Must never expose unspaced camelCase winit variant names.
+            let has_internal_camel = label
+                .as_bytes()
+                .windows(2)
+                .any(|w| w[0].is_ascii_lowercase() && w[1].is_ascii_uppercase());
+            assert!(
+                !has_internal_camel,
+                "{key:?} -> {label:?} still looks like a raw winit variant name"
+            );
+            assert!(
+                !label.starts_with("Key")
+                    && !label.starts_with("Digit")
+                    && !label.starts_with("Arrow"),
+                "{key:?} -> {label:?} leaked a winit prefix"
+            );
+        }
+
+        // Spot-check common keys, mouse buttons, and wheel.
+        for (trigger, want) in [
+            (Trigger::Key(K::ControlLeft), "Left Ctrl"),
+            (Trigger::Key(K::ControlRight), "Right Ctrl"),
+            (Trigger::Key(K::ShiftLeft), "Left Shift"),
+            (Trigger::Key(K::ShiftRight), "Right Shift"),
+            (Trigger::Key(K::AltLeft), "Left Alt"),
+            (Trigger::Key(K::AltRight), "Right Alt"),
+            (Trigger::Key(K::Space), "Space"),
+            (Trigger::Key(K::CapsLock), "Caps Lock"),
+            (Trigger::Key(K::ArrowUp), "Up"),
+            (Trigger::Key(K::Numpad0), "Numpad 0"),
+            (Trigger::Key(K::BracketLeft), "Left Bracket"),
+            (Trigger::Mouse(M::Left), "Left mouse"),
+            (Trigger::Mouse(M::Right), "Right mouse"),
+            (Trigger::Mouse(M::Middle), "Middle mouse"),
+            (Trigger::Mouse(M::Back), "Mouse 4"),
+            (Trigger::Mouse(M::Forward), "Mouse 5"),
+            (
+                Trigger::Mouse(M::Other(6)),
+                if crate::kbm::MAC {
+                    "Mouse 7"
+                } else {
+                    "Mouse 6"
+                },
+            ),
+            (Trigger::WheelUp, "Mouse wheel up"),
+            (Trigger::WheelDown, "Mouse wheel down"),
+        ] {
+            assert_eq!(keyboard_name(trigger), want, "{trigger:?}");
+        }
+
+        // Display only: RON serialization of saved Trigger values stays raw winit names.
+        let serialized = ron::to_string(&Trigger::Key(K::ControlLeft)).unwrap();
+        assert_eq!(serialized, "Key(ControlLeft)");
+        assert_eq!(
+            ron::from_str::<Trigger>(&serialized).unwrap(),
+            Trigger::Key(K::ControlLeft)
+        );
+        let mouse4 = ron::to_string(&Trigger::Mouse(M::Back)).unwrap();
+        assert_eq!(mouse4, "Mouse(Back)");
+        assert_eq!(
+            ron::from_str::<Trigger>(&mouse4).unwrap(),
+            Trigger::Mouse(M::Back)
+        );
     }
 }

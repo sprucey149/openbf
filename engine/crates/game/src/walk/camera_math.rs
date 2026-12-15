@@ -229,7 +229,8 @@ pub fn turret_scope_camera(look: &core::sim::SeatLook, fov_y: f32) -> Camera {
     look_camera(look.scope_eye, look.view, fov_y)
 }
 
-/// The FOV option's range (profile `Settings::fov_scale`, the pause menu):
+/// The FOV options' ranges (profile `Settings::fov_scale` and the vehicle and
+/// starfighter ones, Graphics Options):
 /// a multiplier on the PS2 angle, 1.0 = the PS2's framing. The result is
 /// held under [`MAX_FOV_Y`] so a BF2 map at the top of the range stays sane.
 pub use ui::menu::FOV_SCALE_RANGE;
@@ -237,4 +238,17 @@ pub const MAX_FOV_Y: f32 = ui::menu::MAX_FOV_DEG * std::f32::consts::PI / 180.0;
 
 pub fn clamp_fov_scale(scale: f32) -> f32 {
     ui::menu::clamp_fov_scale(chase_fov_y().to_degrees(), scale)
+}
+
+/// `scale` held on `kind`'s Field of View row (`ui::menu::clamp_fov`).
+pub fn clamp_fov(kind: ui::menu::FovKind, scale: f32) -> f32 {
+    ui::menu::clamp_fov(kind, chase_fov_y().to_degrees(), scale)
+}
+
+/// The horizontal FOV (radians) a view of vertical FOV `fov_y` shows at
+/// `aspect` (width / height). Hor+: `fov_y` is the 4:3 picture's height, so
+/// 4:3 gives the original's width and a wider screen adds at the sides.
+pub fn horizontal_fov(fov_y: f32, aspect: f32) -> f32 {
+    let (s, c) = core::fmath::sin_cos(fov_y * 0.5);
+    2.0 * core::fmath::atan2(s / c * aspect, 1.0)
 }

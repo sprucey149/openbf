@@ -29,9 +29,13 @@ impl SoundLib {
         };
         let (db, pan) = mixer_pair(ears);
         let rate = f64::from((rate * self.rate_mul).fmax(0.05));
+        // Enhanced sound's air absorption follows a 3-D loop's distance.
+        let flat = self.find(request.sound).is_none_or(|(p, _)| p.flat);
+        let air = (!flat).then(|| listener.dist(request.pos));
         if let Some(voice) = self.loops.get_mut(&request.source) {
             if let Some(voice) = voice {
                 voice.set(db, rate, pan, core::TICK_DT);
+                voice.set_air(air);
                 return true;
             }
             // A loop the full bus refused starts once there is room; one
@@ -49,7 +53,7 @@ impl SoundLib {
         let path = path.filter(|p| self.sound(audio, p).is_ok());
         let voice = path
             .as_ref()
-            .and_then(|p| audio.play_voice(&self.cache[p], db, rate, pan));
+            .and_then(|p| audio.play_voice_at(&self.cache[p], db, rate, pan, air));
         self.played += u64::from(voice.is_some());
         if voice.is_none() && path.is_some() {
             let loops = &self.loops;
@@ -593,8 +597,10 @@ impl SoundLib {
         let pitch = (s.pitch * self.rate_mul).fmax(0.05);
         let ears = s.ears(listener);
         let (db, pan) = mixer_pair(ears);
-        let shot = audio.play_shot(&self.cache[&s.path], db, f64::from(pitch), pan);
-        self.note(s.hash, &s.path, s.gain, ears, pitch, listener.dist(s.pos));
+        let dist = listener.dist(s.pos);
+        let air = (!s.flat).then_some(dist);
+        let shot = audio.play_shot_at(&self.cache[&s.path], db, f64::from(pitch), pan, air);
+        self.note(s.hash, &s.path, s.gain, ears, pitch, dist);
         self.played += 1;
         shot
     }

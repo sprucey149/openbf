@@ -1,6 +1,8 @@
 //! Distance attenuation, stereo conversion and authored mixer bus gains.
 
-use super::{fnv1a_lowercase, level_db, Listener, SoundProp, Vec3, LISTENER_ROLLOFF, SHELLFX};
+use super::{
+    fnv1a_lowercase, level_db, Listener, SoundProp, Start, Vec3, LISTENER_ROLLOFF, SHELLFX,
+};
 use core::fmath::FloatExt;
 
 /// A 3-D sound's level 0..1 at `dist` metres from the listener: the PS2's
@@ -56,6 +58,15 @@ pub fn side(listener: &Listener, pos: Vec3) -> f32 {
 pub fn ears_3d(a: f32, s: f32) -> (f32, f32) {
     let p = 0.5 + 0.5 * s.clamp(-1.0, 1.0);
     (a * (1.0 - p), a * p)
+}
+/// The mixer bus a start plays on: a menu click on [`audio::Bus::Menu`]
+/// (heard through the pause), everything else on the game's.
+pub fn bus_of_start(s: &Start) -> audio::Bus {
+    if s.menu {
+        audio::Bus::Menu
+    } else {
+        audio::Bus::Game
+    }
 }
 /// What the mixer is told for a mono take that must reach the ears at
 /// `(left, right)`: (volume dB, pan -1..1). kira pans by L x sqrt(1 - m)

@@ -154,11 +154,12 @@ impl Unit {
         )
     }
 
-    /// Encodes audio, so the ffmpeg build changes its bytes.
+    /// Encodes audio, so the ffmpeg build changes its bytes. Beep writes
+    /// only WAVs and restored music is encoded in Rust, so neither needs it.
     fn encodes_audio(self) -> bool {
         matches!(
             self,
-            Unit::Common | Unit::Dlc | Unit::Sounds | Unit::GlobalSound | Unit::Beep
+            Unit::Common | Unit::Dlc | Unit::Sounds | Unit::GlobalSound
         )
     }
 }

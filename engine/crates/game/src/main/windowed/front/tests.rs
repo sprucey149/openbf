@@ -176,12 +176,12 @@ fn the_settings_page_asks_for_the_options_clicks() {
         "at its clamp"
     );
     assert_eq!(sound(&at(Row::Music), left), None);
-    assert_eq!(sound(&at(Row::Fov), back), None);
+    assert_eq!(sound(&at(Row::Fov(ui::menu::FovKind::OnFoot)), back), None);
     // A click sounds as its press: a value step accepts, music and Back
     // stay quiet (issue #142).
     use ui::menu::MenuAction;
     assert_eq!(
-        shell_click_sound(MenuAction::SetFov(1.05)),
+        shell_click_sound(MenuAction::SetFov(ui::menu::FovKind::Vehicle, 1.05)),
         Some(MenuSound::Accept)
     );
     assert_eq!(
@@ -194,7 +194,8 @@ fn the_settings_page_asks_for_the_options_clicks() {
     );
     assert_eq!(shell_click_sound(MenuAction::SetMusic(0.5)), None);
     assert_eq!(shell_click_sound(MenuAction::Resume), None);
-    assert_eq!(sound(&at(Row::Fov), MenuInput::default()), None);
+    let fov = at(Row::Fov(ui::menu::FovKind::OnFoot));
+    assert_eq!(sound(&fov, MenuInput::default()), None);
 }
 
 /// Issue #172: F11 is the fullscreen key; the editor keeps the row as it was.
@@ -324,4 +325,74 @@ fn rejected_wheel_binding_explains_rejection_and_focus_loss_cancels() {
     assert!(!app.capture_keyboard(&winit::event::WindowEvent::Focused(false)));
     assert!(app.controls.as_ref().unwrap().capture.is_none());
     assert_eq!(app.profile, before);
+}
+
+#[test]
+fn controls_model_shows_friendly_key_names_in_shell_and_battle() {
+    let setup = crate::BattleSetup {
+        seed: 42,
+        difficulty: Default::default(),
+        spawn: (0.0, 0.0),
+        spawn_set: false,
+        targets: false,
+        ai: None,
+        ai_cap: None,
+        team_size_pct: None,
+        xl: false,
+        tickets: 250,
+        tickets_set: false,
+        ticket_pct: 100,
+        time_limit: 0,
+        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
+        cheats: Default::default(),
+        teams: None,
+        classes_dir: Default::default(),
+        mission: None,
+        vehicle: None,
+        mission_file: None,
+        player_team: 0,
+        heroes: Some(core::sim::heroes::HeroRules::default()),
+        dlc_heroes: false,
+        netplay_rows: false,
+        opening_humans: [0; 2],
+        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+        gc: None,
+    };
+    let mut app = App::new(
+        Default::default(),
+        Default::default(),
+        setup,
+        None,
+        None,
+        None,
+        Default::default(),
+    );
+    let mut c = Controls::new(
+        SettingsPage::KeyboardMouse,
+        ControlContext::Infantry,
+        &app.profile.settings,
+    );
+    // Bind Mouse 4 (Back) to Secondary fire (row 5) to verify mouse button formatting too.
+    if let Layout::Keyboard(ref mut items) = c.layout {
+        items[5] = Some(game::kbm::Trigger::Mouse(winit::event::MouseButton::Back));
+    }
+    app.controls = Some(c);
+    let icons = ui::input_icons::Icons::of(ui::input_icons::IconSet::KeyboardMouse);
+    let labels = app
+        .controls_model(icons)
+        .expect("controls model")
+        .bindings
+        .expect("binding rows")
+        .labels;
+    let value_of = |action: &str| {
+        labels
+            .iter()
+            .find(|(name, _)| name == action)
+            .map(|(_, val)| val.as_str())
+    };
+    assert_eq!(value_of("Secondary fire"), Some("Mouse 4"));
+    assert_eq!(value_of("Jump"), Some("Space"));
+    assert_eq!(value_of("Roll / Stance"), Some("Left Ctrl"));
+    assert_eq!(value_of("Sprint"), Some("Left Shift"));
+    assert_eq!(value_of("Squad move out"), Some("Up"));
 }

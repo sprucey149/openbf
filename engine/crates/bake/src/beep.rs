@@ -1,14 +1,11 @@
-//! P1: extract the BF1 loading-screen beep to WAV/OGG.
+//! P1: extract the BF1 loading-screen beep to WAV.
 //!
-//! The beep wave is `ui_load_lp` (hash 0xB62DC1E9) in CORE.LVL's `global`
+//! The beep wave is ui_load_lp (hash 0xB62DC1E9) in CORE.LVL's global
 //! SampleBank; on the loading screen it plays as two looping pitched
 //! soundproperties: load_xtracking (pitch 2.1) and load_ytracking (pitch 1.8)
 //! (RE: analysis/re-sound-banks.md). We emit the native sample plus both
-//! as-played renders (same PCM, pitched playback rate), each as WAV always
-//! and OGG when ffmpeg is available. ffmpeg draws the Ogg stream serial at
-//! random, so every OGG is rewritten to carry a serial derived from its own
-//! file name before it is written out (bug M-B4) — the page walk and the
-//! checksum are [`crate::ogg::pin_ogg_serial`], shared with the VO bake.
+//! as-played renders (same PCM, pitched playback rate) as PCM WAVs only
+//! (2,564 bytes each, smaller than Vorbis OGG, and decoded directly by kira).
 
 use anyhow::{anyhow, Context, Result};
 use std::path::Path;
@@ -91,105 +88,54 @@ pub fn bake_beep_with_path(
         ("load_ytracking".to_string(), pitched(1.8), pcm),
     ];
 
-    std::fs::create_dir_all(outdir)?;
-    let mut ogg_written = false;
-    for (stem, rate, pcm) in &outputs {
-        let wav = crate::adpcm::wav_mono_s16(*rate, pcm);
-        let wav_path = Path::new(outdir).join(format!("{stem}.wav"));
-        std::fs::write(&wav_path, wav).with_context(|| stem.clone())?;
-        // OGG via ffmpeg when available (kira plays both wav and ogg).
-        let ogg_path = Path::new(outdir).join(format!("{stem}.ogg"));
-        if encode_ogg(crate::ogg::ffmpeg_bin(), &wav_path, &ogg_path)? {
-            let mut buf =
-                std::fs::read(&ogg_path).with_context(|| ogg_path.display().to_string())?;
-            crate::ogg::pin_ogg_serial(&mut buf, ogg_serial(stem))
-                .with_context(|| ogg_path.display().to_string())?;
-            std::fs::write(&ogg_path, &buf).with_context(|| ogg_path.display().to_string())?;
-            ogg_written = true;
-        }
-    }
+    write_beep_wavs(Path::new(outdir), &outputs)?;
     Ok(BeepBake {
         outputs,
-        ogg_written,
+        ogg_written: false,
     })
 }
 
-/// Encode `wav` to `ogg` with `ffmpeg` (the program to start). Ok(false) when
-/// there is no such program, so a bake without ffmpeg keeps its WAVs as
-/// before. An ffmpeg that runs and fails is an error naming the file: before,
-/// it was skipped without a word (an ffmpeg without libvorbis, such as plain
-/// Homebrew ffmpeg, left the beep with no OGG and the bake went on).
-/// `-nostdin` and a null stdin keep ffmpeg off the terminal, so a bake run in
-/// the background is never stopped waiting for it (SIGTTIN). Neither changes
-/// the bytes it writes.
-fn encode_ogg(ffmpeg: impl AsRef<std::ffi::OsStr>, wav: &Path, ogg: &Path) -> Result<bool> {
-    let ffmpeg = ffmpeg.as_ref();
-    let ffmpeg_disp = Path::new(ffmpeg).display();
-    let status = match std::process::Command::new(ffmpeg)
-        .args(["-nostdin", "-y", "-loglevel", "error", "-i"])
-        .arg(wav)
-        .args(["-c:a", "libvorbis", "-qscale:a", "6"])
-        .arg(ogg)
-        .stdin(std::process::Stdio::null())
-        .status()
-    {
-        Ok(status) => status,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(error) => return Err(error).with_context(|| format!("starting {ffmpeg_disp}")),
-    };
-    if !status.success() {
-        let _ = std::fs::remove_file(ogg);
-        return Err(anyhow!(
-            "{ffmpeg_disp} could not encode {} ({status}); the bake needs an ffmpeg with the \
-             libvorbis encoder (`ffmpeg -hide_banner -encoders | grep libvorbis`)",
-            ogg.display()
-        ));
+fn write_beep_wavs(outdir: &Path, outputs: &[(String, u32, Vec<i16>)]) -> Result<()> {
+    std::fs::create_dir_all(outdir)?;
+    for (stem, rate, pcm) in outputs {
+        let wav = crate::adpcm::wav_mono_s16(*rate, pcm);
+        let wav_path = outdir.join(format!("{stem}.wav"));
+        std::fs::write(&wav_path, wav).with_context(|| stem.clone())?;
+        // Drop any stale OGG from an older bake so the runtime falls back to WAV.
+        let ogg_path = outdir.join(format!("{stem}.ogg"));
+        crate::remove_optional_file(&ogg_path)?;
     }
-    Ok(true)
-}
-
-/// The serial the beep's `<stem>.ogg` carries: a hash of the file name and
-/// nothing else, so two bakes of the same input produce the same bytes (bug
-/// M-B4 — ffmpeg draws the serial at random, and the 24 bytes it moved per
-/// file, the serial in each of the three pages and the checksum that covers
-/// it, were the whole of the difference between two runs).
-fn ogg_serial(stem: &str) -> u32 {
-    mungefs::fnv1a_lowercase(&format!("{stem}.ogg"))
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// No ffmpeg at all keeps the old WAV-only result; an ffmpeg that runs
-    /// and fails (`false` stands in for one without libvorbis) is reported,
-    /// and its partial OGG is not left behind.
-    #[cfg(unix)]
     #[test]
-    fn beep_ogg_encode_reports_a_failed_ffmpeg() {
-        let dir = std::env::temp_dir().join(format!("beep-encode-{}", std::process::id()));
+    fn write_beep_wavs_omits_ogg_and_clears_stale_ogg() {
+        let dir = std::env::temp_dir().join(format!("beep-wav-only-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (wav, ogg) = (dir.join("t.wav"), dir.join("t.ogg"));
-        std::fs::write(&wav, crate::adpcm::wav_mono_s16(22050, &[0; 64])).unwrap();
-        let missing = dir.join("no-such-ffmpeg");
-        assert!(!encode_ogg(missing.to_str().unwrap(), &wav, &ogg).unwrap());
-        std::fs::write(&ogg, b"partial").unwrap();
-        let error = encode_ogg("false", &wav, &ogg).unwrap_err().to_string();
-        assert!(error.contains("t.ogg") && error.contains("libvorbis"), "{error}");
-        assert!(!ogg.exists());
+        std::fs::write(dir.join("load_xtracking.ogg"), b"stale").unwrap();
+        let outputs = vec![
+            ("ui_load_lp".to_string(), 3605, vec![0i16, 1000, -1000, 0]),
+            (
+                "load_xtracking".to_string(),
+                7571,
+                vec![0i16, 1000, -1000, 0],
+            ),
+            (
+                "load_ytracking".to_string(),
+                6489,
+                vec![0i16, 1000, -1000, 0],
+            ),
+        ];
+        write_beep_wavs(&dir, &outputs).unwrap();
+        for (stem, _, _) in &outputs {
+            assert!(dir.join(format!("{stem}.wav")).exists());
+            assert!(!dir.join(format!("{stem}.ogg")).exists());
+        }
         std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// The serials the three shipped `engine/assets_baked/audio/*.ogg` carry
-    /// in all three of their pages (read from the bake of main `f4e4e76` with
-    /// `struct.unpack_from('<I', b, 14)`). The bytes must not move when this
-    /// rule is refactored, so the rule is pinned to its own output rather than
-    /// to a second copy of the hash. The page walk itself is tested in
-    /// `crate::ogg`.
-    #[test]
-    fn the_ogg_serial_is_the_file_name_hash() {
-        assert_eq!(ogg_serial("ui_load_lp"), 0x5b79_dc14);
-        assert_eq!(ogg_serial("load_xtracking"), 0x0c3d_850e);
-        assert_eq!(ogg_serial("load_ytracking"), 0x98b0_9eed);
     }
 }
