@@ -14,7 +14,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import console_input as inputs
-import pack
 
 
 def chunk(tag, body):
@@ -101,66 +100,10 @@ class InputPolicy(unittest.TestCase):
                 path.write_bytes(data)
                 self.assertFalse(inputs.is_ps2_lvl(path))
 
-    def test_pack_refuses_before_build_even_with_cached_assets(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            pc = root / 'GameData/Data/_LVL_PC'
-            pc_tree(pc)
-            args = ['pack.py', '--pc2', str(pc), '--iso2', str(root / 'missing.iso'), '--iso-dir', str(root / 'iso'), '--out', str(root / 'dist/game')]
-            with patch.object(pack, 'EXTRACTED', str(root / 'extracted')), patch.object(sys, 'argv', args), patch.object(pack, 'run') as run, contextlib.redirect_stdout(io.StringIO()):
-                with self.assertRaisesRegex(SystemExit, 'add a PS2 BF2 disc'):
-                    pack.main()
-                run.assert_not_called()
-
-    def test_changing_pc_sources_invalidates_bake_cache(self):
-        with tempfile.TemporaryDirectory() as directory:
-            stamp = Path(directory) / "stamp"
-            source = {"bf2": "first/install"}
-            stamp.write_text(pack.inputs_hash([], source) + "\n")
-            self.assertIsNone(pack.stale(stamp, [], source))
-            self.assertIsNotNone(pack.stale(stamp, [], {"bf2": "second/install"}))
-            self.assertIsNotNone(pack.stale(stamp, [], {}))
-
-    def test_console_lua_cache_does_not_inherit_old_pc_scripts(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            library = root / 'bf1/lvl/DATA/_LVL_PS2/MISSION.LVL'
-            library.parent.mkdir(parents=True)
-            library.write_bytes(b'console mission fixture')
-            old = root / 'bf1/lua/mission'
-            old.mkdir(parents=True)
-            (old / 'pc_only.luac').write_bytes(b'PC')
-            with patch.object(pack, 'EXTRACTED', str(root)), patch.object(pack, 'LUA', {'bf1': {'mission': 'MISSION.LVL'}}):
-                cache = Path(pack.console_lua_root())
-                self.assertNotEqual(cache / 'bf1/mission', old)
-                (old / 'pc_only.luac').write_bytes(b'different PC')
-                self.assertEqual(Path(pack.console_lua_root()), cache)
-                library.write_bytes(b'changed console mission')
-                self.assertNotEqual(Path(pack.console_lua_root()), cache)
-
     def test_missing_bf1_reference_is_explicit(self):
         with tempfile.TemporaryDirectory() as directory:
             with self.assertRaisesRegex(ValueError, 'BF1 PS2 gameplay input'):
                 inputs.require_ps2_bf1_reference(True, directory)
-
-    def test_the_bf1_visual_receipt_names_only_its_role_beside_pc_bf2(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            pc1, pc2 = root / 'PC BF1', root / 'PC BF2'
-            pc1.mkdir()
-            pc2.mkdir()
-            plan = {
-                'games': {'bf1': {'gameplay': {'kind': 'ps2-disc'}},
-                          'bf2': {'gameplay': {'kind': 'pc-install', 'path': str(pc2)}}},
-                'found': [],
-            }
-            report = pack.source_report(root, root / 'baked', root / 'missions', {'bf1': None, 'bf2': None},
-                                        plan, ('bf1', 'bf2'), rebaked='all', pc_roots={'bf1': pc1})
-            rows = {row['label']: row for row in report['inputs']}
-            donor = rows['bf1 PC visual input']
-            self.assertEqual((donor['status'], donor['path'], donor['reason']),
-                             ('used', str(pc1), 'passed to the texture-tier bake this run'))
-            self.assertEqual(rows['bf2 PC gameplay data']['path'], str(pc2))
 
     def test_rebake_uses_the_selected_bf2_shell_sound_on_a_warm_tree(self):
         with tempfile.TemporaryDirectory() as directory:

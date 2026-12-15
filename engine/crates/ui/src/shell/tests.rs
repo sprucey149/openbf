@@ -1321,7 +1321,7 @@ fn assault_ai_units_help_explains_each_assault_mode() {
 }
 
 /// Issue #172: [`HERO_ASSAULT_POOL`] is Mos Eisley Hero Assault's units per
-/// team. A public checkout has no missions until `scripts/pack.py` makes
+/// team. A public checkout has no missions until `cargo xtask pack` makes
 /// them from the player's discs: the test then skips.
 #[test]
 fn hero_assault_pool_matches_the_mission() {

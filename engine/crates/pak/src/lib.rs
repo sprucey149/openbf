@@ -1,7 +1,7 @@
 //! The game's read-only data: a directory on disk, or an archive (card PACK).
 //!
 //! A dev build reads `assets_baked/` and `missions/` as it always has. A packed build (`game --write-pack`, run by
-//! `scripts/pack.py`) carries both inside its one file, or, when that file would reach [`SINGLE_FILE_LIMIT`], in
+//! `cargo xtask pack`) carries both inside its one file, or, when that file would reach [`SINGLE_FILE_LIMIT`], in
 //! [`PAK_NAME`] beside a small executable. The rule is the same on every OS. Every runtime read of baked data goes
 //! through this crate, so the rest of the game does not know which of these it is reading.
 //!

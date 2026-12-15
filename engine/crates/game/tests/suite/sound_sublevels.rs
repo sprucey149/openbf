@@ -31,7 +31,7 @@ fn root() -> PathBuf {
 
 fn missions() -> Vec<(String, MissionDef)> {
     let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
-    // None in a public checkout until scripts/pack.py generates them: the tests skip.
+    // None in a public checkout until cargo xtask pack generates them: the tests skip.
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };

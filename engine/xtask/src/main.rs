@@ -7,6 +7,7 @@
 //! drops; build.rs sets cfg xtask_private only when that folder exists.
 
 mod check_provisional;
+mod pack;
 #[cfg(xtask_private)]
 mod private;
 mod release;
@@ -23,6 +24,7 @@ check-provisional [--selftest | GIT_DIFF_ARGS...]
 
 fn print_help() {
     println!("{HELP}");
+    println!("{}", pack::HELP);
     for line in release::HELP.lines() {
         println!("{line}");
     }
@@ -40,6 +42,7 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
     let cmd = args.remove(0);
     match cmd.as_str() {
         "check-provisional" => check_provisional::run(args),
+        "pack" => pack::run(args),
         "release" => release::run(args),
         _ => {
             #[cfg(xtask_private)]

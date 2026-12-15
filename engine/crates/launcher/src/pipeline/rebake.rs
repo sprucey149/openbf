@@ -244,11 +244,17 @@ pub(super) fn bake_common(
     // Fonts keep the primary's layout metrics; donors lend matching glyph art
     // and larger same-art UI sheets (`rebake.sh` FONT_DONORS).
     let core2 = s(&ci_path(&trees.bf2, "CORE.LVL"));
+    // An explicit PS2 BF2 CORE.LVL changes the menu glyphs only (docs/menu-fonts.md).
     let font_donors2 = trees.donors.cores(GameId::Bf2);
-    if !font_donors2.is_empty() {
+    if !font_donors2.is_empty() || ctx.menu_font_core.is_some() {
         let mut fonts = vec!["fonts".into(), core2.clone(), s(&out2), String::new()];
         fonts.extend(font_donors2.iter().cloned());
+        if let Some(core) = &ctx.menu_font_core {
+            fonts.extend(["--menu-font-core".into(), s(core)]);
+        }
         ctx.run_bake(&fonts, &[])?;
+    }
+    if !font_donors2.is_empty() {
         let mut art = vec!["ui-art".into(), core2, s(&out2)];
         art.extend(font_donors2);
         ctx.run_bake(&art, &[])?;

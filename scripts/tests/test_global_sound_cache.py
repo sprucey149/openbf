@@ -12,7 +12,6 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import global_sound_cache as cache
-import pack_cache
 
 
 def versions_json(global_sound=1):
@@ -260,45 +259,6 @@ class GlobalSoundCache(unittest.TestCase):
             self.build_key()
 
 
-class Extraction(unittest.TestCase):
-    def test_unattested_same_size_replaced_image_and_damaged_tree(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            image, bake, output = root / "image", root / "bake", root / "extracted"
-            image.write_bytes(b"old")
-            bake.write_bytes(b"tool")
-            output.mkdir()
-            (output / "data").write_bytes(b"bad")
-            calls = []
-            def run(command):
-                calls.append(command)
-                stage = Path(command[-1])
-                self.assertEqual(list(stage.iterdir()), [])
-                (stage / "data").write_bytes(image.read_bytes())
-            def extract():
-                return pack_cache.extract_image(str(bake), "extract-iso", str(image), output, run)
-            self.assertTrue(extract())
-            self.assertEqual((output / "data").read_bytes(), b"old")
-            self.assertFalse(extract())
-            image.write_bytes(b"new")
-            self.assertTrue(extract())
-            self.assertEqual((output / "data").read_bytes(), b"new")
-            (output / "data").write_bytes(b"bad")
-            self.assertTrue(extract())
-            self.assertEqual(len(calls), 3)
-
-    def test_failed_extraction_never_attests_old_tree(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            for name in ("image", "bake"):
-                (root / name).write_bytes(b"x")
-            def run(command):
-                raise OSError("interrupted")
-            with self.assertRaises(OSError):
-                pack_cache.extract_image(str(root / "bake"), "extract-iso", str(root / "image"), root / "tree", run)
-            self.assertFalse((root / "tree.image.json").exists())
-
-
 @unittest.skipUnless(shutil.which("ffmpeg") and os.name != "nt", "POSIX shell fixture; native Windows remains separate")
 class ShellCompatibility(unittest.TestCase):
     def test_scratch_runner_uses_selected_legacy_roots_and_binary_with_spaces(self):
@@ -338,12 +298,39 @@ class ShellCompatibility(unittest.TestCase):
             self.assertFalse(any(p.suffix == ".json" for p in output.rglob('*')))
 
 
+@unittest.skipUnless(os.name != "nt", "POSIX shell fixture")
+class CmpBake(unittest.TestCase):
+    """scripts/cmp_bake.sh, moved here from test_pack_limits.py when pack.py went."""
+
+    def test_a_map_that_lost_its_foliage_fails_though_no_shared_file_differs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            a, b, fake = Path(folder, "a"), Path(folder, "b"), Path(folder, "bake")
+            for tree in (a, b):
+                (tree / "m").mkdir(parents=True)
+                (tree / "m/manifest.ron").write_text("same")
+            (b / "m/foliage.bin").write_text("placed")
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o755)
+            script = ROOT / "scripts" / "cmp_bake.sh"
+            env = dict(os.environ, BAKE=str(fake))
+            done = subprocess.run(["bash", str(script), str(a), str(b)], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout)
+            self.assertIn("FOLIAGE_LOST m", done.stdout)
+            (a / "m/foliage.bin").write_text("placed")
+            done = subprocess.run(["bash", str(script), str(a), str(b)], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 0, done.stdout)
+            # Two trees that agree still fail when the PS2's counts say otherwise.
+            fake.write_text("#!/bin/sh\nexit 1\n")
+            done = subprocess.run(["bash", str(script), str(a), str(b)], env=env, capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1, done.stdout)
+
+
 @unittest.skipUnless(os.name != "nt", "POSIX executable fixture")
 class ToolIdentity(unittest.TestCase):
-    def test_version_helper_ffmpeg_interpreter_and_restoration_identity(self):
+    def test_version_helper_ffmpeg_and_restoration_identity(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            bake, worker, ffmpeg = root / "bake", root / "worker.py", root / "ffmpeg"
+            bake, worker, ffmpeg = root / "bake", root / "worker", root / "ffmpeg"
             fake_bake(bake, note="A")
             worker.write_text("# worker A\n")
             ffmpeg.write_text("#!/bin/sh\necho version-A\n")
@@ -352,12 +339,14 @@ class ToolIdentity(unittest.TestCase):
             retail = cache.identity(bake, env)
             self.assertIsNone(retail["restoration"])
             with self.assertRaises(OSError):
-                cache.identity(bake, dict(env, OPENBF_AUDIO_RESTORE_SCRIPT=""))
+                cache.identity(bake, dict(env, OPENBF_AUDIO_RESTORE_BIN=""))
             self.assertEqual(retail["helper"], cache.digest(cache.__file__))
-            env.update(OPENBF_AUDIO_RESTORE_SCRIPT=str(worker), OPENBF_PYTHON=sys.executable)
+            # The old Python restorer's settings no longer key anything.
+            self.assertEqual(cache.identity(bake, dict(env, OPENBF_AUDIO_RESTORE_SCRIPT=str(worker))), retail)
+            env.update(OPENBF_AUDIO_RESTORE_BIN=str(worker))
             restored = cache.identity(bake, env)
             self.assertNotEqual(restored, retail)
-            self.assertEqual(restored["restoration"][1], cache.digest(sys.executable))
+            self.assertEqual(restored["restoration"], [cache.digest(worker)])
             worker.write_text("# worker B\n")
             self.assertNotEqual(cache.identity(bake, env), restored)
             ffmpeg.write_text("#!/bin/sh\necho version-B\n")
@@ -372,19 +361,3 @@ class ToolIdentity(unittest.TestCase):
             fake_bake(bake, global_sound=2)
             self.assertEqual(cache.identity(bake, env)["version"], 2)
 
-
-class PublicationGuard(unittest.TestCase):
-    def test_concurrent_pack_cannot_overwrite_the_input_receipt(self):
-        import pack
-        with tempfile.TemporaryDirectory() as folder:
-            out = Path(folder, 'openbf')
-            with pack_cache.outputs_locked((out, out.parent / '.openbf-pack')), \
-                 mock.patch.dict(os.environ, {}, clear=True), \
-                 mock.patch.object(sys, 'argv', ['pack.py', '--scan-only', '--out', str(out)]), \
-                 mock.patch.object(pack.visual_packs, 'discover', return_value=([], {})), \
-                 mock.patch.object(pack.input_scan, 'scan', return_value={'refusals': []}), \
-                 mock.patch.object(pack.input_scan, 'summary_lines', return_value=[]), \
-                 mock.patch.object(pack.input_scan, 'write_summary') as write:
-                with self.assertRaises(RuntimeError):
-                    pack.main()
-                write.assert_not_called()

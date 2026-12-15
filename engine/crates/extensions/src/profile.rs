@@ -350,7 +350,7 @@ impl StartupErrorReport {
 /// Priority:
 /// 1. Explicit `env_override` (`OPENBF_DATA_DIR`).
 /// 2. When running out of a Cargo `target/` directory inside a repository checkout
-///    (containing `scripts/pack.py`), `<checkout_root>/dist/openbf_data`.
+///    (containing `engine/Cargo.toml`), `<checkout_root>/dist/openbf_data`.
 /// 3. `<exe_dir>/openbf_data`.
 pub fn resolve_data_dir(
     exe_path: &Path,
@@ -516,7 +516,7 @@ fn in_cargo_target(dir: &Path) -> bool {
 fn find_checkout_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|dir| dir.join("scripts").join("pack.py").is_file())
+        .find(|dir| dir.join("engine").join("Cargo.toml").is_file())
         .map(Path::to_path_buf)
 }
 
@@ -623,8 +623,8 @@ mod tests {
     #[test]
     fn data_dir_resolution_matches_release_checkout_and_env_override() {
         let dir = scratch("data_dir");
-        std::fs::create_dir_all(dir.join("scripts")).unwrap();
-        std::fs::write(dir.join("scripts").join("pack.py"), "# stub\n").unwrap();
+        std::fs::create_dir_all(dir.join("engine")).unwrap();
+        std::fs::write(dir.join("engine").join("Cargo.toml"), "# stub\n").unwrap();
 
         let target_exe = dir
             .join("engine")

@@ -1,7 +1,7 @@
 //! Optional texture packs the player drops into `openbf_data/visual_packs/`.
 //!
 //! Discovery, manifest validation and matching follow docs/visual-packs.md and
-//! behave like scripts/visual_packs.py: the same packs are found, the same
+//! behave like the old scripts/visual_packs.py: the same packs are found, the same
 //! targets are installed, missing or mismatched, and the same errors stop a
 //! build. `apply` writes the matched payloads into the built game.
 //!
@@ -644,7 +644,7 @@ fn compatible(stock: &Payload, payload: &Payload) -> Result<()> {
 
 /// Validate every payload and match each target against its stock original
 /// (hashed once per path). Strict: the first error or duplicate stops, as
-/// pack.py does. A survey (`strict` false) records errors per pack and
+/// setup does. A survey (`strict` false) records errors per pack and
 /// marks duplicates instead, for the launcher's pack list.
 pub fn resolve(
     packs: &[Pack],

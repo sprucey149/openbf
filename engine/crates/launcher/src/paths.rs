@@ -28,7 +28,7 @@ pub const EXE_SUFFIX: &str = std::env::consts::EXE_SUFFIX;
 pub struct LauncherPaths {
     /// Directory containing `openbf-launcher`.
     pub exe_dir: PathBuf,
-    /// Repository checkout root (the folder holding `scripts/pack.py`), when
+    /// Repository checkout root (the folder holding `engine/Cargo.toml`), when
     /// the launcher runs from one.
     pub checkout_root: Option<PathBuf>,
     /// Target path of the playable game executable (`openbf(.exe)`).
@@ -460,7 +460,7 @@ fn in_cargo_target(dir: &Path) -> bool {
 fn find_checkout_root(start: &Path) -> Option<PathBuf> {
     start
         .ancestors()
-        .find(|dir| dir.join("scripts").join("pack.py").is_file())
+        .find(|dir| dir.join("engine").join("Cargo.toml").is_file())
         .map(Path::to_path_buf)
 }
 
@@ -488,8 +488,8 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("openbf_launcher_{name}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("scripts")).unwrap();
-        std::fs::write(dir.join("scripts").join("pack.py"), "# stub\n").unwrap();
+        std::fs::create_dir_all(dir.join("engine")).unwrap();
+        std::fs::write(dir.join("engine").join("Cargo.toml"), "# stub\n").unwrap();
         dir
     }
 

@@ -1,6 +1,6 @@
-//! The Windows application icon. `scripts/pack.py` renders the icon from the
+//! The Windows application icon. `cargo xtask pack` renders the icon from the
 //! player's own bake (the clone trooper's helmet, `docs/branding.md`), writes
-//! `engine/branding_baked/windows/openbf.ico` with `scripts/make_icons.py`, and
+//! `engine/branding_baked/windows/openbf.ico` through the launcher's setup, and
 //! names that file in `OPENBF_ICON` when it runs cargo. `rc.exe` compiles it into
 //! `openbf.res` under `OUT_DIR`, and the `cargo:rustc-link-arg-bin` here hands that
 //! resource to `link.exe`, so `game.exe` carries the icon in its resource directory
@@ -10,7 +10,7 @@
 //! through [`link_icon_file`] (`launcher/src/icon_art.rs`).
 //!
 //! No icon is committed. A build without `OPENBF_ICON`, or with it naming a file
-//! that is not there yet (pack.py's first build, before the bake), embeds nothing
+//! that is not there yet (the first pack's build, before the bake), embeds nothing
 //! and prints nothing: a developer's plain `cargo build` stays quiet. Only when an
 //! icon was asked for does a missing resource compiler give a `cargo:warning=`.
 //! For a `windows` + `gnu` (MinGW) target, `windres` plays `rc.exe`'s part, found
@@ -204,7 +204,7 @@ pub fn link_icon(bin: &str) {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     if let Some(ico) = &named {
-        // Watched even before it exists: pack.py builds, renders the icon, then
+        // Watched even before it exists: cargo xtask pack builds, renders the icon, then
         // builds again, and this is what makes that second build embed it.
         println!("cargo:rerun-if-changed={}", ico.display());
     }

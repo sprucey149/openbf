@@ -12,7 +12,7 @@
 //! - A Jawa's death costs no army a ticket or a point and is nobody's team
 //!   kill; a soldier a Jawa kills costs his side one ticket, like any death.
 //!
-//! A build always has both games' data (pack.py refuses one game alone).
+//! A build always has both games' data (the setup refuses one game alone).
 //! A bake without BF2's desert side leaves BF1's Jawa with its own kit
 //! outside Hunt, with a warning: harmless, as on the BF1 disc.
 

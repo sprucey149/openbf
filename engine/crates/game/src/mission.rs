@@ -1148,14 +1148,14 @@ mod tests {
         Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"))
     }
 
-    /// A public checkout has no missions until `scripts/pack.py` generates
+    /// A public checkout has no missions until `cargo xtask pack` generates
     /// them from the player's discs: the tests that read them skip.
     fn no_missions() -> bool {
         let none = !std::fs::read_dir(missions_dir()).is_ok_and(|mut d| {
             d.any(|e| e.is_ok_and(|e| e.path().extension().is_some_and(|x| x == "ron")))
         });
         if none {
-            eprintln!("SKIP: no engine/missions/*.ron (scripts/pack.py generates them)");
+            eprintln!("SKIP: no engine/missions/*.ron (cargo xtask pack generates them)");
         }
         none
     }
@@ -1769,7 +1769,7 @@ mod tests {
                     "{stem}: BF1 hands no roster to an objective"
                 );
             }
-            // A `--ps2-only` mission (scripts/pack.py) has no PC referee.
+            // A `--ps2-only` mission (the launcher's setup) has no PC referee.
             assert!(m.source.contains("PS2 "), "{stem}: no provenance");
         }
         println!("{} mission RONs parsed", files.len());

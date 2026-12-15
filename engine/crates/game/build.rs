@@ -19,7 +19,7 @@ use std::process::Command;
 #[path = "build_rules.rs"]
 mod build_rules;
 
-// The Windows application icon: the .ico scripts/pack.py renders from the bake
+// The Windows application icon: the .ico cargo xtask pack renders from the bake
 // and names in OPENBF_ICON, added by `link.exe`; nothing without one.
 #[allow(dead_code)]
 #[path = "build_icon.rs"]

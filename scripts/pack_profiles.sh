@@ -4,7 +4,8 @@
 # Usage:
 #   scripts/pack_profiles.sh [--profiles "ps2-only pc-only xbox-only mixed"] [--out-dir <dir>] [--rebake]
 #
-# Compiles `game` and `bake` once, then packages all requested profiles via `pack.py --game-bin`.
+# Compiles `game`, `bake` and `openbf-launcher` once, then packages all requested profiles via
+# `cargo xtask pack --game-bin`.
 # Avoids spawning separate worktrees and avoids redundant Cargo compilation passes.
 set -euo pipefail
 
@@ -59,12 +60,14 @@ mkdir -p "$OUT_DIR"
 # Step 1: Single compile of release game and bake tools
 echo "--- Step 1: Compiling release binaries (single pass) ---"
 START_BUILD=$(date +%s)
-"${CARGO_PREFIX[@]}" cargo build --manifest-path "$ENGINE/Cargo.toml" --release -p bake -p game
+"${CARGO_PREFIX[@]}" cargo build --manifest-path "$ENGINE/Cargo.toml" --release -p bake -p game -p launcher
 BUILD_TIME=$(( $(date +%s) - START_BUILD ))
 echo "Rust compilation finished in ${BUILD_TIME}s."
 echo
 
-GAME_BIN="${CARGO_TARGET_DIR:-$ENGINE/target}/release/game"
+TARGET="${CARGO_TARGET_DIR:-target}"
+case "$TARGET" in /*) ;; *) TARGET="$ENGINE/$TARGET" ;; esac
+GAME_BIN="$TARGET/release/game"
 if [[ ! -f "$GAME_BIN" ]]; then
     echo "Error: compiled game binary not found at $GAME_BIN" >&2
     exit 1
@@ -98,12 +101,12 @@ for profile in "${PROFILES[@]}"; do
     mkdir -p "$profile_out"
     
     pack_args=(
-        python3 "$ROOT/scripts/pack.py"
-        --iso-dir "$input_dir"
+        --game-files "$input_dir"
         --game-bin "$GAME_BIN"
         --out "$profile_out/openbf"
-        # Each profile bakes into its own folder: one shared engine/assets_baked made every profile rebake the last one's.
+        # Each profile keeps its bake and missions in its own folder, not the checkout's.
         --baked "$profile_out/assets_baked"
+        --missions "$profile_out/missions"
     )
     if [[ -f "$FONT" ]]; then
         pack_args+=(--menu-font-core "$FONT")
@@ -112,7 +115,7 @@ for profile in "${PROFILES[@]}"; do
         pack_args+=("$REBAKE_FLAG")
     fi
     
-    "${pack_args[@]}"
+    (cd "$ENGINE" && "${CARGO_PREFIX[@]}" cargo xtask pack "${pack_args[@]}")
     
     # Smoke test verification
     echo "Verifying simulation hash for $profile..."

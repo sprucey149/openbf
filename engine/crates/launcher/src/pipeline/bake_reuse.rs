@@ -18,10 +18,16 @@
 //!   before and after it). When a unit that bakes changes or deletes a file of
 //!   a reused unit, reuse was not sound: the bake starts again in full and the
 //!   two units are recorded as tied.
-//! - `OPENBF_FULL_BAKE=1` turns reuse off.
+//! - `OPENBF_FULL_BAKE=1` (or `cargo xtask pack --rebake`) turns reuse off.
+//! - Bake only writes no game, so it reuses from the tree kept by
+//!   `--keep-baked` and the record beside it ([`kept_record_path`]). Setup
+//!   removes that record before it replaces the tree and writes it after.
+//!   No stamp vouches for that tree, and a hand edit or a rebake.sh run can
+//!   change a file without changing its size, so a unit with any file newer
+//!   than the record bakes again ([`edited_units`]).
 
 use super::bake_units::{
-    decide, summary, unit_keys, Decision, Inputs, Key, Record, Unit, UnitRecord,
+    decide, kept_record_path, summary, unit_keys, Decision, Inputs, Key, Record, Unit, UnitRecord,
 };
 use super::missions::MaterializedMissions;
 use super::rebake::{self, BakeTrees};
@@ -29,7 +35,7 @@ use super::scan::BuildPlan;
 use super::ExecCtx;
 use anyhow::{bail, Context, Result};
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 /// Every file (size, time) and folder (None) under a tree, by relative path.
@@ -145,15 +151,84 @@ pub fn unusable_units(record: &Record, names: &BTreeSet<String>) -> BTreeSet<Uni
         .collect()
 }
 
-/// Write the files of `units` from `archive` into `out_dir`. Returns the count.
+/// Units of a kept tree's record with a file changed after the record was
+/// written at `since` (a hand edit, or rebake.sh writing into the tree),
+/// each with the first such file. Files the tree lacks are left to
+/// [`unusable_units`].
+pub fn edited_units(
+    record: &Record,
+    tree: &Path,
+    since: std::time::SystemTime,
+) -> BTreeMap<Unit, String> {
+    let mut out = BTreeMap::new();
+    for unit in Unit::ORDER {
+        let Some(rec) = record.units.get(unit.name()) else {
+            continue;
+        };
+        let edited = rec.files.iter().find(|(rel, _)| {
+            safe_rel(rel)
+                && std::fs::metadata(tree.join(rel))
+                    .and_then(|m| m.modified())
+                    .is_ok_and(|t| t > since)
+        });
+        if let Some((rel, _)) = edited {
+            out.insert(unit, rel.clone());
+        }
+    }
+    out
+}
+
+/// Where the reused units' files come from.
+pub enum Source {
+    /// The built game's archive.
+    Pak(pak::Archive),
+    /// A baked tree kept by an earlier setup (bake only).
+    Tree(PathBuf),
+}
+
+impl Source {
+    /// Every entry, named as in the archive (`assets_baked/<rel>`).
+    pub fn names(&self) -> Result<BTreeSet<String>> {
+        match self {
+            Source::Pak(archive) => Ok(archive.names().map(str::to_owned).collect()),
+            Source::Tree(root) => Ok(snapshot(root)?
+                .into_iter()
+                .filter(|(_, meta)| meta.is_some())
+                .map(|(rel, _)| format!("assets_baked/{rel}"))
+                .collect()),
+        }
+    }
+
+    /// Write `entry` to `to`; returns its size.
+    fn copy(&self, entry: &str, to: &Path) -> Result<u64> {
+        match self {
+            Source::Pak(archive) => {
+                let bytes = archive
+                    .read_entry(entry)
+                    .with_context(|| format!("reading {entry}"))?;
+                std::fs::write(to, &bytes).with_context(|| format!("writing {}", to.display()))?;
+                Ok(bytes.len() as u64)
+            }
+            Source::Tree(root) => {
+                let rel = entry
+                    .strip_prefix("assets_baked/")
+                    .with_context(|| format!("{entry}: not a baked file"))?;
+                let from = root.join(rel);
+                std::fs::copy(&from, to).with_context(|| format!("copying {}", from.display()))
+            }
+        }
+    }
+}
+
+/// Write the files of `units` from `source` into `out_dir`. Returns the count.
 pub fn restore(
-    archive: &pak::Archive,
+    source: &Source,
     record: &Record,
     units: &[Unit],
     out_dir: &Path,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<usize> {
-    let names: BTreeSet<String> = archive.names().map(str::to_owned).collect();
+    let names = source.names()?;
     let mut count = 0;
     for unit in units {
         let Some(rec) = record.units.get(unit.name()) else {
@@ -170,18 +245,15 @@ pub fn restore(
                 bail!("unsafe recorded path {rel:?}");
             }
             let entry = stock_entry(&names, rel)
-                .with_context(|| format!("{rel}: not in the game archive"))?;
-            let bytes = archive
-                .read_entry(&entry)
-                .with_context(|| format!("reading {entry}"))?;
-            if bytes.len() as u64 != *size {
-                bail!("{entry}: {} bytes, the record says {size}", bytes.len());
-            }
+                .with_context(|| format!("{rel}: not in the last build"))?;
             let path = out_dir.join(rel);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)?;
             }
-            std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+            let len = source.copy(&entry, &path)?;
+            if len != *size {
+                bail!("{entry}: {len} bytes, the record says {size}");
+            }
             count += 1;
         }
     }
@@ -335,33 +407,68 @@ fn all_bake(why: &str) -> Vec<Decision> {
         .collect()
 }
 
-/// Step 5 of setup: bake what changed into `trees.out_dir`, reusing the rest
-/// from the game at `game_out`. Returns the record to write beside the new
-/// game, or None when the bake tool reports no group versions.
-pub fn bake_assets(
-    ctx: &ExecCtx,
-    game_out: &Path,
-    plan: &BuildPlan,
-    trees: &BakeTrees,
-    missions: &MaterializedMissions,
-) -> Result<Option<Record>> {
-    let full = std::env::var_os("OPENBF_FULL_BAKE").is_some_and(|v| v == "1");
-    bake_assets_with(ctx, game_out, plan, trees, missions, full)
+/// Where step 5 reuses units from.
+#[derive(Clone, Copy, Debug)]
+pub enum ReuseFrom<'a> {
+    /// The game at this path, its archive and its trusted record.
+    Game(&'a Path),
+    /// A tree kept by `--keep-baked` and the record beside it (bake only).
+    KeptTree(&'a Path),
 }
 
-fn bake_assets_with(
+/// The last run's record and where its files are, or None to bake in full.
+fn last_build(from: ReuseFrom<'_>) -> Option<(Record, Source)> {
+    match from {
+        ReuseFrom::Game(game_out) => {
+            let record = Record::load_trusted(game_out)?;
+            let archive = pak::find_archive(game_out)?;
+            Some((record, Source::Pak(archive)))
+        }
+        ReuseFrom::KeptTree(tree) => {
+            let record = Record::load_at(&kept_record_path(tree))?;
+            tree.is_dir()
+                .then(|| (record, Source::Tree(tree.to_path_buf())))
+        }
+    }
+}
+
+/// What step 5 left in `trees.out_dir`.
+pub struct Baked {
+    /// The record to write beside the new game; None when the bake tool
+    /// reports no group versions.
+    pub record: Option<Record>,
+    /// Some units were taken from the last build instead of baked.
+    pub reused: bool,
+}
+
+/// Step 5 of setup: bake what changed into `trees.out_dir`, reusing the rest
+/// from the last build.
+pub fn bake_assets(
     ctx: &ExecCtx,
-    game_out: &Path,
+    from: ReuseFrom<'_>,
     plan: &BuildPlan,
     trees: &BakeTrees,
     missions: &MaterializedMissions,
     full: bool,
-) -> Result<Option<Record>> {
+) -> Result<Baked> {
+    let full = full || std::env::var_os("OPENBF_FULL_BAKE").is_some_and(|v| v == "1");
+    bake_assets_with(ctx, from, plan, trees, missions, full)
+}
+
+fn bake_assets_with(
+    ctx: &ExecCtx,
+    from: ReuseFrom<'_>,
+    plan: &BuildPlan,
+    trees: &BakeTrees,
+    missions: &MaterializedMissions,
+    full: bool,
+) -> Result<Baked> {
     fresh_dir(&trees.out_dir)?;
     let keys = crate::build_stamp::bake_formats(&ctx.bake_bin)
         .and_then(|f| Inputs::from_formats(&f))
         .and_then(|mut inputs| {
             inputs.identify(plan, &ctx.ffmpeg_bin);
+            inputs.choose(ctx.restore_audio, ctx.menu_font_core.as_deref());
             unit_keys(&inputs)
         });
     let keys = match keys {
@@ -372,18 +479,44 @@ fn bake_assets_with(
             for unit in Unit::ORDER {
                 run_unit(unit, ctx, plan, trees, missions)?;
             }
-            return Ok(None);
+            return Ok(Baked {
+                record: None,
+                reused: false,
+            });
         }
     };
 
-    let mut last = (!full).then(|| Record::load_trusted(game_out)).flatten();
-    let archive = last.as_ref().and_then(|_| pak::find_archive(game_out));
-    if archive.is_none() {
-        last = None;
-    }
-    let unusable = match (&last, &archive) {
-        (Some(rec), Some(a)) => unusable_units(rec, &a.names().map(str::to_owned).collect()),
-        _ => BTreeSet::new(),
+    let found = if full { None } else { last_build(from) };
+    let found = found.and_then(|(rec, source)| match source.names() {
+        Ok(names) => {
+            let mut unusable = unusable_units(&rec, &names);
+            if let Source::Tree(tree) = &source {
+                let since = std::fs::metadata(kept_record_path(tree)).and_then(|m| m.modified());
+                let edited = match since {
+                    Ok(since) => edited_units(&rec, tree, since),
+                    // No time to compare with: trust no unit of the tree.
+                    Err(_) => Unit::ORDER.map(|u| (u, String::new())).into(),
+                };
+                for (unit, file) in edited {
+                    if !file.is_empty() {
+                        ctx.log(&format!(
+                            "{file} changed after the kept bake was recorded; {} bakes again",
+                            unit.name()
+                        ));
+                    }
+                    unusable.insert(unit);
+                }
+            }
+            Some((unusable, rec, source))
+        }
+        Err(e) => {
+            ctx.log(&format!("Could not list the last build ({e:#})"));
+            None
+        }
+    });
+    let (unusable, mut last, archive) = match found {
+        Some((unusable, rec, source)) => (unusable, Some(rec), Some(source)),
+        None => (BTreeSet::new(), None, None),
     };
     let mut decisions = if full {
         all_bake("full bake")
@@ -430,14 +563,17 @@ fn bake_assets_with(
         before = after;
     }
     match build_record(&keys, &decisions, last.as_ref(), &touches, &before) {
-        Ok(record) => Ok(Some(record)),
+        Ok(record) => Ok(Baked {
+            record: Some(record),
+            reused: decisions.iter().any(|d| !d.bake),
+        }),
         Err(Conflict { baked, reused }) if !full => {
             ctx.log(&format!(
                 "{} changed files of {}, which was reused; baking every group",
                 baked.name(),
                 reused.name()
             ));
-            bake_assets_with(ctx, game_out, plan, trees, missions, true)
+            bake_assets_with(ctx, from, plan, trees, missions, true)
         }
         Err(c) => bail!("a full bake reported a reused unit ({c:?})"),
     }

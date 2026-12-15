@@ -347,7 +347,7 @@ fn every_mission_line_has_a_take() {
     let root = game::assets::baked_root();
     let missions = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../missions"));
     let Ok(dir) = std::fs::read_dir(&missions) else {
-        eprintln!("SKIP: no engine/missions (scripts/pack.py generates them)");
+        eprintln!("SKIP: no engine/missions (cargo xtask pack generates them)");
         return;
     };
     let mut paths: Vec<PathBuf> = dir

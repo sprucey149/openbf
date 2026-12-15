@@ -104,13 +104,13 @@
 //!   --render-icon <out.png> [--assets <dir>] [--size <px>]
 //!                                 headless: the app icon, a clone trooper's
 //!                                 helmet from the bake on a transparent
-//!                                 square (default 1024 px; scripts/pack.py)
+//!                                 square (default 1024 px; the launcher's setup)
 //!   --write-pack <out> [--pak <file>] [--split-at <bytes>] [--replacements <json>] <name>=<dir>...
 //!                                 copy this executable to <out> with each
 //!                                 <dir> appended as the archive's <name>/;
 //!                                 at <bytes> (default about 3.9 GiB) the data
 //!                                 goes to <file> (default openbf.pak beside
-//!                                 <out>) instead (card PACK; scripts/pack.py)
+//!                                 <out>) instead (card PACK; the launcher's setup)
 //!
 //! Environment — every variable is optional; unset means the default:
 //!   OPENBF_TEXTURE_TIER=1|2       1 = the PS2 disc's own pixels, 2 = the PC
@@ -495,7 +495,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         "--write-pack" => {
-            // Card PACK (`scripts/pack.py` runs it): copy this executable to
+            // Card PACK (the launcher's setup runs it): copy this executable to
             // <out> with each <name>=<dir> appended as the archive's <name>/.
             let usage = "--write-pack <out> [--pak <file>] [--split-at <bytes>] [--replacements <json>] <name>=<dir>...";
             let out = PathBuf::from(it.next().context(usage)?);

@@ -179,6 +179,10 @@ pub struct Inputs {
     pub donors: String,
     pub dlc: String,
     pub ffmpeg: String,
+    /// "retail" when audio restoration is off; empty for the default.
+    pub audio: String,
+    /// The menu font source's digest; empty without one.
+    pub menu_font: String,
 }
 
 impl Inputs {
@@ -222,6 +226,16 @@ impl Inputs {
         self.dlc = plan.dlc_dir.as_deref().map(tree_id).unwrap_or_default();
         self.ffmpeg = ffmpeg_id(ffmpeg);
     }
+
+    /// The developer choices that change output. Both stay empty for the
+    /// player's setup, so its keys do not change.
+    pub fn choose(&mut self, restore_audio: bool, menu_font_core: Option<&Path>) {
+        self.audio = if restore_audio { "" } else { "retail" }.to_owned();
+        self.menu_font = menu_font_core
+            .and_then(|p| std::fs::read(p).ok())
+            .map(|b| digest_parts([b.as_slice()]))
+            .unwrap_or_default();
+    }
 }
 
 /// One unit's key and what it was made from.
@@ -257,6 +271,12 @@ pub fn unit_keys(inputs: &Inputs) -> Result<BTreeMap<Unit, Key>> {
         }
         if unit.encodes_audio() {
             f.insert("ffmpeg".into(), inputs.ffmpeg.clone());
+            if !inputs.audio.is_empty() {
+                f.insert("audio".into(), inputs.audio.clone());
+            }
+        }
+        if unit == Unit::Common && !inputs.menu_font.is_empty() {
+            f.insert("menu font".into(), inputs.menu_font.clone());
         }
         for read in unit.reads() {
             f.insert(format!("reads {}", read.name()), keys[read].key.clone());
@@ -325,15 +345,38 @@ pub fn record_path(game_out: &Path) -> PathBuf {
     game_out.with_file_name(RECORD_FILE)
 }
 
+/// The record of a baked tree kept with `--keep-baked`: in `<tree>.groups/`
+/// beside it, never inside it. Bake only reuses units from that tree.
+pub fn kept_record_path(tree: &Path) -> PathBuf {
+    let mut name = tree.file_name().unwrap_or_default().to_os_string();
+    name.push(".groups");
+    tree.with_file_name(name).join(RECORD_FILE)
+}
+
 impl Record {
     /// Write the record and return the digest the build stamp keeps.
     pub fn save(&self, game_out: &Path) -> Result<String> {
-        let path = record_path(game_out);
+        self.save_at(&record_path(game_out))
+    }
+
+    /// Write the record to `path` and return its digest.
+    pub fn save_at(&self, path: &Path) -> Result<String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+        }
         let bytes = serde_json::to_vec(self)?;
         let tmp = path.with_extension("json.new");
         std::fs::write(&tmp, &bytes).with_context(|| format!("writing {}", tmp.display()))?;
-        crate::pipeline::replace_file(&tmp, &path)?;
+        crate::pipeline::replace_file(&tmp, path)?;
         Ok(digest_parts([bytes.as_slice()]))
+    }
+
+    /// The record at `path` with no stamp to vouch for it: setup removes a
+    /// kept tree's record before it replaces the tree and writes it after.
+    pub fn load_at(path: &Path) -> Option<Self> {
+        let bytes = std::fs::read(path).ok()?;
+        let record: Self = serde_json::from_slice(&bytes).ok()?;
+        (record.schema == SCHEMA).then_some(record)
     }
 
     /// The record of the game at `game_out`, only when its build stamp names
@@ -397,7 +440,7 @@ fn why_changed(old: &Fields, new: &Fields) -> String {
 }
 
 /// Decide each unit in [`Unit::ORDER`]. `unusable` are units whose recorded
-/// files the archive does not hold.
+/// files the last build does not hold, or holds changed.
 pub fn decide(
     keys: &BTreeMap<Unit, Key>,
     last: Option<&Record>,
@@ -415,7 +458,7 @@ pub fn decide(
                     Some(why_changed(&rec.fields, &keys[&unit].fields))
                 }
                 Some(Some(_)) if unusable.contains(&unit) => {
-                    Some("its files are missing from the game archive".to_owned())
+                    Some("its files in the last build are missing or changed".to_owned())
                 }
                 Some(Some(_)) => None,
             };

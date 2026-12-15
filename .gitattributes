@@ -1,5 +1,5 @@
 # Shell scripts keep LF on every checkout: Git for Windows would otherwise write CRLF, and bash
-# refuses a script with CRs (scripts/pack.py runs rebake.sh under Git Bash, card WIN).
+# refuses a script with CRs (rebake.sh runs under Git Bash on Windows, card WIN).
 *.sh text eol=lf
 # The game's sources keep LF in the repository and on every checkout, whatever core.autocrlf says:
 # the LAN build id hashes uncommitted changes, so the same commit must read clean on Linux, Windows
@@ -8,5 +8,5 @@ engine/crates/** text=auto eol=lf
 engine/Cargo.toml text eol=lf
 engine/Cargo.lock text eol=lf
 # The Linux application entry's template: a desktop session reads it as LF text. No icon art is
-# committed: scripts/pack.py renders it from the player's own bake (docs/branding.md).
+# committed: the launcher's setup renders it from the player's own bake (docs/branding.md).
 branding/linux/openbf.desktop.template text eol=lf

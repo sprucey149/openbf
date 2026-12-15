@@ -1,13 +1,13 @@
 //! Native Rust PCM restoration worker for the pack bake.
 //!
-//! Serves the same protocol as `scripts/restore_audio.py` so `bake` can invoke
+//! Serves the protocol of the old `scripts/restore_audio.py` so `bake` can invoke
 //! `openbf-launcher --audio-restore-worker <dialogue|effects|music>` without
 //! spawning Python per sound bank or voice encoder thread. Dialogue and
 //! effects match the script. Music runs its filter chain here in Rust instead
 //! of FFmpeg, so it is close to the script but not bit-identical (about
 //! -80 dB RMS difference on real music).
 //!
-//! Wire protocol (identical to `scripts/restore_audio.py`):
+//! Wire protocol:
 //! Each request is `<u32 le sample_rate><u32 le byte_len><s16le PCM>`.
 //! Each reply is `<byte_len bytes of s16le PCM>`. Clean EOF ends the worker.
 
@@ -28,7 +28,7 @@ struct Profile {
 }
 
 fn profile_for(kind: &str) -> Result<Profile> {
-    // Deliberate presentation choices (mirrors scripts/restore_audio.py PROFILES).
+    // Deliberate presentation choices (as the old scripts/restore_audio.py PROFILES).
     match kind {
         "dialogue" => Ok(Profile {
             channels: 1,

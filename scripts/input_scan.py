@@ -17,7 +17,7 @@ The choice, per game:
     the message says what to add.
 
 Each SUPPORTED switch below is the one line that turns on an input a build does not take yet. The recognition, the
-choice, pack.py's and rebake.sh's use of it and the test matrix are all in place behind it.
+choice, rebake.sh's use of it and the test matrix are all in place behind it.
 """
 import argparse
 import json
@@ -32,7 +32,7 @@ import console_input as content
 import dlc_inputs
 
 # An Xbox disc bakes to the PS2's game from what a clone ships: public instruction tables over the disc's own files, each
-# file fingerprinted so that a changed one refuses the bake (analysis/source-gates.md has the proof per map). pack.py
+# file fingerprinted so that a changed one refuses the bake (analysis/source-gates.md has the proof per map). Setup
 # extracts each chosen Xbox disc with XBOX_EXTRACT (`bake extract-xiso <disc> <dir>` writes <dir>/Data/_LVL_XBOX/...), and
 # rebake.sh passes those LVLs to the bake's donor argument, comma-joined after any PC LVL.
 XBOX_SUPPORTED = True

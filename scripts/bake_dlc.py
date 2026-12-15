@@ -3,7 +3,7 @@
 
 scripts/rebake.sh runs this after its side group, on the folders scripts/input_scan.py
 chose. Missing DLC is a no-op. This helper does not invalidate caches or remove a
-previous bake: rebake.sh and pack.py own the output and its staleness.
+previous bake: rebake.sh and its caller own the output and its staleness.
 """
 import argparse
 import os

@@ -39,7 +39,7 @@ Unzip a prepared pack under `visual_packs/` in the repository root, then run the
 normal build:
 
 ```sh
-python3 scripts/pack.py
+cd engine && cargo xtask pack
 ```
 
 Each prepared pack has a `pack.json`, with its payload files below that manifest's
@@ -96,7 +96,7 @@ named files, alternative texture tiers or distant meshes. Two matching mappings
 for the same target are an error; folder ordering never chooses a winner.
 Errors stop before replacing the existing packaged game.
 
-`<output>.sources.json` records each installed or skipped target, stock path,
+`openbf_data/logs/visual_packs.json` records each installed or skipped target, stock path,
 accepted and actual stock hash, replacement digest, pack name, manifest digest,
 ignored material and counts. Console output gives a short summary. Pack names
 use stable forward-slash paths relative to the lookup folder, such as

@@ -126,9 +126,9 @@ fn reused_units_round_trip_through_the_archive() {
     std::fs::write(&exe, b"exe").unwrap();
     let game = dir.join("openbf");
     pak::write_pack_at(&exe, &game, &dir.join(pak::PAK_NAME), &entries, 0).unwrap();
-    let archive = pak::find_archive(&game).unwrap();
+    let archive = Source::Pak(pak::find_archive(&game).unwrap());
 
-    let names = archive.names().map(str::to_owned).collect();
+    let names = archive.names().unwrap();
     assert!(unusable_units(&record, &names).is_empty());
     let out = dir.join("restored");
     let n = restore(
@@ -154,6 +154,25 @@ fn reused_units_round_trip_through_the_archive() {
     );
     assert!(out.join("galactic").is_dir());
     assert!(!out.join("tat1/manifest.ron").exists());
+
+    // Bake only reuses from the kept tree the same way.
+    let kept = Source::Tree(baked.clone());
+    assert!(unusable_units(&record, &kept.names().unwrap()).is_empty());
+    let from_tree = dir.join("from_tree");
+    let n = restore(
+        &kept,
+        &record,
+        &[Unit::Common, Unit::Load],
+        &from_tree,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(n, 3);
+    assert_eq!(
+        std::fs::read(from_tree.join("tat1/load/load.ron")).unwrap(),
+        b"load"
+    );
+    assert!(from_tree.join("galactic").is_dir());
 
     // A size that does not match the record fails, and a missing entry
     // makes its unit unusable.
@@ -231,4 +250,44 @@ fn shared_files_tie_units_and_a_touched_reused_file_forces_a_full_bake() {
     assert_eq!(again.ties, first.ties);
     assert_eq!(again.units["tat1"].files, first.units["tat1"].files);
     assert_eq!(again.schema, SCHEMA);
+}
+
+#[test]
+fn a_kept_file_changed_after_its_record_bakes_its_unit_again() {
+    let dir = scratch("edited");
+    put(&dir, "side_bf1/a.ron", b"shadow");
+    put(&dir, "audio/m.flac", b"music");
+    let mut record = Record {
+        schema: SCHEMA,
+        ..Record::default()
+    };
+    for (unit, rel) in [
+        (Unit::Side, "side_bf1/a.ron"),
+        (Unit::GlobalSound, "audio/m.flac"),
+    ] {
+        record.units.insert(
+            unit.name().into(),
+            UnitRecord {
+                files: vec![(rel.into(), 6), ("../escape".into(), 1)],
+                ..UnitRecord::default()
+            },
+        );
+    }
+    let since = std::time::SystemTime::now() + std::time::Duration::from_secs(60);
+    assert!(edited_units(&record, &dir, since).is_empty());
+
+    // Same size, newer than the record: a hand edit or a rebake.sh run.
+    let since = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    let file = std::fs::File::options()
+        .write(true)
+        .open(dir.join("audio/m.flac"))
+        .unwrap();
+    file.set_modified(since - std::time::Duration::from_secs(60))
+        .unwrap();
+    put(&dir, "side_bf1/a.ron", b"spaces");
+    assert_eq!(
+        edited_units(&record, &dir, since),
+        BTreeMap::from([(Unit::Side, "side_bf1/a.ron".to_owned())])
+    );
+    let _ = std::fs::remove_dir_all(&dir);
 }

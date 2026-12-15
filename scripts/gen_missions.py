@@ -3633,7 +3633,7 @@ def main():
                     help="bake the credits presentation data from the shell")
     args = ap.parse_args()
     global PS2_ONLY, TABLE_ONLY_GAMES, PS2_BF1, PS2_BF2, OUT_DIR, GAMEPLAY_REFERENCES
-    # pack.py runs this with -I, which leaves the script's own folder off the path.
+    # Run with -I, the script's own folder is off the path.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     if args.shell_credits:
         count = write_shell_credits(*args.shell_credits)

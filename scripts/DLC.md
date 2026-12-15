@@ -24,7 +24,7 @@ In the launcher, choose that folder under **Options > DLC Heroes**, then press
 **Setup > Build game** (**Rebuild game** if the game is already built) ([install.md](../docs/install.md#dlc-heroes-optional)).
 Clearing the folder and rebuilding removes them again.
 
-For the `pack.py` route, put the folder anywhere under `iso/`, under any name.
+For `cargo xtask pack`, name the folder with `--dlc <folder>`.
 The other folders in such a pack, such as `UPDATE_XBOX`, are recognized and
 ignored. `python3 scripts/input_scan.py` says `Kit Fisto and Asajj Ventress used`.
 

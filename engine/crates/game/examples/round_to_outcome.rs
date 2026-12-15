@@ -6630,7 +6630,7 @@ fn run_map(
             let missing: Vec<u8> = native_teams_missing(m, &w);
             if !missing.is_empty() {
                 eprintln!(
-                    "{key}: native team(s) {missing:?} unavailable in {}: rebake (scripts/pack.py \
+                    "{key}: native team(s) {missing:?} unavailable in {}: rebake (cargo xtask pack \
                      --bake-only) or set SWEEP_NATIVES=0 to sweep without natives",
                     classes_dir.display()
                 );

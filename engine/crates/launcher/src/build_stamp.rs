@@ -18,7 +18,7 @@
 //! The comparison is equality, so a rollback to an older version is caught the
 //! same way as an update. Setup removes the stamp just before it swaps in the
 //! new files, so an interrupted build reads as "needs a rebuild", never as
-//! current. Source checkouts are not checked: `scripts/pack.py` keeps `dist/`
+//! current. Source checkouts are not checked: `cargo xtask pack` keeps `dist/`
 //! current there.
 
 use crate::paths::{LauncherPaths, EXE_SUFFIX};

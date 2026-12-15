@@ -26,3 +26,10 @@ gltf = { workspace = true, features = ["import"] }
 [[bin]]
 name = "bake"
 path = "src/main.rs"
+
+# A stand-in restoration worker for tests/audio_restore.rs.
+[[bin]]
+name = "audio-restore-test-worker"
+path = "src/bin/audio_restore_test_worker.rs"
+test = false
+doc = false

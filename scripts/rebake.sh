@@ -9,7 +9,7 @@
 # Groups: REBAKE_GROUPS below; an unknown name is refused (exit 2) before
 # anything is built, so a typo cannot bake nothing and report success.
 # Sources are read-only: extracted/, and the inputs scripts/input_scan.py finds by
-# their content in iso/ (run by hand; under scripts/pack.py the scan already chose).
+# their content in iso/ (run by hand; with OPENBF_INPUTS_CHOSEN=1 the caller already chose).
 set -euo pipefail
 
 # land.py reads this line too (it refuses a card whose `rebake=` names another).
@@ -37,7 +37,7 @@ for g in ${WANT_GROUPS[@]+"${WANT_GROUPS[@]}"}; do
   esac
 done
 
-# Under Git for Windows' bash (card WIN, scripts/pack.py) `pwd -W` gives C:/... : the bake.exe it runs reads
+# Under Git for Windows' bash (card WIN) `pwd -W` gives C:/... : the bake.exe it runs reads
 # those as they are, comma-joined lists included (MSYS converts only whole /c/... arguments).
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && { pwd -W 2>/dev/null || pwd; })"
 ci() {
@@ -64,7 +64,7 @@ ci() {
   printf '%s\n' "$cur"
 }
 
-# scripts/pack.py passes the interpreter running it. Run by hand, take the first that is Python 3: on Windows `python3` is
+# OPENBF_PYTHON names the interpreter. Otherwise take the first that is Python 3: on Windows `python3` is
 # often only the Store's stand-in, which runs nothing, and on an older Mac `python` is Python 2.
 PYTHON="${OPENBF_PYTHON:-}"
 if [ -z "$PYTHON" ]; then
@@ -75,7 +75,7 @@ if [ -z "$PYTHON" ]; then
 fi
 
 # Run by hand, the scan supplies what the command line left out. Its SCAN_* are
-# empty for anything not chosen. Under pack.py the choice arrives in the environment.
+# empty for anything not chosen. With OPENBF_INPUTS_CHOSEN=1 the choice arrives in the environment.
 SCAN_PC1=""; SCAN_PC2=""; SCAN_XB1=""; SCAN_XB2=""; SCAN_BF2_CONSOLE_ISO=""; SCAN_BF2_XBOX_DISC=""
 SCAN_OPENBF_BF1_TREE=""; SCAN_OPENBF_BF2_TREE=""
 SCAN_OPENBF_DLC_DIR=""; SCAN_OPENBF_DLC_DONOR=""
@@ -94,7 +94,7 @@ OPENBF_BF2_TREE="${OPENBF_BF2_TREE:-$SCAN_OPENBF_BF2_TREE}"
 BF2_CONSOLE_ISO="${BF2_CONSOLE_ISO:-$SCAN_BF2_CONSOLE_ISO}"
 # An Xbox BF2 disc chosen for gameplay: the campaign cutscenes are read off it (its extraction keeps only SHELL.MVS).
 BF2_XBOX_DISC="${BF2_XBOX_DISC:-$SCAN_BF2_XBOX_DISC}"
-# Xbox texture donors: the trees `bake extract-xiso` wrote. Empty until pack.py chooses an Xbox disc.
+# Xbox texture donors: the trees `bake extract-xiso` wrote. Empty until an Xbox disc is chosen.
 XB1="${XB1:-$SCAN_XB1}"; XB2="${XB2:-$SCAN_XB2}"
 # The optional DLC heroes' folder, and a second copy's larger textures. Empty without them.
 OPENBF_DLC_DIR="${OPENBF_DLC_DIR:-$SCAN_OPENBF_DLC_DIR}"; OPENBF_DLC_DONOR="${OPENBF_DLC_DONOR:-$SCAN_OPENBF_DLC_DONOR}"
@@ -145,8 +145,8 @@ B1="${OPENBF_BF1_TREE:-$E/bf1/lvl/DATA/_LVL_PS2}"
 B2="$UI2"
 S1="$E/bf1/sound/DATA/_LVL_PS2"
 S2="$E/bf2/sound/DATA/_LVL_PS2"
-# scripts/pack.py extracts each disc whole into lvl/ (bake extract-iso): the
-# sound LVLs are then beside the rest.
+# A disc extracted whole into lvl/ (bake extract-iso) has the
+# sound LVLs beside the rest.
 { [ -d "$S1" ] && [ -z "${OPENBF_BF1_TREE:-}" ] && [ "${OPENBF_IMAGE_BF1:-0}" != 1 ]; } || S1="$B1"
 { [ -d "$S2" ] && [ -z "${OPENBF_BF2_TREE:-}" ] && [ "${OPENBF_IMAGE_BF2:-0}" != 1 ]; } || S2="$B2"
 OUT="${REBAKE_OUT:-$ROOT/engine/assets_baked}"
@@ -261,8 +261,8 @@ if [ -L "$OUT" ] && { want side || want dlc; } && { [ -n "$OPENBF_DLC_DIR" ] || 
   echo "rebake: $OUT is a link to other assets; set REBAKE_OUT to a folder of your own" >&2; exit 2
 fi
 
-# Run by hand, this bake's inputs are not the ones scripts/pack.py keyed: drop the keys of the groups it rebakes
-# (scripts/bake_cache.py keeps them beside the resolved output folder), so the next pack bakes them again its own way.
+# Run by hand, this bake's inputs are not the ones the old scripts/pack.py keyed: drop the keys of the groups it rebakes
+# (the old scripts/bake_cache.py kept them beside the resolved output folder), so the next pack bakes them again its own way.
 if [ "${OPENBF_INPUTS_CHOSEN:-0}" != 1 ]; then
   "$PYTHON" - "$OUT" ${SEL[@]+"${SEL[@]}"} <<'PYKEYS'
 import os, sys
@@ -373,8 +373,8 @@ if want common; then
   [ "$HAS_BF1" = 1 ] && "$BAKE" locl "$(ci "$B1" CORE.LVL)" "$OUT/common_bf1"
   "$BAKE" locl "$(ci "$UI2" CORE.LVL)" "$OUT/common_bf2"
   # The original Xbox pad's button icons, from the Xbox BF2 disc the scan chose
-  # or, run by hand, a dev tree's own extraction; under pack.py only what it
-  # chose is read. The game draws its own without one (game::input_icons).
+  # or, run by hand, a dev tree's own extraction; with OPENBF_INPUTS_CHOSEN=1
+  # only what was chosen is read. The game draws its own without one (game::input_icons).
   XBOX_COMMON="$(xbox_lvl bf2 common.lvl)"
   if [ -z "$XBOX_COMMON" ] && [ -z "${OPENBF_INPUTS_CHOSEN:-}" ]; then
     XBOX_COMMON="$(ci "$E/xbox_bf2" common.lvl)"

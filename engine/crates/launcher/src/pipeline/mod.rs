@@ -14,6 +14,7 @@
 //! fails, or is cancelled so the game folder stays minimal and clean.
 
 pub mod audio_restore;
+pub mod bake_checks;
 pub mod bake_reuse;
 pub mod bake_units;
 pub mod extract_lua;
@@ -198,6 +199,10 @@ pub struct ExecCtx {
     next_child_id: std::sync::atomic::AtomicU64,
     pub sink: Arc<dyn ProgressSink>,
     step_total: u8,
+    /// Restore the audio (the default); false keeps the retail encode.
+    pub restore_audio: bool,
+    /// A local PS2 BF2 CORE.LVL for the menu glyphs, when one is given.
+    pub menu_font_core: Option<PathBuf>,
 }
 
 impl ExecCtx {
@@ -217,6 +222,8 @@ impl ExecCtx {
             next_child_id: std::sync::atomic::AtomicU64::new(1),
             sink,
             step_total,
+            restore_audio: true,
+            menu_font_core: None,
         }
     }
 
@@ -248,10 +255,12 @@ impl ExecCtx {
         abort_batch: Option<&AtomicBool>,
     ) -> Result<()> {
         let mut cmd = Command::new(&self.bake_bin);
-        cmd.args(args)
-            .env("OPENBF_AUDIO_RESTORE_BIN", &self.launcher_exe)
-            .env("OPENBF_FFMPEG", &self.ffmpeg_bin)
-            .env_remove("OPENBF_AUDIO_RESTORE_SCRIPT");
+        cmd.args(args).env("OPENBF_FFMPEG", &self.ffmpeg_bin);
+        if self.restore_audio {
+            cmd.env("OPENBF_AUDIO_RESTORE_BIN", &self.launcher_exe);
+        } else {
+            cmd.env_remove("OPENBF_AUDIO_RESTORE_BIN");
+        }
         apply_env(&mut cmd, env);
         let sub = args
             .first()
@@ -445,10 +454,57 @@ impl Drop for TempWorkspace {
     }
 }
 
+/// Developer choices for one setup run (`cargo xtask pack`). The default is
+/// the player's setup.
+#[derive(Clone, Debug, Default)]
+pub struct SetupOptions {
+    /// The bake tool and the game binary to pack, instead of the ones found
+    /// beside the launcher.
+    pub bake_bin: Option<PathBuf>,
+    pub game_bin: Option<PathBuf>,
+    /// Keep the baked tree and the missions in these folders (replaced).
+    pub keep_baked: Option<PathBuf>,
+    pub keep_missions: Option<PathBuf>,
+    /// Stop after the bake: no pack, no stamp, no icon.
+    pub bake_only: bool,
+    /// Bake every group, reusing nothing.
+    pub full_bake: bool,
+    /// Keep the retail audio encode (no restoration).
+    pub retail_audio: bool,
+    /// Fail when the finished bake misses music or BF1 shadows. A player's
+    /// setup only warns.
+    pub strict_checks: bool,
+    /// A local PS2 BF2 CORE.LVL for the BF2 menu glyphs.
+    pub menu_font_core: Option<PathBuf>,
+    /// Look for texture packs here instead of `openbf_data/visual_packs`.
+    pub visual_packs: Option<PathBuf>,
+    /// Write the helmet icon for each OS here (linux/, windows/, macos/).
+    pub branding_out: Option<PathBuf>,
+}
+
 /// Execute the full 6-step native setup pipeline and clean up all temporary files.
 pub fn run_setup(
     paths: &LauncherPaths,
     config: &LauncherConfig,
+    cancel: Arc<AtomicBool>,
+    active_children: ActiveChildren,
+    sink: Arc<dyn ProgressSink>,
+) -> Result<()> {
+    run_setup_with(
+        paths,
+        config,
+        &SetupOptions::default(),
+        cancel,
+        active_children,
+        sink,
+    )
+}
+
+/// [`run_setup`] with developer options.
+pub fn run_setup_with(
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    opts: &SetupOptions,
     cancel: Arc<AtomicBool>,
     active_children: ActiveChildren,
     sink: Arc<dyn ProgressSink>,
@@ -462,12 +518,16 @@ pub fn run_setup(
     );
 
     let plan = BuildPlan::from_config(config)?;
-    let bake_bin = paths
-        .bake_bin()
-        .ok_or_else(|| anyhow!("bake tool not found (expected bake{EXE_SUFFIX} in openbf_data/tools/ or beside the launcher)"))?;
-    let base_game_bin = paths.base_game_bin().ok_or_else(|| {
-        anyhow!("base game binary not found (expected openbf{EXE_SUFFIX} or game{EXE_SUFFIX})")
-    })?;
+    let bake_bin = match &opts.bake_bin {
+        Some(bin) => bin.clone(),
+        None => paths.bake_bin().ok_or_else(|| anyhow!("bake tool not found (expected bake{EXE_SUFFIX} in openbf_data/tools/ or beside the launcher)"))?,
+    };
+    let base_game_bin = game_to_pack(opts, || paths.base_game_bin())?;
+    if let Some(core) = &opts.menu_font_core {
+        if !core.is_file() {
+            bail!("--menu-font-core needs a local PS2 BF2 CORE.LVL file");
+        }
+    }
     let launcher_exe = std::env::current_exe().context("locating launcher executable")?;
 
     let ffmpeg_bin = find_ffmpeg(paths)?;
@@ -481,6 +541,8 @@ pub fn run_setup(
         next_child_id: std::sync::atomic::AtomicU64::new(1),
         sink,
         step_total: STEP_COUNT,
+        restore_audio: !opts.retail_audio,
+        menu_font_core: opts.menu_font_core.clone(),
     };
 
     let describe = |game: GameId, primary: &GameSource| {
@@ -555,14 +617,54 @@ pub fn run_setup(
     embedded.generate_missions(&ctx, &plan, &trees, &missions_dir)?;
 
     // Step 5: bake the asset groups that changed; reuse the rest (bake_reuse).
-    let bake_record = bake_reuse::bake_assets(&ctx, &paths.game_out, &plan, &trees, &embedded)?;
+    // Bake only writes no game: it reuses from the tree it kept last time.
+    let reuse_from = match (&opts.keep_baked, opts.bake_only) {
+        (Some(tree), true) => bake_reuse::ReuseFrom::KeptTree(tree),
+        _ => bake_reuse::ReuseFrom::Game(&paths.game_out),
+    };
+    let mut baked =
+        bake_reuse::bake_assets(&ctx, reuse_from, &plan, &trees, &embedded, opts.full_bake)?;
+    // A reused unit that fails the checks would fail them on every setup
+    // after, so bake every group once more before giving up.
+    let has_bf1 = plan.bf1.is_some();
+    let mut checked = bake_checks::check(&trees.out_dir, has_bf1);
+    if let (Err(e), true) = (&checked, baked.reused) {
+        ctx.log(&format!("{e:#}; baking every group again"));
+        baked = bake_reuse::bake_assets(&ctx, reuse_from, &plan, &trees, &embedded, true)?;
+        checked = bake_checks::check(&trees.out_dir, has_bf1);
+    }
+    // The checks are a developer's guard: a player's game is still worth
+    // building with a track or a shadow short.
+    if let Err(e) = checked {
+        if opts.strict_checks {
+            return Err(e);
+        }
+        ctx.log(&format!("Warning: {e:#}"));
+    }
+    let bake_record = baked.record;
+    let Some(base_game_bin) = base_game_bin else {
+        keep_outputs(&ctx, opts, &trees.out_dir, &missions_dir, bake_record.as_ref())?;
+        let elapsed = started.elapsed().as_secs();
+        ctx.log(&format!(
+            "Bake only: done in {:02}:{:02}; no game written",
+            elapsed / 60,
+            elapsed % 60
+        ));
+        return Ok(());
+    };
 
     // Step 6: pack into split openbf.exe (~20 MB) + openbf.pak, with any
     // enabled texture packs. No packs adds nothing to the archive.
     ctx.step(6, "packing game archive");
     let log = |line: &str| ctx.log(line);
-    let extras =
-        crate::visual_packs::apply::for_setup(paths, config, &trees.out_dir, &temp.dir, &log);
+    let extras = crate::visual_packs::apply::for_setup(
+        paths,
+        config,
+        opts.visual_packs.as_deref(),
+        &trees.out_dir,
+        &temp.dir,
+        &log,
+    );
     let mut mounts = vec![
         ("assets_baked".to_owned(), trees.out_dir.clone()),
         ("missions".to_owned(), missions_dir.clone()),
@@ -576,6 +678,7 @@ pub fn run_setup(
         extras.replacements.as_deref(),
         &temp.dir,
     )?;
+    keep_outputs(&ctx, opts, &trees.out_dir, &missions_dir, bake_record.as_ref())?;
 
     // Drop temp workspace explicitly so cleanup errors (if any) happen before "Setup complete".
     drop(temp);
@@ -605,6 +708,16 @@ pub fn run_setup(
 
     // The game's helmet icon and the shortcuts: best effort, never an error.
     crate::app_icons::after_setup(paths, !config.desktop_shortcut_off, &|line| ctx.log(line));
+    if let Some(dir) = &opts.branding_out {
+        let png = paths
+            .data_dir
+            .join(crate::app_icons::ICON_DIR)
+            .join(crate::app_icons::HELMET_PNG);
+        match crate::app_icons::write_branding(&png, dir) {
+            Ok(()) => ctx.log(&format!("Game icon for each OS: {}", dir.display())),
+            Err(e) => ctx.log(&format!("Game icon for each OS: not written ({e:#})")),
+        }
+    }
 
     let elapsed = started.elapsed().as_secs();
     ctx.log(&format!(
@@ -613,6 +726,92 @@ pub fn run_setup(
         elapsed % 60,
         paths.game_out.display()
     ));
+    Ok(())
+}
+
+/// The game binary step 6 packs, or None for bake only. Bake only wins over
+/// a game binary: no game is written either way.
+fn game_to_pack(
+    opts: &SetupOptions,
+    found: impl FnOnce() -> Option<PathBuf>,
+) -> Result<Option<PathBuf>> {
+    match (&opts.game_bin, opts.bake_only) {
+        (_, true) => Ok(None),
+        (Some(bin), false) => Ok(Some(bin.clone())),
+        (None, false) => found().map(Some).ok_or_else(|| {
+            anyhow!("base game binary not found (expected openbf{EXE_SUFFIX} or game{EXE_SUFFIX})")
+        }),
+    }
+}
+
+/// Move the bake and the missions out of the setup workspace when asked.
+/// The kept bake's record goes beside it, so a bake only run reuses it: it is
+/// removed before the tree is replaced and written after.
+fn keep_outputs(
+    ctx: &ExecCtx,
+    opts: &SetupOptions,
+    baked: &Path,
+    missions: &Path,
+    record: Option<&bake_units::Record>,
+) -> Result<()> {
+    if let Some(dst) = &opts.keep_baked {
+        let kept = bake_units::kept_record_path(dst);
+        match std::fs::remove_file(&kept) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e).with_context(|| format!("removing {}", kept.display())),
+        }
+        move_tree(baked, dst)?;
+        ctx.log(&format!("Kept {}", dst.display()));
+        if let Some(record) = record {
+            if let Err(e) = record.save_at(&kept) {
+                ctx.log(&format!("bake group record not written: {e:#}"));
+            }
+        }
+    }
+    if let Some(dst) = &opts.keep_missions {
+        move_tree(missions, dst)?;
+        ctx.log(&format!("Kept {}", dst.display()));
+    }
+    Ok(())
+}
+
+/// Replace `dst` with the tree at `src`: a rename, or a copy across file
+/// systems. Never through a link: that folder belongs to someone else.
+pub(crate) fn move_tree(src: &Path, dst: &Path) -> Result<()> {
+    if dst.is_symlink() {
+        bail!(
+            "{} is a link; give a folder of your own",
+            dst.display()
+        );
+    }
+    match std::fs::remove_dir_all(dst) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e).with_context(|| format!("clearing {}", dst.display())),
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    if std::fs::rename(src, dst).is_ok() {
+        return Ok(());
+    }
+    copy_tree(src, dst)?;
+    std::fs::remove_dir_all(src).with_context(|| format!("removing {}", src.display()))
+}
+
+fn copy_tree(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst).with_context(|| format!("creating {}", dst.display()))?;
+    for entry in std::fs::read_dir(src).with_context(|| format!("listing {}", src.display()))? {
+        let entry = entry?;
+        let to = dst.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_tree(&entry.path(), &to)?;
+        } else {
+            std::fs::copy(entry.path(), &to)
+                .with_context(|| format!("copying to {}", to.display()))?;
+        }
+    }
     Ok(())
 }
 
@@ -789,6 +988,8 @@ mod tests {
             next_child_id: std::sync::atomic::AtomicU64::new(1),
             sink: Arc::new(NullSink),
             step_total: STEP_COUNT,
+            restore_audio: true,
+            menu_font_core: None,
         }
     }
 
@@ -821,6 +1022,28 @@ mod tests {
         // New pak with the old exe: the stamp must already be gone.
         assert_eq!(crate::build_stamp::BuildStamp::load(&out_exe), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bake_only_packs_no_game_even_with_a_game_binary() {
+        let found = || Some(PathBuf::from("/found/openbf"));
+        let mut opts = SetupOptions {
+            game_bin: Some("/given/game".into()),
+            bake_only: true,
+            ..SetupOptions::default()
+        };
+        assert_eq!(game_to_pack(&opts, found).unwrap(), None);
+        opts.bake_only = false;
+        assert_eq!(
+            game_to_pack(&opts, found).unwrap(),
+            Some(PathBuf::from("/given/game"))
+        );
+        opts.game_bin = None;
+        assert_eq!(
+            game_to_pack(&opts, found).unwrap(),
+            Some(PathBuf::from("/found/openbf"))
+        );
+        assert!(game_to_pack(&opts, || None).is_err());
     }
 
     #[test]

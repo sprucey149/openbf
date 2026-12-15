@@ -5,7 +5,7 @@
     python3 scripts/bake_versions.py bump GROUP... | --card ID [--base REV]
     python3 scripts/bake_versions.py neutral GROUP... | all
 
-Players' packs rebake a group only when its version changes (scripts/bake_cache.py), so a code change that moves a
+Players' packs rebake a group only when its version changes (the launcher's bake reuse), so a code change that moves a
 group's output and keeps its number would leave every player with the old output. This guard stops that at landing.
 engine/crates/bake/bake_versions.lock records, per group, the version and a digest of the code that group's output
 depends on (its closure). `check` fails when a closure changed and the lock was not brought up to date, saying which

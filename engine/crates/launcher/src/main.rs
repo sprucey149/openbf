@@ -450,54 +450,6 @@ fn run_scan(roots: &[String]) {
     println!("dlc: {:?}", selection.dlc_dir);
 }
 
-/// `--<bf1|bf2>-<pc|ps2|xbox>` as its game and platform. A game may be
-/// named once per platform; every copy given feeds the build.
-fn source_flag(flag: &str) -> Option<(&str, launcher::config::Platform)> {
-    let (game, platform) = flag.strip_prefix("--")?.split_once('-')?;
-    let platform = launcher::config::Platform::ALL
-        .into_iter()
-        .find(|p| p.label().eq_ignore_ascii_case(platform))?;
-    matches!(game, "bf1" | "bf2").then_some((game, platform))
-}
-
 fn run_headless_setup(args: &[String]) -> Result<()> {
-    use launcher::config::LauncherConfig;
-    use std::path::PathBuf;
-    use std::sync::{atomic::AtomicBool, Mutex};
-
-    let mut cfg = LauncherConfig::default();
-    let mut it = args.iter();
-    while let Some(flag) = it.next() {
-        let source = match flag.as_str() {
-            "--dlc" => None,
-            _ => Some(
-                source_flag(flag)
-                    .with_context(|| format!("unknown --headless-setup flag: {flag}"))?,
-            ),
-        };
-        let path = it
-            .next()
-            .map(PathBuf::from)
-            .with_context(|| format!("missing path after {flag}"))?;
-        match source {
-            None => cfg.dlc_dir = Some(path),
-            Some((game, platform)) => {
-                let source = if game == "bf1" {
-                    &mut cfg.bf1
-                } else {
-                    &mut cfg.bf2
-                };
-                source.platform = platform;
-                source.set_path(platform, path);
-            }
-        }
-    }
-    let paths = LauncherPaths::discover();
-    launcher::pipeline::run_setup(
-        &paths,
-        &cfg,
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(Mutex::new(Vec::new())),
-        Arc::new(StdoutSink),
-    )
+    launcher::headless::run(args, Arc::new(StdoutSink))
 }

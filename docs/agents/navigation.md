@@ -42,12 +42,12 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
   - Mission definition loading: `engine/crates/game/src/mission.rs`, `engine/crates/game/src/roster.rs`
 - **Verification Commands**:
   - Manifest roundtrip: `cargo test --release -p manifest --lib`
-  - Input scan check: `python3 scripts/input_scan.py`
-- **Evidence & Receipts**: `openbf.inputs.json`, `openbf.sources.json` written alongside builds.
+  - Input scan check: `openbf-launcher --scan <path>...` (or `cargo xtask pack --scan-only`)
+- **Evidence & Receipts**: `build_stamp.json` and `bake_groups.json` written beside each build.
 
 ### 3. Assets & Offline Baking
 - **Player-Visible Scope**: Asset extraction from the player's own copies, geometry, textures, audio decoding.
-- **Entry Points**: the launcher's setup (`engine/crates/launcher/src/pipeline/`), `scripts/pack.py`, `scripts/rebake.sh`, `scripts/pack_profiles.sh`
+- **Entry Points**: the launcher's setup (`engine/crates/launcher/src/pipeline/`), `cargo xtask pack` (`engine/xtask/src/pack.rs`), `scripts/rebake.sh`, `scripts/pack_profiles.sh`
 - **Core Implementation**:
   - Original file format parsing: `engine/crates/mungefs/src/lib.rs`
   - Asset conversion: `engine/crates/bake/src/map.rs`, `engine/crates/bake/src/sounds.rs`
@@ -81,11 +81,11 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 
 ### 6. Packaging & Distribution
 - **Player-Visible Scope**: The launcher release (`.github/workflows/release.yml`, `docs/release-signing.md`), its updater (`engine/crates/launcher/src/updater/`) and the standalone game package (`openbf` / `openbf.pak`).
-- **Entry Points**: `engine/crates/launcher/src/pipeline/mod.rs`, `scripts/release_stage.py`, `scripts/pack.py`, `scripts/pack_profiles.sh`
+- **Entry Points**: `engine/crates/launcher/src/pipeline/mod.rs`, `scripts/release_stage.py`, `cargo xtask pack`, `scripts/pack_profiles.sh`
 - **Core Implementation**:
   - Archive format: `engine/crates/pak/src/lib.rs`
   - Package writer CLI: `engine/crates/game/src/main.rs` (`--write-pack`)
 - **Verification Commands**:
-  - Package limit tests: `python3 -m unittest scripts/tests/test_pack_limits.py`
+  - Package limit tests: `cargo test -p pak` and `cargo test -p xtask pack`
   - Multi-profile pack: `scripts/pack_profiles.sh`
-- **Evidence**: `openbf.inputs.json` and `openbf.sources.json` written beside each package.
+- **Evidence**: `build_stamp.json` and `bake_groups.json` written beside each package.

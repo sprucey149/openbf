@@ -7,6 +7,21 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 struct Fixture(PathBuf);
 
+/// The stand-in worker (src/bin/audio_restore_test_worker.rs) copied into
+/// `dir` as `name` (the name picks what it does).
+fn worker(dir: &Path, name: &str) -> PathBuf {
+    let path = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+    let bin = env!("CARGO_BIN_EXE_audio-restore-test-worker");
+    let _ = std::fs::remove_file(&path);
+    // A link, not a copy: a copy still open for writing while another test
+    // forks cannot be run (ETXTBSY).
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(bin, &path).unwrap();
+    #[cfg(not(unix))]
+    std::fs::copy(bin, &path).unwrap();
+    path
+}
+
 impl Fixture {
     fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
@@ -15,21 +30,32 @@ impl Fixture {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&path).unwrap();
-        std::fs::write(path.join("restore.py"), WORKER).unwrap();
+        worker(&path, "restore-negate");
         Self(path)
     }
 
     fn bake(&self, command: &str, source: &Path, out: &Path, restore: bool, donor: bool) -> Output {
+        self.bake_with(command, source, out, restore.then_some("restore-negate"), donor)
+    }
+
+    fn bake_with(
+        &self,
+        command: &str,
+        source: &Path,
+        out: &Path,
+        worker: Option<&str>,
+        donor: bool,
+    ) -> Output {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_bake"));
         cmd.args([command])
             .arg(source)
             .arg(out)
-            .env_remove("OPENBF_AUDIO_RESTORE_SCRIPT")
-            // A direct bake must ignore even a broken Python selection.
-            .env("OPENBF_PYTHON", self.0.join("no-python"));
-        if restore {
-            cmd.env("OPENBF_AUDIO_RESTORE_SCRIPT", self.0.join("restore.py"))
-                .env("OPENBF_PYTHON", "python3");
+            .env_remove("OPENBF_AUDIO_RESTORE_BIN");
+        if let Some(name) = worker {
+            let bin = self
+                .0
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            cmd.env("OPENBF_AUDIO_RESTORE_BIN", bin);
         }
         if donor {
             cmd.arg("--donor-bnk").arg(self.0.join("donor.bnk"));
@@ -43,33 +69,6 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-
-const WORKER: &str = r#"
-import sys, struct, os
-from pathlib import Path
-assert sys.flags.isolated
-assert sys.argv[1] == '--worker'
-kind = sys.argv[2]
-assert kind in ('effects', 'dialogue')
-log = Path(__file__).with_suffix('.log')
-def record(line):
-    with log.open('a') as f:
-        f.write(f'{os.getpid()} {kind} {line}\n')
-record('start')
-while True:
-    header = sys.stdin.buffer.read(8)
-    if not header:
-        record('eof')
-        break
-    rate, size = struct.unpack('<II', header)
-    payload = sys.stdin.buffer.read(size)
-    assert len(payload) == size
-    record(f'{rate} {size}')
-    samples = struct.unpack('<' + 'h' * (size // 2), payload)
-    out = [-s if s != -32768 else 32767 for s in samples]
-    sys.stdout.buffer.write(struct.pack('<' + 'h' * len(out), *out))
-    sys.stdout.buffer.flush()
-"#;
 
 fn raw_chunk(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut out = tag.to_vec();
@@ -192,7 +191,7 @@ fn effects_local_common_and_donor_routes_keep_legacy_bytes_and_aliases() {
                 bake::adpcm::wav_mono_s16(rate, &negate(&pcm))
             );
         }
-        let log = std::fs::read_to_string(fixture.0.join("restore.log")).unwrap();
+        let log = std::fs::read_to_string(fixture.0.join("restore-negate.log")).unwrap();
         assert_eq!(log.matches("effects start").count(), 1);
         assert_eq!(log.matches("effects eof").count(), 1);
         assert!(log.contains("effects 8000 8"));
@@ -261,7 +260,7 @@ fn voice_restores_before_single_encode_and_retains_paths_serials_and_index() {
             );
             assert_eq!(&audio[14..18], &id.to_le_bytes());
         }
-        let log = std::fs::read_to_string(fixture.0.join("restore.log")).unwrap();
+        let log = std::fs::read_to_string(fixture.0.join("restore-negate.log")).unwrap();
         assert_eq!(
             log.matches("dialogue start").count(),
             log.matches("dialogue eof").count()
@@ -284,15 +283,120 @@ fn worker_failures_make_effect_and_voice_bakes_fail() {
         } else {
             "global-sound"
         };
-        for (name, script) in [
-            ("short", "raise SystemExit(17)\n"),
-            ("late", &format!("{WORKER}\nraise SystemExit(18)\n")),
-        ] {
-            std::fs::write(fixture.0.join("restore.py"), script).unwrap();
+        for name in ["exit17", "restore-negate-exit18"] {
+            worker(&fixture.0, name);
             let out = fixture.0.join(format!("{kind}-{name}"));
-            let result = fixture.bake(command, &input, &out, true, false);
+            let result = fixture.bake_with(command, &input, &out, Some(name), false);
             assert!(!result.status.success());
             assert!(String::from_utf8_lossy(&result.stderr).contains("audio restoration"));
         }
     }
+}
+
+// The worker lifecycle (was src/audio_restore/tests.rs, with Python workers).
+
+use bake::audio_restore::AudioRestore;
+
+/// The log lines without the worker's process id.
+fn log_lines(path: &Path) -> String {
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| l.split_once(' ').unwrap().1.to_owned() + "\n")
+        .collect()
+}
+
+#[test]
+fn persistent_worker_preserves_frames_and_little_endian_rates() {
+    let fixture = Fixture::new();
+    let mut restore = AudioRestore::new(Some(worker(&fixture.0, "plus7")), "effects");
+    let mut first = [i16::MIN, -1, 0, 1234, i16::MAX];
+    restore.apply(14014, &mut first).unwrap();
+    assert_eq!(first, [-32761, 6, 7, 1241, 32767]);
+    let pid = restore.worker_pid().unwrap();
+    let mut large = vec![1000; 100_000];
+    restore.apply(48000, &mut large).unwrap();
+    assert_eq!(restore.worker_pid(), Some(pid));
+    assert_eq!(large, vec![1007; 100_000]);
+    restore.apply(8000, &mut []).unwrap();
+    restore.finish().unwrap();
+    assert!(restore.worker_pid().is_none());
+    assert_eq!(
+        log_lines(&fixture.0.join("plus7.log")),
+        "effects start\neffects 14014 10\neffects 48000 200000\neffects 8000 0\neffects eof\n"
+    );
+}
+
+#[test]
+fn disabled_restoration_is_byte_exact_and_starts_no_worker() {
+    let mut restore = AudioRestore::new(None, "effects");
+    let mut pcm = [i16::MIN, -1, 0, 5, i16::MAX];
+    let original = pcm;
+    let wav = bake::adpcm::wav_mono_s16(14014, &pcm);
+    restore.apply(14014, &mut pcm).unwrap();
+    restore.finish().unwrap();
+    assert_eq!(pcm, original);
+    assert_eq!(bake::adpcm::wav_mono_s16(14014, &pcm), wav);
+    assert!(restore.worker_pid().is_none());
+}
+
+#[test]
+fn exit_after_valid_response_fails_finish() {
+    let fixture = Fixture::new();
+    let mut restore = AudioRestore::new(Some(worker(&fixture.0, "plus7-exit23")), "effects");
+    restore.apply(22050, &mut [10, 20]).unwrap();
+    let error = restore.finish().unwrap_err();
+    assert!(error.to_string().contains("audio restoration worker failed"));
+    assert!(restore.worker_pid().is_none());
+}
+
+#[test]
+fn failed_write_discards_worker_and_never_restarts() {
+    let fixture = Fixture::new();
+    let mut restore = AudioRestore::new(Some(worker(&fixture.0, "exit21")), "effects");
+    let mut pcm = vec![1234; 100_000];
+    assert!(restore.apply(22050, &mut pcm).is_err());
+    assert_eq!(pcm, vec![1234; 100_000]);
+    assert!(restore.worker_pid().is_none());
+    assert!(restore
+        .apply(22050, &mut pcm)
+        .unwrap_err()
+        .to_string()
+        .contains("previously failed"));
+}
+
+#[test]
+fn invalid_configuration_fails_without_starting_worker() {
+    let mut restore = AudioRestore::new(Some(PathBuf::from("relative")), "effects");
+    assert!(restore
+        .apply(22050, &mut [1])
+        .unwrap_err()
+        .to_string()
+        .contains("must be absolute"));
+    assert!(restore.worker_pid().is_none());
+    let fixture = Fixture::new();
+    let mut restore = AudioRestore::new(Some(fixture.0.join("missing-worker")), "effects");
+    assert!(restore.apply(22050, &mut [1]).is_err());
+    assert!(restore.worker_pid().is_none());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn truncated_response_and_early_drop_kill_and_reap_children() {
+    let fixture = Fixture::new();
+    let mut restore = AudioRestore::new(Some(worker(&fixture.0, "plus7")), "effects");
+    restore.apply(22050, &mut [1, 2]).unwrap();
+    let pid = restore.worker_pid().unwrap();
+    assert!(Path::new(&format!("/proc/{pid}")).exists());
+    drop(restore);
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
+
+    // Close stdout after one byte, but stay alive. A read failure must kill
+    // and reap this child instead of waiting for its 30-second sleep.
+    let mut restore = AudioRestore::new(Some(worker(&fixture.0, "truncate")), "effects");
+    let mut pcm = [10, 20];
+    assert!(restore.apply(22050, &mut pcm).is_err());
+    assert_eq!(pcm, [10, 20], "partial output must not modify PCM");
+    let pid = std::fs::read_to_string(fixture.0.join("truncate.pid")).unwrap();
+    assert!(!Path::new(&format!("/proc/{pid}")).exists());
 }

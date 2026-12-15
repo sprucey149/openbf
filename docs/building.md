@@ -10,7 +10,7 @@ on a change.
 | | All systems | Plus |
 |---|---|---|
 | Rust | [rustup](https://rustup.rs). `engine/rust-toolchain.toml` pins the version. | |
-| Python | 3.10 or newer on `PATH`, for `scripts/pack.py` and the developer scripts. The launcher's setup does not use it. | |
+| Python | 3.10 or newer on `PATH`, only for some developer scripts (`scripts/rebake.sh` by hand, the gate tools). Building, packing and setup do not use it. | |
 | ffmpeg | With the Vorbis encoder, on `PATH` (or `OPENBF_FFMPEG`). Release downloads carry their own; `scripts/build_ffmpeg.py` builds the same one (its header has the commands). | |
 | Linux | | ALSA and udev headers: `alsa-lib-devel systemd-devel` (Fedora), `libasound2-dev libudev-dev` (Debian, Ubuntu) |
 | Windows | | Visual Studio C++ Build Tools (rustup offers them), and CMake for VR (`winget install Kitware.CMake`) |
@@ -58,18 +58,26 @@ tests among them) also read maintainer-only files and fail in a public checkout.
 Report which checks ran.
 `scripts/README.md` lists every script.
 
-## The pack.py route
+## cargo xtask pack
 
-`scripts/pack.py` is the older build route. It reads your own copies from an
-`iso/` folder at the repository root and writes `dist/openbf`. It needs bash
-(Git Bash on Windows). Use it for:
+`cargo xtask pack` (run in `engine/`) builds `game`, `bake` and the launcher,
+then runs the launcher's own setup on your copies, so it takes the same path
+as a player's build. It reads an `iso/` folder at the repository root (and
+`PC_swbf1_exe/`, `PC_swbf2_exe/` when present), or the paths you name with
+`--game-files <path>` or `--bf2-ps2 <disc>`-style flags, and writes
+`dist/openbf` and `dist/openbf.pak`. Use it for:
 
-- `python3 scripts/pack.py --bake-only`: keep the checkout's own
-  `engine/assets_baked` and `engine/missions` current for tests and sweeps;
+- `cargo xtask pack --bake-only`: keep the checkout's own
+  `engine/assets_baked` and `engine/missions` current for tests and sweeps
+  (`--baked <dir>` and `--missions <dir>` put them elsewhere);
 - [visual packs](visual-packs.md) in a `dist/openbf` build (the launcher applies them from its **Textures** page);
 - the app icon ([branding.md](branding.md)).
 
-`python3 scripts/pack.py --help` lists its options.
+A second run bakes only the groups whose inputs or versions changed and says
+why; `--rebake` bakes everything. A full pack reuses groups from the game it
+built last; `--bake-only` reuses them from the kept `engine/assets_baked`,
+whose record is in `engine/assets_baked.groups/`. `cargo xtask --help` lists
+its options.
 
 ## Releases
 

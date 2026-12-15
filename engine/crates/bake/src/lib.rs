@@ -8,7 +8,8 @@ pub mod alpha;
 pub mod anim_sets;
 pub mod animated_prop;
 pub mod attached_effects;
-mod audio_restore;
+#[doc(hidden)]
+pub mod audio_restore;
 pub mod beep;
 pub mod bind_pose;
 pub mod bump;

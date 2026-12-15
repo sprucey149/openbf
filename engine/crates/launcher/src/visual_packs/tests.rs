@@ -821,7 +821,7 @@ fn strict_json_matches_python() {
     assert!(!truthy(&json!(0.0)) && !truthy(&json!([])) && truthy(&json!("x")));
 }
 
-/// Parity with scripts/visual_packs.py over a real pack folder and bake.
+/// Parity with the old scripts/visual_packs.py over a real pack folder and bake.
 /// Run with OPENBF_PACK_PARITY="<lookup>|<assets_baked>|<out.json>" and --ignored.
 #[test]
 #[ignore]

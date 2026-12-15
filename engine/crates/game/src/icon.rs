@@ -1,7 +1,7 @@
 //! The application icon, drawn at pack time from the player's own bake: a
 //! three-quarter close-up of the clone trooper's helmet on a transparent
-//! square. `scripts/pack.py` runs `game --render-icon <out.png>` after the
-//! bake, and `scripts/make_icons.py` turns that PNG into every platform's
+//! square. The launcher's setup runs `game --render-icon <out.png>` after the
+//! pack, and `launcher::app_icons` turns that PNG into every platform's
 //! container (`docs/branding.md`). No icon artwork is kept in the repository.
 //!
 //! The body is the first one baked of [`TROOPERS`]: BF2's clone trooper, then

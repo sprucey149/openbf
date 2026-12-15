@@ -11,6 +11,7 @@ pub mod build_stamp;
 pub mod cache;
 pub mod config;
 pub mod detect;
+pub mod headless;
 pub mod icon_art;
 pub mod logo_raster;
 pub mod mod_archive;

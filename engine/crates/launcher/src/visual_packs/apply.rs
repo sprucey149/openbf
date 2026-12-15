@@ -215,15 +215,22 @@ pub fn stage(mapping: &Mapping, report: &Report, baked: &Path, temp: &Path) -> R
 /// For setup: match the enabled packs against the fresh stock bake and stage
 /// them. A pack problem never fails setup: the game is built without packs
 /// and the problem is logged.
+/// `lookup` names another packs folder (or one pack) instead of
+/// `openbf_data/visual_packs`; it must exist.
 pub fn for_setup(
     paths: &LauncherPaths,
     config: &LauncherConfig,
+    lookup: Option<&Path>,
     baked: &Path,
     temp: &Path,
     log: &dyn Fn(&str),
 ) -> PackExtras {
     let result = (|| {
-        let (packs, mut report) = discover_enabled(paths, &config.disabled_visual_packs)?;
+        let disabled = &config.disabled_visual_packs;
+        let (packs, mut report) = match lookup {
+            Some(dir) => discover(dir, true, &|name| disabled.contains(name))?,
+            None => discover_enabled(paths, disabled)?,
+        };
         if packs.is_empty() && report.disabled.is_empty() && report.ignored.is_empty() {
             return Ok(PackExtras::default());
         }

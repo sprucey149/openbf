@@ -125,23 +125,35 @@ def recipe(game, root):
     return sources, refs
 
 
+def format_versions(bake):
+    """`bake format-versions`, checked: {"schema", "target", "groups": {name: version}}."""
+    try:
+        text = subprocess.run([str(bake), "format-versions"], capture_output=True, text=True, check=True,
+                              stdin=subprocess.DEVNULL).stdout
+        value = json.loads(text)
+        ok = isinstance(value["groups"].get("global-sound"), int)
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError) as error:
+        raise ValueError(f"{bake} does not report its group versions ({error}); build it again from this checkout") from error
+    if not ok:
+        raise ValueError(f"{bake} reports no global-sound version; build it again from this checkout")
+    return value
+
+
 def identity(bake, env):
     """What the global VO bytes are made by: the global-sound group's version (`bake format-versions`), this recipe,
     ffmpeg's build and the local restoration. Not the bake binary or its source: a bake change that moves these bytes
     raises the version (engine/crates/bake/src/versions.rs, guarded by scripts/bake_versions.py)."""
-    import bake_cache
     ffmpeg = shutil.which("ffmpeg", path=env.get("PATH"))
     if not ffmpeg:
         raise ValueError("global-sound needs ffmpeg on PATH")
-    versions = bake_cache.format_versions(bake)
+    versions = format_versions(bake)
     result = {"schema": SCHEMA, "version": versions["groups"]["global-sound"], "target": versions["target"],
               "helper": digest(__file__),
               "ffmpeg": [digest(ffmpeg), subprocess.check_output([ffmpeg, "-version"], env=env).decode(errors="replace")]}
-    script = env.get("OPENBF_AUDIO_RESTORE_SCRIPT")
+    # The bake restores audio only through OPENBF_AUDIO_RESTORE_BIN (the launcher's worker).
     result["restoration"] = None
-    if "OPENBF_AUDIO_RESTORE_SCRIPT" in env:
-        python = shutil.which(env.get("OPENBF_PYTHON", "python3"), path=env.get("PATH"))
-        result["restoration"] = [digest(script), digest(python), subprocess.check_output([python, "-I", "-c", "import sys; print(sys.version); print(sys.platform)"], env=env).decode()]
+    if "OPENBF_AUDIO_RESTORE_BIN" in env:
+        result["restoration"] = [digest(env["OPENBF_AUDIO_RESTORE_BIN"])]
     return result
 
 

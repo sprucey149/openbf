@@ -3153,7 +3153,7 @@ pub(super) fn run_shell(
     let hud_file = assets_dir.join("common_bf2/hud/1playerhud.ron");
     if !pak::is_file(&hud_file) {
         let msg = "OpenBF has not been set up yet (no baked game assets were found).\n\n\
-                   Run openbf-launcher (or scripts/pack.py) with your copy of Battlefront II first.";
+                   Run openbf-launcher (or cargo xtask pack) with your copy of Battlefront II first.";
         show_startup_warning(msg);
         anyhow::bail!("{msg}");
     }

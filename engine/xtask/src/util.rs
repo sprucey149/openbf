@@ -70,6 +70,28 @@ impl Args {
         Ok(out)
     }
 
+    /// Take every "--name value" or "--name=value", in order.
+    pub fn values(&mut self, name: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        let eq = format!("{name}=");
+        while i < self.items.len() {
+            if self.items[i] == name {
+                if i + 1 >= self.items.len() {
+                    return usage(format!("{name} needs a value"));
+                }
+                out.push(self.items.remove(i + 1));
+                self.items.remove(i);
+            } else if let Some(v) = self.items[i].strip_prefix(&eq) {
+                out.push(v.to_string());
+                self.items.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+
     /// Take an integer option.
     pub fn int(&mut self, name: &str) -> Result<Option<i64>> {
         match self.value(name)? {

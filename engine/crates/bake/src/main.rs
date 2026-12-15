@@ -7,8 +7,8 @@
 //! Run `bake` with no arguments for the full usage table (tex-dump, pc-tex,
 //! xbox, xbox-prints, map, common, classes, loadscreen, sounds, sound-names, global-sound, beep,
 //! specular, omniproj, pc-spec-cube, soldier, weapon, vehicle, effects, locl, fonts). scripts/rebake.sh runs all of them
-//! over the extracted discs; `extract-iso` makes those (scripts/pack.py). `format-versions` prints the version of
-//! each output group (`bake::versions`), which pack.py keys its per-group bake cache on.
+//! over the extracted discs; `extract-iso` makes those (the launcher's setup). `format-versions` prints the version of
+//! each output group (`bake::versions`), which the launcher's setup keys its bake reuse on.
 
 use anyhow::{bail, Context, Result};
 use std::io::BufWriter;
@@ -693,7 +693,7 @@ fn main() -> Result<()> {
                 "usage:\n\
                  \x20 bake extract-iso <disc.iso>  <outdir>       the disc's DATA/_LVL_PS2 tree, as files\n\
                  \x20 bake extract-xiso <disc.iso> <outdir>       an Xbox disc's Data/_LVL_XBOX tree, shell movie only\n\
-                 \x20 bake format-versions                         each output group's version, as JSON (pack.py's cache)\n\
+                 \x20 bake format-versions                         each output group's version, as JSON (the setup's bake reuse)\n\
                  \x20 bake mod-converter-id                        the mod cache converter id it writes\n\
                  \x20 bake xbox <disc.iso|root> <outdir> [--ps2 <root>] [--maps a,b] [--allow-gameplay-drift]\n\
                  \x20                                               an Xbox disc's maps, keeping the PS2's gameplay\n\

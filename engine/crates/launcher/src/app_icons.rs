@@ -160,6 +160,48 @@ pub fn helmet_sizes(rgba: &[u8]) -> Vec<(u32, Vec<u8>)> {
         .collect()
 }
 
+/// The helmet for each OS under `dir`, from the rendered 256 px master:
+/// `linux/hicolor/<N>x<N>/apps/openbf.png` (scripts/install_linux.sh installs
+/// them), `windows/openbf.ico` (build_icon.rs embeds it through OPENBF_ICON)
+/// and `macos/openbf.icns` (the app bundle's icon). The .icns keeps the
+/// entries of 256 px and below, since the render is 256 px.
+pub fn write_branding(master: &Path, dir: &Path) -> anyhow::Result<()> {
+    use anyhow::Context;
+    let bytes = std::fs::read(master).with_context(|| master.display().to_string())?;
+    let (rgba, size) = decode_square_rgba(&bytes).context("the rendered icon is not a square PNG")?;
+    anyhow::ensure!(size == HELMET_SIZE, "the rendered icon is {size} px, not {HELMET_SIZE}");
+    let sizes = helmet_sizes(&rgba);
+    let png_of = |want: u32| {
+        sizes
+            .iter()
+            .find(|(s, _)| *s == want)
+            .map(|(s, img)| encode_png(img, *s))
+    };
+    let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for (s, img) in &sizes {
+        let rel = format!("linux/hicolor/{s}x{s}/apps/openbf.png");
+        files.push((dir.join(rel), encode_png(img, *s)));
+    }
+    let ico_entries: Vec<(u32, Vec<u8>)> =
+        sizes.iter().map(|(s, img)| (*s, encode_png(img, *s))).collect();
+    files.push((dir.join("windows").join(HELMET_ICO), ico(&ico_entries)));
+    let icns_entries: Vec<(&[u8; 4], Vec<u8>)> = crate::icon_art::ICNS_TYPES
+        .iter()
+        .filter_map(|&(kind, s)| png_of(s).map(|png| (kind, png)))
+        .collect();
+    files.push((
+        dir.join("macos").join("openbf.icns"),
+        crate::icon_art::icns(&icns_entries),
+    ));
+    for (path, data) in files {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).with_context(|| parent.display().to_string())?;
+        }
+        std::fs::write(&path, data).with_context(|| path.display().to_string())?;
+    }
+    Ok(())
+}
+
 /// Write `openbf.ico`; true when its bytes changed.
 fn write_helmet_ico(dir: &Path, rgba: &[u8], log: &dyn Fn(&str)) -> bool {
     let entries: Vec<(u32, Vec<u8>)> = helmet_sizes(rgba)

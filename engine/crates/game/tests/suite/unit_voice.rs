@@ -313,7 +313,7 @@ fn naboo_gungans_cries_are_in_the_bank() {
         "/../../missions/bf1_nab1_con.ron"
     ));
     if !m.is_file() {
-        eprintln!("SKIP: no engine/missions (scripts/pack.py generates them)");
+        eprintln!("SKIP: no engine/missions (cargo xtask pack generates them)");
         return;
     }
     let m = MissionDef::load(&m).expect("mission");

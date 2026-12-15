@@ -252,6 +252,24 @@ fn record_is_trusted_only_beside_a_stamp_that_names_it() {
 }
 
 #[test]
+fn a_kept_tree_keeps_its_record_beside_it() {
+    let dir = std::env::temp_dir().join(format!("openbf_kept_record_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let tree = dir.join("assets_baked");
+    let path = kept_record_path(&tree);
+    assert_eq!(path, dir.join("assets_baked.groups").join(RECORD_FILE));
+    assert_eq!(Record::load_at(&path), None);
+    let record = record_of(&unit_keys(&inputs(FORMATS)).unwrap());
+    record.save_at(&path).unwrap();
+    assert_eq!(Record::load_at(&path), Some(record.clone()));
+    let mut old = record;
+    old.schema = SCHEMA + 1;
+    old.save_at(&path).unwrap();
+    assert_eq!(Record::load_at(&path), None, "another schema is not reused");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn old_stamp_without_groups_still_loads() {
     let dir = std::env::temp_dir().join(format!("openbf_bake_oldstamp_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -263,5 +281,44 @@ fn old_stamp_without_groups_still_loads() {
     )
     .unwrap();
     assert_eq!(BuildStamp::load(&game), Some(stamp(None)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Retail audio and a menu font source change only the units they reach,
+/// and the player's setup (neither) keeps its keys (ported from the old
+/// scripts/tests/test_menu_font_source.py and test_bake_cache.py).
+#[test]
+fn retail_audio_and_menu_font_key_only_their_units() {
+    let base = unit_keys(&inputs(FORMATS)).unwrap();
+    let mut player = inputs(FORMATS);
+    player.choose(true, None);
+    assert_eq!(unit_keys(&player).unwrap(), base);
+
+    let mut retail = inputs(FORMATS);
+    retail.choose(false, None);
+    let keys = unit_keys(&retail).unwrap();
+    for unit in Unit::ORDER {
+        // Audio units, and every unit that reads one, move.
+        let moved = keys[&unit].key != base[&unit].key;
+        fn reaches_audio(u: Unit) -> bool {
+            u.encodes_audio() || u.reads().iter().any(|&r| reaches_audio(r))
+        }
+        let reads_audio = reaches_audio(unit);
+        assert_eq!(moved, reads_audio, "{}", unit.name());
+    }
+
+    let dir = std::env::temp_dir().join(format!("openbf-menu-font-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let core = dir.join("CORE.LVL");
+    std::fs::write(&core, b"first").unwrap();
+    let mut font = inputs(FORMATS);
+    font.choose(true, Some(&core));
+    let first = unit_keys(&font).unwrap();
+    assert_ne!(first[&Unit::Common].key, base[&Unit::Common].key);
+    assert_eq!(first[&Unit::Maps].key, base[&Unit::Maps].key);
+    std::fs::write(&core, b"second").unwrap();
+    font.choose(true, Some(&core));
+    let second = unit_keys(&font).unwrap();
+    assert_ne!(second[&Unit::Common].key, first[&Unit::Common].key);
     let _ = std::fs::remove_dir_all(&dir);
 }

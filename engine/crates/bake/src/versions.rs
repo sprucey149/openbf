@@ -1,6 +1,6 @@
 //! The version of each group of baked output, and of the disc extraction.
 //!
-//! `scripts/pack.py` keys every `scripts/rebake.sh` group on its version here, the inputs it reads and the tools that
+//! The launcher's setup (`launcher::pipeline::bake_units`) keys every `scripts/rebake.sh` group on its version here, the inputs it reads and the tools that
 //! encode it, never on the bake's source or binary. A group bakes again on a player's machine only when one of those
 //! changes. So: when a change makes a group's output different, raise that group's number here, in the same commit
 //! (`python3 scripts/bake_versions.py bump <group>`, or `bump --card <ID>` from the card's `rebake=`). A change that

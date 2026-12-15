@@ -144,3 +144,46 @@ fn shortcut_command_passes_paths_through_the_environment() {
         assert!(envs.iter().any(|e| e == key), "{key}");
     }
 }
+
+/// Ported from scripts/tests/test_make_icons.py: every container from one
+/// master, the sizes each OS asks for, and a bad master refused.
+#[test]
+fn write_branding_writes_each_os_container_from_the_master() {
+    let dir = scratch("branding");
+    let master = dir.join("openbf.png");
+    std::fs::write(&master, encode_png(&helmet(), HELMET_SIZE)).unwrap();
+    let out = dir.join("branding_baked");
+    write_branding(&master, &out).unwrap();
+    for s in SIZES {
+        let png = out.join(format!("linux/hicolor/{s}x{s}/apps/openbf.png"));
+        let (_, size) = decode_square_rgba(&std::fs::read(png).unwrap()).unwrap();
+        assert_eq!(size, s);
+    }
+    let ico_bytes = std::fs::read(out.join("windows/openbf.ico")).unwrap();
+    assert_eq!(&ico_bytes[..4], &[0, 0, 1, 0]);
+    assert_eq!(u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) as usize, SIZES.len());
+    let icns = std::fs::read(out.join("macos/openbf.icns")).unwrap();
+    assert_eq!(&icns[..4], b"icns");
+    assert_eq!(u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize, icns.len());
+    // Walk the entries: only sizes the 256 px master can fill.
+    let mut kinds = Vec::new();
+    let mut at = 8;
+    while at < icns.len() {
+        kinds.push(String::from_utf8_lossy(&icns[at..at + 4]).into_owned());
+        at += u32::from_be_bytes(icns[at + 4..at + 8].try_into().unwrap()) as usize;
+    }
+    assert_eq!(at, icns.len());
+    assert_eq!(
+        kinds,
+        ["icp4", "icp5", "icp6", "ic07", "ic08", "ic11", "ic12", "ic13"]
+    );
+    // The same master gives the same bytes.
+    let again = dir.join("again");
+    write_branding(&master, &again).unwrap();
+    assert_eq!(std::fs::read(again.join("macos/openbf.icns")).unwrap(), icns);
+    // A master that is not the 256 px render is refused.
+    std::fs::write(&master, encode_png(&vec![0u8; 16 * 16 * 4], 16)).unwrap();
+    assert!(write_branding(&master, &dir.join("small")).is_err());
+    assert!(write_branding(&dir.join("missing.png"), &dir.join("none")).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

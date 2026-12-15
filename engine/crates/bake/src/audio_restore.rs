@@ -1,42 +1,34 @@
-//! Optional pack-selected PCM restoration, before WAV writing or the single
-//! Vorbis encode. Direct bakes without a script keep their decoded PCM verbatim.
-//! Each bank task / voice encoder thread owns and reuses its own Python worker.
+//! Optional PCM restoration, before WAV writing or the single Vorbis
+//! encode. A bake without `OPENBF_AUDIO_RESTORE_BIN` keeps its decoded PCM
+//! verbatim. Each bank task / voice encoder thread owns and reuses its own
+//! worker: `openbf-launcher --audio-restore-worker <kind>`.
 
 use anyhow::{ensure, Context, Result};
-use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 
-pub(crate) struct AudioRestore {
+pub struct AudioRestore {
     config: Option<Config>,
     worker: Option<Worker>,
     failed: bool,
 }
 
 struct Config {
-    program: Program,
+    /// The binary serving the worker protocol (`OPENBF_AUDIO_RESTORE_BIN`).
+    program: PathBuf,
     kind: &'static str,
-}
-
-/// What serves the worker protocol: `openbf-launcher --audio-restore-worker`
-/// (`OPENBF_AUDIO_RESTORE_BIN`, preferred) or `scripts/restore_audio.py`
-/// under Python (`OPENBF_AUDIO_RESTORE_SCRIPT`).
-enum Program {
-    Binary(PathBuf),
-    Script { python: OsString, script: PathBuf },
 }
 
 impl AudioRestore {
     pub(crate) fn from_env(kind: &'static str) -> Self {
-        let program = std::env::var_os("OPENBF_AUDIO_RESTORE_BIN")
-            .map(|bin| Program::Binary(bin.into()))
-            .or_else(|| {
-                std::env::var_os("OPENBF_AUDIO_RESTORE_SCRIPT").map(|script| Program::Script {
-                    python: std::env::var_os("OPENBF_PYTHON").unwrap_or_else(|| "python3".into()),
-                    script: script.into(),
-                })
-            });
+        let program = std::env::var_os("OPENBF_AUDIO_RESTORE_BIN").map(PathBuf::from);
+        Self::new(program, kind)
+    }
+
+    /// Restoration through `program`, or none. For tests.
+    #[doc(hidden)]
+    pub fn new(program: Option<PathBuf>, kind: &'static str) -> Self {
         Self {
             config: program.map(|program| Config { program, kind }),
             worker: None,
@@ -44,11 +36,17 @@ impl AudioRestore {
         }
     }
 
-    pub(crate) fn is_enabled(&self) -> bool {
+    /// The running worker's process id. For tests.
+    #[doc(hidden)]
+    pub fn worker_pid(&self) -> Option<u32> {
+        self.worker.as_ref().map(|w| w.child.id())
+    }
+
+    pub fn is_enabled(&self) -> bool {
         self.config.is_some()
     }
 
-    pub(crate) fn apply(&mut self, rate: u32, pcm: &mut [i16]) -> Result<()> {
+    pub fn apply(&mut self, rate: u32, pcm: &mut [i16]) -> Result<()> {
         let Some(config) = &self.config else {
             return Ok(());
         };
@@ -68,7 +66,7 @@ impl AudioRestore {
         result
     }
 
-    pub(crate) fn finish(&mut self) -> Result<()> {
+    pub fn finish(&mut self) -> Result<()> {
         if let Some(mut worker) = self.worker.take() {
             worker.finish()?;
         }
@@ -84,26 +82,12 @@ struct Worker {
 
 impl Worker {
     fn spawn(config: &Config) -> Result<Self> {
-        let mut cmd = match &config.program {
-            Program::Binary(bin) => {
-                ensure!(
-                    bin.is_absolute(),
-                    "audio restoration binary must be absolute"
-                );
-                let mut cmd = Command::new(bin);
-                cmd.args(["--audio-restore-worker", config.kind]);
-                cmd
-            }
-            Program::Script { python, script } => {
-                ensure!(
-                    script.is_absolute(),
-                    "audio restoration script must be absolute"
-                );
-                let mut cmd = Command::new(python);
-                cmd.args(["-I", "-B"]).arg(script).args(["--worker", config.kind]);
-                cmd
-            }
-        };
+        ensure!(
+            config.program.is_absolute(),
+            "audio restoration binary must be absolute"
+        );
+        let mut cmd = Command::new(&config.program);
+        cmd.args(["--audio-restore-worker", config.kind]);
         let mut child = cmd
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -174,5 +158,3 @@ impl Drop for Worker {
     }
 }
 
-#[cfg(test)]
-mod tests;
