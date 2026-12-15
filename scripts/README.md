@@ -12,19 +12,17 @@ and the launcher, then runs the launcher's setup on your copies.
 `extract_lua.py`, `gen_missions.py`, `gameplay_missions.py`,
 `campaign_ir.py`, `campaign_programs.py`, `version_census.py`,
 `version_geometry.py` and `version_sky.py` are the Python originals of those
-steps, kept for `rebake.sh` and the parity checks.
+steps, kept for the parity checks.
 
 | script | what it does |
 |---|---|
 | `install_linux.sh` | installing the Linux application entry and the icon `cargo xtask pack` renders from your bake (`engine/branding_baked/`) into `~/.local/share` |
-| `input_scan.py`, `console_input.py`, `dlc_inputs.py` | recognize inputs by content, and say what a build makes of them |
-| `rebake.sh`, `bake_dlc.py` | bake assets, and the two optional DLC heroes (`DLC.md`) |
+| `rebake.sh` | bake assets, and the two optional DLC heroes (`DLC.md`). Its steps between the bakes (the input scan, the DLC heroes, the global sound recipe) are `cargo xtask rebake`, in `engine/xtask/src/rebake/` |
 | `bake_versions.py` | the landing guard that makes a bake-code change bump its groups or prove them unchanged (the launcher rebakes a group when its version moves) |
 | `extract_lua.py`, `gen_missions.py`, `gameplay_missions.py` | mission files from the mod tools' Lua |
 | `scratch_bake.sh`, `cmp_bake.sh` | bake into a scratch tree, and compare it byte for byte |
 | `world_fingerprint.py` | hash baked gameplay inputs, independently of texture and asset resolution |
 | `pack_profiles.sh` | packing several source profiles from one release binary |
-| `global_sound_cache.py` | the global-sound recipe and its per-edition cache, for `rebake.sh` |
 
 The release tools are Rust, in `engine/xtask` (run from `engine/`):
 `cargo xtask release ffmpeg` builds and checks the small LGPL FFmpeg that
