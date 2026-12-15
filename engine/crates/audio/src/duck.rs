@@ -1,4 +1,4 @@
-//! The blast duck (OURS, part of "Enhanced sound"): a close explosion
+//! The blast duck (OURS): a close explosion
 //! turns the music and the ambience down a few dB for a moment, so the
 //! blast reads over the bed and the bed comes back after it, as a mixing
 //! engineer would ride them. The originals have no such duck; their one
@@ -11,7 +11,7 @@
 
 /// OURS: the bed's dip under a blast at the listener, dB.
 /// measure: a listening check of a grenade beside the player on a map
-/// with loud ambience (BF2 KAS2, BF1 HOT1), Enhanced sound on and off.
+/// with loud ambience (BF2 KAS2, BF1 HOT1), with and without the duck.
 pub const DEPTH_DB: f32 = 4.0;
 /// OURS: time to reach the full dip, seconds (short: the blast's attack
 /// is ~10 ms, so the bed is down within the blast's body).

@@ -339,7 +339,7 @@ pub fn step_one_shot_movie(
             if let (Some(path), Some(a)) = (movie.audio_path(clip), audio) {
                 // As decoded: the clips are 48 kHz stereo already, and
                 // converting a 98 s clip for a 44.1 kHz device held this
-                // frame about 0.3 s (Enhanced sound's load conversion).
+                // frame about 0.3 s (the load conversion).
                 match audio::decode_at(path, 0) {
                     Ok(sound) => {
                         *voice = a

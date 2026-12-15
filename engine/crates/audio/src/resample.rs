@@ -1,5 +1,4 @@
-//! Load-time resampling of a decoded take to the mixer's rate (OURS, part
-//! of "Enhanced sound").
+//! Resampling of a decoded take to the mixer's rate (OURS).
 //!
 //! kira plays a buffer at another rate through a 4-point Hermite
 //! interpolator. Most baked effects are 16 kHz and most voice lines about
@@ -9,8 +8,9 @@
 //! decoded, with a Kaiser-windowed sinc to the rate the device runs at, so
 //! the mixer reads it at ratio 1 and its Hermite only does pitch and
 //! Doppler, on a buffer that is now oversampled (where Hermite is close to
-//! exact). Measured in the tests below. Only WAV takes (the effects) are
-//! converted: the Ogg voice-over stays as decoded ([`converts`]).
+//! exact). Measured in the tests below. WAV takes (the effects) convert at
+//! load; the Ogg voice-over at its first play ([`converts`], [`crate::lazy`]),
+//! and streamed music as it plays (`stream::sinc`).
 //!
 //! The take keeps its length in time: `m = round(n * to / from)` output
 //! frames span the same period as the `n` input frames, so a loop stays a
@@ -60,21 +60,18 @@ pub(crate) fn set_device_rate(rate: u32) {
 }
 
 /// The rate a take decoded now is converted to: the device's (at most
-/// [`MAX_RATE`]), or 0 for none (no device open, or Enhanced sound off).
+/// [`MAX_RATE`]), or 0 for none (no device open).
 pub fn target_rate() -> u32 {
-    if !crate::enhanced() {
-        return 0;
-    }
     DEVICE_RATE.load(Ordering::Acquire).min(MAX_RATE)
 }
 
 /// Whether a take decoded from `path` is converted at load: WAV (the
-/// effects, mostly 16 kHz) is, Ogg is not. OURS: the baked Ogg takes are
-/// the voice-over and chatter index, about 22 kHz; a BF2 KAM1 battle
-/// decodes 4,436 of them (6,776 s, 1.2 GB as decoded) beside ~230 effect
-/// WAVs (about 30 MB), and converting them would double the 1.2 GB for
-/// lines that are mostly never played. measure: decoded MB per battle
-/// before widening (lazy conversion at first play is the alternative).
+/// effects, mostly 16 kHz) is; Ogg converts at its first play instead
+/// ([`crate::lazy`]). OURS: the baked Ogg takes are the voice-over and
+/// chatter index, about 22 kHz; a BF2 KAM1 battle decodes 4,436 of them
+/// (6,776 s, 1.2 GB as decoded) beside ~230 effect WAVs (about 30 MB), and
+/// converting them all at load doubled the 1.2 GB for lines that are
+/// mostly never played. measure: decoded MB per battle before widening.
 pub fn converts(path: &std::path::Path) -> bool {
     !path
         .extension()
@@ -104,8 +101,8 @@ fn bessel_i0(x: f64) -> f64 {
 
 /// The filter for one conversion ratio: `taps` coefficients for each of
 /// `PHASES + 1` fractional positions.
-struct Bank {
-    taps: usize,
+pub(crate) struct Bank {
+    pub(crate) taps: usize,
     coefs: Vec<f32>,
 }
 
@@ -144,7 +141,7 @@ impl Bank {
     }
 
     /// The bank for `scale` (min(1, to / from)), built once per ratio.
-    fn get(scale: f64) -> Arc<Bank> {
+    pub(crate) fn get(scale: f64) -> Arc<Bank> {
         type Banks = Mutex<Vec<(u64, Arc<Bank>)>>;
         static BANKS: OnceLock<Banks> = OnceLock::new();
         let banks = BANKS.get_or_init(Default::default);
@@ -157,13 +154,13 @@ impl Bank {
         b
     }
 
-    fn half(&self) -> usize {
+    pub(crate) fn half(&self) -> usize {
         self.taps / 2
     }
 
     /// The output at fractional position `phi` from `window` (the `taps`
     /// source frames starting at floor(t) - half + 1).
-    fn eval(&self, window: &[f32], phi: f64) -> f32 {
+    pub(crate) fn eval(&self, window: &[f32], phi: f64) -> f32 {
         let p = phi * PHASES as f64;
         let i = (p as usize).min(PHASES - 1);
         let w = (p - i as f64) as f32;
@@ -285,4 +282,4 @@ impl Wrap {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

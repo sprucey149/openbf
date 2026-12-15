@@ -221,7 +221,7 @@ impl TickHook<'_> {
             );
             // The auras' loops (the War Hero's crackle).
             sl.play_buff_loops(audio, &buff_loops, &listener);
-            // Enhanced sound: the ambience plays on the bed track, which a
+            // The ambience plays on the bed track, which a
             // close blast ducks with the music (`audio::duck`, OURS).
             audio.set_bed(true);
             play_ambience(audio, sl, self.ambience, walk, &listener);

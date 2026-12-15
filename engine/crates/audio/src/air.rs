@@ -1,4 +1,4 @@
-//! Distance air absorption (OURS, part of "Enhanced sound"): a 3-D voice
+//! Distance air absorption (OURS): a 3-D voice
 //! loses its highs with distance, as sound does outdoors. The originals
 //! only turn a far sound down (`game::sounds::attenuation`); here a gentle
 //! one-pole low-pass follows the voice, its cutoff falling with the
@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 /// OURS: the distance at which the cutoff is [`REF_HZ`].
 /// measure: a listening check of far gunfire on an open map (BF1 TAT2,
-/// BF2 HOT1) with Enhanced sound on and off before changing.
+/// BF2 HOT1) with and without the filter before changing.
 pub const REF_M: f32 = 30.0;
 /// OURS: the cutoff at [`REF_M`] (ISO 9613-1 gives about 3 dB of loss at
 /// 8 kHz over 30 m). replace: a fit to ISO 9613-1 per band if the one-pole

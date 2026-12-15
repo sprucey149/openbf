@@ -2035,7 +2035,7 @@ impl SoundLib {
             let ears = s.ears(listener);
             let (db, pan) = mixer_pair(ears);
             let (bus, dist) = (mixing::bus_of_start(s), listener.dist(s.pos));
-            // Enhanced sound's air absorption takes a 3-D sound's distance.
+            // Air absorption takes a 3-D sound's distance.
             let air = (!s.flat).then_some(dist);
             audio.play_oneshot_at(bus, &self.cache[&s.path], db, f64::from(pitch), pan, air);
             self.note(s.hash, &s.path, s.gain, ears, pitch, dist);

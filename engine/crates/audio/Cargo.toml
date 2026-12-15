@@ -19,3 +19,7 @@ cpal = { version = "0.15", optional = true }
 symphonia = { version = "0.5", default-features = false, optional = true }
 anyhow = { workspace = true }
 pak = { path = "../pak" }
+
+[[example]]
+name = "vo_first_play"
+required-features = ["backend"]

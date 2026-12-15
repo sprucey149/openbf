@@ -3,7 +3,7 @@
 
 use super::*;
 
-fn tone(f: f64, rate: u32, n: usize) -> Vec<f32> {
+pub(crate) fn tone(f: f64, rate: u32, n: usize) -> Vec<f32> {
     (0..n)
         .map(|i| (0.5 * (2.0 * std::f64::consts::PI * f * i as f64 / f64::from(rate)).sin()) as f32)
         .collect()
@@ -12,7 +12,7 @@ fn tone(f: f64, rate: u32, n: usize) -> Vec<f32> {
 /// kira 0.10's 4-point Hermite (`kira::interpolate_frame`, the x-form of
 /// Niemitalo's paper) reading `src` at `from` Hz for a `to` Hz output: what
 /// the mixer does today when a take's rate is not the device's.
-pub(super) fn hermite(src: &[f32], from: u32, to: u32) -> Vec<f32> {
+pub(crate) fn hermite(src: &[f32], from: u32, to: u32) -> Vec<f32> {
     let at = |k: i64| -> f32 {
         if k < 0 || k as usize >= src.len() {
             0.0
@@ -55,7 +55,7 @@ fn level_db(x: &[f32], rate: u32, f: f64) -> f64 {
 
 /// The worst image of a tone `f` (from `from` Hz to `to` Hz) relative to
 /// the tone, in dB, and the tone's own gain in dB.
-fn images(out: &[f32], f: f64, from: u32, to: u32) -> (f64, f64) {
+pub(crate) fn images(out: &[f32], f: f64, from: u32, to: u32) -> (f64, f64) {
     let tone_db = level_db(out, to, f);
     let mut worst = -300.0f64;
     for k in 1..8 {
@@ -193,7 +193,7 @@ fn conversion_cost_per_second_of_sound() {
 }
 
 #[test]
-fn wav_takes_convert_and_ogg_takes_do_not() {
+fn wav_takes_convert_at_load_and_ogg_takes_at_first_play() {
     use std::path::Path;
     assert!(converts(Path::new("bf2_kam1/sounds/4f0d3e52/1.wav")));
     assert!(!converts(Path::new("common_bf2/vo/a.ogg")));

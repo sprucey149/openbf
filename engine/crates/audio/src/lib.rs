@@ -7,31 +7,14 @@ use std::path::Path;
 
 pub mod air;
 pub mod duck;
+#[cfg(feature = "backend")]
+pub mod lazy;
 pub mod limiter;
 #[cfg(feature = "backend")]
 pub mod output;
 pub mod resample;
 pub mod stream;
 pub use stream::{restored_has_signal, MusicVoice, StreamTake, TakeReader};
-
-/// "Enhanced sound" (OURS, on by default): takes converted to the device
-/// rate at load ([`resample`]) and distance air absorption on 3-D voices
-/// ([`air`]). Off, every path is the one the mixer had before the switch
-/// existed. `OPENBF_ENHANCED_SOUND=0` turns it off when the mixer opens.
-/// It also routes music and ambience to their own bed track, which close
-/// blasts duck ([`duck`]).
-static ENHANCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-/// Turn Enhanced sound on or off. Takes already decoded keep their form;
-/// it applies from the next decode.
-pub fn set_enhanced(on: bool) {
-    ENHANCED.store(on, std::sync::atomic::Ordering::Release);
-}
-
-/// Whether Enhanced sound is on ([`set_enhanced`]).
-pub fn enhanced() -> bool {
-    ENHANCED.load(std::sync::atomic::Ordering::Acquire)
-}
 
 /// What the mixer is handed for a level, rate and pan the game computed: a
 /// non-finite level is silence (unity for +inf), a non-finite rate plays
@@ -77,7 +60,7 @@ pub struct LoopHandle {
 /// dropped.
 pub struct Voice {
     #[cfg(feature = "backend")]
-    inner: kira::sound::static_sound::StaticSoundHandle,
+    inner: lazy::Handle,
     /// The air filter's cutoff, for a voice started with a distance.
     #[cfg(feature = "backend")]
     air: Option<air::Cutoff>,
@@ -99,16 +82,7 @@ impl Voice {
     /// .. 1 (right), each reached over `secs`.
     pub fn set(&mut self, volume_db: f32, rate: f64, pan: f32, secs: f32) {
         #[cfg(feature = "backend")]
-        {
-            let tween = kira::Tween {
-                duration: crate::tween_secs(secs),
-                ..Default::default()
-            };
-            let (volume_db, rate, pan) = sane(volume_db, rate, pan);
-            self.inner.set_volume(volume_db, tween);
-            self.inner.set_playback_rate(rate, tween);
-            self.inner.set_panning(pan, tween);
-        }
+        self.inner.set(volume_db, rate, pan, secs);
         #[cfg(not(feature = "backend"))]
         {
             let _ = (volume_db, rate, pan, secs);
@@ -119,7 +93,7 @@ impl Voice {
 impl Drop for Voice {
     fn drop(&mut self) {
         #[cfg(feature = "backend")]
-        self.inner.stop(kira::Tween::default());
+        self.inner.stop();
     }
 }
 
@@ -128,13 +102,13 @@ impl Drop for Voice {
 /// nothing.
 pub struct Shot {
     #[cfg(feature = "backend")]
-    inner: kira::sound::static_sound::StaticSoundHandle,
+    inner: lazy::Handle,
 }
 
 impl Drop for Shot {
     fn drop(&mut self) {
         #[cfg(feature = "backend")]
-        self.inner.stop(kira::Tween::default());
+        self.inner.stop();
     }
 }
 
@@ -153,6 +127,18 @@ pub struct SoundData {
     /// The loop form, made at its first loop.
     #[cfg(feature = "backend")]
     looped: std::sync::OnceLock<kira::sound::static_sound::StaticSoundData>,
+    /// Nonzero: kept as decoded and converted at first play ([`lazy`]).
+    #[cfg(feature = "backend")]
+    lazy: u64,
+}
+
+#[cfg(feature = "backend")]
+impl Drop for SoundData {
+    fn drop(&mut self) {
+        if self.lazy != 0 {
+            lazy::forget(self.lazy);
+        }
+    }
 }
 
 impl SoundData {
@@ -175,6 +161,7 @@ impl SoundData {
                 source,
                 wrap: None,
                 looped: Default::default(),
+                lazy: 0,
             };
         }
         let from = data.sample_rate;
@@ -210,7 +197,28 @@ impl SoundData {
             source,
             wrap: Some(resample::Wrap::keep(&channels, from, target)),
             looped: Default::default(),
+            lazy: 0,
         }
+    }
+
+    /// `data` as decoded, converted at its first play ([`lazy`]).
+    #[cfg(feature = "backend")]
+    fn lazy(data: kira::sound::static_sound::StaticSoundData) -> SoundData {
+        let mut d = SoundData::new(data, 0);
+        d.lazy = lazy::new_id();
+        d
+    }
+
+    /// The cache key a play of this take converts under now, or None to
+    /// play it as it is (converted at load, no device, or a rate the
+    /// sinc does not take).
+    #[cfg(feature = "backend")]
+    fn late_key(&self, looped: bool) -> Option<lazy::Key> {
+        let to = resample::target_rate();
+        let from = self.inner.sample_rate;
+        let takes = (resample::MIN_SOURCE_RATE..=resample::MAX_SOURCE_RATE).contains(&from);
+        (self.lazy != 0 && to != 0 && from != to && takes && self.source.1 != 0)
+            .then_some((self.lazy, to, looped))
     }
 
     /// What a loop of this take plays: a converted take with its edges
@@ -257,7 +265,8 @@ impl SoundData {
     pub fn mix_rate(&self) -> u32 {
         #[cfg(feature = "backend")]
         {
-            self.inner.sample_rate
+            self.late_key(false)
+                .map_or(self.inner.sample_rate, |(_, to, _)| to)
         }
         #[cfg(not(feature = "backend"))]
         {
@@ -322,22 +331,21 @@ impl SoundData {
 /// playback uses. A headless box (CI: no output device, so
 /// [`Audio::new`] is None) can still check what a baked file holds. Without
 /// the backend feature this is the silent no-op the rest of the API is.
-/// With Enhanced sound on and a device open, a WAV take is converted to
-/// the device rate here ([`resample::target_rate`]); its rate, frames and
-/// length still read as the source's. Ogg takes stay as decoded
-/// ([`resample::converts`]).
+/// With a device open, a WAV take is converted to
+/// the device rate here ([`resample::target_rate`]); an Ogg take at its
+/// first play ([`lazy`], [`resample::converts`]). Its rate, frames and
+/// length still read as the source's.
 pub fn decode(path: &Path) -> anyhow::Result<SoundData> {
     #[cfg(feature = "backend")]
     {
         let data = kira::sound::static_sound::StaticSoundData::from_cursor(std::io::Cursor::new(
             pak::read(path)?,
         ))?;
-        let target = if resample::converts(path) {
-            resample::target_rate()
+        if resample::converts(path) {
+            Ok(SoundData::new(data, resample::target_rate()))
         } else {
-            0
-        };
-        Ok(SoundData::new(data, target))
+            Ok(SoundData::lazy(data))
+        }
     }
     #[cfg(not(feature = "backend"))]
     {
@@ -393,7 +401,7 @@ pub const GAME_SOUND_CAPACITY: usize = 512;
 pub const VOICE_SOUND_CAPACITY: usize = 32;
 
 /// OURS: slots on the bed track (music, ambient streams, loops and their
-/// one-shots), which runs beside the game bus under Enhanced sound.
+/// one-shots), which runs beside the game bus.
 /// measure: peak `Audio::bed_num_sounds()` on the busiest ambience map.
 pub const BED_SOUND_CAPACITY: usize = 256;
 
@@ -417,7 +425,7 @@ pub struct Audio {
     /// [`Bus::Voice`]: a second sub-track, paused and renewed with the game.
     #[cfg(feature = "backend")]
     voice: kira::track::TrackHandle,
-    /// The bed: music and ambience under Enhanced sound, a third sub-track
+    /// The bed: music and ambience, a third sub-track
     /// paused and renewed with the game; the blast duck moves its level.
     #[cfg(feature = "backend")]
     bed: kira::track::TrackHandle,
@@ -500,6 +508,14 @@ impl Refused {
     }
 }
 
+impl Drop for Audio {
+    /// Log what first-play conversion did this session.
+    fn drop(&mut self) {
+        #[cfg(feature = "backend")]
+        lazy::log_stats();
+    }
+}
+
 impl Audio {
     /// None when no backend is compiled in or the device can't be opened.
     /// Everything plays through the master limiter ([`limiter`], card MIXH).
@@ -515,9 +531,6 @@ impl Audio {
                 },
                 ..Default::default()
             };
-            if std::env::var_os("OPENBF_ENHANCED_SOUND").is_some_and(|v| v == "0") {
-                set_enhanced(false);
-            }
             let mut manager = match kira::AudioManager::<Backend>::new(settings) {
                 Ok(manager) => manager,
                 Err(e) => {
@@ -662,18 +675,14 @@ impl Audio {
     }
 
     /// While on, starts on [`Bus::Game`] go to the bed track instead (the
-    /// game's ambience pass). With Enhanced sound off they stay on the game
-    /// bus, as before.
+    /// game's ambience pass).
     pub fn set_bed(&mut self, on: bool) {
         self.bed_scope = on;
     }
 
-    /// A close blast of `strength` 0..1 ([`duck::strength`]) ducks the bed
-    /// (Enhanced sound only).
+    /// A close blast of `strength` 0..1 ([`duck::strength`]) ducks the bed.
     pub fn duck(&mut self, strength: f32) {
-        if enhanced() {
-            self.ducker.trigger(strength);
-        }
+        self.ducker.trigger(strength);
     }
 
     /// Advance the blast duck `dt` seconds and hand the bed its level,
@@ -793,8 +802,7 @@ impl Audio {
     }
 
     /// [`Audio::play_oneshot_on`] for a 3-D sound `air` metres from the
-    /// nearest ear: with Enhanced sound on, its highs fall with that
-    /// distance ([`air`]). None (a 2-D sound) is no filter.
+    /// nearest ear: its highs fall with that distance ([`air`]). None (a 2-D sound) is no filter.
     pub fn play_oneshot_at(
         &mut self,
         bus: Bus,
@@ -807,7 +815,7 @@ impl Audio {
         #[cfg(feature = "backend")]
         {
             let air = air.and_then(air::cutoff_hz).map(|_| air::Cutoff::new(air));
-            let _ = self.play_static(bus, &sound.inner, volume_db, rate, pan, air.as_ref());
+            let _ = self.play_take(bus, sound, false, volume_db, rate, pan, air);
         }
         #[cfg(not(feature = "backend"))]
         {
@@ -857,7 +865,7 @@ impl Audio {
         #[cfg(feature = "backend")]
         {
             let air = air.and_then(air::cutoff_hz).map(|_| air::Cutoff::new(air));
-            self.play_static(bus, &sound.inner, volume_db, rate, pan, air.as_ref())
+            self.play_take(bus, sound, false, volume_db, rate, pan, air)
                 .map(|inner| Shot { inner })
         }
         #[cfg(not(feature = "backend"))]
@@ -890,11 +898,8 @@ impl Audio {
     ) -> Option<Voice> {
         #[cfg(feature = "backend")]
         {
-            let air = air
-                .filter(|_| enhanced())
-                .map(|m| air::Cutoff::new(Some(m)));
-            let data = sound.looped().loop_region(..);
-            self.play_static(Bus::Game, &data, volume_db, rate, pan, air.as_ref())
+            let air = air.map(|m| air::Cutoff::new(Some(m)));
+            self.play_take(Bus::Game, sound, true, volume_db, rate, pan, air.clone())
                 .map(|inner| Voice { inner, air })
         }
         #[cfg(not(feature = "backend"))]
@@ -902,6 +907,51 @@ impl Audio {
             let _ = (sound, volume_db, rate, pan, air);
             Some(Voice {})
         }
+    }
+
+    /// Play `sound` (its loop form when `looped`): at once when it needs no
+    /// conversion or its conversion is cached, else through a placeholder
+    /// that starts it when the worker has converted it ([`lazy`]).
+    #[cfg(feature = "backend")]
+    #[allow(clippy::too_many_arguments)]
+    fn play_take(
+        &mut self,
+        bus: Bus,
+        sound: &SoundData,
+        looped: bool,
+        volume_db: f32,
+        rate: f64,
+        pan: f32,
+        air: Option<air::Cutoff>,
+    ) -> Option<lazy::Handle> {
+        let Some(key) = sound.late_key(looped) else {
+            let data = if looped {
+                sound.looped().loop_region(..)
+            } else {
+                sound.inner.clone()
+            };
+            return self
+                .play_static(bus, &data, volume_db, rate, pan, air.as_ref())
+                .map(lazy::Handle::Now);
+        };
+        if let Some(data) = lazy::cached(key) {
+            lazy::note_replay();
+            let data = if looped { data.loop_region(..) } else { data };
+            return self
+                .play_static(bus, &data, volume_db, rate, pan, air.as_ref())
+                .map(lazy::Handle::Now);
+        }
+        let start = lazy::Start {
+            volume_db,
+            rate,
+            pan,
+            air,
+        };
+        let late = lazy::Late::new(key, &sound.inner, start);
+        let pending = late.pending();
+        self.play_data(bus, lazy::Placeholder(pending.clone()))?;
+        late.queue();
+        Some(lazy::Handle::Late(pending))
     }
 
     #[cfg(feature = "backend")]
@@ -916,7 +966,7 @@ impl Audio {
     ) -> Option<kira::sound::static_sound::StaticSoundHandle> {
         let (volume_db, rate, pan) = sane(volume_db, rate, pan);
         let data = sound.volume(volume_db).playback_rate(rate).panning(pan);
-        match air.filter(|_| enhanced()) {
+        match air {
             Some(cutoff) => self.play_data(
                 bus,
                 air::Air {
@@ -929,19 +979,12 @@ impl Audio {
     }
 
     #[cfg(feature = "backend")]
-    fn play_data<D>(
-        &mut self,
-        bus: Bus,
-        data: D,
-    ) -> Option<kira::sound::static_sound::StaticSoundHandle>
+    fn play_data<D>(&mut self, bus: Bus, data: D) -> Option<D::Handle>
     where
-        D: kira::sound::SoundData<
-            Error = (),
-            Handle = kira::sound::static_sound::StaticSoundHandle,
-        >,
+        D: kira::sound::SoundData<Error = ()>,
     {
         let (track, name) = match bus {
-            Bus::Game if self.bed_scope && enhanced() => (&mut self.bed, "bed"),
+            Bus::Game if self.bed_scope => (&mut self.bed, "bed"),
             Bus::Game => (&mut self.game, "game"),
             Bus::Voice => (&mut self.voice, "voice"),
             Bus::Menu => {
@@ -1120,6 +1163,57 @@ mod tests {
         }
     }
 
+    /// An Ogg-style take kept as decoded reads as its source and, on a
+    /// real mixer, plays at once through a placeholder while the worker
+    /// converts it; the next play comes from the cache.
+    #[cfg(feature = "backend")]
+    #[test]
+    fn a_first_play_converts_off_the_frame_and_replays_from_cache() {
+        let frames: std::sync::Arc<[kira::Frame]> = (0..2205)
+            .map(|i| kira::Frame::from_mono(((i % 40) as f32 - 20.0) * 1e-3))
+            .collect();
+        let src = kira::sound::static_sound::StaticSoundData {
+            sample_rate: 22_050,
+            frames,
+            settings: Default::default(),
+            slice: None,
+        };
+        let data = SoundData::lazy(src);
+        assert_eq!((data.frames(), data.sample_rate()), (2205, 22_050));
+        assert_eq!(data.bytes(), 2205 * 8);
+        let Some(mut audio) = Audio::new() else {
+            eprintln!("SKIP: no audio device");
+            return;
+        };
+        let Some(key) = data.late_key(false) else {
+            eprintln!("SKIP: the device runs at the take's rate");
+            return;
+        };
+        assert_eq!(data.mix_rate(), key.1);
+        let shot = audio.play_shot_on(Bus::Voice, &data, -60.0, 1.0, 0.0, None);
+        assert!(matches!(
+            shot.as_ref().map(|s| &s.inner),
+            Some(lazy::Handle::Late(_))
+        ));
+        assert_eq!(audio.voice_num_sounds(), 1);
+        let t = std::time::Instant::now();
+        while lazy::cached(key).is_none() {
+            assert!(t.elapsed().as_secs() < 5, "never converted");
+            std::thread::yield_now();
+        }
+        let again = audio.play_shot_on(Bus::Voice, &data, -60.0, 1.0, 0.0, None);
+        assert!(matches!(
+            again.as_ref().map(|s| &s.inner),
+            Some(lazy::Handle::Now(_))
+        ));
+        drop(shot);
+        drop(data);
+        assert!(
+            lazy::cached(key).is_none(),
+            "a dropped take leaves the cache"
+        );
+    }
+
     /// A looping voice starts, takes new values and stops when dropped -
     /// through the real mixer where there is one (silent: a WAV of zeros),
     /// as a no-op without.
@@ -1204,8 +1298,7 @@ mod tests {
         }
     }
 
-    /// Under Enhanced sound (the default) the ambience pass and streams go
-    /// to the bed, which a blast ducks and the pause holds with the game.
+    /// The ambience pass and streams go to the bed, which a blast ducks and the pause holds with the game.
     #[cfg(feature = "backend")]
     #[test]
     fn the_bed_takes_the_ambience_pass_and_ducks() {
@@ -1214,10 +1307,6 @@ mod tests {
             eprintln!("SKIP: no audio device");
             return;
         };
-        if !enhanced() {
-            eprintln!("SKIP: Enhanced sound off");
-            return;
-        }
         audio.set_bed(true);
         let _loop = audio.play_voice(&data, -60.0, 1.0, 0.0).expect("voice");
         audio.set_bed(false);

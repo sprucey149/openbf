@@ -17,6 +17,11 @@
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
+#[cfg(feature = "backend")]
+mod restored;
+#[cfg(feature = "backend")]
+mod sinc;
+
 /// Where a take's ADPCM lives and how to read it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StreamTake {
@@ -297,59 +302,8 @@ impl kira::sound::streaming::Decoder for TakeDecoder {
 }
 
 #[cfg(feature = "backend")]
-enum MusicHandle {
-    Authored(kira::sound::streaming::StreamingSoundHandle<std::io::Error>),
-    Restored(kira::sound::streaming::StreamingSoundHandle<kira::sound::FromFileError>),
-}
-
-#[cfg(feature = "backend")]
-struct PackedMusic {
-    inner: pak::Reader,
-    bytes: u64,
-}
-
-#[cfg(feature = "backend")]
-impl std::io::Read for PackedMusic {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.inner.read(buf)
-    }
-}
-
-#[cfg(feature = "backend")]
-impl std::io::Seek for PackedMusic {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
-        self.inner.seek(to)
-    }
-}
-
-#[cfg(feature = "backend")]
-impl symphonia::core::io::MediaSource for PackedMusic {
-    fn is_seekable(&self) -> bool {
-        true
-    }
-
-    fn byte_len(&self) -> Option<u64> {
-        Some(self.bytes)
-    }
-}
-
-#[cfg(feature = "backend")]
-fn restored_data(
-    take: &StreamTake,
-) -> anyhow::Result<kira::sound::streaming::StreamingSoundData<kira::sound::FromFileError>> {
-    let mut inner = pak::open(&take.path)?;
-    let bytes = inner.seek(SeekFrom::End(0))?;
-    inner.rewind()?;
-    let resource = PackedMusic { inner, bytes };
-    let data = kira::sound::streaming::StreamingSoundData::from_media_source(resource)?;
-    let expected_duration =
-        std::time::Duration::from_secs_f64(take.frames() as f64 / f64::from(take.frequency.max(1)));
-    anyhow::ensure!(
-        data.num_frames() == take.frames() && data.duration() == expected_duration,
-        "restored music {} has different timing from the retail cue",
-        take.path.display()
-    );
-    Ok(data)
+fn restored_data(take: &StreamTake) -> anyhow::Result<restored::Restored> {
+    restored::open(take)
 }
 
 /// Whether a restored take holds the retail cue's exact timing and any
@@ -378,10 +332,38 @@ pub fn restored_has_signal(take: &StreamTake) -> anyhow::Result<bool> {
     }
 }
 
+/// Start `dec` on `track`, through the sinc stage when its rate is not the
+/// device's `to` ([`sinc`]).
+#[cfg(feature = "backend")]
+fn play_decoder<D>(
+    track: &mut kira::track::TrackHandle,
+    dec: D,
+    to: u32,
+    volume_db: f32,
+    looping: bool,
+) -> anyhow::Result<kira::sound::streaming::StreamingSoundHandle<std::io::Error>>
+where
+    D: kira::sound::streaming::Decoder<Error = std::io::Error> + 'static,
+{
+    use kira::sound::streaming::StreamingSoundData;
+    let data = if sinc::converts(dec.sample_rate(), to) {
+        StreamingSoundData::from_decoder(sinc::Sinc::new(dec, to, looping))
+    } else {
+        StreamingSoundData::from_decoder(dec)
+    };
+    let mut data = data.volume(volume_db);
+    if looping {
+        data = data.loop_region(..);
+    }
+    track
+        .play(data)
+        .map_err(|e| anyhow::anyhow!("music stream: {e}"))
+}
+
 /// A playing take. Stops when dropped.
 pub struct MusicVoice {
     #[cfg(feature = "backend")]
-    inner: MusicHandle,
+    inner: kira::sound::streaming::StreamingSoundHandle<std::io::Error>,
 }
 
 impl MusicVoice {
@@ -389,12 +371,7 @@ impl MusicVoice {
     pub fn playing(&self) -> bool {
         #[cfg(feature = "backend")]
         {
-            use kira::sound::PlaybackState;
-            let state = match &self.inner {
-                MusicHandle::Authored(inner) => inner.state(),
-                MusicHandle::Restored(inner) => inner.state(),
-            };
-            state == PlaybackState::Playing
+            self.inner.state() == kira::sound::PlaybackState::Playing
         }
         #[cfg(not(feature = "backend"))]
         false
@@ -409,10 +386,7 @@ impl MusicVoice {
                 ..Default::default()
             };
             let volume_db = crate::sane(volume_db, 1.0, 0.0).0;
-            match &mut self.inner {
-                MusicHandle::Authored(inner) => inner.set_volume(volume_db, tween),
-                MusicHandle::Restored(inner) => inner.set_volume(volume_db, tween),
-            }
+            self.inner.set_volume(volume_db, tween);
         }
         #[cfg(not(feature = "backend"))]
         {
@@ -424,10 +398,7 @@ impl MusicVoice {
 impl Drop for MusicVoice {
     fn drop(&mut self) {
         #[cfg(feature = "backend")]
-        match &mut self.inner {
-            MusicHandle::Authored(inner) => inner.stop(kira::Tween::default()),
-            MusicHandle::Restored(inner) => inner.stop(kira::Tween::default()),
-        }
+        self.inner.stop(kira::Tween::default());
     }
 }
 
@@ -442,39 +413,18 @@ impl crate::Audio {
     ) -> anyhow::Result<MusicVoice> {
         #[cfg(feature = "backend")]
         {
-            use kira::sound::streaming::StreamingSoundData;
             let volume_db = crate::sane(volume_db, 1.0, 0.0).0;
             self.lift_stale_duck();
-            // Under Enhanced sound music and ambient streams play on the
-            // bed, which blasts duck; off, on the game bus as before.
-            let track = if crate::enhanced() {
-                &mut self.bed
+            // Music and ambient streams play on the bed, which blasts duck.
+            let track = &mut self.bed;
+            let to = crate::resample::target_rate();
+            let inner = if take.is_restored() {
+                play_decoder(track, restored::open(&take)?, to, volume_db, looping)?
             } else {
-                &mut self.game
+                let reader = TakeReader::open(take)?;
+                play_decoder(track, TakeDecoder(reader), to, volume_db, looping)?
             };
-            if take.is_restored() {
-                let mut data = restored_data(&take)?.volume(volume_db);
-                if looping {
-                    data = data.loop_region(..);
-                }
-                let inner = track
-                    .play(data)
-                    .map_err(|e| anyhow::anyhow!("music stream: {e}"))?;
-                return Ok(MusicVoice {
-                    inner: MusicHandle::Restored(inner),
-                });
-            }
-            let reader = TakeReader::open(take)?;
-            let mut data = StreamingSoundData::from_decoder(TakeDecoder(reader)).volume(volume_db);
-            if looping {
-                data = data.loop_region(..);
-            }
-            let inner = track
-                .play(data)
-                .map_err(|e| anyhow::anyhow!("music stream: {e}"))?;
-            Ok(MusicVoice {
-                inner: MusicHandle::Authored(inner),
-            })
+            Ok(MusicVoice { inner })
         }
         #[cfg(not(feature = "backend"))]
         {
@@ -508,8 +458,10 @@ mod tests {
         if packed_probe {
             assert!(pak::mount(std::path::Path::new(VIRTUAL_DIR), VIRTUAL_DIR));
             assert!(pak::packed());
-            let data = restored_data(&take).unwrap().loop_region(..);
-            assert_eq!(data.num_frames(), 448);
+            use kira::sound::streaming::{Decoder, StreamingSoundData};
+            let dec = restored_data(&take).unwrap();
+            assert_eq!(dec.num_frames(), 448);
+            let data = StreamingSoundData::from_decoder(dec).loop_region(..);
             let mut mixer = kira::AudioManager::<kira::backend::mock::MockBackend>::new(
                 kira::AudioManagerSettings::default(),
             )
@@ -580,6 +532,7 @@ mod tests {
             String::from_utf8_lossy(&probe.stdout),
             String::from_utf8_lossy(&probe.stderr)
         );
+        use kira::sound::streaming::Decoder;
         assert_eq!(restored_data(&take).unwrap().num_frames(), 448);
         take.frequency = 48_000;
         assert!(restored_data(&take).is_err());

@@ -1204,7 +1204,7 @@ fn a_falling_post_blasts_its_kill_region() {
     assert_eq!(a, run(bf1_common().unwrap()));
 }
 
-/// Enhanced sound's blast duck: an explosion that makes a sound is kept for
+/// The blast duck: an explosion that makes a sound is kept for
 /// this tick with its damage radius, a silent one is not, and the shake
 /// still goes only to blasts with a shake radius; the next tick clears it.
 #[test]

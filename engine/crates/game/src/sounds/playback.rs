@@ -29,7 +29,7 @@ impl SoundLib {
         };
         let (db, pan) = mixer_pair(ears);
         let rate = f64::from((rate * self.rate_mul).fmax(0.05));
-        // Enhanced sound's air absorption follows a 3-D loop's distance.
+        // Air absorption follows a 3-D loop's distance.
         let flat = self.find(request.sound).is_none_or(|(p, _)| p.flat);
         let air = (!flat).then(|| listener.dist(request.pos));
         if let Some(voice) = self.loops.get_mut(&request.source) {
