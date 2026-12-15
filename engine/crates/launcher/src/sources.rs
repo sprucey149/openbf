@@ -27,8 +27,7 @@ const TIME_BUDGET: Duration = Duration::from_secs(20);
 /// File name endings looked at as disc images inside a folder.
 const DISC_EXTENSIONS: &[&str] = &["iso", "xiso", "img"];
 
-/// The PS2 discs' own file sets (scripts/console_input.py REQUIRED and
-/// REQUIRED_BF1): the disc's content says which game it is.
+/// The PS2 discs' own file sets: the disc's content says which game it is.
 const PS2_BF2_FILES: &[&str] = &[
     "DATA/_LVL_PS2/CORE.LVL",
     "DATA/_LVL_PS2/INGAME.LVL",
@@ -41,7 +40,7 @@ const PS2_BF1_FILES: &[&str] = &[
     "SWBFRONT.ELF",
     "SYSTEM.CNF",
 ];
-/// The Xbox discs' marker files (scripts/input_scan.py XBOX_GAME_FILES).
+/// The Xbox discs' marker files.
 const XBOX_CORE: &str = "data/_lvl_xbox/core.lvl";
 const XBOX_BF2_FILE: &str = "data/_lvl_xbox/ingame.lvl";
 const XBOX_BF1_FILE: &str = "data/_lvl_xbox/common/eng/common.lvl";

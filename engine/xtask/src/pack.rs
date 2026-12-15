@@ -275,6 +275,10 @@ fn cargo_build(root: &Path, packages: &[&str], no_vr: bool, ico: &Path) -> Resul
         .env("OPENBF_ICON", ico);
     if no_vr && packages.contains(&"game") {
         cmd.arg("--no-default-features");
+        // That flag reaches every package named; the launcher keeps its window.
+        if packages.contains(&"launcher") {
+            cmd.args(["--features", "launcher/gui"]);
+        }
     }
     status(cmd, "cargo build").map(|_| ())
 }

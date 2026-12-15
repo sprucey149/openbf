@@ -48,10 +48,11 @@ ENTRY = {"sounds": ("sounds", "sound_names"), "global-sound": ("global_sound",),
          "load": ("loadscreen",), "extract-iso": ()}
 # Files a group depends on beyond its module closure. extract-iso: `bake extract-xiso` is bake::xbox::extract, and only
 # that one file is taken (not the modules xbox.rs reaches for its other jobs).
-# common: rebake.sh's common group runs `gen_missions.py --shell-credits` (which imports extract_lua.py) to write
-# common_bf2/shell/credits.json.
-EXTRA = {"dlc": ("scripts/bake_dlc.py", "scripts/dlc_inputs.py"), "extract-iso": ("engine/crates/bake/src/xbox.rs",),
-         "common": ("scripts/gen_missions.py", "scripts/extract_lua.py")}
+# common: rebake.sh's common group runs `xtask rebake shell-credits` (missiongen::shell_credits) to write
+# common_bf2/shell/credits.json. dlc: `xtask rebake dlc` and the launcher's DLC reader it calls.
+EXTRA = {"dlc": ("engine/xtask/src/rebake/dlc.rs", "engine/crates/launcher/src/pipeline/scan.rs"),
+         "extract-iso": ("engine/crates/bake/src/xbox.rs",),
+         "common": ("engine/crates/missiongen/src/shell_credits.rs",)}
 
 
 def test_only(relative):

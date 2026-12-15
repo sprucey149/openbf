@@ -18,6 +18,7 @@ pub mod lua40;
 pub mod lua50_calls;
 pub mod modes;
 pub mod ron_fmt;
+pub mod shell_credits;
 pub mod tables;
 pub mod vm;
 

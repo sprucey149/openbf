@@ -883,7 +883,7 @@ def plan_leak(tree, base, mark=None):
 
 
 # Everything scripts/bake_versions.py counts as bake code (its SHARED and EXTRA), so a `neutral` record is always proven.
-BAKE_CODE = r"engine/crates/(mungefs|bake|manifest|audio|pak)/|engine/Cargo\.(toml|lock)$|scripts/(rebake|scratch_bake)\.sh|scripts/(bake_dlc|dlc_inputs|gen_missions|extract_lua)\.py"
+BAKE_CODE = r"engine/crates/(mungefs|bake|manifest|audio|pak)/|engine/Cargo\.(toml|lock)$|scripts/(rebake|scratch_bake)\.sh|engine/xtask/src/rebake/|engine/crates/missiongen/src/shell_credits\.rs|engine/crates/launcher/src/(sources|pipeline/scan)\.rs"
 
 
 # ---------- fidelity (card FIDL) ----------

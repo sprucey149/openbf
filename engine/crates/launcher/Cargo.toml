@@ -7,30 +7,37 @@ license.workspace = true
 [[bin]]
 name = "openbf-launcher"
 path = "src/main.rs"
+required-features = ["gui"]
+
+# The window (egui, wgpu, winit, rfd). Tools that only use the scan and
+# bake code (cargo xtask) turn it off with default-features = false.
+[features]
+default = ["gui"]
+gui = ["dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:pollster", "dep:rfd", "dep:wgpu", "dep:winit"]
 
 [dependencies]
 anyhow = { workspace = true }
 base64 = "0.22"
 ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
-egui = { workspace = true }
-egui-wgpu = { workspace = true }
-egui-winit = { workspace = true }
+egui = { workspace = true, optional = true }
+egui-wgpu = { workspace = true, optional = true }
+egui-winit = { workspace = true, optional = true }
 extensions = { path = "../extensions" }
 flate2 = { workspace = true }
 missiongen = { path = "../missiongen" }
 mungefs = { path = "../mungefs" }
 pak = { path = "../pak" }
 png = { workspace = true }
-pollster = { workspace = true }
-rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+pollster = { workspace = true, optional = true }
+rfd = { version = "0.15", optional = true, default-features = false, features = ["xdg-portal", "async-std"] }
 ron = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = "0.10"
 tar = "0.4"
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
-wgpu = { workspace = true }
-winit = { workspace = true }
+wgpu = { workspace = true, optional = true }
+winit = { workspace = true, optional = true }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
 
 [build-dependencies]

@@ -1,7 +1,6 @@
 //! Native Rust input detection, validation, and build planning.
 //!
-//! Replaces `scripts/input_scan.py`, `scripts/console_input.py`, and
-//! `scripts/dlc_inputs.py` for launcher-driven setup runs, supporting every
+//! Used by launcher-driven setup runs and by cargo xtask rebake, supporting every
 //! combination of PS2, Xbox, and PC sources (both BF1+BF2 and BF2-only, plus
 //! optional DLC heroes).
 
@@ -91,8 +90,8 @@ pub struct BuildPlan {
 }
 
 /// Which of a game's copies supplies gameplay data and base assets when
-/// several are chosen: PS2, then Xbox, then PC (`scripts/input_scan.py`
-/// `make_plan`). The others become donors.
+/// several are chosen: PS2, then Xbox, then PC (the same order
+/// cargo xtask rebake scan keeps). The others become donors.
 pub(crate) const PRIMARY_ORDER: [Platform; 3] = [Platform::Ps2, Platform::Xbox, Platform::Pc];
 
 /// Validate every copy chosen for `game` and split them into the primary
@@ -454,7 +453,7 @@ fn accept_pc_lvl_dir(lvl_dir: &Path, root: &Path, game: GameId) -> Result<PathBu
 }
 
 // ---------------------------------------------------------------------------
-// Optional DLC hero detection (ports scripts/dlc_inputs.py)
+// Optional DLC hero detection
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]

@@ -407,6 +407,7 @@ fn join_components(base: &Path, parts: &[String]) -> PathBuf {
     out
 }
 
+#[cfg(feature = "gui")]
 impl crate::ui::LauncherApp {
     /// Import a mod .zip archive into the launcher's mods folder, refresh
     /// discovery, and show a toast describing the result.
@@ -782,6 +783,7 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    #[cfg(feature = "gui")]
     #[test]
     fn ui_mods_shows_import_archive_button_and_discovers_imported_zip() {
         use crate::paths::LauncherPaths;

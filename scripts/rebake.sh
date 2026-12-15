@@ -8,7 +8,7 @@
 #
 # Groups: REBAKE_GROUPS below; an unknown name is refused (exit 2) before
 # anything is built, so a typo cannot bake nothing and report success.
-# Sources are read-only: extracted/, and the inputs scripts/input_scan.py finds by
+# Sources are read-only: extracted/, and the inputs `cargo xtask rebake scan` finds by
 # their content in iso/ (run by hand; with OPENBF_INPUTS_CHOSEN=1 the caller already chose).
 set -euo pipefail
 
@@ -64,14 +64,15 @@ ci() {
   printf '%s\n' "$cur"
 }
 
-# OPENBF_PYTHON names the interpreter. Otherwise take the first that is Python 3: on Windows `python3` is
-# often only the Store's stand-in, which runs nothing, and on an older Mac `python` is Python 2.
-PYTHON="${OPENBF_PYTHON:-}"
-if [ -z "$PYTHON" ]; then
-  for candidate in python3 python; do
-    if "$candidate" -c 'import sys; sys.exit(sys.version_info[0] != 3)' >/dev/null 2>&1; then PYTHON="$candidate"; break; fi
-  done
-  [ -n "$PYTHON" ] || { echo "rebake: no Python 3 found (tried python3 and python)" >&2; exit 2; }
+# The steps between the bake commands are `cargo xtask rebake` (engine/xtask/src/rebake/): built once here, then run
+# as a binary. OPENBF_XTASK_BIN names one already built.
+XTASK="${OPENBF_XTASK_BIN:-}"
+if [ -z "$XTASK" ]; then
+  (cd "$ROOT/engine" && cargo build --locked -p xtask --release) || exit 2
+  XTASK="${CARGO_TARGET_DIR:-$ROOT/engine/target}"
+  case "$XTASK" in /*|?:*) ;; *) XTASK="$ROOT/engine/$XTASK" ;; esac
+  XTASK="$XTASK/release/xtask"
+  [ -f "$XTASK.exe" ] && XTASK="$XTASK.exe"
 fi
 
 # Run by hand, the scan supplies what the command line left out. Its SCAN_* are
@@ -82,7 +83,7 @@ SCAN_OPENBF_DLC_DIR=""; SCAN_OPENBF_DLC_DONOR=""
 SCAN_OPENBF_BF1_WITHHELD=""; SCAN_OPENBF_BF2_WITHHELD=""
 SCAN_OPENBF_HAS_BF1=""
 if [ -z "${OPENBF_INPUTS_CHOSEN:-}" ]; then
-  SCAN="$("$PYTHON" "$ROOT/scripts/input_scan.py" --root "$ROOT" --shell | tr -d '\r')" || exit 2
+  SCAN="$("$XTASK" rebake scan --root "$ROOT" | tr -d '\r')" || exit 2
   eval "$SCAN"
   if [ -z "$CLI_PC_DIR${PC1:-}${PC2:-}" ]; then
     PC1="$SCAN_PC1"; PC2="$SCAN_PC2"
@@ -100,7 +101,7 @@ XB1="${XB1:-$SCAN_XB1}"; XB2="${XB2:-$SCAN_XB2}"
 OPENBF_DLC_DIR="${OPENBF_DLC_DIR:-$SCAN_OPENBF_DLC_DIR}"; OPENBF_DLC_DONOR="${OPENBF_DLC_DONOR:-$SCAN_OPENBF_DLC_DONOR}"
 
 is_pc_lvl_dir() {
-  "$PYTHON" "$ROOT/scripts/console_input.py" --pc "$2" "$1"
+  "$XTASK" rebake pc-data "$2" "$1"
 }
 
 find_pc_lvl() {
@@ -139,7 +140,7 @@ E="$ROOT/extracted"
 # OPENBF_BF*_TREE: a game the scan chose non-PS2 gameplay data for (no PS2 copy).
 UI2="${OPENBF_BF2_TREE:-$E/bf2/lvl/DATA/_LVL_PS2}"
 if [ -n "$CLI_PC_DIR${PC1:-}${PC2:-}" ] && [ -z "${OPENBF_BF2_TREE:-}" ]; then
-  "$PYTHON" "$ROOT/scripts/console_input.py" "$UI2"
+  "$XTASK" rebake check-console "$UI2"
 fi
 B1="${OPENBF_BF1_TREE:-$E/bf1/lvl/DATA/_LVL_PS2}"
 B2="$UI2"
@@ -162,15 +163,7 @@ OUT="${REBAKE_OUT:-$ROOT/engine/assets_baked}"
 PC=""
 if [ -n "${PC1:-}${PC2:-}" ]; then
   if [ -n "${PC1:-}" ] && [ -z "${OPENBF_BF1_TREE:-}" ]; then
-    "$PYTHON" - "$ROOT/scripts" "$B1" <<'PYREF'
-import sys
-sys.path.insert(0, sys.argv[1])
-from console_input import require_ps2_bf1_reference
-try:
-    require_ps2_bf1_reference(True, sys.argv[2])
-except ValueError as error:
-    sys.exit("rebake: " + str(error))
-PYREF
+    "$XTASK" rebake check-bf1-reference "$B1"
   fi
   PC="${PC2:-}"
 fi
@@ -235,6 +228,7 @@ if [ -z "${OPENBF_BAKE_BIN:-}" ]; then
 cargo build -p bake --release
 fi
 BAKE="${CARGO_TARGET_DIR:-$ROOT/engine/target}/release/bake"
+case "$BAKE" in /*|?:*) ;; *) BAKE="$ROOT/engine/$BAKE" ;; esac
 [ -f "$BAKE.exe" ] && BAKE="$BAKE.exe"
 BAKE="${OPENBF_BAKE_BIN:-$BAKE}"
 
@@ -264,15 +258,7 @@ fi
 # Run by hand, this bake's inputs are not the ones the old scripts/pack.py keyed: drop the keys of the groups it rebakes
 # (the old scripts/bake_cache.py kept them beside the resolved output folder), so the next pack bakes them again its own way.
 if [ "${OPENBF_INPUTS_CHOSEN:-0}" != 1 ]; then
-  "$PYTHON" - "$OUT" ${SEL[@]+"${SEL[@]}"} <<'PYKEYS'
-import os, sys
-from pathlib import Path
-real = Path(os.path.realpath(sys.argv[1]))
-keys = real.with_name(real.name + ".groups")
-groups = sys.argv[2:] or [p.stem for p in keys.glob("*.json")]
-for group in groups + (["dlc"] if "side" in groups else []):
-    (keys / f"{group}.json").unlink(missing_ok=True)
-PYKEYS
+  "$XTASK" rebake forget-keys "$OUT" ${SEL[@]+"${SEL[@]}"}
 fi
 
 # Every other ground map, baked to assets_baked/<game>_<lvl> (the LVL name,
@@ -282,7 +268,7 @@ BF1_MAPS="BES/BES1 BES/BES2 END/END1 GEO/GEO1 HOT/HOT1 KAM/KAM1 KAS/KAS1 KAS/KAS
 BF2_MAPS="COR/COR1 DAG/DAG1 DEA/DEA1 END/END1 FEL/FEL1 GEO/GEO1 HOT/HOT1 KAM/KAM1 KAS/KAS2 MUS/MUS1 MYG/MYG1 NAB/NAB2 POL/POL1 TAN/TAN1 TAT/TAT3 UTA/UTA1 YAV/YAV1"
 BF1_MAPS="${OPENBF_BF1_MAPS:-$BF1_MAPS}"
 BF2_MAPS="${OPENBF_BF2_MAPS:-$BF2_MAPS}"
-# Maps the chosen gameplay source cannot build alone (scripts/input_scan.py WITHHELD_MAPS). A map not baked is not offered.
+# Maps the chosen gameplay source cannot build alone (OPENBF_BF*_WITHHELD; the scan withholds none today). A map not baked is not offered.
 without_maps() {  # <list> <withheld>
   local out="" m w keep
   for m in $1; do
@@ -427,7 +413,7 @@ if want common; then
   SHELL_LVL="$(ci "$UI2" SHELL.LVL)"
   "$BAKE" shell "$SHELL_LVL" "$MVS" "$(ci "$S2" SOUND/SHELL.LVL)" "$(ci "$UI2" CORE.LVL)" "$OUT/common_bf2" ${CAMP_ARGS[@]+"${CAMP_ARGS[@]}"}
   if [ -z "$OPENBF_BF2_TREE" ] || ! is_pc_lvl_dir "$UI2" bf2; then
-    "$PYTHON" -I "$ROOT/scripts/gen_missions.py" --shell-credits "$SHELL_LVL" "$OUT/common_bf2/shell/credits.json"
+    "$XTASK" rebake shell-credits "$SHELL_LVL" "$OUT/common_bf2/shell/credits.json"
   fi
   # Rise of the Empire 3D planet gallery (`GAL/GAL1.LVL`) and its music (`SOUND/GAL.LVL`).
   GAL_LVL="$(ci "$UI2" GAL/GAL1.LVL)"
@@ -670,7 +656,7 @@ if want side || want dlc; then
     # Its real path: the bake refuses to write through a link, and a link above the checkout (/home on some Linux
     # systems) is not one it needs to worry about.
     DLC_OUT="$(cd "$OUT" && { pwd -W 2>/dev/null || pwd -P; })"
-    "$PYTHON" "$ROOT/scripts/bake_dlc.py" --source "$OPENBF_DLC_DIR" ${OPENBF_DLC_DONOR:+--source "$OPENBF_DLC_DONOR"} \
+    "$XTASK" rebake dlc --source "$OPENBF_DLC_DIR" ${OPENBF_DLC_DONOR:+--source "$OPENBF_DLC_DONOR"} \
       --ingame "$(ci "$B2" INGAME.LVL)" --out "$DLC_OUT" --bake "$BAKE"
   fi
 fi
@@ -807,7 +793,7 @@ if want global-sound && [ "${OPENBF_SKIP_GLOBAL_SOUND:-0}" != 1 ]; then
   stage "global VO streams"
   GLOBAL_BF1=()
   [ "$HAS_BF1" = 1 ] && GLOBAL_BF1=(--bf1 "$S1")
-  "$PYTHON" "$ROOT/scripts/global_sound_cache.py" --bake "$BAKE" ${GLOBAL_BF1[@]+"${GLOBAL_BF1[@]}"} --bf2 "$S2" --out "$OUT"
+  "$XTASK" rebake global-sound --bake "$BAKE" ${GLOBAL_BF1[@]+"${GLOBAL_BF1[@]}"} --bf2 "$S2" --out "$OUT"
 fi
 if want load; then
   stage "load screens"

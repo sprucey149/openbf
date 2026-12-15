@@ -36,7 +36,7 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
 
 ### 2. Missions & Input Profiles
 - **Player-Visible Scope**: Game profile selection (one copy type or mixed), mission playlist generation, era rosters.
-- **Entry Points**: `scripts/input_scan.py`, `scripts/gen_missions.py`
+- **Entry Points**: `cargo xtask rebake scan` (`engine/xtask/src/rebake/inputs.rs`), `scripts/gen_missions.py`
 - **Core Implementation**:
   - Manifest schema: `engine/crates/manifest/src/lib.rs`
   - Mission definition loading: `engine/crates/game/src/mission.rs`, `engine/crates/game/src/roster.rs`

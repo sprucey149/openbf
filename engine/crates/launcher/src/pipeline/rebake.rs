@@ -1,5 +1,5 @@
-//! Native Rust replacement for `scripts/rebake.sh`, `scripts/bake_dlc.py`,
-//! and `scripts/global_sound_cache.py`.
+//! The setup bake steps: the launcher's own version of what scripts/rebake.sh
+//! runs by hand, the DLC heroes and the global sound bank included.
 //!
 //! Invokes `bake` subcommands directly — zero Git Bash or shell dependency.
 

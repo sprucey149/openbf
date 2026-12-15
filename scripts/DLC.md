@@ -26,7 +26,7 @@ Clearing the folder and rebuilding removes them again.
 
 For `cargo xtask pack`, name the folder with `--dlc <folder>`.
 The other folders in such a pack, such as `UPDATE_XBOX`, are recognized and
-ignored. `python3 scripts/input_scan.py` says `Kit Fisto and Asajj Ventress used`.
+ignored. `cargo xtask rebake scan` (from `engine/`) says `Kit Fisto and Asajj Ventress used`.
 
 A copy of the game that was changed to hold the DLC is refused, as any modified copy is.
 
@@ -53,7 +53,7 @@ Fisto's bubble sounds are baked.
 
 ## How the bake works
 
-`scripts/rebake.sh` runs `scripts/bake_dlc.py` as its `dlc` group, and after its
+`scripts/rebake.sh` runs `cargo xtask rebake dlc` (`engine/xtask/src/rebake/dlc.rs`) as its `dlc` group, and after its
 `side` group, which clears the heroes' files. It passes the folder the scan chose
 in `OPENBF_DLC_DIR`, and `OPENBF_DLC_DONOR` when a PC copy can lend the chosen copy its
 larger textures. Without a folder, it removes an earlier bake's enabling files.
@@ -62,7 +62,7 @@ larger textures. Without a folder, it removes an earlier bake's enabling files.
 REBAKE_OUT="$PWD/my-bake" scripts/rebake.sh dlc  # a relative path would be under engine/
 ```
 
-`detect_dlc` in `scripts/dlc_inputs.py` accepts a folder, side file or image file and
+`detect_dlc` in `engine/crates/launcher/src/pipeline/scan.rs` accepts a folder, side file or image file and
 returns `DlcSource` records with `path`, `platform`, `member`, `offset`, `size`
 and bounded `read_bytes()`. It checks parsed class records and geometry format,
 never a file name. A retail copy returns an empty list. Multiple records are

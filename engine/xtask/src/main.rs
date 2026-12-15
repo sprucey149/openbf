@@ -10,6 +10,7 @@ mod check_provisional;
 mod pack;
 #[cfg(xtask_private)]
 mod private;
+mod rebake;
 mod release;
 mod util;
 
@@ -25,6 +26,7 @@ check-provisional [--selftest | GIT_DIFF_ARGS...]
 fn print_help() {
     println!("{HELP}");
     println!("{}", pack::HELP);
+    println!("{}", rebake::HELP);
     for line in release::help().lines() {
         println!("{line}");
     }
@@ -43,6 +45,7 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
     match cmd.as_str() {
         "check-provisional" => check_provisional::run(args),
         "pack" => pack::run(args),
+        "rebake" => rebake::run(args),
         "release" => release::run(args),
         _ => {
             #[cfg(xtask_private)]

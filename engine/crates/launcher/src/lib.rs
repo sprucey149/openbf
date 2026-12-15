@@ -20,7 +20,9 @@ pub mod paths;
 pub mod pipeline;
 pub mod runner;
 pub mod sources;
+#[cfg(feature = "gui")]
 pub mod ui;
+#[cfg(feature = "gui")]
 pub mod ui_mods;
 pub mod updater;
 pub mod visual_packs;
