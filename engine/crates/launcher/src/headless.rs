@@ -207,9 +207,11 @@ mod tests {
 
     #[test]
     fn out_puts_the_data_folder_beside_the_game() {
-        let paths = paths_for(Some(PathBuf::from("/o/dist/openbf"))).unwrap();
-        assert_eq!(paths.game_out, PathBuf::from("/o/dist/openbf"));
-        assert_eq!(paths.data_dir, PathBuf::from("/o/dist/openbf_data"));
-        assert_eq!(paths.logs_dir, PathBuf::from("/o/dist/openbf_data/logs"));
+        // An absolute folder on every OS ("/o" gets a drive letter on Windows).
+        let dist = std::env::temp_dir().join("o").join("dist");
+        let paths = paths_for(Some(dist.join("openbf"))).unwrap();
+        assert_eq!(paths.game_out, dist.join("openbf"));
+        assert_eq!(paths.data_dir, dist.join("openbf_data"));
+        assert_eq!(paths.logs_dir, dist.join("openbf_data").join("logs"));
     }
 }
