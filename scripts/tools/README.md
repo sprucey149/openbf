@@ -1,17 +1,17 @@
 # scripts/tools
 
-Small standalone helpers. The commands below run from the repository root. Nothing here
+Small standalone helpers. The cargo xtask commands run from engine/, so file paths are relative to engine/. Nothing here
 ships game data.
 
 | tool | what it does | usage |
 |---|---|---|
-| `mix.py` | renders the event sounds of a playtest black-box snapshot (or a SOUND_LOG csv) to a WAV and reports overloads; needs numpy, and ffmpeg for Ogg takes | `python3 scripts/tools/mix.py <snapshot.json> engine/assets_baked --wav out.wav` |
-| `pure_move_check.py` | checks that every meaningful old line survives a split, reporting visibility changes and new-only lines | `python3 scripts/tools/pure_move_check.py <parent-sha>:<old.rs> <new files...>` |
-| `win_run.sh` / `xkey.py` | the windowed game on a private Xvfb display with a scratch profile and no sound device, driven by a key script | header of `win_run.sh` |
+| `cargo xtask re mix` | renders the event sounds of a playtest black-box snapshot (or a SOUND_LOG csv) to a WAV and reports overloads; needs ffmpeg for Ogg takes | `cargo xtask re mix <snapshot.json> assets_baked --wav out.wav` |
+| `cargo xtask re pure-move-check` | checks that every meaningful old line survives a split, reporting visibility changes and new-only lines | `cargo xtask re pure-move-check <parent-sha>:engine/<old.rs> <new files...>` |
+| `win_run.sh` / `cargo xtask re xkey` | the windowed game on a private Xvfb display with a scratch profile and no sound device, driven by a key script | header of `win_run.sh` |
 
 `scripts/README.md` lists everything else.
 
-For a split, run `pure_move_check.py` from the candidate checkout's root, naming the exact parent revision and
+For a split, run `cargo xtask re pure-move-check` from the candidate checkout's engine/ folder, naming the exact parent revision and
 every resulting file, including the facade. File arguments resolve from the current directory, and revision
 arguments use that directory's Git repository. Run it after formatting: whitespace is trimmed per line, but
 rewrapping a statement across lines changes the comparison.

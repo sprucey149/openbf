@@ -42,9 +42,9 @@ different pack lookup folder. See [formats and author requirements](../docs/visu
 
 | script | what it does |
 |---|---|
-| `gameplay_table.py`, `gameplay_foliage.py`, `gameplay_corrections.py`, `gameplay_programs.py` | export input values measured in the original game and generate the shared gameplay corrections applied to a player's own files |
-| `version_census.py`, `version_geometry.py`, `version_collision.py`, `version_heights.py`, `version_sky.py`, `version_terrain_play.py` | measure how editions differ: names and numbers, never assets |
-| `version_report.py` | the measurement receipt |
+| `gameplay_table.py` (also `cargo xtask gameplay table`); `cargo xtask gameplay foliage` and `gameplay corrections` | export input values measured in the original game and generate the shared gameplay corrections applied to a player's own files |
+| `version_census.py`, `version_geometry.py`, `version_sky.py`, `version_terrain_play.py` (all also in `cargo xtask version`); `cargo xtask version heights` and `version collision` | measure how editions differ: names and numbers, never assets |
+| `cargo xtask version report` | the measurement receipt |
 | `render_collision_check.py`, `render_scene_surface.py`, `render_model_dependencies.py`, `render_gpu_bounds.py` | require continuous surface certificates for every placed model, LOWD and far extension against the original artwork, charging world draw rounding for every placement; unresolved coverage, opacity, motion or LOD correspondence fails; `gates.py --groups alignment` |
 | `render_contact_check.py`, `render_contact_proxy.py`, `render_contact_groups.py`, `render_query_frame.py` | alternative complete contact-surface proof within 1 cm, with identical active soldier/ordnance domains, complete primitive proxies, outward query-frame bounds and every matching placement; asymmetric or unsupported domains fail unresolved |
 | `render_terrain_check.py`, `render_attachment_check.py` | the alignment gate's required terrain and moving-object receipts; absent or unmeasured inputs fail |
@@ -78,25 +78,33 @@ not a complete alignment acceptance result.
 | `sim_gates.sh`, `gpu_tests.sh`, `goldens.sh` | sim referees, GPU referees, golden pictures |
 | `xdet.sh` | the cross-platform determinism check: core's hash battery and pins on Linux, Windows (Wine) and aarch64 (qemu), compared line for line |
 | `round_goldens.py` | pinned whole-round sim hashes for Space Assault, space one-flag CTF and the ground proxy maps at every tier. Run with `gates.py --groups rounds` using the maintainer checkout’s gate config, pins and local bakes. Missing inputs fail and name how to rebuild them (`--make-space-inputs DIR` rebuilds the space inputs); `--bless` prints new pins. |
+| `cargo xtask fidelity bot-census` (engine/xtask) | the bot rework's tables from round_to_outcome stderr: `census A [B]` (recycles, relocations, stand20, Recover, B12, kills, flips, D1, levers, think cost, with seed noise), `compare BASE CAND` (a candidate block against a base block, inside or outside the two-block noise band), `dc ERR` (proxy-gate wins per tier, side and map with Wilson intervals), `timing FILE` (the think-cost budget check on alternating pinned runs), `selftest` |
+| `cargo xtask sim round-goldens` (from engine/) | pinned whole-round sim hashes for Space Assault, space one-flag CTF and the ground proxy maps at every tier. Run with `gates.py --groups rounds` using the maintainer checkout’s gate config, pins and local bakes. Missing inputs fail and name how to rebuild them (`cargo xtask sim round-goldens --make-space-inputs DIR` rebuilds the space inputs); `--bless` prints new pins. |
 | `bot_census.py` | the bot rework's tables from round_to_outcome stderr: `census A [B]` (recycles, relocations, stand20, Recover, B12, kills, flips, D1, levers, think cost, with seed noise), `compare BASE CAND` (a candidate block against a base block, inside or outside the two-block noise band), `dc ERR` (proxy-gate wins per tier, side and map with Wilson intervals), `timing FILE` (the think-cost budget check on alternating pinned runs), `selftest` |
 | `gpu_tests.sh --render`, `--game FILTER`, `--game-lib [CARGO_ARGS]`, `--ui-sharp`, `--hud-item-layer` | headless serial GPU checks. Add `--include-ignored` before the filter to run both ordinary and ignored suite or library cases. All GPU checks use `--test-threads=1`. |
-| `fdiff.py` | first divergence between two sim traces |
+| `fdiff.py`, `cargo xtask sim fdiff` | first divergence between two sim traces |
 | `parity.py` | score the port against stored frames of the original game |
 | `audition.sh`, `flythrough.sh` | listen to a bank; one orbit video per map |
 | `size_report.sh`, `size_waivers.txt` | file sizes and the crate map. Provisional values must name their measurement: `cargo xtask check-provisional` (engine/xtask) |
-| `tools/pure_move_check.py` | check a source split against a Git revision; retain the extraction proof and check rustfmt-only wrapping separately |
+| `cargo xtask re pure-move-check` (engine/xtask) | check a source split against a Git revision; retain the extraction proof and check rustfmt-only wrapping separately |
 | `tests/` | `python3 -m unittest discover -s scripts/tests` |
 
 ## Measuring play
 
 | script | what it does |
 |---|---|
+| `sweep_seeds.py`, `bot_quality.py`, `bot_quality_ps2.json`, `loop_spells.py` | the round sweep over seeds, and bot movement checked against the original game (gates.py runs the ports: `cargo xtask fidelity sweep-seeds`, `bot-quality`, `loop-spells`) |
+| `cargo xtask fidelity human-profile` (engine/xtask) | a player's profile from a match log, and the fit of the sweep's proxy to it |
+| `cargo xtask fidelity session-stats` (engine/xtask) | summarise a folder of session stats (one JSON per round, every build until V1) per map, mode, era and tier: human and bot averages, win rates, ticket or point margins, hero and normal class kills and deaths, a hero table, and tuning tables per weapon, class, faction, vehicle, death cause and award (hero turns separable) |
+| `cargo xtask fidelity calibrate-match-length` (engine/xtask) | measure match length and regenerate the menu's model |
+| `cargo xtask fidelity perf-matrix` (engine/xtask) | the detailed bench over every map |
+| `one_player_gate.py` | pins the one-human path before the splitscreen refactor (#194): the sim hash every 30 ticks of a scripted human (`OPENBF_BENCH_PLAYER=script`) on `bf1_hot1`, `bf2_uta1` and `bf2_spa1`, plus the LAN lockstep soak's counts and static digest, in `engine/crates/game/tests/data/one_player_gate.json`. Needs the game binary and local bakes; `--update` rewrites the rows when a sim change is meant to move them |
 | `sweep_seeds.py`, `bot_quality.py`, `bot_quality_ps2.json`, `loop_spells.py` | the round sweep over seeds, and bot movement checked against the original game |
 | `human_profile.py` | a player's profile from a match log, and the fit of the sweep's proxy to it |
 | `session_stats.py` | summarise a folder of session stats (one JSON per round, every build until V1) per map, mode, era and tier: human and bot averages, win rates, ticket or point margins, hero and normal class kills and deaths, a hero table, and tuning tables per weapon, class, faction, vehicle, death cause and award (hero turns separable) |
 | `calibrate_match_length.py` | measure match length and regenerate the menu's model |
 | `perf_matrix.py` | the detailed bench over every map |
-| `one_player_gate.py` | pins the one-human path before the splitscreen refactor (#194): the sim hash every 30 ticks of a scripted human (`OPENBF_BENCH_PLAYER=script`) on `bf1_hot1`, `bf2_uta1` and `bf2_spa1`, plus the LAN lockstep soak's counts and static digest, in `engine/crates/game/tests/data/one_player_gate.json`. Needs the game binary and local bakes; `--update` rewrites the rows when a sim change is meant to move them |
+| `cargo xtask sim one-player-gate` (from engine/) | pins the one-human path before the splitscreen refactor (#194): the sim hash every 30 ticks of a scripted human (`OPENBF_BENCH_PLAYER=script`) on `bf1_hot1`, `bf2_uta1` and `bf2_spa1`, plus the LAN lockstep soak's counts and static digest, in `engine/crates/game/tests/data/one_player_gate.json`. Needs the game binary and local bakes; `--update` rewrites the rows when a sim change is meant to move them |
 
 Session stats are on in every build, with no flag, until V1 (the maintainer,
 2026-12-11): every round played, single player, splitscreen or LAN, host or
@@ -121,7 +129,7 @@ count the guesses); a weapon that lands several hits a shot (`multi_hit`) has
 no accuracy in the tables.
 Recording keeps the LAN build id and lockstep stream, so a recording peer plays
 with one that is not. Summarise with
-`python3 scripts/session_stats.py openbf_data/session_stats` (`--hero-lives`
+`cargo xtask fidelity session-stats openbf_data/session_stats` from engine/ (`--hero-lives`
 also lists every hero life, `--no-heroes` drops the hero turns from the tuning
 tables, `--include-headless` counts automated rounds, `--top N` shortens the
 tables).
@@ -132,10 +140,10 @@ These read files extracted from your own copy; nothing here ships game data.
 
 | script | what it does |
 |---|---|
-| `re_check.py`, `re_calc.py`, `re_calc_selftest.sh` | the main RE checks and arithmetic |
-| `annotate_hashes.py`, `analysis_index.py` | annotate name hashes in the listings; generate the research notes' index |
+| `cargo xtask re check`, `cargo xtask re calc`, `re_calc_selftest.sh` | the main RE checks and arithmetic (engine/xtask; `re_check.py` stays only for the workflow tests) |
+| `cargo xtask re annotate-hashes`, `analysis_index.py` | annotate name hashes in the listings; generate the research notes' index (also `cargo xtask re analysis-index`) |
 | `campaign_ir.py`, `gen_missions.py` | translate the original campaign scripts into the action tree the interpreter reads and generate the mission RON (local game data, gitignored) |
-| `ucfb_tree.py` | print an LVL's chunk tree |
+| `cargo xtask re ucfb-tree` | print an LVL's chunk tree |
 | `tools/` | small helpers; see `tools/README.md` |
 
 ## Project workflow
@@ -145,6 +153,6 @@ Reusable agent briefs and standing lane rules are in [docs/agents](../docs/agent
 | script | what it does |
 |---|---|
 | `gate_policy.py` | shared gate declaration and landing-group policy |
-| `cards.py` | check, list, show and create issue-linked technical cards |
+| `cargo xtask re cards` | check, list, show and create issue-linked technical cards |
 | `heavy.sh` | run a heavy job under the machine's job locks |
 | `claude_guard.sh`, `oracle_guard.py` | agent hooks that refuse risky commands and writes to what the gates judge against |
