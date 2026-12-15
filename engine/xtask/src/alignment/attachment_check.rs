@@ -477,7 +477,7 @@ impl AttachCache {
         for manifest in manifests {
             let data = self.ron(&manifest)?;
             let parent = manifest.parent().unwrap();
-            let rel = parent.strip_prefix(root)?.to_string_lossy().into_owned();
+            let rel = crate::alignment::pynum::slash(parent.strip_prefix(root)?);
             let inv = self.texture_inventory(parent)?;
             sides.push(PyJson::Arr(vec![
                 PyJson::Str(rel),
@@ -645,7 +645,7 @@ impl AttachCache {
         let key_set = [destroyed_hash, 0x97C9_31C5_u32];
         for path in paths {
             let values = self.ron(&path)?;
-            let rel = path.strip_prefix(root)?.to_string_lossy().into_owned();
+            let rel = crate::alignment::pynum::slash(path.strip_prefix(root)?);
             let d = digest(&values)?;
             definitions.push(PyJson::Arr(vec![PyJson::Str(rel), PyJson::Str(d)]));
             for value in values.as_arr().unwrap_or(&[]) {
@@ -720,7 +720,7 @@ impl AttachCache {
                 common.clone()
             };
             let path = source.join(&relative);
-            let source_rel = source.strip_prefix(root)?.to_string_lossy().into_owned();
+            let source_rel = crate::alignment::pynum::slash(source.strip_prefix(root)?);
             if !path.is_file() {
                 rows.push(HologramRow {
                     name: side.to_string(),
@@ -859,7 +859,7 @@ impl AttachCache {
                 for p in glob_files(root, pat)? {
                     if p.is_file() {
                         if let Ok(rel) = p.strip_prefix(root) {
-                            names.insert(rel.to_string_lossy().into_owned());
+                            names.insert(crate::alignment::pynum::slash(rel));
                         }
                     }
                 }

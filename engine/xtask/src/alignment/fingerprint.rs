@@ -592,32 +592,23 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
     for geom in &geometries {
         let body = side.join("soldiers").join(format!("{geom}.glb"));
         if !body.is_file() {
-            missing.insert(
-                body.strip_prefix(assets)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            missing.insert(crate::alignment::pynum::slash(
+                body.strip_prefix(assets).unwrap(),
+            ));
             continue;
         }
         out.push(PyJson::Arr(vec![
-            PyJson::Str(
-                body.strip_prefix(assets)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            ),
+            PyJson::Str(crate::alignment::pynum::slash(
+                body.strip_prefix(assets).unwrap(),
+            )),
             PyJson::Str(pose_hash(&body)?),
         ]));
         for suffix in ["sets.ron", "motion.ron"] {
             let p = side.join("soldiers").join(format!("{geom}.{suffix}"));
             if !p.is_file() {
-                missing.insert(
-                    p.strip_prefix(assets)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                missing.insert(crate::alignment::pynum::slash(
+                    p.strip_prefix(assets).unwrap(),
+                ));
             }
         }
     }
@@ -697,13 +688,9 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
         let geom = hero.get("geometry").and_then(|v| v.as_str()).unwrap_or("");
         let combo = side.join("soldiers").join(format!("{geom}.combos.ron"));
         if has_combo && !combo.is_file() {
-            missing.insert(
-                combo
-                    .strip_prefix(assets)
-                    .unwrap()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+            missing.insert(crate::alignment::pynum::slash(
+                combo.strip_prefix(assets).unwrap(),
+            ));
         }
     }
     for model in heroes
@@ -714,13 +701,9 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
         if let Some(m) = model.as_str() {
             let nodes = side.join("weapons").join(format!("{m}.nodes.ron"));
             if !nodes.is_file() {
-                missing.insert(
-                    nodes
-                        .strip_prefix(assets)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
-                );
+                missing.insert(crate::alignment::pynum::slash(
+                    nodes.strip_prefix(assets).unwrap(),
+                ));
             }
         }
     }
@@ -734,12 +717,9 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
     for &(sub, suf) in patterns {
         for p in sorted_ron_files(&side.join(sub), None, suf) {
             out.push(PyJson::Arr(vec![
-                PyJson::Str(
-                    p.strip_prefix(assets)
-                        .unwrap()
-                        .to_string_lossy()
-                        .into_owned(),
-                ),
+                PyJson::Str(crate::alignment::pynum::slash(
+                    p.strip_prefix(assets).unwrap(),
+                )),
                 PyJson::Str(digest(&read_ron(&p)?)?),
             ]));
         }

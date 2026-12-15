@@ -320,3 +320,12 @@ pub fn py_resolve(p: &Path) -> PathBuf {
         Err(_) => abs,
     }
 }
+
+/// A relative path as the receipts spell it: '/' between parts on every
+/// platform, as Python wrote them on Linux.
+pub fn slash(p: &Path) -> String {
+    p.components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect::<Vec<_>>()
+        .join("/")
+}

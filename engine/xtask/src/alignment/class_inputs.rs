@@ -82,11 +82,7 @@ impl ClassInputs {
             let Some(list) = rows.as_arr() else {
                 bail!("invalid class dependency file: {}", path.display());
             };
-            let rel = path
-                .strip_prefix(assets)
-                .unwrap_or(path)
-                .to_string_lossy()
-                .into_owned();
+            let rel = crate::alignment::pynum::slash(path.strip_prefix(assets).unwrap_or(path));
             records.push(PyJson::Arr(vec![PyJson::Str(rel), rows.clone()]));
             for row in list {
                 let name = row.get("name").and_then(|v| v.as_str());
