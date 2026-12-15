@@ -3,51 +3,30 @@
 
 Replaces the three platform-specific shell blocks in `.github/workflows/release.yml`
 with a single cross-platform, unit-tested script:
-  - Verifies the pinned CPython archive SHA-256 before unpacking.
-  - Dereferences symlinks and breaks hard links inside bundled tools into
-    standalone regular files (required by the launcher updater).
+  - Ships only Rust binaries and FFmpeg: no Python. The archive must hold no
+    bin/python or CPython licence, so it cannot come back by mistake.
   - Enforces a BAD_EXT asset guard so game data can never enter a release.
-  - Packages third-party notices (cargo-about Rust crate licenses, CPython
-    license, and FFmpeg LGPL license/source notice when bundled).
+  - Packages third-party notices (cargo-about Rust crate licenses and the
+    FFmpeg LGPL license/source notice when bundled).
   - Puts the launcher logo (.icns) in the macOS bundle and names it in Info.plist.
   - Runs package structure checks (expected files, exec bits, no links, no
     game assets, FFmpeg licence and source notice) and optional live binary
     smoke checks (`OpenBF --version`, `openbf-engine --list-extensions`,
-    `openbf-bake format-versions`, bundled `python3 --version`, bundled
-    `ffmpeg -L` and its libvorbis encoder).
+    `openbf-bake format-versions`, bundled `ffmpeg -L` and its libvorbis
+    encoder).
 """
 
 import argparse
-import hashlib
 import os
 import re
 import shutil
-import stat
 import subprocess
-import sys
 import tarfile
 import tempfile
 import zipfile
 from pathlib import Path
 
-PY_RELEASE = "20250409"
-PY_VER = "3.12.10"
-
-# Verified SHA-256 digests from astral-sh/python-build-standalone release 20250409.
-PINNED_CPYTHON = {
-    "windows-x64": {
-        "triple": "x86_64-pc-windows-msvc",
-        "sha256": "08670ab68f041481b8127b2ea27e01ddf56131e61fcf845f489024fddcd3deec",
-    },
-    "linux-x64": {
-        "triple": "x86_64-unknown-linux-gnu",
-        "sha256": "8c59b9ac6bff2dc3934181d7bc82594f9f59a613afed8d72c9e89d7194e790ee",
-    },
-    "macos-arm64": {
-        "triple": "aarch64-apple-darwin",
-        "sha256": "0be1fe0b35a4d3c382141764ef16ed3b8cc2b4620b657f678daa7b7f8df39699",
-    },
-}
+PLATFORMS = ("linux-x64", "macos-arm64", "windows-x64")
 
 # Game asset and OS-litter extensions that must NEVER enter a release bundle.
 BAD_EXT = re.compile(
@@ -92,38 +71,12 @@ def check_icns(data: bytes, where: str) -> None:
         at += size
 
 
-# Text every real CPython LICENSE carries; a stub or wrong file fails staging and smoke-check.
-PSF_LICENSE_MARKER = "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2"
-
 # The bundled FFmpeg's licence and the source link its notice must carry.
 LGPL_MARKER = "GNU LESSER GENERAL PUBLIC LICENSE"
 FFMPEG_SOURCE_MARKER = "https://ffmpeg.org/releases/ffmpeg-"
 
-# Licence files the CPython archive ships, matched by file name (copied to licenses/cpython/).
-_CPYTHON_LICENSE_NAME = re.compile(r"^(licen[cs]e|copying|notice)([._-].*)?$|^license\.terms$", re.I)
-
 # macOS bundle seal written by codesign; uploaded on its own so delta updates work.
 MACOS_CODE_RESOURCES_REL = "Contents/_CodeSignature/CodeResources"
-
-
-def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
-    with path.open("rb") as f:
-        while True:
-            chunk = f.read(65536)
-            if not chunk:
-                break
-            h.update(chunk)
-    return h.hexdigest()
-
-
-def pinned_cpython_url(platform_id: str) -> str:
-    info = PINNED_CPYTHON[platform_id]
-    triple = info["triple"]
-    return (
-        f"https://github.com/astral-sh/python-build-standalone/releases/download/"
-        f"{PY_RELEASE}/cpython-{PY_VER}+{PY_RELEASE}-{triple}-install_only_stripped.tar.gz"
-    )
 
 
 def layout_for(platform_id: str) -> dict:
@@ -135,7 +88,6 @@ def layout_for(platform_id: str) -> dict:
             "launcher_rel": "OpenBF.exe",
             "bin_rel": "bin",
             "notices_rel": "",
-            "python_exe_rel": "bin/python/python.exe",
             "is_unix": False,
         }
     if platform_id == "linux-x64":
@@ -146,7 +98,6 @@ def layout_for(platform_id: str) -> dict:
             "launcher_rel": "OpenBF",
             "bin_rel": "bin",
             "notices_rel": "",
-            "python_exe_rel": "bin/python/bin/python3",
             "is_unix": True,
         }
     if platform_id == "macos-arm64":
@@ -157,7 +108,6 @@ def layout_for(platform_id: str) -> dict:
             "launcher_rel": "Contents/MacOS/OpenBF",
             "bin_rel": "Contents/Resources/bin",
             "notices_rel": "Contents/Resources",
-            "python_exe_rel": "Contents/Resources/bin/python/bin/python3",
             "is_unix": True,
         }
     raise ValueError(f"unsupported platform: {platform_id}")
@@ -168,153 +118,6 @@ def _copy_file(src: Path, dst: Path, executable: bool) -> None:
     shutil.copyfile(src, dst)
     if os.name != "nt":
         os.chmod(dst, 0o755 if executable else 0o644)
-
-
-_PRUNED_CPYTHON_PREFIXES = (
-    "python/lib/python3.12/idlelib/",
-    "python/lib/python3.12/turtledemo/",
-    "python/lib/python3.12/ensurepip/",
-    "python/lib/python3.12/test/",
-    "python/lib/tk8.6/demos/",
-    "python/Lib/idlelib/",
-    "python/Lib/turtledemo/",
-    "python/Lib/ensurepip/",
-    "python/Lib/test/",
-    "python/tcl/tk8.6/demos/",
-    "python/share/terminfo/",
-    "python/share/man/",
-)
-
-
-def _norm_tar_path(raw: str) -> str:
-    norm = raw.replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
-    norm = norm.rstrip("/")
-    if not norm or norm.startswith("/") or ".." in Path(norm).parts:
-        raise RuntimeError(f"unsafe path in CPython archive: {raw}")
-    return norm
-
-
-def _is_pruned_cpython_path(norm_path: str) -> bool:
-    for pref in _PRUNED_CPYTHON_PREFIXES:
-        if norm_path == pref.rstrip("/") or norm_path.startswith(pref):
-            return True
-    return False
-
-
-def _safe_extract_cpython(archive: Path, expected_sha256: str, bin_dir: Path) -> None:
-    actual = sha256_file(archive)
-    if actual.lower() != expected_sha256.lower():
-        raise RuntimeError(
-            f"CPython archive SHA-256 mismatch for {archive.name}: "
-            f"expected {expected_sha256}, got {actual}"
-        )
-
-    # Resolve every regular file, hard link, and symlink directly from the tar
-    # stream into standalone regular files under `bin/python/`. This avoids
-    # OS symlink privilege issues on Windows and prevents hardlink TarInfo
-    # modes from clobbering the target file's executable bit on Unix.
-    py_dst = bin_dir / "python"
-    if py_dst.exists():
-        shutil.rmtree(py_dst)
-    py_dst.mkdir(parents=True, exist_ok=True)
-
-    with tarfile.open(archive, "r:gz") as tf:
-        members = tf.getmembers()
-        reg_by_path: dict[str, tarfile.TarInfo] = {}
-        links: list[tuple[str, str, bool]] = []  # (norm_name, raw_target, is_symlink)
-        has_python_root = False
-
-        for m in members:
-            norm = _norm_tar_path(m.name)
-            if norm == "python" or norm.startswith("python/"):
-                has_python_root = True
-            else:
-                raise RuntimeError(f"CPython archive entry outside python/: {m.name}")
-            if _is_pruned_cpython_path(norm):
-                continue
-            base = Path(norm).name
-            if base.startswith("._") or base == ".DS_Store":
-                continue
-
-            if m.isdir():
-                continue
-            if m.isfile():
-                reg_by_path[norm] = m
-            elif m.islnk():
-                links.append((norm, m.linkname, False))
-            elif m.issym():
-                links.append((norm, m.linkname, True))
-            else:
-                raise RuntimeError(f"unsupported special file in CPython archive: {m.name}")
-
-        if not has_python_root:
-            raise RuntimeError(f"CPython archive {archive.name} did not contain top-level python/")
-
-        def write_regular(dst_norm: str, src_info: tarfile.TarInfo) -> None:
-            rel = dst_norm[len("python/") :]
-            dst = py_dst / Path(rel)
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            fobj = tf.extractfile(src_info)
-            if fobj is None:
-                raise RuntimeError(f"failed to read tar member: {src_info.name}")
-            with fobj, dst.open("wb") as out:
-                shutil.copyfileobj(fobj, out, length=65536)
-            if os.name != "nt":
-                os.chmod(dst, 0o755 if (src_info.mode & 0o111) else 0o644)
-
-        for norm, info in sorted(reg_by_path.items()):
-            write_regular(norm, info)
-
-        # Build link lookup map to follow chained symlinks/hardlinks safely.
-        link_map: dict[str, tuple[str, bool]] = {n: (t, is_sym) for n, t, is_sym in links}
-
-        def resolve_link(start: str) -> str:
-            cur = start
-            seen: set[str] = set()
-            for _ in range(32):
-                if cur in seen:
-                    raise RuntimeError(f"symlink cycle in CPython archive: {start}")
-                seen.add(cur)
-                if cur in reg_by_path:
-                    return cur
-                # Check if `cur` is a directory prefix in reg_by_path.
-                dir_pref = cur + "/"
-                if any(p.startswith(dir_pref) for p in reg_by_path):
-                    return cur
-                if cur not in link_map:
-                    raise RuntimeError(f"dangling link in CPython archive: {start} -> {cur}")
-                target_raw, is_sym = link_map[cur]
-                if is_sym:
-                    if target_raw.startswith("/"):
-                        raise RuntimeError(f"absolute symlink in CPython archive: {cur} -> {target_raw}")
-                    parent = Path(cur).parent
-                    joined = os.path.normpath((parent / target_raw).as_posix()).replace("\\", "/")
-                else:
-                    joined = _norm_tar_path(target_raw)
-                if not (joined == "python" or joined.startswith("python/")) or ".." in Path(joined).parts:
-                    raise RuntimeError(f"link escapes python/ in CPython archive: {cur} -> {target_raw}")
-                cur = joined
-            raise RuntimeError(f"symlink depth exceeded in CPython archive: {start}")
-
-        for norm, _, _ in sorted(links):
-            target = resolve_link(norm)
-            if target in reg_by_path:
-                write_regular(norm, reg_by_path[target])
-            else:
-                dir_pref = target + "/"
-                nested = [n for n in link_map if n.startswith(dir_pref)]
-                if nested:
-                    raise RuntimeError(
-                        f"directory link {norm} covers links {nested[:3]}; not supported in CPython archive"
-                    )
-                matched = [p for p in sorted(reg_by_path) if p.startswith(dir_pref)]
-                if not matched:
-                    raise RuntimeError(f"empty or unresolved directory link in CPython archive: {norm}")
-                for p in matched:
-                    suffix = p[len(dir_pref) :]
-                    write_regular(f"{norm}/{suffix}", reg_by_path[p])
 
 
 def assert_clean_staged_tree(root: Path) -> None:
@@ -409,43 +212,12 @@ class _BytesIO:
         return chunk
 
 
-def _copy_cpython_licenses(py_root: Path, licenses_subdir: Path) -> None:
-    """Ship the PSF licence as CPYTHON_LICENSE.txt plus every licence file the archive has."""
-    main_license = None
-    for cand in [
-        py_root / "LICENSE.txt",
-        py_root / "LICENSE",
-        py_root / "lib" / "python3.12" / "LICENSE.txt",
-        py_root / "Lib" / "LICENSE.txt",
-    ]:
-        if cand.is_file():
-            main_license = cand
-            break
-    if main_license is None:
-        raise RuntimeError(f"CPython archive has no LICENSE file under {py_root.name}/")
-    if PSF_LICENSE_MARKER not in main_license.read_text(encoding="utf-8", errors="replace"):
-        raise RuntimeError(f"{main_license} does not contain the PSF licence text")
-    _copy_file(main_license, licenses_subdir / "CPYTHON_LICENSE.txt", executable=False)
-
-    out_dir = licenses_subdir / "cpython"
-    for cur, dirs, files in os.walk(py_root):
-        dirs.sort()
-        for name in sorted(files):
-            if not _CPYTHON_LICENSE_NAME.match(name):
-                continue
-            src = Path(cur) / name
-            rel = src.relative_to(py_root).as_posix()
-            _copy_file(src, out_dir / rel.replace("/", "__"), executable=False)
-
-
 def stage_release(
     *,
     platform_id: str,
     launcher_bin: Path,
     engine_bin: Path,
     bake_bin: Path,
-    python_archive: Path,
-    python_sha256: str,
     licenses_file: Path,
     out_archive: Path,
     delta_dir: Path,
@@ -463,7 +235,6 @@ def stage_release(
         ("launcher", launcher_bin),
         ("engine", engine_bin),
         ("bake", bake_bin),
-        ("python-archive", python_archive),
         ("licenses", licenses_file),
     ]:
         if not p.is_file():
@@ -527,16 +298,13 @@ def stage_release(
             _copy_file(ffmpeg_license, licenses_subdir / "FFMPEG_LICENSE.LGPL", executable=False)
             _copy_file(ffmpeg_notice, licenses_subdir / "FFMPEG_NOTICE.txt", executable=False)
 
-        _safe_extract_cpython(python_archive, python_sha256, bin_dir)
-
-        # Third-party notices: Rust crates + CPython license.
+        # Third-party notices: Rust crates, plus FFmpeg's when bundled.
         _copy_file(licenses_file, notices_dir / "THIRD_PARTY_LICENSES.txt", executable=False)
         if ffmpeg_notice is not None:
             # The notice also goes in the one file players are pointed at.
             with (notices_dir / "THIRD_PARTY_LICENSES.txt").open("a", encoding="utf-8") as f:
                 f.write("\n\n" + ffmpeg_notice.read_text(encoding="utf-8"))
                 f.write("\nThe GNU LGPL 2.1 text is in licenses/FFMPEG_LICENSE.LGPL.\n")
-        _copy_cpython_licenses(bin_dir / "python", licenses_subdir)
 
         assert_clean_staged_tree(top)
 
@@ -645,11 +413,19 @@ def smoke_check_archive(
     engine_key = f"{bin_prefix}openbf-engine{sfx}"
     bake_key = f"{bin_prefix}openbf-bake{sfx}"
     ffmpeg_key = f"{bin_prefix}ffmpeg{sfx}"
-    python_key = f"{top_prefix}{lay['python_exe_rel']}"
     licenses_key = f"{notices_prefix}THIRD_PARTY_LICENSES.txt"
-    cpy_license_key = f"{notices_prefix}licenses/CPYTHON_LICENSE.txt"
 
-    required = [launcher_key, engine_key, bake_key, python_key, licenses_key, cpy_license_key]
+    # Releases carry no Python: refuse a bundled interpreter or its licences.
+    python_left = [
+        k
+        for k in members
+        if k.startswith(f"{bin_prefix}python/") or k.startswith(f"{notices_prefix}licenses/cpython/")
+        or k == f"{notices_prefix}licenses/CPYTHON_LICENSE.txt"
+    ]
+    if python_left:
+        raise RuntimeError(f"archive {archive.name} still bundles Python: {python_left[:3]}")
+
+    required = [launcher_key, engine_key, bake_key, licenses_key]
     if platform_id == "macos-arm64":
         required.append(f"{top_prefix}Contents/Info.plist")
         if require_icon:
@@ -671,7 +447,7 @@ def smoke_check_archive(
             check_icns(_read_archive_member(archive, icns_key), icns_key)
 
     if lay["is_unix"]:
-        exec_required = [launcher_key, engine_key, bake_key, python_key]
+        exec_required = [launcher_key, engine_key, bake_key]
         if ffmpeg_key in members:
             exec_required.append(ffmpeg_key)
         not_exec = [k for k in exec_required if not members[k][1]]
@@ -692,10 +468,6 @@ def smoke_check_archive(
         tpl = _read_archive_member(archive, licenses_key).decode("utf-8", errors="replace")
         if FFMPEG_SOURCE_MARKER not in tpl:
             raise RuntimeError(f"{licenses_key} lacks the FFmpeg notice and source link")
-
-    cpy_text = _read_archive_member(archive, cpy_license_key).decode("utf-8", errors="replace")
-    if PSF_LICENSE_MARKER not in cpy_text:
-        raise RuntimeError(f"{cpy_license_key} does not contain the PSF licence text")
 
     if run_binaries:
         _run_launch_smoke(archive, platform_id, lay, sfx)
@@ -743,10 +515,9 @@ def _run_launch_smoke(archive: Path, platform_id: str, lay: dict, sfx: str) -> N
         launcher_exe = top / lay["launcher_rel"]
         engine_exe = top / lay["bin_rel"] / f"openbf-engine{sfx}"
         bake_exe = top / lay["bin_rel"] / f"openbf-bake{sfx}"
-        py_exe = top / lay["python_exe_rel"]
 
         if lay["is_unix"]:
-            for exe in (launcher_exe, engine_exe, bake_exe, py_exe):
+            for exe in (launcher_exe, engine_exe, bake_exe):
                 os.chmod(exe, 0o755)
 
         out = subprocess.run(
@@ -794,33 +565,16 @@ def _run_launch_smoke(archive: Path, platform_id: str, lay: dict, sfx: str) -> N
             if " libvorbis " not in ff_e.stdout:
                 raise RuntimeError("bundled ffmpeg has no libvorbis encoder")
 
-        py_out = subprocess.run(
-            [str(py_exe), "--version"],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        combined = (py_out.stdout + py_out.stderr).strip()
-        if PY_VER not in combined:
-            raise RuntimeError(f"unexpected bundled python version: {combined!r}")
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
 
-    p_url = sub.add_parser("python-info", help="Print pinned CPython URL or SHA-256 for a platform")
-    p_url.add_argument("--platform", required=True, choices=sorted(PINNED_CPYTHON))
-    p_url.add_argument("--field", required=True, choices=("url", "sha256", "version", "release"))
-
     p_stage = sub.add_parser("stage", help="Stage and pack a platform release archive")
-    p_stage.add_argument("--platform", required=True, choices=sorted(PINNED_CPYTHON))
+    p_stage.add_argument("--platform", required=True, choices=PLATFORMS)
     p_stage.add_argument("--launcher", required=True, type=Path)
     p_stage.add_argument("--engine", required=True, type=Path)
     p_stage.add_argument("--bake", required=True, type=Path)
-    p_stage.add_argument("--python-archive", required=True, type=Path)
-    p_stage.add_argument("--python-sha256", type=str, default=None)
     p_stage.add_argument("--ffmpeg", type=Path, default=None)
     p_stage.add_argument("--ffmpeg-license", type=Path, default=None)
     p_stage.add_argument("--ffmpeg-notice", type=Path, default=None)
@@ -832,33 +586,19 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--icns", type=Path, default=None, help="macOS: the launcher logo for the bundle")
 
     p_smoke = sub.add_parser("smoke-check", help="Verify a packed release archive")
-    p_smoke.add_argument("--platform", required=True, choices=sorted(PINNED_CPYTHON))
+    p_smoke.add_argument("--platform", required=True, choices=PLATFORMS)
     p_smoke.add_argument("--archive", required=True, type=Path)
     p_smoke.add_argument("--require-ffmpeg", action="store_true")
     p_smoke.add_argument("--run-binaries", action="store_true")
     p_smoke.add_argument("--require-icon", action="store_true", help="macOS: the bundle must carry OpenBF.icns")
 
     args = parser.parse_args(argv)
-    if args.cmd == "python-info":
-        if args.field == "url":
-            print(pinned_cpython_url(args.platform))
-        elif args.field == "sha256":
-            print(PINNED_CPYTHON[args.platform]["sha256"])
-        elif args.field == "version":
-            print(PY_VER)
-        elif args.field == "release":
-            print(PY_RELEASE)
-        return 0
-
     if args.cmd == "stage":
-        sha = args.python_sha256 or PINNED_CPYTHON[args.platform]["sha256"]
         stage_release(
             platform_id=args.platform,
             launcher_bin=args.launcher,
             engine_bin=args.engine,
             bake_bin=args.bake,
-            python_archive=args.python_archive,
-            python_sha256=sha,
             licenses_file=args.licenses,
             out_archive=args.out_archive,
             delta_dir=args.delta_dir,

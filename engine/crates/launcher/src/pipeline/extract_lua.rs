@@ -1,8 +1,7 @@
 //! Native Rust Lua script extraction and shell-credits baking.
 //!
-//! Runs Step 3 Lua extraction and shell credits baking directly in Rust with
-//! zero Python subprocesses (`scripts/extract_lua.py` stays embedded for
-//! Python mission scripts that import it).
+//! Runs Step 3 Lua extraction and shell credits baking directly in Rust,
+//! with no Python.
 
 use anyhow::{bail, Context, Result};
 use mungefs::lua50::{self, LuaKey, LuaVal};

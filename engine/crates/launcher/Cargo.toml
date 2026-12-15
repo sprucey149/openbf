@@ -17,6 +17,7 @@ egui-wgpu = { workspace = true }
 egui-winit = { workspace = true }
 extensions = { path = "../extensions" }
 flate2 = { workspace = true }
+missiongen = { path = "../missiongen" }
 mungefs = { path = "../mungefs" }
 pak = { path = "../pak" }
 png = { workspace = true }

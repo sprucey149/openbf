@@ -7,9 +7,10 @@
 //! game, and the launcher compares it with what is installed:
 //!
 //! - data key: `bake format-versions` (one number per bake group), the setup
-//!   pipeline's [`PIPELINE_VERSION`] and a digest of the mission scripts it
-//!   embeds. A difference means the baked data is out of date: rebuild from the
-//!   game files.
+//!   pipeline's [`PIPELINE_VERSION`] and [`missions_digest`]. A difference
+//!   means the built game is out of date: run setup again. Setup reuses the
+//!   bake units whose keys did not change (`pipeline::bake_units`) and always
+//!   generates the missions afresh.
 //! - engine: the built executable is a plain copy of `bin/openbf-engine` (setup
 //!   always splits the data into `openbf.pak`). When only that differs, copying
 //!   the new engine over it ("relink") is enough and takes seconds.
@@ -40,8 +41,8 @@ pub const SCHEMA: u32 = 1;
 /// steps run on the game files). Do not raise it for refactors, logging, UI
 /// text, tests or comments. A bump makes every player rebuild from their game
 /// files after the update, so it must mean the old build is really wrong. The
-/// bake tool's own formats (`bake format-versions`) and the embedded mission
-/// and correction files are hashed separately and need no bump.
+/// bake tool's own formats (`bake format-versions`) and the mission generator
+/// ([`missions_digest`]) are keyed separately and need no bump here.
 pub const PIPELINE_VERSION: u32 = 1;
 
 /// What built the current game.
@@ -82,7 +83,7 @@ pub enum Freshness {
 pub enum RebuildReason {
     /// No stamp: built by an older launcher, or a build stopped part way.
     NoStamp,
-    /// The bake formats, pipeline version, embedded files or stamp schema differ.
+    /// The bake formats, pipeline version, mission generator or stamp schema differ.
     DataChanged,
     /// The engine changed and the game cannot take a plain engine copy.
     EngineNotSeparable,
@@ -193,21 +194,23 @@ pub fn data_key(bake_formats: &str) -> String {
     part(&SCHEMA.to_le_bytes());
     part(bake_formats.as_bytes());
     part(&PIPELINE_VERSION.to_le_bytes());
-    for (name, body) in crate::pipeline::missions::embedded_files() {
-        part(name.as_bytes());
-        part(body.as_bytes());
-    }
+    part(missions_digest().as_bytes());
     hex(&h.finalize())
 }
 
-/// Digest of the embedded mission scripts and correction files alone.
+/// Digest of what decides the generated missions: the missiongen version
+/// and the correction tables it reads.
 pub fn missions_digest() -> String {
     let mut h = Sha256::new();
-    for (name, body) in crate::pipeline::missions::embedded_files() {
-        for bytes in [name.as_bytes(), body.as_bytes()] {
-            h.update((bytes.len() as u64).to_le_bytes());
-            h.update(bytes);
-        }
+    let mut part = |bytes: &[u8]| {
+        h.update((bytes.len() as u64).to_le_bytes());
+        h.update(bytes);
+    };
+    part(b"missiongen");
+    part(&missiongen::VERSION.to_le_bytes());
+    for (name, body) in crate::pipeline::missions::embedded_corrections() {
+        part(name.as_bytes());
+        part(body.as_bytes());
     }
     hex(&h.finalize())
 }

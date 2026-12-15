@@ -1129,12 +1129,16 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
+#[path = "install_python_tests.rs"]
+mod python_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::updater::verify::hex_encode;
     use sha2::{Digest, Sha256};
 
-    fn install_version_from_payload(
+    pub(super) fn install_version_from_payload(
         paths: &LauncherPaths,
         tag: &str,
         payload_root: &Path,
@@ -1233,9 +1237,9 @@ mod tests {
     }
 
     // (rel path, bytes, executable on disk)
-    type TreeFile<'a> = (&'a str, &'a [u8], bool);
+    pub(super) type TreeFile<'a> = (&'a str, &'a [u8], bool);
 
-    fn write_tree(root: &Path, files: &[TreeFile]) {
+    pub(super) fn write_tree(root: &Path, files: &[TreeFile]) {
         for (rel, data, exec) in files {
             let path = root.join(rel);
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1246,7 +1250,7 @@ mod tests {
 
     /// Manifest JSON shaped like the release generator output. With
     /// with_exec false the "executable" key is left out entirely.
-    fn manifest_files(entries: &[(&str, &[u8], Option<&str>)], with_exec: bool) -> Vec<ManifestFile> {
+    pub(super) fn manifest_files(entries: &[(&str, &[u8], Option<&str>)], with_exec: bool) -> Vec<ManifestFile> {
         let list: Vec<serde_json::Value> = entries
             .iter()
             .map(|(rel, data, url)| {
@@ -1268,7 +1272,7 @@ mod tests {
         serde_json::from_value(serde_json::Value::Array(list)).unwrap()
     }
 
-    fn fake_fetch(table: Vec<(&'static str, &'static [u8])>) -> impl Fn(&str, &Path, bool, &AtomicBool) -> Result<String> {
+    pub(super) fn fake_fetch(table: Vec<(&'static str, &'static [u8])>) -> impl Fn(&str, &Path, bool, &AtomicBool) -> Result<String> {
         move |url, dst, _, _| {
             let data = table
                 .iter()
@@ -1287,7 +1291,7 @@ mod tests {
     }
 
 
-    fn linux_tree_v1() -> Vec<TreeFile<'static>> {
+    pub(super) fn linux_tree_v1() -> Vec<TreeFile<'static>> {
         vec![
             ("OpenBF", b"v1-launcher", true),
             ("bin/openbf-engine", b"v1-engine", true),

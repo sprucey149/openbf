@@ -2151,6 +2151,7 @@ dependencies = [
  "egui-winit",
  "extensions",
  "flate2",
+ "missiongen",
  "mungefs",
  "pak",
  "png 0.17.16",

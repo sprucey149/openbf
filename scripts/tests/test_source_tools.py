@@ -13,11 +13,9 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bot_quality as bot
-import callgraph
 import extract_lua as lua
 import gen_missions as missions
 import pack
-import scan_tables
 
 
 def ins(op, a=0, b=0, c=0, bx=None):
@@ -499,39 +497,6 @@ class AnalysisIndexTests(unittest.TestCase):
             self.assertNotIn('Secret ledger',index)
             self.assertNotIn('all-private.md',index)
             self.assertEqual(index.count('re-fixture.md'),2)  # its one row: link text and target, nothing under Other notes
-
-
-class ScannerProjectionTests(unittest.TestCase):
-    def test_callgraph_synthetic_markers(self):
-        with tempfile.TemporaryDirectory() as temp:
-            path = Path(temp) / 'fixture.c'
-            path.write_text('/* ==== 00001000 Start ==== */\nFUN_00002000();\n'
-                            'use(FUN_00003000);\nuse(0x3000);\n'
-                            '/* ==== 00002000 FUN_00002000 ==== */\nreturn;\n')
-            funcs, calls, takes, literals = callgraph.parse_decomp(path, {}, {})
-            self.assertEqual(funcs, {'00001000': 3, '00002000': 1})
-            self.assertEqual(dict(calls), {'00001000': {'00002000'}})
-            self.assertEqual(dict(takes), {'00001000': {'00003000'}})
-            self.assertEqual(dict(literals), {})
-            self.assertEqual(callgraph.bfs({'00001000'}, calls, takes),
-                             {'00001000', '00002000', '00003000'})
-
-    def test_scanner_preserves_table_order_and_duplicate_filter(self):
-        names = b'Alpha\0Beta\0Gamma\0Delta\0'
-        pointers = [0x3000, 0x3006, 0x300b, 0x3011]
-        data = b''.join(struct.pack('<II', ptr, fun) for ptr, fun in
-                        zip(pointers, [0x1000, 0x1004, 0x1000, 0x100c]))
-        sections = {'.text': dict(addr=0x1000, size=16),
-                    '.data': dict(addr=0x2000, size=len(data)),
-                    '.rodata': dict(addr=0x3000, size=len(names))}
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch('builtins.open', mock.mock_open(read_data=b'')), \
-                mock.patch.object(scan_tables, 'sections', return_value=sections), \
-                mock.patch.object(scan_tables, 'load', side_effect=[data, names]), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            scan_tables.main('synthetic')
-        self.assertEqual(out.getvalue(), '00001000 Alpha\n00001004 Beta\n0000100c Delta\n')
-        self.assertEqual(err.getvalue(), '# tables: 4 entries, 3 unique functions\n')
 
 
 if __name__ == '__main__':

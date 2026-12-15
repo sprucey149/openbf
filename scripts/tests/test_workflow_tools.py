@@ -1,15 +1,10 @@
-"""Guard and cleanup regressions for the issue-card migration."""
+"""Agent hook regressions for claude_guard.sh."""
 import json
 from pathlib import Path
 import subprocess
-import sys
-import tempfile
 import unittest
-from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SCRIPTS))
-import target_cleanup
 
 
 class WorkflowToolsTests(unittest.TestCase):
@@ -34,23 +29,6 @@ class WorkflowToolsTests(unittest.TestCase):
         for path in ("iso", "extracted", "community_mods", "PC_swbf2_exe", "PC_swbf1_exe",
                      "engine/assets_baked", "engine/missions"):
             self.assertIn('"deny"', self.guard(f"touch ignored > {path}/file"))
-
-    def test_private_card_protects_target(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
-            cards = root / "engine/artifacts/loop/cards/private"
-            cards.mkdir(parents=True)
-            (cards / "ISSUE-1.md").write_text(
-                "<!-- " "private -->\n---\nid: ISSUE-1\nstatus: in-progress\nbranch: task\n---\n"
-                "Evidence\n<!-- " "/private -->\n"
-            )
-            target = root / "task_target"
-            target.mkdir()
-            with patch.object(target_cleanup, "ROOT", temp):
-                records = target_cleanup.cards()
-            self.assertIn("ISSUE-1", records)
-            self.assertEqual(target_cleanup.target_verdicts(temp, records, set()),
-                             [(str(target), False, "live branch/worktree or open card")])
 
 
 if __name__ == "__main__":

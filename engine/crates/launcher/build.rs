@@ -4,12 +4,16 @@ mod build_icon;
 #[path = "src/icon_art.rs"]
 #[allow(dead_code)]
 mod icon_art;
+#[path = "src/logo_raster.rs"]
+#[allow(dead_code)]
+mod logo_raster;
 
 use std::path::PathBuf;
 
 /// The launcher logo as an .ico in OUT_DIR, linked into the Windows exe.
 fn launcher_icon() {
     println!("cargo:rerun-if-changed=src/icon_art.rs");
+    println!("cargo:rerun-if-changed=src/logo_raster.rs");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }

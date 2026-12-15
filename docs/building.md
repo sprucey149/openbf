@@ -10,7 +10,7 @@ on a change.
 | | All systems | Plus |
 |---|---|---|
 | Rust | [rustup](https://rustup.rs). `engine/rust-toolchain.toml` pins the version. | |
-| Python | 3.10 or newer on `PATH` (or `OPENBF_PYTHON`). Setup runs the mission scripts with it. | |
+| Python | 3.10 or newer on `PATH`, for `scripts/pack.py` and the developer scripts. The launcher's setup does not use it. | |
 | ffmpeg | With the Vorbis encoder, on `PATH` (or `OPENBF_FFMPEG`). Release downloads carry their own; `scripts/build_ffmpeg.py` builds the same one (its header has the commands). | |
 | Linux | | ALSA and udev headers: `alsa-lib-devel systemd-devel` (Fedora), `libasound2-dev libudev-dev` (Debian, Ubuntu) |
 | Windows | | Visual Studio C++ Build Tools (rustup offers them), and CMake for VR (`winget install Kitware.CMake`) |

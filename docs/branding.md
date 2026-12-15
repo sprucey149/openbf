@@ -2,16 +2,24 @@
 
 There are two icons.
 
-- **The launcher's logo**, our own drawing: a blue rounded tile with a thick white
-  ring that is broken open at the upper right, and an amber dot in the opening. It is
-  drawn by code in `engine/crates/launcher/src/icon_art.rs` (signed distances, the
-  same bytes on every OS), so no picture file is committed. It ships with the
-  launcher from GitHub.
+- **The launcher's logo**, our own drawing: a light armor plate shaped like a shield,
+  with a helmet-blue crest band across the top (base #7895BF, the blue of the
+  game's helmet), OPEN cut into the band in white with a thin dark keyline, a blue
+  chevron, and a dark BF in the middle. The letters are drawn in the style of the
+  game's menu font (light, wide, rounded-square) but are original shapes, never
+  traced from the font. `branding/launcher-logo.svg` is the source of truth, for
+  docs and GitHub as well. The launcher draws the same paths in code
+  (`engine/crates/launcher/src/icon_art.rs` with the small rasterizer in
+  `logo_raster.rs`: exact coverage on 15 sub-rows, the same bytes on every OS), so
+  no raster image of it is committed. A test keeps the code's path data and colours
+  equal to the SVG, and another compares the drawing with `rsvg-convert` renders of the SVG at 16 and
+  32 px. It ships with the launcher from GitHub.
 - **The game's icon**, the classic Battlefront II clone trooper's helmet, drawn from
   your own copy of the games. No helmet artwork is kept in the repository: like every
   other picture the game shows, it exists only after your copy has been built, by the
   launcher or by `scripts/pack.py`. The Linux application entry's text template,
-  `branding/linux/openbf.desktop.template`, is the other committed branding file.
+  `branding/linux/openbf.desktop.template`, is the other committed branding file
+  besides the logo SVG.
 
 ## The launcher's logo on each platform
 

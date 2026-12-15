@@ -682,6 +682,7 @@ fn main() -> Result<()> {
         Some("mod-convert") if args.len() >= 4 => mod_convert(&args[2..]),
         Some("stock-catalog") if args.len() == 6 => stock_catalog(&args[2..]),
         Some("stock-record") if args.len() >= 5 => stock_record(&args[2..]),
+        Some("render-bounds") if args.len() >= 4 => bake::map::render_bounds::cli(&args[2..]),
         Some("lvl-inventory") if args.len() == 3 => {
             let f = mungefs::inventory::scan_file(Path::new(&ci(&args[2])))?;
             println!("{}", ron::ser::to_string_pretty(&f, bake::pretty())?);
@@ -740,6 +741,8 @@ fn main() -> Result<()> {
                  \x20 bake stock-record <assets_baked> gameplay <bf1|bf2> <platform>       record the gameplay source\n\
                  \x20 bake stock-record <assets_baked> dep <role> <game> <platform> <lvl root> <rel>  record a stock input\n\
                  \x20 bake lvl-inventory <file.lvl>                  one LVL's resources, game and platform (RON)\n\
+                 \x20 bake render-bounds <out.json> --recipe <checkout> | (--reference <PS2 root> (--map <rel>)... (--donor <root>)...)...\n\
+                 \x20                                               the render crop table (manifest render-bounds-v1.json)\n\
                  \nscripts/rebake.sh runs all of these over the extracted discs."
             );
             bail!("bad arguments");

@@ -1,56 +1,19 @@
-//! Embedded mission-generation and Lua-extraction helper.
+//! Mission generation and Lua extraction for setup.
 //!
-//! Embeds the exact Python mission scripts (via `include_str!`) and correction
-//! JSONs (packed once in mungefs::corrections) inside `openbf-launcher` and
-//! materializes them inside the setup's temporary staging directory (which is
-//! deleted once packing finishes),
-//! keeping the game folder completely free of `scripts/` and `engine/` clutter.
+//! Missions come from the missiongen crate, run in process. The correction
+//! tables it reads (packed once in mungefs::corrections) are written into the
+//! setup's temporary staging directory, which is deleted once packing
+//! finishes, so the game folder stays free of `scripts/` and `engine/` clutter.
 
 use super::extract_lua;
 use super::rebake::BakeTrees;
 use super::scan::{ci_path, BuildPlan, GameId, GameSource};
-use super::{args, ExecCtx};
+use super::ExecCtx;
 use crate::config::Platform;
-use anyhow::{Context, Result};
-use std::ffi::OsString;
+use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 
-const EMBEDDED_PY: &[(&str, &str)] = &[
-    (
-        "extract_lua.py",
-        include_str!("../../../../../scripts/extract_lua.py"),
-    ),
-    (
-        "gen_missions.py",
-        include_str!("../../../../../scripts/gen_missions.py"),
-    ),
-    (
-        "gameplay_missions.py",
-        include_str!("../../../../../scripts/gameplay_missions.py"),
-    ),
-    (
-        "campaign_ir.py",
-        include_str!("../../../../../scripts/campaign_ir.py"),
-    ),
-    (
-        "campaign_programs.py",
-        include_str!("../../../../../scripts/campaign_programs.py"),
-    ),
-    (
-        "version_census.py",
-        include_str!("../../../../../scripts/version_census.py"),
-    ),
-    (
-        "version_geometry.py",
-        include_str!("../../../../../scripts/version_geometry.py"),
-    ),
-    (
-        "version_sky.py",
-        include_str!("../../../../../scripts/version_sky.py"),
-    ),
-];
-
-/// Correction tables the mission scripts read, in build stamp order. The text
+/// Correction tables the mission generator reads, in build stamp order. The text
 /// is embedded once, packed, in mungefs::corrections.
 const EMBEDDED_CORRECTIONS: &[&str] = &[
     "bf1-pc.json",
@@ -61,7 +24,7 @@ const EMBEDDED_CORRECTIONS: &[&str] = &[
     "bf2-xbox-campaign.json",
 ];
 
-fn embedded_corrections() -> impl Iterator<Item = (&'static str, &'static str)> {
+pub(crate) fn embedded_corrections() -> impl Iterator<Item = (&'static str, &'static str)> {
     EMBEDDED_CORRECTIONS.iter().map(|name| {
         let body = mungefs::corrections::file(name).expect("correction table is embedded");
         (*name, body)
@@ -82,40 +45,21 @@ const BF2_LUA_LVLS: &[(&str, &str)] = &[
     ("inshell", "INSHELL.LVL"),
 ];
 
-/// Every embedded script and correction file (name, text), for the build stamp.
-pub(crate) fn embedded_files() -> impl Iterator<Item = (&'static str, &'static str)> {
-    EMBEDDED_PY
-        .iter()
-        .map(|(name, body)| (*name, *body))
-        .chain(embedded_corrections())
-}
-
-/// Materialized copies of the embedded mission scripts inside the setup temp dir.
+/// The correction tables, written into the setup temp dir for the generator.
 pub struct MaterializedMissions {
-    pub scripts_dir: PathBuf,
     pub corrections_dir: PathBuf,
 }
 
 impl MaterializedMissions {
     pub fn materialize(temp_root: &Path) -> Result<Self> {
-        let scripts_dir = temp_root.join("mission_scripts");
         let corrections_dir = temp_root.join("corrections-v1");
-        std::fs::create_dir_all(&scripts_dir)
-            .with_context(|| format!("creating {}", scripts_dir.display()))?;
         std::fs::create_dir_all(&corrections_dir)
             .with_context(|| format!("creating {}", corrections_dir.display()))?;
-        for (name, body) in EMBEDDED_PY {
-            std::fs::write(scripts_dir.join(name), body)
-                .with_context(|| format!("writing embedded {name}"))?;
-        }
         for (name, body) in embedded_corrections() {
             std::fs::write(corrections_dir.join(name), body)
                 .with_context(|| format!("writing embedded {name}"))?;
         }
-        Ok(Self {
-            scripts_dir,
-            corrections_dir,
-        })
+        Ok(Self { corrections_dir })
     }
 
     /// Extract compiled Lua bytecode from the active game LVLs into `trees.lua_root`
@@ -145,7 +89,7 @@ impl MaterializedMissions {
         Ok(())
     }
 
-    /// Generate `missions/*.ron` using `gen_missions.py`.
+    /// Generate `missions/*.ron` with missiongen, in process.
     pub fn generate_missions(
         &self,
         ctx: &ExecCtx,
@@ -155,57 +99,56 @@ impl MaterializedMissions {
     ) -> Result<()> {
         ctx.check_cancelled()?;
         std::fs::create_dir_all(missions_out)?;
-        let mut args = Vec::from(args![
-            "--ps2-only",
-            "--lua-root",
-            trees.lua_root,
-            "--out",
-            missions_out,
-            "--hunt",
-            "--space",
-        ]);
-        if !plan.has_bf1() {
-            args.push("--bf2-only".into());
-        }
-
-        // Gameplay reference tables + sources for PC/Xbox primaries.
-        let mut table_only_games: Vec<&'static str> = Vec::new();
-        if let (Some(src), Some(tree)) = (&plan.bf1, &trees.bf1) {
-            self.push_correction_args(GameId::Bf1, src, tree, &mut args, &mut table_only_games);
-        }
-        self.push_correction_args(
-            GameId::Bf2,
-            &plan.bf2,
-            &trees.bf2,
-            &mut args,
-            &mut table_only_games,
-        );
-        for game in table_only_games {
-            args.extend(args!["--table-only-game", game]);
-        }
-
-        ctx.run_python(
-            &self.scripts_dir.join("gen_missions.py"),
-            &args,
-            &[
-                ("OPENBF_GAMEPLAY_CORRECTIONS", None),
-                ("OPENBF_GAMEPLAY_SOURCE_BF1", None),
-                ("OPENBF_GAMEPLAY_SOURCE_BF2", None),
-            ],
-        )
+        let cfg = self.mission_config(plan, trees, missions_out);
+        let mut log = |line: &str| ctx.log(line);
+        // A panic in the generator fails setup, as a crashed child did.
+        let summary = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            missiongen::run_logged(&cfg, &mut log)
+        }))
+        .map_err(|_| anyhow!("mission generator panicked"))?
+        .context("generating missions")?;
+        ctx.log(&format!(
+            "{} missions, {} written, {} with PROVISIONAL notes",
+            summary.missions, summary.written, summary.provisional
+        ));
+        Ok(())
     }
 
-    fn push_correction_args(
+    /// The generator settings: PS2 scripts with hunt and space modes, plus a
+    /// correction table and source for each PC or Xbox primary. A PC primary
+    /// is table only.
+    fn mission_config(
+        &self,
+        plan: &BuildPlan,
+        trees: &BakeTrees,
+        missions_out: &Path,
+    ) -> missiongen::Config {
+        let mut cfg = missiongen::Config {
+            ps2_only: true,
+            lua_root: Some(trees.lua_root.clone()),
+            out_dir: Some(missions_out.to_path_buf()),
+            hunt: true,
+            space: true,
+            bf2_only: !plan.has_bf1(),
+            ..Default::default()
+        };
+        if let (Some(src), Some(tree)) = (&plan.bf1, &trees.bf1) {
+            self.push_correction(GameId::Bf1, src, tree, &mut cfg);
+        }
+        self.push_correction(GameId::Bf2, &plan.bf2, &trees.bf2, &mut cfg);
+        cfg
+    }
+
+    fn push_correction(
         &self,
         game: GameId,
         source: &GameSource,
         tree: &Path,
-        args: &mut Vec<OsString>,
-        table_only: &mut Vec<&'static str>,
+        cfg: &mut missiongen::Config,
     ) {
         let plat_str = match source.platform() {
             Platform::Pc => {
-                table_only.push(game.as_str());
+                cfg.table_only_games.push(game.as_str().to_owned());
                 "pc"
             }
             Platform::Xbox => "xbox",
@@ -214,14 +157,9 @@ impl MaterializedMissions {
         let table = self
             .corrections_dir
             .join(format!("{}-{plat_str}.json", game.as_str()));
-        let mut source_arg = OsString::from(format!("{}=", game.as_str()));
-        source_arg.push(tree);
-        args.extend(args![
-            "--gameplay-reference",
-            table,
-            "--gameplay-source",
-            source_arg
-        ]);
+        cfg.gameplay_references.push(table);
+        cfg.gameplay_sources
+            .push((game.as_str().to_owned(), tree.to_path_buf()));
     }
 
     /// Generate `common_bf2/shell/credits.json` from BF2 `SHELL.LVL` directly in pure Rust.
@@ -243,7 +181,6 @@ impl MaterializedMissions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::process::Command;
 
     // The build stamp hashes these names and bodies in this order. They must
     // match the files on disk exactly, as the old plain embed did, so existing
@@ -268,101 +205,78 @@ mod tests {
             let disk = std::fs::read(dir.join(name)).unwrap();
             assert!(body.as_bytes() == disk.as_slice(), "{name} differs from disk");
         }
-        let all: Vec<&str> = embedded_files().map(|(name, _)| name).collect();
-        assert_eq!(&all[EMBEDDED_PY.len()..], names.as_slice());
     }
 
+    fn plan_and_trees(bf1: Option<GameSource>, bf2: GameSource) -> (BuildPlan, BakeTrees) {
+        let trees = BakeTrees {
+            bf1: bf1.as_ref().map(|_| PathBuf::from("/t/bf1")),
+            bf2: PathBuf::from("/t/bf2"),
+            donors: Default::default(),
+            bf2_iso: None,
+            lua_root: PathBuf::from("/t/lua"),
+            out_dir: PathBuf::from("/t/out"),
+            temp_root: PathBuf::from("/t"),
+        };
+        let plan = BuildPlan {
+            bf1,
+            bf2,
+            bf1_donors: vec![],
+            bf2_donors: vec![],
+            dlc_dir: None,
+        };
+        (plan, trees)
+    }
+
+    // The settings match the flags setup passed to gen_missions.py:
+    // --ps2-only --hunt --space always, --bf2-only without BF1, and a table
+    // and source per PC or Xbox primary, PC ones table only.
     #[test]
-    fn materialized_embedded_py_modules_all_import_cleanly() {
-        let dir = std::env::temp_dir().join(format!(
-            "openbf_embedded_py_import_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        let mat = MaterializedMissions::materialize(&dir).expect("materialize scripts");
-
-        // Fixed minimum expected set (so dropping any module from EMBEDDED_PY fails).
-        let expected_modules = [
-            "extract_lua",
-            "gen_missions",
-            "gameplay_missions",
-            "campaign_ir",
-            "campaign_programs",
-            "version_census",
-            "version_geometry",
-            "version_sky",
-        ];
-
-        let run_ast_and_import_check = |scripts_dir: &Path| -> Option<std::process::Output> {
-            let script = format!(
-                r#"import ast, importlib, os, sys
-scripts_dir = r'{dir}'
-sys.path.insert(0, scripts_dir)
-expected = {expected:?}
-present = {{f[:-3] for f in os.listdir(scripts_dir) if f.endswith('.py')}}
-missing_expected = [m for m in expected if m not in present]
-if missing_expected:
-    sys.exit(f'missing expected modules: {{missing_expected}}')
-stdlib = set(sys.stdlib_module_names) | set(sys.builtin_module_names)
-missing_imports = []
-for mod in sorted(present):
-    src = open(os.path.join(scripts_dir, mod + '.py'), encoding='utf-8').read()
-    tree = ast.parse(src, filename=mod + '.py')
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                root = alias.name.split('.')[0]
-                if root not in stdlib and root not in present:
-                    missing_imports.append((mod, root))
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module:
-            root = node.module.split('.')[0]
-            if root not in stdlib and root not in present:
-                missing_imports.append((mod, root))
-if missing_imports:
-    sys.exit(f'unresolved local imports: {{missing_imports}}')
-for mod in sorted(present):
-    importlib.import_module(mod)
-"#,
-                dir = scripts_dir.display(),
-                expected = expected_modules
-            );
-            match Command::new("python3").args(["-I", "-c", &script]).output() {
-                Ok(out) => Some(out),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-                Err(e) => panic!("failed to invoke python3: {e}"),
-            }
+    fn mission_config_matches_the_old_generator_flags() {
+        let mat = MaterializedMissions {
+            corrections_dir: PathBuf::from("/c"),
         };
+        let out = Path::new("/m");
 
-        // Skip, not fail, without a usable python3 >= 3.10 (sys.stdlib_module_names);
-        // this also covers the Windows Store stub, which exits non-zero.
-        let usable_python = Command::new("python3")
-            .args(["-I", "-c", "import sys; print(sys.version_info >= (3, 10))"])
-            .output()
-            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "True");
-        if !usable_python {
-            eprintln!("skipping embedded module check: no python3 >= 3.10");
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        }
-        let Some(out) = run_ast_and_import_check(&mat.scripts_dir) else {
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        };
-        assert!(
-            out.status.success(),
-            "embedded Python AST/import check failed:\nstdout: {}\nstderr: {}",
-            String::from_utf8_lossy(&out.stdout),
-            String::from_utf8_lossy(&out.stderr)
+        let (plan, trees) = plan_and_trees(
+            Some(GameSource::Ps2Iso("a.iso".into())),
+            GameSource::Ps2Iso("b.iso".into()),
         );
+        let cfg = mat.mission_config(&plan, &trees, out);
+        assert!(cfg.ps2_only && cfg.hunt && cfg.space && !cfg.check);
+        assert!(!cfg.bf2_only);
+        assert_eq!(cfg.lua_root.as_deref(), Some(Path::new("/t/lua")));
+        assert_eq!(cfg.out_dir.as_deref(), Some(out));
+        assert!(cfg.gameplay_references.is_empty());
+        assert!(cfg.gameplay_sources.is_empty());
+        assert!(cfg.table_only_games.is_empty());
+        assert!(cfg.dump.is_none());
 
-        // Self-check: removing an inside-function imported module (`campaign_ir.py`)
-        // MUST cause the AST/import check to fail (proving the test is non-hollow, N2).
-        std::fs::remove_file(mat.scripts_dir.join("campaign_ir.py")).unwrap();
-        let bad_out = run_ast_and_import_check(&mat.scripts_dir).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            !bad_out.status.success(),
-            "removing campaign_ir.py must fail the embedded module check"
+        let (plan, trees) = plan_and_trees(
+            Some(GameSource::XboxIso("a.iso".into())),
+            GameSource::PcLvlDir("/pc".into()),
         );
+        let cfg = mat.mission_config(&plan, &trees, out);
+        assert!(!cfg.bf2_only);
+        assert_eq!(
+            cfg.gameplay_references,
+            [
+                PathBuf::from("/c/bf1-xbox.json"),
+                PathBuf::from("/c/bf2-pc.json")
+            ]
+        );
+        assert_eq!(
+            cfg.gameplay_sources,
+            [
+                ("bf1".to_owned(), PathBuf::from("/t/bf1")),
+                ("bf2".to_owned(), PathBuf::from("/t/bf2"))
+            ]
+        );
+        assert_eq!(cfg.table_only_games, ["bf2"]);
+
+        let (plan, trees) = plan_and_trees(None, GameSource::XboxIso("b.iso".into()));
+        let cfg = mat.mission_config(&plan, &trees, out);
+        assert!(cfg.bf2_only);
+        assert_eq!(cfg.gameplay_references, [PathBuf::from("/c/bf2-xbox.json")]);
+        assert!(cfg.table_only_games.is_empty());
     }
 }

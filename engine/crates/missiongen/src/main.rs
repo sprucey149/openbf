@@ -86,8 +86,32 @@ fn parse_args() -> Result<Config> {
     Ok(cfg)
 }
 
+/// The env overrides gen_missions.py reads: a source per game, used unless a
+/// --gameplay-source names one, and correction tables, used when no
+/// --gameplay-reference is given.
+fn apply_env(cfg: &mut Config) {
+    for game in ["bf1", "bf2"] {
+        let key = format!("OPENBF_GAMEPLAY_SOURCE_{}", game.to_ascii_uppercase());
+        let Some(val) = env::var_os(&key).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        if !cfg.gameplay_sources.iter().any(|(g, _)| g == game) {
+            cfg.gameplay_sources
+                .insert(0, (game.to_owned(), PathBuf::from(val)));
+        }
+    }
+    if cfg.gameplay_references.is_empty() {
+        if let Some(refs) = env::var_os("OPENBF_GAMEPLAY_CORRECTIONS") {
+            cfg.gameplay_references = env::split_paths(&refs)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect();
+        }
+    }
+}
+
 fn main() -> Result<()> {
-    let cfg = parse_args()?;
+    let mut cfg = parse_args()?;
+    apply_env(&mut cfg);
     let summary = run(&cfg)?;
     println!(
         "\n{} missions, {} written, {} with PROVISIONAL notes",

@@ -200,34 +200,6 @@ impl LauncherPaths {
             .find(|p| p.is_file())
     }
 
-    /// Locate a bundled relocatable Python 3.10+ interpreter (or `OPENBF_PYTHON` override).
-    /// Returns `None` when none is bundled (callers may then fall back to `PATH`).
-    pub fn python_bin(&self) -> Option<PathBuf> {
-        if let Some(ov) = std::env::var_os("OPENBF_PYTHON").filter(|s| !s.is_empty()) {
-            return Some(PathBuf::from(ov));
-        }
-        let mut candidates = Vec::new();
-        for root in self
-            .runtime_bin_dir()
-            .into_iter()
-            .chain([self.data_dir.join("tools")])
-        {
-            let py_dir = root.join("python");
-            #[cfg(target_os = "windows")]
-            {
-                candidates.push(py_dir.join("python.exe"));
-                candidates.push(py_dir.join("bin").join("python.exe"));
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                candidates.push(py_dir.join("bin").join("python3"));
-                candidates.push(py_dir.join("bin").join("python"));
-                candidates.push(py_dir.join("python3"));
-            }
-        }
-        candidates.into_iter().find(|p| p.is_file())
-    }
-
     /// The stock bake a mod scan resolves replacements against and a
     /// conversion builds on: the built game, whose archive is the one the
     /// game reads at play time, else a checkout's `engine/assets_baked`.

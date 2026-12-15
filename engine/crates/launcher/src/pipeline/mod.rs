@@ -1,10 +1,10 @@
 //! Native Stage 2 setup pipeline.
 //!
 //! Orchestrates the entire 6-step game build directly in Rust:
-//! 1. Verify inputs & tools (`bake`, base `game`/`openbf` binary, `ffmpeg`, Python for mission gen)
+//! 1. Verify inputs & tools (`bake`, base `game`/`openbf` binary, `ffmpeg`)
 //! 2. Extract PS2 / Xbox ISOs via `bake extract-iso` / `bake extract-xiso`
 //! 3. Extract compiled Lua directly in Rust via `extract_lua`
-//! 4. Generate `missions/*.ron` via embedded `gen_missions.py`
+//! 4. Generate `missions/*.ron` with the missiongen crate, in process
 //! 5. Bake the asset groups that changed directly via `bake` (zero Git Bash) using
 //!    `openbf-launcher --audio-restore-worker` for native Rust audio restoration
 //! 6. Pack into always-split `openbf.exe` (~20 MB) + `openbf.pak` via `--write-pack --split-at 0`
@@ -46,7 +46,6 @@ macro_rules! args {
         [$(::std::ffi::OsString::from(::std::convert::AsRef::<::std::ffi::OsStr>::as_ref(&$arg))),*]
     };
 }
-pub(crate) use args;
 
 /// Environment overrides for a child: `Some` sets the variable, `None` removes it.
 pub type EnvOverrides<'a> = [(&'a str, Option<&'a str>)];
@@ -83,32 +82,6 @@ fn tool_responds(program: impl AsRef<OsStr>, args: &[&str]) -> bool {
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     hide_console(&mut cmd).status().is_ok_and(|s| s.success())
-}
-
-/// A Python 3.10+ interpreter: bundled `bin/python` / `OPENBF_PYTHON` first,
-/// then system `PATH` as a development fallback.
-fn find_python(paths: &LauncherPaths) -> Result<(PathBuf, &'static [&'static str])> {
-    const VERSION_CHECK: &str = "import sys; sys.exit(0 if sys.version_info >= (3, 10) else 1)";
-    if let Some(bundled) = paths.python_bin() {
-        if tool_responds(&bundled, &["-I", "-B", "-c", VERSION_CHECK]) {
-            return Ok((bundled, &[]));
-        }
-        bail!(
-            "bundled Python at {} did not respond as Python 3.10+",
-            bundled.display()
-        );
-    }
-
-    #[cfg(target_os = "windows")]
-    let candidates: &[(&str, &[&str])] = &[("py", &["-3"]), ("python", &[]), ("python3", &[])];
-    #[cfg(not(target_os = "windows"))]
-    let candidates: &[(&str, &[&str])] = &[("python3", &[]), ("python", &[])];
-
-    candidates
-        .iter()
-        .find(|(bin, extra)| tool_responds(bin, &[*extra, &["-c", VERSION_CHECK]].concat()))
-        .map(|(bin, extra)| (PathBuf::from(bin), *extra))
-        .context("Python 3.10+ not found (neither bundled in bin/python nor on PATH)")
 }
 
 fn find_ffmpeg(paths: &LauncherPaths) -> Result<PathBuf> {
@@ -220,8 +193,6 @@ pub struct ExecCtx {
     pub bake_bin: PathBuf,
     pub launcher_exe: PathBuf,
     pub ffmpeg_bin: PathBuf,
-    pub python_bin: PathBuf,
-    pub python_extra: &'static [&'static str],
     pub cancel: Arc<AtomicBool>,
     pub active_children: ActiveChildren,
     next_child_id: std::sync::atomic::AtomicU64,
@@ -241,8 +212,6 @@ impl ExecCtx {
             bake_bin: PathBuf::new(),
             launcher_exe: PathBuf::new(),
             ffmpeg_bin: PathBuf::new(),
-            python_bin: PathBuf::new(),
-            python_extra: &[],
             cancel,
             active_children,
             next_child_id: std::sync::atomic::AtomicU64::new(1),
@@ -358,26 +327,6 @@ impl ExecCtx {
             return Err(err);
         }
         Ok(())
-    }
-
-    /// Run an isolated (`-I`) Python `script` with `args`.
-    pub fn run_python(
-        &self,
-        script: &Path,
-        args: &[impl AsRef<OsStr>],
-        env: &EnvOverrides<'_>,
-    ) -> Result<()> {
-        let mut cmd = Command::new(&self.python_bin);
-        cmd.args(self.python_extra)
-            // -B: never write .pyc into the install, or per-file updates
-            // see changed files and fall back to the full download.
-            .args(["-I", "-B"])
-            .arg(script)
-            .args(args)
-            .env("PYTHONUNBUFFERED", "1");
-        apply_env(&mut cmd, env);
-        let name = script.file_name().unwrap_or(script.as_os_str());
-        self.run_command(cmd, &format!("python {}", name.to_string_lossy()))
     }
 
     /// Run `cmd` to completion, streaming its output to the sink and killing
@@ -522,14 +471,11 @@ pub fn run_setup(
     let launcher_exe = std::env::current_exe().context("locating launcher executable")?;
 
     let ffmpeg_bin = find_ffmpeg(paths)?;
-    let (python_bin, python_extra) = find_python(paths)?;
 
     let ctx = ExecCtx {
         bake_bin,
         launcher_exe,
         ffmpeg_bin,
-        python_bin,
-        python_extra,
         cancel,
         active_children,
         next_child_id: std::sync::atomic::AtomicU64::new(1),
@@ -603,7 +549,7 @@ pub fn run_setup(
     };
     embedded.extract_lua(&ctx, &trees)?;
 
-    // Step 4: generate missions/*.ron via embedded gen_missions.py.
+    // Step 4: generate missions/*.ron with missiongen.
     ctx.step(4, "generating missions");
     let missions_dir = temp.dir.join("missions");
     embedded.generate_missions(&ctx, &plan, &trees, &missions_dir)?;
@@ -838,8 +784,6 @@ mod tests {
             bake_bin: PathBuf::from("bake"),
             launcher_exe: PathBuf::from("openbf-launcher"),
             ffmpeg_bin: PathBuf::from("ffmpeg"),
-            python_bin: PathBuf::from("python3"),
-            python_extra: &[],
             cancel,
             active_children: Arc::new(Mutex::new(Vec::new())),
             next_child_id: std::sync::atomic::AtomicU64::new(1),

@@ -33,6 +33,7 @@ mod render_groups;
 mod render_lookout;
 pub(crate) mod render_offsets;
 mod render_reassembly;
+pub mod render_bounds;
 mod render_recovery;
 mod render_symmetry;
 mod render_textures;

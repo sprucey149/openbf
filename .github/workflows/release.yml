@@ -243,19 +243,15 @@ jobs:
           chmod +x ffmpeg_out/ffmpeg
           python3 -I scripts/build_ffmpeg.py check --binary ffmpeg_out/ffmpeg
 
-      - name: Download pinned CPython and stage Linux release archive
+      - name: Stage Linux release archive
         shell: bash
         run: |
           set -euo pipefail
-          PY_URL="$(python3 -I scripts/release_stage.py python-info --platform linux-x64 --field url)"
-          curl -fsSL -o py.tar.gz "$PY_URL"
-
           python3 -I scripts/release_stage.py stage \
             --platform linux-x64 \
             --launcher engine/target/dist/openbf-launcher \
             --engine engine/target/dist/game \
             --bake engine/target/dist/bake \
-            --python-archive py.tar.gz \
             --ffmpeg ffmpeg_out/ffmpeg \
             --ffmpeg-license ffmpeg_out/FFMPEG_LICENSE.LGPL \
             --ffmpeg-notice ffmpeg_out/FFMPEG_NOTICE.txt \
@@ -352,21 +348,17 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           python -I scripts/build_ffmpeg.py check --binary ffmpeg_out/ffmpeg.exe
 
-      - name: Download pinned CPython and stage Windows release archive
+      - name: Stage Windows release archive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
-          $pyUrl = python -I scripts/release_stage.py python-info --platform windows-x64 --field url
-          curl.exe -fsSL -o py.tar.gz $pyUrl
-
           python -I scripts/release_stage.py stage `
             --platform windows-x64 `
             --launcher engine/target/dist/openbf-launcher.exe `
             --engine engine/target/dist/game.exe `
             --bake engine/target/dist/bake.exe `
-            --python-archive py.tar.gz `
             --ffmpeg ffmpeg_out/ffmpeg.exe `
             --ffmpeg-license ffmpeg_out/FFMPEG_LICENSE.LGPL `
             --ffmpeg-notice ffmpeg_out/FFMPEG_NOTICE.txt `
@@ -411,13 +403,11 @@ jobs:
             exit 1
           fi
 
-      - name: Download pinned CPython and stage macOS release archive
+      - name: Stage macOS release archive
         if: runner.os == 'macOS'
         shell: bash
         run: |
           set -euo pipefail
-          PY_URL="$(python3 -I scripts/release_stage.py python-info --platform macos-arm64 --field url)"
-          curl -fsSL -o py.tar.gz "$PY_URL"
           # The launcher logo for the bundle, drawn by the launcher's own code.
           engine/target/dist/openbf-launcher --write-app-icon app_icon
 
@@ -427,7 +417,6 @@ jobs:
             --launcher engine/target/dist/openbf-launcher \
             --engine engine/target/dist/game \
             --bake engine/target/dist/bake \
-            --python-archive py.tar.gz \
             --ffmpeg ffmpeg_out/ffmpeg \
             --ffmpeg-license ffmpeg_out/FFMPEG_LICENSE.LGPL \
             --ffmpeg-notice ffmpeg_out/FFMPEG_NOTICE.txt \

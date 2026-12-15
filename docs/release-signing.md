@@ -74,10 +74,7 @@ Every published GitHub Release on `sprucey149/openbf` must include:
      and keeps the asset list short.
    - Every platform archive includes `THIRD_PARTY_LICENSES.txt` (generated via
      `cargo-about generate --fail`, so a crate licence missing from
-     `engine/about.toml` stops the release), `licenses/CPYTHON_LICENSE.txt`
-     (the PSF licence; staging and smoke-check fail without it), every
-     licence file the CPython archive ships under `licenses/cpython/`, and
-     the bundled FFmpeg's notices: `licenses/FFMPEG_LICENSE.LGPL` and
+     `engine/about.toml` stops the release) and the bundled FFmpeg's notices: `licenses/FFMPEG_LICENSE.LGPL` and
      `licenses/FFMPEG_NOTICE.txt` (source links, hashes and configure line,
      also appended to `THIRD_PARTY_LICENSES.txt`).
    - Every platform bundles `bin/ffmpeg(.exe)`, so players install nothing for
@@ -94,9 +91,14 @@ Every published GitHub Release on `sprucey149/openbf` must include:
    - On macOS, paths live under `OpenBF.app/Contents/...` (the updater also
      accepts legacy `Contents/...` entries).
    - Archives must hold only regular files and folders. The launcher does not
-     unpack links, so `scripts/release_stage.py` replaces links in the bundled
-     Python with real copies, enforces a forbidden-extension asset guard, and
-     the manifest generator fails on any link.
+     unpack links, so `scripts/release_stage.py` refuses links, enforces a
+     forbidden-extension asset guard, and the manifest generator fails on any
+     link.
+   - Releases after v0.2.0 bundle no Python: setup makes the missions in the
+     launcher itself. Smoke-check refuses an archive with `bin/python/` or a
+     CPython licence. Updating from v0.2.0 works because each version is its
+     own folder: the new one simply has no `bin/python`, and v0.2.0 keeps its
+     own for a rollback.
 3. `SHA256SUMS.txt`:
    - Lowercase SHA-256 checksums covering `release-manifest.json`, every
      platform archive, and every individual delta asset.
@@ -188,7 +190,6 @@ Installed releases live in immutable per-version folders under `<install_root>`:
         openbf-engine(.exe)
         openbf-bake(.exe)
         ffmpeg(.exe)        # the LGPL FFmpeg setup uses (scripts/build_ffmpeg.py)
-        python/...
       .healthy              # Written only after the first presented UI frame
   openbf_data/              # Portable player data, saves, mods, built game/pak
 ```

@@ -56,32 +56,26 @@ pub struct Summary {
     pub provisional: usize,
 }
 
-/// Run the mission generator with the given configuration.
+/// Version of what the generator writes. Raise it by one in the same commit
+/// as any change that alters the generated mission files. The launcher keys
+/// its built game on it, so a bump makes every install regenerate missions.
+pub const VERSION: u32 = 1;
+
+/// Run the mission generator, printing its notes to stdout.
 pub fn run(cfg: &Config) -> Result<Summary> {
+    run_logged(cfg, &mut |line| println!("{line}"))
+}
+
+/// Run the mission generator with the given configuration. Reads no
+/// environment: the CLI folds its env overrides into `cfg`. Notes about
+/// missions left out go to `log`.
+pub fn run_logged(cfg: &Config, log: &mut dyn FnMut(&str)) -> Result<Summary> {
     let mut source_map: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for game in ["bf1", "bf2"] {
-        let env_key = format!("OPENBF_GAMEPLAY_SOURCE_{}", game.to_ascii_uppercase());
-        if let Ok(val) = std::env::var(&env_key) {
-            if !val.is_empty() {
-                source_map.insert(game.to_owned(), PathBuf::from(val));
-            }
-        }
-    }
     for (game, path) in &cfg.gameplay_sources {
         source_map.insert(game.clone(), path.clone());
     }
 
-    let ref_paths: Vec<PathBuf> = if !cfg.gameplay_references.is_empty() {
-        cfg.gameplay_references.clone()
-    } else if let Ok(env_refs) = std::env::var("OPENBF_GAMEPLAY_CORRECTIONS") {
-        std::env::split_paths(&env_refs)
-            .filter(|p| !p.as_os_str().is_empty())
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let references = load_gameplay_references(&ref_paths, &source_map, true)?;
+    let references = load_gameplay_references(&cfg.gameplay_references, &source_map, true)?;
     for game in &cfg.table_only_games {
         if !references.contains_key(game) {
             bail!("--table-only-game {game} requires its canonical mission correction table");
@@ -164,11 +158,11 @@ pub fn run(cfg: &Config) -> Result<Summary> {
             if matches!(mode, "ass" | "1flag" | "ctf") {
                 if let Some(refs) = ctx.references.get(entry.game) {
                     if !refs.missions.contains_key(&ps2.to_ascii_lowercase()) {
-                        println!(
+                        log(&format!(
                             "{}: no correction record for the source, no {} mission",
                             entry.key,
                             mode_name(mode)
-                        );
+                        ));
                         continue;
                     }
                 }
@@ -221,7 +215,9 @@ pub fn run(cfg: &Config) -> Result<Summary> {
     let mut camp_scripts = Vec::new();
     for &(key, game, _planet, era, ps2) in CAMPAIGN_MISSIONS {
         if ctx.load_campaign_script(game, ps2)?.is_none() {
-            println!("{key}: no campaign script {ps2} in the source, no campaign mission");
+            log(&format!(
+                "{key}: no campaign script {ps2} in the source, no campaign mission"
+            ));
             continue;
         }
         let (m, sc) = build_campaign(&ctx, prog_table.as_ref(), key, game, era, ps2)?;

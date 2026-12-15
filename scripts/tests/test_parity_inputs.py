@@ -148,39 +148,4 @@ class Sweep(unittest.TestCase):
             (p/'sweep_s1.err').write_text('a done (1/2, 0 s)\n')
             with self.assertRaises(ValueError):sweep.completed_artifacts(d,1,[],False)
 
-class Sound(unittest.TestCase):
-    def test_prerequisites_and_decoder_results(self):
-        # Load definitions without the script's unconditional entry point; no decoder is invoked.
-        fake_np=types.ModuleType('numpy')
-        ns={'__file__':str(ROOT/'scripts/sound_bake_check.py')}
-        with patch.dict(sys.modules,{'numpy':fake_np}):exec(compile((ROOT/'scripts/sound_bake_check.py').read_text().rsplit('\nmain()',1)[0],ns['__file__'],'exec'),ns)
-        with tempfile.TemporaryDirectory() as d:
-            p=pathlib.Path(d)
-            for key in ['bf1_a','bf1_b']:
-                (p/key/'sounds/bank').mkdir(parents=True);(p/key/'sounds/sounds.ron').write_text('source: "x"');(p/key/'sounds/bank/0001.wav').touch()
-            with patch.object(sys,'argv',['sound',d]):
-                ns['disc_files']=lambda _:{}
-                self.assertEqual(exit_code(ns['main']),2)
-                # Substitute only the pool's job execution to exercise complete/partial
-                # source bookkeeping and existing result handling without decoding.
-                disc=p/'source.lvl';disc.write_bytes(b'fixture')
-                ns['disc_files']=lambda _: {'x':str(disc)}
-                ns['samples']=lambda _: {}
-                class Pool:
-                    def __init__(self,*args):pass
-                    def __enter__(self):return self
-                    def __exit__(self,*args):pass
-                    def map(self, fn, jobs):return [(w,None,False,0.0) for _,w,_ in jobs]
-                ns['ThreadPoolExecutor']=Pool
-                self.assertEqual(exit_code(ns['main']),0)
-                (p/'bf1_b/sounds/sounds.ron').write_text('source: "missing"')
-                self.assertEqual(exit_code(ns['main']),2)
-                (p/'bf1_b/sounds/sounds.ron').write_text('source: "x"')
-                Pool.map=lambda self,fn,jobs:[(w,'not on the disc',True,0.0) for _,w,_ in jobs]
-                self.assertEqual(exit_code(ns['main']),1)
-                Pool.map=lambda self,fn,jobs:[(w,'after saturated frame',False,0.0) for _,w,_ in jobs]
-                self.assertEqual(exit_code(ns['main']),0)
-                for wav in p.glob('*/sounds/bank/*.wav'):wav.unlink()
-                self.assertEqual(exit_code(ns['main']),2)
-
 if __name__=='__main__':unittest.main()

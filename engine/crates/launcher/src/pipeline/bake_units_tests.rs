@@ -9,7 +9,6 @@ fn inputs(formats: &str) -> Inputs {
         donors: "bf2 pc-lvl c".into(),
         dlc: String::new(),
         ffmpeg: "ff".into(),
-        missions: "m".into(),
         ..Inputs::from_formats(formats).unwrap()
     }
 }
@@ -101,12 +100,51 @@ fn keys_are_stable_and_follow_versions_inputs_and_reads() {
         .collect();
     assert_eq!(changed, ["dlc", "sound-names", "catalog"]);
 
-    // The mission files reach common alone (and its readers).
-    let mut i = inputs(FORMATS);
-    i.missions = "m2".into();
-    let f = unit_keys(&i).unwrap();
-    assert_ne!(a[&Unit::Common].key, f[&Unit::Common].key);
-    assert_eq!(a[&Unit::Maps].key, f[&Unit::Maps].key);
+    // Missions are made on every setup, so no key holds them.
+    assert!(a.values().all(|k| !k.fields.contains_key("missions")));
+}
+
+/// Keys as a launcher before missiongen made them: common also held a
+/// digest of the embedded Python mission scripts.
+fn keys_with_mission_scripts(keys: &BTreeMap<Unit, Key>, digest: &str) -> BTreeMap<Unit, Key> {
+    let mut out: BTreeMap<Unit, Key> = BTreeMap::new();
+    for unit in Unit::ORDER {
+        let mut fields = keys[&unit].fields.clone();
+        if unit == Unit::Common {
+            fields.insert("missions".into(), digest.into());
+        }
+        for read in unit.reads() {
+            fields.insert(format!("reads {}", read.name()), out[read].key.clone());
+        }
+        let key = fields_key(&fields);
+        out.insert(unit, Key { key, fields });
+    }
+    out
+}
+
+#[test]
+fn record_from_before_missiongen_reuses_every_unchanged_unit() {
+    let keys = unit_keys(&inputs(FORMATS)).unwrap();
+    let old = keys_with_mission_scripts(&keys, "python-scripts-digest");
+    // The old keys really differ: common and every unit reading it.
+    let differ: Vec<&str> = Unit::ORDER
+        .iter()
+        .filter(|u| old[u].key != keys[u].key)
+        .map(|u| u.name())
+        .collect();
+    assert_eq!(differ, ["common", "sound-names", "catalog"]);
+
+    let last = record_of(&old);
+    let d = decide(&keys, Some(&last), &BTreeSet::new());
+    assert!(baked(&d).is_empty(), "{d:?}");
+
+    // A real change is still seen through an old record.
+    let bumped_keys = unit_keys(&inputs(&bumped("maps"))).unwrap();
+    let d = decide(&bumped_keys, Some(&last), &BTreeSet::new());
+    assert_eq!(baked(&d), ["maps", "check-foliage", "catalog"]);
+    let bumped_keys = unit_keys(&inputs(&bumped("common"))).unwrap();
+    let d = decide(&bumped_keys, Some(&last), &BTreeSet::new());
+    assert_eq!(baked(&d), ["common", "sound-names", "catalog"]);
 }
 
 #[test]

@@ -5,9 +5,10 @@
 //! foliage check). Each unit has a key: its group's version, the extraction
 //! version, the build target, [`PIPELINE_VERSION`], the identities of the
 //! game files it reads ([`super::source_id`]), the ffmpeg build for the units
-//! that encode audio, the embedded mission files for `common`, and the keys of
-//! the units whose output it reads. The bake's own code is not in it: a change
-//! to a group's output raises that group's version (`bake_versions.py`).
+//! that encode audio, and the keys of the units whose output it reads.
+//! Missions are not in any key: setup generates them on every run. The
+//! bake's own code is not in it: a change to a group's output raises that
+//! group's version (`bake_versions.py`).
 //! Texture packs are not in it either: they are applied after the bake, and
 //! the archive keeps the stock originals under `visual_stock/`.
 //!
@@ -178,7 +179,6 @@ pub struct Inputs {
     pub donors: String,
     pub dlc: String,
     pub ffmpeg: String,
-    pub missions: String,
 }
 
 impl Inputs {
@@ -221,7 +221,6 @@ impl Inputs {
         self.donors = donors.join("\n");
         self.dlc = plan.dlc_dir.as_deref().map(tree_id).unwrap_or_default();
         self.ffmpeg = ffmpeg_id(ffmpeg);
-        self.missions = crate::build_stamp::missions_digest();
     }
 }
 
@@ -259,16 +258,45 @@ pub fn unit_keys(inputs: &Inputs) -> Result<BTreeMap<Unit, Key>> {
         if unit.encodes_audio() {
             f.insert("ffmpeg".into(), inputs.ffmpeg.clone());
         }
-        if unit == Unit::Common {
-            f.insert("missions".into(), inputs.missions.clone());
-        }
         for read in unit.reads() {
             f.insert(format!("reads {}", read.name()), keys[read].key.clone());
         }
-        let key = digest_parts(f.iter().flat_map(|(k, v)| [k.as_bytes(), v.as_bytes()]));
+        let key = fields_key(&f);
         keys.insert(unit, Key { key, fields: f });
     }
     Ok(keys)
+}
+
+fn fields_key(f: &Fields) -> String {
+    digest_parts(f.iter().flat_map(|(k, v)| [k.as_bytes(), v.as_bytes()]))
+}
+
+/// Field a key no longer carries. Records written before missiongen held a
+/// digest of the Python mission scripts on common, though common never read
+/// the missions.
+const RETIRED_FIELDS: &[&str] = &["missions"];
+
+/// The last build's keys remade without [`RETIRED_FIELDS`], with each
+/// reader's key following, so such a record still matches unchanged units.
+fn keys_without_retired(last: &Record) -> BTreeMap<Unit, String> {
+    let mut out = BTreeMap::new();
+    for unit in Unit::ORDER {
+        let Some(rec) = last.units.get(unit.name()) else {
+            continue;
+        };
+        let mut f = rec.fields.clone();
+        for name in RETIRED_FIELDS {
+            f.remove(*name);
+        }
+        for read in unit.reads() {
+            let field = f.get_mut(&format!("reads {}", read.name()));
+            if let (Some(v), Some(k)) = (field, out.get(read)) {
+                *v = String::clone(k);
+            }
+        }
+        out.insert(unit, fields_key(&f));
+    }
+    out
 }
 
 /// One unit as the last build left it.
@@ -375,13 +403,15 @@ pub fn decide(
     last: Option<&Record>,
     unusable: &BTreeSet<Unit>,
 ) -> Vec<Decision> {
+    let retired = last.map(keys_without_retired).unwrap_or_default();
     let mut out: Vec<Decision> = Unit::ORDER
         .iter()
         .map(|&unit| {
+            let key = &keys[&unit].key;
             let why = match last.map(|r| r.units.get(unit.name())) {
                 None => Some("no record of the last build's groups".to_owned()),
                 Some(None) => Some("not in the last build's record".to_owned()),
-                Some(Some(rec)) if rec.key != keys[&unit].key => {
+                Some(Some(rec)) if rec.key != *key && retired.get(&unit) != Some(key) => {
                     Some(why_changed(&rec.fields, &keys[&unit].fields))
                 }
                 Some(Some(_)) if unusable.contains(&unit) => {

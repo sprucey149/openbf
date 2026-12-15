@@ -15,7 +15,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-fn chunks(bytes: &[u8]) -> Result<Vec<Chunk<'_>>> {
+pub(super) fn chunks(bytes: &[u8]) -> Result<Vec<Chunk<'_>>> {
     mungefs::content_chunks(mungefs::open(bytes).map_err(|e| anyhow!("{e}"))?)
         .map_err(|e| anyhow!("{e}"))
 }
@@ -38,7 +38,7 @@ fn geometry_names(items: &[Chunk<'_>]) -> BTreeSet<String> {
         .collect()
 }
 
-fn files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+pub(super) fn files(root: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     for entry in std::fs::read_dir(root)? {
         let path = entry?.path();
         if path.is_dir() {
