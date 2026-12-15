@@ -21,7 +21,7 @@ steps, kept for the parity checks.
 | `bake_versions.py` | the landing guard that makes a bake-code change bump its groups or prove them unchanged (the launcher rebakes a group when its version moves) |
 | `extract_lua.py`, `gen_missions.py`, `gameplay_missions.py` | mission files from the mod tools' Lua |
 | `scratch_bake.sh`, `cmp_bake.sh` | bake into a scratch tree, and compare it byte for byte |
-| `world_fingerprint.py` | hash baked gameplay inputs, independently of texture and asset resolution |
+| `cargo xtask alignment fingerprint` | hash baked gameplay inputs, independently of texture and asset resolution |
 | `pack_profiles.sh` | packing several source profiles from one release binary |
 
 The release tools are Rust, in `engine/xtask` (run from `engine/`):
@@ -42,19 +42,16 @@ different pack lookup folder. See [formats and author requirements](../docs/visu
 
 | script | what it does |
 |---|---|
-| `gameplay_table.py` (also `cargo xtask gameplay table`); `cargo xtask gameplay foliage` and `gameplay corrections` | export input values measured in the original game and generate the shared gameplay corrections applied to a player's own files |
-| `version_census.py`, `version_geometry.py`, `version_sky.py`, `version_terrain_play.py` (all also in `cargo xtask version`); `cargo xtask version heights` and `version collision` | measure how editions differ: names and numbers, never assets |
+| `cargo xtask gameplay table`, `gameplay foliage` and `gameplay corrections` | export input values measured in the original game and generate the shared gameplay corrections applied to a player's own files |
+| `version_census.py`, `version_geometry.py`, `version_sky.py` (all also in `cargo xtask version`); `cargo xtask version heights`, `version collision` and `version terrain-play` | measure how editions differ: names and numbers, never assets |
 | `cargo xtask version report` | the measurement receipt |
-| `render_collision_check.py`, `render_scene_surface.py`, `render_model_dependencies.py`, `render_gpu_bounds.py` | require continuous surface certificates for every placed model, LOWD and far extension against the original artwork, charging world draw rounding for every placement; unresolved coverage, opacity, motion or LOD correspondence fails; `gates.py --groups alignment` |
-| `render_contact_check.py`, `render_contact_proxy.py`, `render_contact_groups.py`, `render_query_frame.py` | alternative complete contact-surface proof within 1 cm, with identical active soldier/ordnance domains, complete primitive proxies, outward query-frame bounds and every matching placement; asymmetric or unsupported domains fail unresolved |
-| `render_terrain_check.py`, `render_attachment_check.py` | the alignment gate's required terrain and moving-object receipts; absent or unmeasured inputs fail |
-| `render_alignment_probe.py`, `alignment_known.py` | sampled ordinary-float comparisons against the original game's residual and located open offenders; known entries remain measurable, and in-boundary samples do not establish whole-map reachability or acceptance |
-| `render_alignment_sweep.py` | every placed object, terrain and side vehicle of every map, composed with neighbours and terrain against the original game's own residual and ranked; `--gate` measures five maps, including Citadel and Felucia, with tighter repaired-near-model limits; unlisted in-boundary excess above 0.25 m and unlisted unmeasured placements fail, and bounded outstanding rows allow 5 mm growth on the two added maps (5 cm on the original three); a sampled regression check, not acceptance |
-| `render_input_stability.py` | record every GLB, RON, KTX2 and JSON input, optional sidecar presence and measuring source before and after; changes, missing files or a stale receipt fail |
+| `cargo xtask alignment check`, `cargo xtask alignment validate-report` | require continuous surface certificates for every placed model, LOWD and far extension against the original artwork, charging world draw rounding for every placement; unresolved coverage, opacity, motion or LOD correspondence fails; `gates.py --groups alignment` |
+| contact proof (inside `cargo xtask alignment check`) | alternative complete contact-surface proof within 1 cm, with identical active soldier/ordnance domains, complete primitive proxies, outward query-frame bounds and every matching placement; asymmetric or unsupported domains fail unresolved |
+| `cargo xtask alignment terrain`, `cargo xtask alignment attachments` | the alignment gate's required terrain and moving-object receipts; absent or unmeasured inputs fail |
+| `cargo xtask alignment probe`, `engine/xtask/data/alignment_known.toml` | sampled ordinary-float comparisons against the original game's residual and located open offenders; known entries remain measurable, and in-boundary samples do not establish whole-map reachability or acceptance |
+| `cargo xtask alignment sweep` | every placed object, terrain and side vehicle of every map, composed with neighbours and terrain against the original game's own residual and ranked; `--gate` measures five maps, including Citadel and Felucia, with tighter repaired-near-model limits; unlisted in-boundary excess above 0.25 m and unlisted unmeasured placements fail, and bounded outstanding rows allow 5 mm growth on the two added maps (5 cm on the original three); a sampled regression check, not acceptance |
+| input stability (inside `cargo xtask alignment check`) | record every GLB, RON, KTX2 and JSON input, optional sidecar presence and measuring source before and after; changes, missing files or a stale receipt fail |
 | `data/` | the measurement receipt and the UI dependency list |
-
-| `render_class_inputs.py`, `render_identity_baseline.py` | track placement inputs and identity baselines |
-| `render_terrain_dependencies.py` | verify terrain proof dependencies |
 
 ## Checks
 
