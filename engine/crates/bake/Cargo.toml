@@ -20,7 +20,8 @@ sha2 = "0.10"
 ktx2.workspace = true
 
 [dev-dependencies]
-gltf.workspace = true
+# Tests read GLBs with gltf::import; the shipped crates do not.
+gltf = { workspace = true, features = ["import"] }
 
 [[bin]]
 name = "bake"

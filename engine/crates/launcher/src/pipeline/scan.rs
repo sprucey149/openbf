@@ -93,7 +93,7 @@ pub struct BuildPlan {
 /// Which of a game's copies supplies gameplay data and base assets when
 /// several are chosen: PS2, then Xbox, then PC (`scripts/input_scan.py`
 /// `make_plan`). The others become donors.
-const PRIMARY_ORDER: [Platform; 3] = [Platform::Ps2, Platform::Xbox, Platform::Pc];
+pub(crate) const PRIMARY_ORDER: [Platform; 3] = [Platform::Ps2, Platform::Xbox, Platform::Pc];
 
 /// Validate every copy chosen for `game` and split them into the primary
 /// and its donors. `None` when no copy is chosen.
@@ -202,6 +202,13 @@ fn validate_game_source(game: GameId, platform: Platform, raw: &Path) -> Result<
                     raw.display()
                 );
             }
+            if !has_ps2_system_id(raw)? {
+                bail!(
+                    "{}: {} is not an original PS2 disc image (no PLAYSTATION system ID)",
+                    game.title(),
+                    raw.display()
+                );
+            }
             Ok(GameSource::Ps2Iso(raw.to_path_buf()))
         }
         Platform::Xbox => {
@@ -236,7 +243,7 @@ fn validate_game_source(game: GameId, platform: Platform, raw: &Path) -> Result<
     }
 }
 
-fn check_not_compressed_wrapper(path: &Path) -> Result<()> {
+pub(crate) fn check_not_compressed_wrapper(path: &Path) -> Result<()> {
     let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mut head = [0u8; 16];
     let n = f.read(&mut head)?;
@@ -251,7 +258,7 @@ fn check_not_compressed_wrapper(path: &Path) -> Result<()> {
     Ok(())
 }
 
-fn is_iso9660(path: &Path) -> Result<bool> {
+pub(crate) fn is_iso9660(path: &Path) -> Result<bool> {
     let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let len = f.metadata()?.len();
     if len < 17 * SECTOR {
@@ -263,7 +270,21 @@ fn is_iso9660(path: &Path) -> Result<bool> {
     Ok(&buf == b"\x01CD001\x01")
 }
 
-fn is_xbox_iso(path: &Path) -> Result<bool> {
+/// True when the ISO9660 volume's system ID is PLAYSTATION, as on every
+/// pressed PS2 disc (a PC disc or a rebuilt image has another or none).
+pub(crate) fn has_ps2_system_id(path: &Path) -> Result<bool> {
+    let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
+    if f.metadata()?.len() < 17 * SECTOR {
+        return Ok(false);
+    }
+    f.seek(SeekFrom::Start(16 * SECTOR + 8))?;
+    let mut id = [0u8; 32];
+    f.read_exact(&mut id)?;
+    let end = id.iter().rposition(|b| !matches!(b, b' ' | 0)).map_or(0, |i| i + 1);
+    Ok(&id[..end] == b"PLAYSTATION")
+}
+
+pub(crate) fn is_xbox_iso(path: &Path) -> Result<bool> {
     let mut f = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let len = f.metadata()?.len();
     for base in XBOX_PARTITIONS {
@@ -288,7 +309,7 @@ fn has_ucfb_header(path: &Path) -> bool {
     f.read_exact(&mut head).is_ok() && &head == b"ucfb"
 }
 
-fn looks_like_pc_lvl_dir(dir: &Path, game: GameId) -> bool {
+pub(crate) fn looks_like_pc_lvl_dir(dir: &Path, game: GameId) -> bool {
     let core = ci_path(dir, "CORE.LVL");
     let mission = ci_path(dir, "MISSION.LVL");
     if !has_ucfb_header(&core) || !has_ucfb_header(&mission) {
@@ -320,7 +341,7 @@ fn is_64bit_pe(path: &Path) -> bool {
     machine == 0x8664 || machine == 0xAA64
 }
 
-fn has_remaster_exe_beside(lvl_dir: &Path, stop_at: &Path) -> bool {
+pub(crate) fn has_remaster_exe_beside(lvl_dir: &Path, stop_at: &Path) -> bool {
     let mut cur = lvl_dir.to_path_buf();
     for _ in 0..=3 {
         if let Ok(rd) = std::fs::read_dir(&cur) {
@@ -540,7 +561,7 @@ fn inspect_dlc_lvl(f: &mut File, base: u64, size: u64) -> Result<Option<&'static
     }
 }
 
-fn detect_dlc_file(path: &Path) -> Vec<DlcSource> {
+pub(crate) fn detect_dlc_file(path: &Path) -> Vec<DlcSource> {
     let Ok(mut f) = File::open(path) else {
         return Vec::new();
     };

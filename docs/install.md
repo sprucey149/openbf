@@ -25,8 +25,9 @@ needs, including a small ffmpeg that setup uses to convert the game's sounds
   a retail install. The launcher finds these on its own.
 - **The 64-bit Classic Collection is not supported.** The launcher refuses it
   and says so.
-- **Other copies** can be chosen by hand in Setup. Pick the copy type in the
-  drop-down beside the game, then press **Browse** and choose it.
+- **Other copies** can be added by hand on the **Game files** page. Press
+  **Add folder** for a folder that holds them, or **Add disc image** for a
+  single file. The launcher looks inside and lists what it found.
   Compressed files (zip, 7z, rar, gzip, CSO, ZSO, CHD) are refused: unpack
   them first.
 - **More than one copy of a game** is fine. One supplies the game; the others
@@ -88,14 +89,16 @@ The macOS and Windows builds have no VR in this release.
 
 ## Set up the game
 
-1. Start OpenBF. On first start it looks for PC installs of both games.
-2. Open **Setup**. Each game shows the copy it will use.
-   - Press **Auto-detect** to look again.
-   - Or pick a copy by hand (see [Which copies work](#which-copies-work)).
-3. Press **Build game**. Setup runs six steps, from checking its tools to
-   packing the game, and shows each one. Leave it running. **Cancel** stops
-   it.
-4. When it says "Setup complete", go to **Play**.
+1. Start OpenBF. On first start it looks for PC installs of both games and
+   adds them to **Game files**.
+2. Open **Game files**. Each path in the list shows what the launcher found
+   in it and which copy the build uses. Give a path any name you like.
+   - Press **Find PC installs** to look again.
+   - Or add a folder or file by hand (see [Which copies work](#which-copies-work)).
+3. On **Play**, press **Build game**. Setup runs six steps, from checking its
+   tools to packing the game, and shows each one. Leave it running.
+   **Cancel build** stops it.
+4. When it says "Setup complete", press **Play**.
 
 Nothing from your copy is uploaded. Setup only reads your copy and writes the
 built game into `openbf_data`. Never share the built game: it holds the
@@ -109,8 +112,9 @@ The practical way to get them is the community pack
 on ModDB. Download it and unpack it. Only its two heroes are used, none of its
 maps or other content.
 
-1. In **Options**, next to **DLC Heroes**, choose the pack's `DLC_XBOX` folder.
-2. In **Setup**, press **Build game** (**Rebuild game** if the game is already
+1. On **Game files**, add the pack's `DLC_XBOX` folder. It is listed as the
+   Xbox DLC heroes.
+2. On **Play**, press **Build game** (**Rebuild** if the game is already
    built).
 3. In the game, **DLC Heroes** in Instant Action's Hero Options is on by
    default once they are installed.
@@ -133,10 +137,12 @@ original look. See [visual-packs.md](visual-packs.md).
 
 The launcher checks GitHub for a new release each time it starts.
 
-1. Open **Options**. Under **Updates** it shows the new version, or press
-   **Check for updates**.
-2. Press **Install vX.Y.Z**. It usually downloads only the files that changed.
-3. Restart OpenBF when it says "Restart required". It shows what is new.
+1. When a new version is out, the **Play** page shows "openbf vX.Y.Z is
+   available". **What's new** lists the changes. To look again by hand, use
+   **Check for updates** in **Options**.
+2. Press **Install**. It usually downloads only the files that changed.
+3. When it says "Restart to finish", close the launcher and start it again.
+   It shows what is new.
 4. Press **Play**.
    - When an update changes only the game program, Play brings your built
      game up to date by itself, with no rebuild.
@@ -198,7 +204,7 @@ be rebuilt and need not be kept.
 |---|---|
 | "ffmpeg not found" or "did not respond" | The `bin` folder from the download is missing or blocked. Unpack the download again into the same folder, or see [ffmpeg](#ffmpeg). |
 | "Update needs a rebuild" | Press **Rebuild game**. See [Update](#update). |
-| "Battlefront II is required to build" | Choose a Battlefront II copy in Setup. |
+| "Battlefront II is required to build" | Add a folder or file that holds Battlefront II on **Game files**. |
 | "64-bit Classic Collection is not supported" | Use the classic 2005 PC release. |
 | A chosen file is refused as compressed | Unpack it first, then choose the unpacked file. |
 | macOS: "Move OpenBF.app to Applications" | Move it with Finder, then open it again. |

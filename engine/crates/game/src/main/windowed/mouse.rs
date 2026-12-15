@@ -4,29 +4,19 @@ use super::{App, Screen};
 use winit::event::WindowEvent;
 use winit::window::{Cursor, CursorIcon, CustomCursor, CustomCursorSource};
 
-/// The menu cursor: an SVG in a 32-unit square, rendered at the display's size at startup
-/// (OS cursors take bitmaps; rendering the vector at the exact size keeps it crisp).
-const CURSOR_SVG: &str = include_str!("../../../assets/menu_cursor/menu_cursor.svg");
-/// The click point in the SVG's 32-unit space.
+/// The click point in the cursor art's 32-unit space (`game::menu_cursor`).
 const HOTSPOT: (f32, f32) = (3.0, 3.0);
 
 /// The cursor's pixel size for display scale `scale`: 32 at 1x, never below 32.
+/// Always one of `game::menu_cursor::SIDES`, each drawn exactly from its SVG
+/// (OS cursors take bitmaps; the exact size keeps it crisp).
 fn cursor_px(scale: f64) -> u32 {
     (32.0 * scale.clamp(1.0, 8.0)).round() as u32
 }
 
-/// The cursor rendered at `px` x `px`: straight (not premultiplied) RGBA.
+/// The cursor at `px` x `px`: straight (not premultiplied) RGBA.
 fn render_cursor(px: u32) -> anyhow::Result<Vec<u8>> {
-    let tree = resvg::usvg::Tree::from_str(CURSOR_SVG, &resvg::usvg::Options::default())?;
-    let mut pixmap =
-        resvg::tiny_skia::Pixmap::new(px, px).ok_or_else(|| anyhow::anyhow!("cursor size {px}"))?;
-    let k = px as f32 / tree.size().width();
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_scale(k, k),
-        &mut pixmap.as_mut(),
-    );
-    Ok(pixmap.take_demultiplied())
+    game::menu_cursor::rgba(px).ok_or_else(|| anyhow::anyhow!("cursor size {px}"))
 }
 
 fn cursor_source(px: u32) -> anyhow::Result<CustomCursorSource> {
@@ -700,5 +690,18 @@ mod tests {
         assert_eq!(cursor_px(1.5), 48);
         assert_eq!(cursor_px(2.0), 64);
         assert_eq!(cursor_px(0.5), 32);
+    }
+
+    /// Every display scale draws the cursor at a side whose art ships, and
+    /// the art there is the size asked for.
+    #[test]
+    fn every_display_scale_has_cursor_art() {
+        for scale in [0.5, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 7.99, 8.0, 12.0] {
+            let px = cursor_px(scale);
+            assert!(game::menu_cursor::SIDES.contains(&px), "{scale}: {px}");
+            let rgba = render_cursor(px).unwrap();
+            assert_eq!(rgba.len(), (px * px * 4) as usize, "{scale}");
+        }
+        assert!(render_cursor(31).is_err() && render_cursor(257).is_err());
     }
 }

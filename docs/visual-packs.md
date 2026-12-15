@@ -7,7 +7,7 @@ below, from [Pack manifest v1](#pack-manifest-v1) on.
 
 ## In the launcher
 
-1. Build the game once in **Setup**.
+1. Build the game once on the **Play** page.
 2. Put each pack folder (the folder holding its `pack.json`) in
    `openbf_data/visual_packs/` in your OpenBF folder, beside `mods/`. On the
    **Textures** page, **Open folder** opens it. Grouping folders work as below.

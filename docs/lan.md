@@ -9,8 +9,8 @@ Every player sets up the game from their own copy, as usual.
 All players, **the host included**, need the same OpenBF release. The game
 refuses to connect two different builds and names both.
 
-1. Update the launcher (**Options > Updates**). Everyone should see the same
-   version there.
+1. Update the launcher (the update banner on **Play**). Everyone should see
+   the same version in **Options > Updates**.
 2. After an update, restart OpenBF and press **Play**. Play brings the built
    game up to date by itself, unless the launcher says **Update needs a
    rebuild**: then press **Rebuild game** first.

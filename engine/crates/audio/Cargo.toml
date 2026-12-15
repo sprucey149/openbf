@@ -13,8 +13,8 @@ backend = ["dep:kira", "dep:symphonia", "dep:cpal"]
 
 [dependencies]
 kira = { workspace = true, optional = true }
-# The output stream behind the watchdog (`src/output.rs`): the same cpal
-# kira links.
+# The output stream behind the watchdog (src/output.rs). kira's own cpal
+# backend is off (see the workspace Cargo.toml).
 cpal = { version = "0.15", optional = true }
 symphonia = { version = "0.5", default-features = false, optional = true }
 anyhow = { workspace = true }

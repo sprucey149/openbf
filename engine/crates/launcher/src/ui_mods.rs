@@ -199,7 +199,7 @@ impl LauncherApp {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("Mods")
-                    .font(bold_font(17.0))
+                    .font(bold_font(22.0))
                     .color(TEXT_PRIMARY),
             );
             if snap.scanning {
@@ -1263,7 +1263,7 @@ mod tests {
         }
 
         let mut app = LauncherApp::new(paths.clone(), || {});
-        app.page = Some(Page::Mods);
+        app.page = Page::Mods;
         let ctx = egui::Context::default();
         LauncherApp::configure_style(&ctx);
         let input = egui::RawInput {
@@ -1292,16 +1292,9 @@ mod tests {
             .find(|(t, _)| t == "Refresh")
             .expect("Refresh")
             .1;
-        let bf2_rect = rendered
-            .iter()
-            .find(|(t, _)| t == "Battlefront II")
-            .expect("Battlefront II")
-            .1;
-        // Footer buttons sit at the bottom-left opposite the bottom-right status indicators.
+        // Footer buttons sit at the bottom of the page.
         assert!(open_rect.center().y > WINDOW_HEIGHT - 80.0);
         assert!(refresh_rect.center().y > WINDOW_HEIGHT - 80.0);
-        assert!(open_rect.right() < bf2_rect.left());
-        assert!(refresh_rect.right() < bf2_rect.left());
 
         assert!(!rendered.iter().any(|(t, _)| t.contains("Import Mod")));
         assert!(!rendered.iter().any(|(t, _)| t == "Engine Extensions"));
@@ -1472,7 +1465,7 @@ mod tests {
         }
 
         let mut app = LauncherApp::new(paths, || {});
-        app.page = Some(Page::Mods);
+        app.page = Page::Mods;
         let ctx = egui::Context::default();
         LauncherApp::configure_style(&ctx);
         let input = egui::RawInput {
@@ -1608,7 +1601,7 @@ mod tests {
         .unwrap();
 
         let mut app = LauncherApp::new(paths.clone(), || {});
-        app.page = Some(Page::Mods);
+        app.page = Page::Mods;
         let ctx = egui::Context::default();
         LauncherApp::configure_style(&ctx);
         let input = egui::RawInput {
@@ -1734,7 +1727,7 @@ mod tests {
         meta.save_atomic(&cache_dir).unwrap();
 
         let mut app = LauncherApp::new(paths, || {});
-        app.page = Some(Page::Mods);
+        app.page = Page::Mods;
 
         let ctx = egui::Context::default();
         LauncherApp::configure_style(&ctx);
@@ -1845,7 +1838,7 @@ mod tests {
             f.set_len(12 * 1024 * 1024).unwrap();
         }
         let mut app = LauncherApp::new(paths, || {});
-        app.page = Some(Page::Mods);
+        app.page = Page::Mods;
 
         let ctx = egui::Context::default();
         LauncherApp::configure_style(&ctx);

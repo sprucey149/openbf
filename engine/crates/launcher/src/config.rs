@@ -1,14 +1,14 @@
 //! Persistent launcher configuration (`openbf_data/launcher.ron`).
 //!
-//! Stores the Battlefront I and Battlefront II source paths (one per platform
-//! for each game, so a PC install, a PS2 disc and an Xbox disc can all feed
-//! one build), the platform each game's picker shows, optional DLC heroes
-//! folder, and preferred graphics API override. Writes are atomic (`.tmp`
+//! Stores the player's labelled game file paths (folders or disc images the
+//! launcher scans, see `sources.rs`) and preferred graphics API override.
+//! The per-game sources the pipeline builds from are worked out from those
+//! paths at run time and saved beside them for older launchers; a file from
+//! before the path list is converted on load. Writes are atomic (`.tmp`
 //! then rename) so an interrupted save never leaves a partial config behind.
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -112,33 +112,6 @@ impl SourceConfig {
                 }
             })
     }
-
-    /// The picker's title: every platform with a path plus the one shown, in
-    /// [`Platform::ALL`] order, each flagged true when it is the one shown.
-    pub fn title_parts(&self) -> Vec<(Platform, bool)> {
-        Platform::ALL
-            .into_iter()
-            .filter(|p| *p == self.platform || self.paths.contains_key(p))
-            .map(|p| (p, p == self.platform))
-            .collect()
-    }
-
-    /// Short display label for the shown platform's read-only path field.
-    pub fn display_name(&self) -> Cow<'_, str> {
-        path_label(self.active_path())
-    }
-}
-
-/// A picked path's file name for a read-only field (the whole path when it
-/// has none, "Not selected" when nothing is picked).
-fn path_label(path: Option<&Path>) -> Cow<'_, str> {
-    let Some(path) = path else {
-        return Cow::Borrowed("Not selected");
-    };
-    match path.file_name().and_then(|n| n.to_str()) {
-        Some(name) if !name.is_empty() => Cow::Borrowed(name),
-        _ => path.to_string_lossy(),
-    }
 }
 
 /// Optional `WGPU_BACKEND` override passed when launching `openbf`.
@@ -188,9 +161,24 @@ impl GraphicsApi {
     }
 }
 
+/// One path in the player's game files list.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GamePath {
+    pub label: String,
+    pub path: PathBuf,
+}
+
 /// Full launcher state persisted in `openbf_data/launcher.ron`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherConfig {
+    /// The player's game files: every folder or disc image to scan.
+    #[serde(default)]
+    pub game_paths: Vec<GamePath>,
+    /// The copies the build reads, worked out from `game_paths` by
+    /// `sources::select` (or set by the headless flags). Still written, so
+    /// an older launcher (a rollback after a failed update) keeps building
+    /// from the same copies; read back only to convert a file without
+    /// `game_paths`.
     #[serde(default)]
     pub bf1: SourceConfig,
     #[serde(default)]
@@ -212,6 +200,9 @@ pub struct LauncherConfig {
     /// (pack names as the launcher lists them). Packs are on by default.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_visual_packs: BTreeSet<String>,
+    /// True when `load` converted an older per-game file (save it again).
+    #[serde(skip)]
+    pub migrated_from_slots: bool,
 }
 
 impl LauncherConfig {
@@ -229,6 +220,7 @@ impl LauncherConfig {
             Some(mut config) => {
                 config.bf1.migrate_legacy();
                 config.bf2.migrate_legacy();
+                config.migrate_slots();
                 config
             }
             None => {
@@ -237,6 +229,40 @@ impl LauncherConfig {
                 Self::default()
             }
         }
+    }
+
+    /// Turn an older file's per-game slots into labelled paths, one per
+    /// distinct path, e.g. "Battlefront II PC". The slots stay filled so
+    /// the build works before the first scan.
+    fn migrate_slots(&mut self) {
+        if !self.game_paths.is_empty() {
+            return;
+        }
+        let before = self.game_paths.len();
+        let mut add = |label: String, path: &Path| {
+            if !self.game_paths.iter().any(|g| g.path == path) {
+                self.game_paths.push(GamePath {
+                    label,
+                    path: path.to_path_buf(),
+                });
+            }
+        };
+        for (game, source) in [("Battlefront II", &self.bf2), ("Battlefront", &self.bf1)] {
+            for (platform, path) in source.sources() {
+                add(format!("{game} {}", platform.label()), path);
+            }
+        }
+        if let Some(dlc) = &self.dlc_dir {
+            add("DLC heroes".to_owned(), dlc);
+        }
+        self.migrated_from_slots = self.game_paths.len() > before;
+    }
+
+    /// Fill the build's sources from scans of `game_paths` (in list order).
+    pub fn apply_selection(&mut self, selection: crate::sources::Selection) {
+        self.bf1 = selection.bf1;
+        self.bf2 = selection.bf2;
+        self.dlc_dir = selection.dlc_dir;
     }
 
     /// Save config atomically to `path`.
@@ -254,11 +280,6 @@ impl LauncherConfig {
         std::fs::write(&tmp, text).with_context(|| format!("writing {}", tmp.display()))?;
         std::fs::rename(&tmp, path).with_context(|| format!("replacing {}", path.display()))?;
         Ok(())
-    }
-
-    /// Short display label for the optional DLC Heroes directory.
-    pub fn dlc_display_name(&self) -> Cow<'_, str> {
-        path_label(self.dlc_dir.as_deref())
     }
 }
 
@@ -297,17 +318,23 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("openbf_data").join("launcher.ron");
 
-        let mut bf2 = SourceConfig::single(Platform::Pc, "/games/SWBF2");
-        bf2.set_path(Platform::Ps2, PathBuf::from("/games/bf2.iso"));
         let cfg = LauncherConfig {
-            bf1: SourceConfig::single(Platform::Ps2, "/games/bf1.iso"),
-            bf2,
-            dlc_dir: Some(PathBuf::from("/games/DLC_XBOX")),
+            game_paths: vec![
+                GamePath {
+                    label: "bf games original".to_owned(),
+                    path: PathBuf::from("/games"),
+                },
+                GamePath {
+                    label: String::new(),
+                    path: PathBuf::from("/discs/bf2.iso"),
+                },
+            ],
             graphics_api: GraphicsApi::Vulkan,
             group_maps_by_source: true,
             last_seen_version: Some("0.2.0".to_owned()),
             auto_detect_done: true,
             disabled_visual_packs: BTreeSet::from(["upscaled/endor".to_owned()]),
+            ..LauncherConfig::default()
         };
         cfg.save(&path).expect("save config");
         let loaded = LauncherConfig::load(&path);
@@ -338,7 +365,89 @@ mod tests {
             SourceConfig::single(Platform::Pc, "/games/SWBF2")
         );
         loaded.save(&path).unwrap();
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("path:"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("path: Some"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn per_game_slot_files_convert_to_labelled_paths() {
+        let dir =
+            std::env::temp_dir().join(format!("openbf_launcher_slot_cfg_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("launcher.ron");
+        // A launcher.ron as the per-slot launchers wrote it.
+        std::fs::write(
+            &path,
+            r#"(
+    bf1: (
+        platform: Ps2,
+        paths: {
+            Ps2: "/games/bf1.iso",
+        },
+    ),
+    bf2: (
+        platform: Pc,
+        paths: {
+            Pc: "/games/SWBF2",
+            Ps2: "/games/bf2.iso",
+            Xbox: "/games/bf2x.iso",
+        },
+    ),
+    dlc_dir: Some("/games/DLC_XBOX"),
+    graphics_api: Vulkan,
+    group_maps_by_source: true,
+    last_seen_version: Some("0.1.0"),
+    auto_detect_done: true,
+)"#,
+        )
+        .unwrap();
+        let loaded = LauncherConfig::load(&path);
+        let got: Vec<(&str, &str)> = loaded
+            .game_paths
+            .iter()
+            .map(|g| (g.label.as_str(), g.path.to_str().unwrap()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Battlefront II PC", "/games/SWBF2"),
+                ("Battlefront II PS2", "/games/bf2.iso"),
+                ("Battlefront II Xbox", "/games/bf2x.iso"),
+                ("Battlefront PS2", "/games/bf1.iso"),
+                ("DLC heroes", "/games/DLC_XBOX"),
+            ]
+        );
+        assert!(loaded.migrated_from_slots);
+        // The slots still feed a build until the first scan.
+        assert_eq!(loaded.bf2.path(Platform::Xbox), Some(Path::new("/games/bf2x.iso")));
+        assert_eq!(loaded.dlc_dir.as_deref(), Some(Path::new("/games/DLC_XBOX")));
+        assert_eq!(loaded.graphics_api, GraphicsApi::Vulkan);
+        assert!(loaded.group_maps_by_source && loaded.auto_detect_done);
+
+        // Written back with the path list, and read back without converting
+        // again.
+        loaded.save(&path).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("game_paths"), "{text}");
+        let again = LauncherConfig::load(&path);
+        assert!(!again.migrated_from_slots);
+        assert_eq!(again.game_paths, loaded.game_paths);
+        assert_eq!(again.bf2, loaded.bf2);
+
+        // A launcher from before the path list (a rollback after a failed
+        // update) still reads the copies from the new file.
+        #[derive(Deserialize)]
+        struct SlotLauncher {
+            bf1: SourceConfig,
+            bf2: SourceConfig,
+            dlc_dir: Option<PathBuf>,
+        }
+        let old: SlotLauncher = ron::from_str(&text).expect("older launcher reads it");
+        assert_eq!(old.bf2, loaded.bf2);
+        assert_eq!(old.bf1, loaded.bf1);
+        assert_eq!(old.dlc_dir, loaded.dlc_dir);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -349,10 +458,6 @@ mod tests {
         source.platform = Platform::Ps2;
         assert_eq!(source.active_path(), None);
         assert_eq!(source.path(Platform::Pc), Some(Path::new("/games/SWBF2")));
-        assert_eq!(
-            source.title_parts(),
-            [(Platform::Pc, false), (Platform::Ps2, true)]
-        );
         source.set_path(Platform::Ps2, PathBuf::from("/games/bf2.iso"));
         source.set_path(Platform::Xbox, PathBuf::from("/games/bf2x.iso"));
         assert_eq!(source.sources().count(), 3);
@@ -360,14 +465,6 @@ mod tests {
         assert_eq!(
             source.sources().map(|(p, _)| p).collect::<Vec<_>>(),
             [Platform::Pc, Platform::Xbox]
-        );
-        assert_eq!(
-            source.title_parts(),
-            [
-                (Platform::Pc, false),
-                (Platform::Ps2, true),
-                (Platform::Xbox, false)
-            ]
         );
     }
 

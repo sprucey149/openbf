@@ -527,8 +527,8 @@ impl Pump {
     }
 }
 
-/// The system's default output through cpal (what kira's default backend
-/// opens).
+/// The system's default output through cpal (the device kira's own cpal
+/// backend would open; that backend is not built).
 #[derive(Default)]
 pub struct Cpal;
 

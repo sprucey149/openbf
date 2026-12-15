@@ -40,7 +40,7 @@ impl LauncherApp {
         ui.horizontal(|ui| {
             ui.label(
                 egui::RichText::new("Texture packs")
-                    .font(bold_font(17.0))
+                    .font(bold_font(22.0))
                     .color(TEXT_PRIMARY),
             );
             if self.surveying_packs {

@@ -6,9 +6,14 @@ license.workspace = true
 
 [dev-dependencies]
 core = { path = "../core", features = ["route-fixtures"] }
+# roster tests read GLBs with gltf::import; the game itself does not.
+gltf = { workspace = true, features = ["import"] }
 bake = { path = "../bake" }
 mungefs = { path = "../mungefs" }
 sha2 = "0.10"
+# The button icons' and menu cursor's SVGs, drawn by the test that checks and
+# rewrites their pre-rendered PNGs (src/prerendered.rs); the game reads the PNGs.
+resvg = { version = "0.49", default-features = false }
 
 [dependencies]
 image.workspace = true
@@ -25,8 +30,6 @@ net = { path = "../net" }
 openbf_vr = { path = "../openbf_vr", optional = true }
 glam.workspace = true
 winit.workspace = true
-# The menu cursor is an SVG, rendered at the display's size at startup (no fonts or images needed).
-resvg = { version = "0.49", default-features = false }
 gilrs.workspace = true
 anyhow.workspace = true
 ron.workspace = true
@@ -36,7 +39,7 @@ zstd.workspace = true
 gltf.workspace = true
 ktx2.workspace = true
 wgpu.workspace = true
-# The shell movie's frames (card BSHLA): already in the tree through `image`.
+# The shell movie's frames (card BSHLA).
 zune-jpeg = "0.5"
 # Join Game's LAN search asks every network adapter's broadcast address
 # (issue #168): the adapter list and netmasks, which std does not give.

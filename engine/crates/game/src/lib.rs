@@ -57,6 +57,7 @@ pub mod layout;
 pub mod local_seats;
 pub mod map_boundary;
 pub mod matchlog;
+pub mod menu_cursor;
 pub mod minimap;
 pub mod mission;
 pub mod mods_runtime;
@@ -69,6 +70,8 @@ pub mod objective_census;
 pub mod pause;
 pub mod player_names;
 pub mod point_light;
+#[cfg(test)]
+mod prerendered;
 pub mod profile;
 pub mod quality_governor;
 pub mod render_blend;

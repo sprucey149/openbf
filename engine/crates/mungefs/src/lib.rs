@@ -1,5 +1,7 @@
 //! Offline reader for PS2 `ucfb` (LVL) containers. Runtime never touches this;
-//! only the `bake` tool does. Formats per audit A2 (analysis/a2-bake-formats.md).
+//! the `bake` tool and the launcher do (the launcher for mod scanning and
+//! the packed correction tables in corrections.rs). Formats per audit A2
+//! (analysis/a2-bake-formats.md).
 //!
 //! Container: chunks of [4-byte tag][u32 LE payload size][payload][pad to 4].
 //! Tags are either 4 ASCII chars ("tex_", "NAME", ...) or the FNV-1a-32 hash
@@ -13,6 +15,7 @@ pub mod cloth;
 pub mod coll;
 mod coll_fan;
 pub mod config;
+pub mod corrections;
 pub mod entity;
 pub mod foley;
 pub mod foliage;

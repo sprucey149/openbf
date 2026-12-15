@@ -1,7 +1,7 @@
 //! Static and skinned GLB readers and their CPU-side mesh data.
 
 use super::{CpuMesh, SpecPass};
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -52,9 +52,7 @@ pub fn load_skinned_glb(path: &Path) -> Result<SkinnedAsset> {
 
 pub(super) fn decode_skinned_glb(path: &Path) -> Result<SkinnedAsset> {
     use crate::skin::{BoneXform, Clip, Skeleton};
-    let (doc, buffers, _) =
-        gltf::import_slice(pak::read(path).with_context(|| path.display().to_string())?)
-            .map_err(|e| anyhow!("{e}"))?;
+    let (doc, bin) = read_glb(path)?;
     let skin = doc
         .skins()
         .next()
@@ -115,7 +113,7 @@ pub(super) fn decode_skinned_glb(path: &Path) -> Result<SkinnedAsset> {
         .filter_map(|n| n.mesh())
         .flat_map(|m| m.primitives());
     for prim in prims {
-        let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+        let reader = prim.reader(|_| Some(&bin[..]));
         let base = mesh.positions.len() as u32;
         let vertex_start = mesh.positions.len();
         mesh.positions.extend(
@@ -191,7 +189,7 @@ pub(super) fn decode_skinned_glb(path: &Path) -> Result<SkinnedAsset> {
             let Some(&bone) = joint_of_node.get(&ch.target().node().index()) else {
                 continue;
             };
-            let reader = ch.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            let reader = ch.reader(|_| Some(&bin[..]));
             let times: Vec<f32> = reader
                 .read_inputs()
                 .ok_or_else(|| anyhow!("no sampler input"))?
@@ -257,9 +255,7 @@ pub fn load_glb_joints(path: &Path) -> Result<(CpuMesh, Vec<[u8; 4]>)> {
 }
 
 pub(super) fn decode_glb_joints(path: &Path) -> Result<(CpuMesh, Vec<[u8; 4]>)> {
-    let (doc, buffers, _) =
-        gltf::import_slice(pak::read(path).with_context(|| path.display().to_string())?)
-            .map_err(|e| anyhow!("{e}"))?;
+    let (doc, bin) = read_glb(path)?;
     let mut joints: Vec<[u8; 4]> = Vec::new();
     let mut mesh = CpuMesh {
         positions: vec![],
@@ -316,7 +312,7 @@ pub(super) fn decode_glb_joints(path: &Path) -> Result<(CpuMesh, Vec<[u8; 4]>)> 
             mesh.vis_top = e.vis_top.or(mesh.vis_top);
         }
         for prim in m.primitives() {
-            let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
+            let reader = prim.reader(|_| Some(&bin[..]));
             let base = mesh.positions.len() as u32;
             let vertex_start = mesh.positions.len();
             mesh.positions.extend(
@@ -402,6 +398,34 @@ fn light_of(light: Option<&str>) -> render::LightPath {
         Some("unscaled") => P::Unscaled,
         _ => P::Lit,
     }
+}
+
+/// A GLB's document and its BIN chunk. The only buffer allowed is buffer 0
+/// in the BIN chunk: external files and data URIs are rejected, as in
+/// presentation.rs. A second BIN buffer would alias the first, so it is
+/// rejected too (import_slice failed on it as well).
+fn read_glb(path: &Path) -> Result<(gltf::Document, Vec<u8>)> {
+    let raw = pak::read(path).with_context(|| path.display().to_string())?;
+    let gltf::Gltf { document, blob } =
+        gltf::Gltf::from_slice(&raw).map_err(|e| anyhow!("{}: {e}", path.display()))?;
+    let bin = blob.unwrap_or_default();
+    for b in document.buffers() {
+        ensure!(
+            b.index() == 0 && matches!(b.source(), gltf::buffer::Source::Bin),
+            "{}: buffer {} is not the GLB BIN chunk (external or data URI buffers are unsupported)",
+            path.display(),
+            b.index()
+        );
+        ensure!(
+            bin.len() >= b.length(),
+            "{}: BIN chunk is {} bytes, buffer {} needs {}",
+            path.display(),
+            bin.len(),
+            b.index(),
+            b.length()
+        );
+    }
+    Ok((document, bin))
 }
 
 /// The fields of a GLB material's `extras` the runtime reads (`bake::glb`).
@@ -534,5 +558,68 @@ mod tests {
                 None => assert!(loaded.is_err(), "accepted non-boolean contact flag {value}"),
             }
         }
+    }
+
+    /// Reads a GLB built from a JSON chunk and an optional BIN chunk.
+    fn read_test_glb(
+        tag: &str,
+        json: &[u8],
+        bin: Option<&[u8]>,
+    ) -> Result<(gltf::Document, Vec<u8>)> {
+        let mut json = json.to_vec();
+        while json.len() % 4 != 0 {
+            json.push(b' ');
+        }
+        let bin_len = bin.map_or(0, |b| 8 + b.len());
+        let mut glb = Vec::new();
+        for v in [
+            0x46546c67u32,
+            2,
+            (12 + 8 + json.len() + bin_len) as u32,
+            json.len() as u32,
+            0x4e4f534a,
+        ] {
+            glb.extend(v.to_le_bytes());
+        }
+        glb.extend(json);
+        if let Some(b) = bin {
+            glb.extend((b.len() as u32).to_le_bytes());
+            glb.extend(0x004e4942u32.to_le_bytes());
+            glb.extend(b);
+        }
+        let name = format!("openbf-{tag}-{}.glb", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, glb).unwrap();
+        let loaded = read_glb(&path);
+        std::fs::remove_file(&path).unwrap();
+        loaded
+    }
+
+    /// A buffer outside the BIN chunk is refused with a clear error.
+    #[test]
+    fn glb_reader_rejects_uri_buffers() {
+        let json = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4,"uri":"data:application/octet-stream;base64,AAAAAA=="}]}"#;
+        let err = read_test_glb("uri", json, None).expect_err("data URI buffer accepted");
+        assert!(err.to_string().contains("not the GLB BIN chunk"), "{err}");
+    }
+
+    /// One BIN buffer is read; a second one would alias it and is refused.
+    #[test]
+    fn glb_reader_takes_one_bin_buffer() {
+        let one = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4}]}"#;
+        let (_, bin) = read_test_glb("bin1", one, Some(&[1, 2, 3, 4])).unwrap();
+        assert_eq!(bin, [1, 2, 3, 4]);
+        let two = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":4},{"byteLength":4}]}"#;
+        let err = read_test_glb("bin2", two, Some(&[1, 2, 3, 4]))
+            .expect_err("second BIN buffer accepted");
+        assert!(
+            err.to_string()
+                .contains("buffer 1 is not the GLB BIN chunk"),
+            "{err}"
+        );
+        let short = br#"{"asset":{"version":"2.0"},"buffers":[{"byteLength":8}]}"#;
+        let err =
+            read_test_glb("short", short, Some(&[1, 2, 3, 4])).expect_err("short BIN accepted");
+        assert!(err.to_string().contains("buffer 0 needs 8"), "{err}");
     }
 }

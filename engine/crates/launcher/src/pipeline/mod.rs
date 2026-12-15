@@ -5,7 +5,7 @@
 //! 2. Extract PS2 / Xbox ISOs via `bake extract-iso` / `bake extract-xiso`
 //! 3. Extract compiled Lua directly in Rust via `extract_lua`
 //! 4. Generate `missions/*.ron` via embedded `gen_missions.py`
-//! 5. Bake every active asset group directly via `bake` (zero Git Bash) using
+//! 5. Bake the asset groups that changed directly via `bake` (zero Git Bash) using
 //!    `openbf-launcher --audio-restore-worker` for native Rust audio restoration
 //! 6. Pack into always-split `openbf.exe` (~20 MB) + `openbf.pak` via `--write-pack --split-at 0`
 //!
@@ -14,10 +14,13 @@
 //! fails, or is cancelled so the game folder stays minimal and clean.
 
 pub mod audio_restore;
+pub mod bake_reuse;
+pub mod bake_units;
 pub mod extract_lua;
 pub mod missions;
 pub mod rebake;
 pub mod scan;
+pub mod source_id;
 
 use crate::config::LauncherConfig;
 use crate::paths::{LauncherPaths, EXE_SUFFIX};
@@ -605,9 +608,8 @@ pub fn run_setup(
     let missions_dir = temp.dir.join("missions");
     embedded.generate_missions(&ctx, &plan, &trees, &missions_dir)?;
 
-    // Step 5: bake all asset groups natively (zero Git Bash, Rust audio restore).
-    ctx.step(5, "baking game assets");
-    rebake::run_all_bake_groups(&ctx, &plan, &trees, &embedded)?;
+    // Step 5: bake the asset groups that changed; reuse the rest (bake_reuse).
+    let bake_record = bake_reuse::bake_assets(&ctx, &paths.game_out, &plan, &trees, &embedded)?;
 
     // Step 6: pack into split openbf.exe (~20 MB) + openbf.pak, with any
     // enabled texture packs. No packs adds nothing to the archive.
@@ -632,8 +634,22 @@ pub fn run_setup(
     // Drop temp workspace explicitly so cleanup errors (if any) happen before "Setup complete".
     drop(temp);
 
-    // Record what built it, so an update can tell the game is stale.
-    match crate::build_stamp::write(&paths.game_out, &base_game_bin, &ctx.bake_bin) {
+    // Record what built it, so an update can tell the game is stale, and
+    // which files each bake unit wrote, so the next setup can reuse them.
+    let groups = bake_record.and_then(|r| match r.save(&paths.game_out) {
+        Ok(digest) => Some(digest),
+        Err(e) => {
+            ctx.log(&format!("bake group record not written: {e:#}"));
+            None
+        }
+    });
+    let stamp = crate::build_stamp::write_with_groups(
+        &paths.game_out,
+        &base_game_bin,
+        &ctx.bake_bin,
+        groups,
+    );
+    match stamp {
         Ok(_) => {}
         Err(e) if paths.is_bundled_release() => {
             return Err(e).context("writing the build stamp");
@@ -846,6 +862,7 @@ mod tests {
             engine_sha256: "e".into(),
             data_key: "k".into(),
             bake_formats: "{}".into(),
+            bake_groups: None,
         }
         .save(&out_exe)
         .unwrap();

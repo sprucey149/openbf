@@ -3,12 +3,11 @@
 //! follows, and the icons themselves. `ui::input_icons` is the lookup the
 //! screens call; this module feeds it and answers its `icon_*` sheet names.
 //!
-//! The icons are SVG text, compiled in and rasterized the first time a prompt
-//! shows one at a size; `HudView` keeps the texture from then on, so a menu
-//! frame pays for a table lookup only. Sources and licences:
-//! `assets/input_icons/README.md`.
+//! The icons are SVGs, pre-rendered to PNGs that are compiled in and boxed
+//! down the first time a prompt shows one at a size; `HudView` keeps the
+//! texture from then on, so a menu frame pays for a table lookup only.
+//! Sources and licences: `assets/input_icons/README.md`.
 
-use core::fmath::FloatExt;
 use serde::{Deserialize, Serialize};
 use ui::input_icons::{IconSet, Icons, PadButton};
 use winit::event::{ElementState, WindowEvent};
@@ -265,98 +264,124 @@ impl DeviceTracker {
     }
 }
 
+/// One icon's art. `file` is its SVG under `assets/input_icons` without the
+/// extension, the source of truth. The game reads the PNGs beside it in
+/// `rendered/`: that SVG drawn at each of [`RENDER_SIDES`], holes filled, as
+/// premultiplied RGBA (the module `prerendered` makes and checks them).
+pub(crate) struct Art {
+    /// The sheet names that draw it.
+    pub(crate) sheets: &'static [&'static str],
+    #[cfg(test)]
+    pub(crate) file: &'static str,
+    pngs: [&'static [u8]; 2],
+}
+
+macro_rules! art {
+    ([$($sheet:literal),+], $dir:literal, $file:literal) => {
+        Art {
+            sheets: &[$($sheet),+],
+            #[cfg(test)]
+            file: concat!($dir, "/", $file),
+            pngs: [
+                include_bytes!(concat!(
+                    "../assets/input_icons/", $dir, "/rendered/", $file, "_192.png"
+                )),
+                include_bytes!(concat!(
+                    "../assets/input_icons/", $dir, "/rendered/", $file, "_256.png"
+                )),
+            ],
+        }
+    };
+}
+
 macro_rules! kenney {
-    ($file:literal) => {
-        include_str!(concat!("../assets/input_icons/kenney/", $file, ".svg"))
+    ([$($sheet:literal),+], $file:literal) => {
+        art!([$($sheet),+], "kenney", $file)
     };
 }
 
 macro_rules! drawn {
-    ($file:literal) => {
-        include_str!(concat!("../assets/input_icons/drawn/", $file, ".svg"))
+    ([$($sheet:literal),+], $file:literal) => {
+        art!([$($sheet),+], "drawn", $file)
     };
 }
 
-/// A sheet's SVG. The disc's own PS2 sheets are here too: a bake that lacks
+/// Every icon. The disc's own PS2 sheets are here too: a bake that lacks
 /// them draws PlayStation symbols, not nothing. The original Xbox's come from
 /// the player's disc when baked (`bake::xbox_icons`); these are what shows
 /// otherwise: its face and White / Black buttons drawn for this project, the
 /// rest shared with the Xbox One.
-fn svg(sheet: &str) -> Option<&'static str> {
-    Some(match sheet {
-        "icon_ps_cross" | "btna" => kenney!("playstation_button_color_cross"),
-        "icon_ps_circle" => kenney!("playstation_button_color_circle"),
-        "icon_ps_square" => kenney!("playstation_button_color_square"),
-        "icon_ps_triangle" | "btnb" => kenney!("playstation_button_color_triangle"),
-        "icon_ps_l1" => kenney!("playstation_trigger_l1"),
-        "icon_ps_r1" => kenney!("playstation_trigger_r1"),
-        "icon_ps_l2" => kenney!("playstation_trigger_l2"),
-        "icon_ps_r2" => kenney!("playstation_trigger_r2"),
-        "icon_ps_l3" => kenney!("playstation_stick_l_press"),
-        "icon_ps_r3" => kenney!("playstation_stick_r_press"),
-        "icon_ps_dpad" | "btn_directional_pad" => kenney!("playstation_dpad_all"),
-        "icon_ps_dpad_lr" | "btn_directional_pad_lr" => kenney!("playstation_dpad_horizontal"),
-        "icon_ps_dpad_up" => kenney!("playstation_dpad_up"),
-        "icon_ps_dpad_down" => kenney!("playstation_dpad_down"),
-        "icon_ps_dpad_left" => kenney!("playstation_dpad_left"),
-        "icon_ps_dpad_right" => kenney!("playstation_dpad_right"),
-        "icon_ps2_select" => kenney!("playstation3_button_select"),
-        "icon_ps2_start" => kenney!("playstation3_button_start"),
-        "icon_ds4_share" => kenney!("playstation4_button_share"),
-        "icon_ds4_options" => kenney!("playstation4_button_options"),
-        "icon_ds5_create" => kenney!("playstation5_button_create"),
-        "icon_ds5_options" => kenney!("playstation5_button_options"),
+pub(crate) static ARTS: [Art; 53] = [
+    kenney!(["icon_ps_cross", "btna"], "playstation_button_color_cross"),
+    kenney!(["icon_ps_circle"], "playstation_button_color_circle"),
+    kenney!(["icon_ps_square"], "playstation_button_color_square"),
+    kenney!(["icon_ps_triangle", "btnb"], "playstation_button_color_triangle"),
+    kenney!(["icon_ps_l1"], "playstation_trigger_l1"),
+    kenney!(["icon_ps_r1"], "playstation_trigger_r1"),
+    kenney!(["icon_ps_l2"], "playstation_trigger_l2"),
+    kenney!(["icon_ps_r2"], "playstation_trigger_r2"),
+    kenney!(["icon_ps_l3"], "playstation_stick_l_press"),
+    kenney!(["icon_ps_r3"], "playstation_stick_r_press"),
+    kenney!(["icon_ps_dpad", "btn_directional_pad"], "playstation_dpad_all"),
+    kenney!(["icon_ps_dpad_lr", "btn_directional_pad_lr"], "playstation_dpad_horizontal"),
+    kenney!(["icon_ps_dpad_up"], "playstation_dpad_up"),
+    kenney!(["icon_ps_dpad_down"], "playstation_dpad_down"),
+    kenney!(["icon_ps_dpad_left"], "playstation_dpad_left"),
+    kenney!(["icon_ps_dpad_right"], "playstation_dpad_right"),
+    kenney!(["icon_ps2_select"], "playstation3_button_select"),
+    kenney!(["icon_ps2_start"], "playstation3_button_start"),
+    kenney!(["icon_ds4_share"], "playstation4_button_share"),
+    kenney!(["icon_ds4_options"], "playstation4_button_options"),
+    kenney!(["icon_ds5_create"], "playstation5_button_create"),
+    kenney!(["icon_ds5_options"], "playstation5_button_options"),
+    kenney!(["icon_xbone_a"], "xbox_button_color_a"),
+    kenney!(["icon_xbone_b"], "xbox_button_color_b"),
+    kenney!(["icon_xbone_x"], "xbox_button_color_x"),
+    kenney!(["icon_xbone_y"], "xbox_button_color_y"),
+    kenney!(["icon_xbone_lb"], "xbox_lb"),
+    kenney!(["icon_xbone_rb"], "xbox_rb"),
+    kenney!(["icon_xbone_lt", "icon_duke_l"], "xbox_lt"),
+    kenney!(["icon_xbone_rt", "icon_duke_r"], "xbox_rt"),
+    kenney!(["icon_xbone_l3", "icon_duke_l3"], "xbox_stick_l_press"),
+    kenney!(["icon_xbone_r3", "icon_duke_r3"], "xbox_stick_r_press"),
+    kenney!(["icon_xbone_view"], "xbox_button_view"),
+    kenney!(["icon_xbone_menu"], "xbox_button_menu"),
+    kenney!(["icon_duke_back"], "xbox_button_back"),
+    kenney!(["icon_duke_start"], "xbox_button_start"),
+    kenney!(["icon_xbone_dpad", "icon_duke_dpad"], "xbox_dpad_all"),
+    kenney!(["icon_xbone_dpad_lr", "icon_duke_dpad_lr"], "xbox_dpad_horizontal"),
+    kenney!(["icon_xbone_dpad_up", "icon_duke_dpad_up"], "xbox_dpad_up"),
+    kenney!(["icon_xbone_dpad_down", "icon_duke_dpad_down"], "xbox_dpad_down"),
+    kenney!(["icon_xbone_dpad_left", "icon_duke_dpad_left"], "xbox_dpad_left"),
+    kenney!(["icon_xbone_dpad_right", "icon_duke_dpad_right"], "xbox_dpad_right"),
+    drawn!(["icon_duke_a"], "duke_a"),
+    drawn!(["icon_duke_b"], "duke_b"),
+    drawn!(["icon_duke_x"], "duke_x"),
+    drawn!(["icon_duke_y"], "duke_y"),
+    drawn!(["icon_duke_white"], "duke_white"),
+    drawn!(["icon_duke_black"], "duke_black"),
+    kenney!(["icon_kb_enter"], "keyboard_enter"),
+    kenney!(["icon_kb_backspace"], "keyboard_backspace"),
+    kenney!(["icon_kb_space"], "keyboard_space"),
+    kenney!(["icon_kb_arrows"], "keyboard_arrows_all"),
+    kenney!(["icon_kb_arrows_lr"], "keyboard_arrows_horizontal"),
+];
 
-        "icon_xbone_a" => kenney!("xbox_button_color_a"),
-        "icon_xbone_b" => kenney!("xbox_button_color_b"),
-        "icon_xbone_x" => kenney!("xbox_button_color_x"),
-        "icon_xbone_y" => kenney!("xbox_button_color_y"),
-        "icon_xbone_lb" => kenney!("xbox_lb"),
-        "icon_xbone_rb" => kenney!("xbox_rb"),
-        "icon_xbone_lt" | "icon_duke_l" => kenney!("xbox_lt"),
-        "icon_xbone_rt" | "icon_duke_r" => kenney!("xbox_rt"),
-        "icon_xbone_l3" | "icon_duke_l3" => kenney!("xbox_stick_l_press"),
-        "icon_xbone_r3" | "icon_duke_r3" => kenney!("xbox_stick_r_press"),
-        "icon_xbone_view" => kenney!("xbox_button_view"),
-        "icon_xbone_menu" => kenney!("xbox_button_menu"),
-        "icon_duke_back" => kenney!("xbox_button_back"),
-        "icon_duke_start" => kenney!("xbox_button_start"),
-        "icon_xbone_dpad" | "icon_duke_dpad" => kenney!("xbox_dpad_all"),
-        "icon_xbone_dpad_lr" | "icon_duke_dpad_lr" => kenney!("xbox_dpad_horizontal"),
-        "icon_xbone_dpad_up" | "icon_duke_dpad_up" => kenney!("xbox_dpad_up"),
-        "icon_xbone_dpad_down" | "icon_duke_dpad_down" => kenney!("xbox_dpad_down"),
-        "icon_xbone_dpad_left" | "icon_duke_dpad_left" => kenney!("xbox_dpad_left"),
-        "icon_xbone_dpad_right" | "icon_duke_dpad_right" => kenney!("xbox_dpad_right"),
-
-        "icon_duke_a" => drawn!("duke_a"),
-        "icon_duke_b" => drawn!("duke_b"),
-        "icon_duke_x" => drawn!("duke_x"),
-        "icon_duke_y" => drawn!("duke_y"),
-        "icon_duke_white" => drawn!("duke_white"),
-        "icon_duke_black" => drawn!("duke_black"),
-
-        "icon_kb_enter" => kenney!("keyboard_enter"),
-        "icon_kb_backspace" => kenney!("keyboard_backspace"),
-        "icon_kb_space" => kenney!("keyboard_space"),
-        "icon_kb_arrows" => kenney!("keyboard_arrows_all"),
-        "icon_kb_arrows_lr" => kenney!("keyboard_arrows_horizontal"),
-        _ => return None,
-    })
+/// The art `sheet` draws with.
+fn art(sheet: &str) -> Option<&'static Art> {
+    ARTS.iter().find(|a| a.sheets.contains(&sheet))
 }
 
 /// The sizes icons are rasterized at. The HUD's sampler has no mips, so a sheet
 /// far larger than its quad aliases and one smaller goes soft: [`icon_px`] picks
 /// the next size up, and the short list bounds what a dragged window can upload.
-const ICON_SIZES: [u32; 8] = [24, 32, 48, 64, 96, 128, 192, 256];
-/// The share of the sheet an icon's ink fills: the disc's own icons fill
-/// theirs, Kenney's stand inside a margin.
-const ICON_FILL: f32 = 0.96;
-/// What shows through an icon's enclosed cut-outs. Kenney's letters and symbols
-/// are holes in the button, which over a grey backdrop read as grey on colour.
-const HOLE: [u8; 3] = [16, 18, 22];
+pub(crate) const ICON_SIZES: [u32; 8] = [24, 32, 48, 64, 96, 128, 192, 256];
 /// The side an icon's holes are found at: a thin stroke at a small size has no
 /// fully opaque texel to stop the search.
-const HOLE_SEARCH_PX: u32 = 192;
+pub(crate) const HOLE_SEARCH_PX: u32 = 192;
+/// The sides an icon is drawn at before the box down to its size: the
+/// smallest multiple of each of [`ICON_SIZES`] at least [`HOLE_SEARCH_PX`].
+pub(crate) const RENDER_SIDES: [u32; 2] = [192, 256];
 
 /// The size to rasterize an icon drawn `drawn` window pixels high.
 pub fn icon_px(drawn: f32) -> u32 {
@@ -368,73 +393,33 @@ pub fn icon_px(drawn: f32) -> u32 {
 
 /// Whether `sheet` is one of the icons [`rasterize`] can draw.
 pub fn has_art(sheet: &str) -> bool {
-    svg(sheet).is_some()
+    art(sheet).is_some()
 }
 
-/// Back an image's enclosed transparent texels with [`HOLE`], in place.
-/// `premul` is premultiplied RGBA, `side` texels square. Everything the image's
-/// edge reaches through less than full alpha, the outer soft rim among it, stays.
-fn fill_holes(premul: &mut [u8], side: usize) {
-    let mut outside = vec![false; side * side];
-    let mut todo: Vec<usize> = (0..side)
-        .flat_map(|i| [i, side * (side - 1) + i, side * i, side * i + side - 1])
-        .collect();
-    while let Some(at) = todo.pop() {
-        if outside[at] || premul[at * 4 + 3] == 255 {
-            continue;
-        }
-        outside[at] = true;
-        let (x, y) = (at % side, at / side);
-        if x > 0 {
-            todo.push(at - 1);
-        }
-        if x + 1 < side {
-            todo.push(at + 1);
-        }
-        if y > 0 {
-            todo.push(at - side);
-        }
-        if y + 1 < side {
-            todo.push(at + side);
-        }
-    }
-    for (p, out) in premul.as_chunks_mut::<4>().0.iter_mut().zip(outside) {
-        if !out && p[3] < 255 {
-            let rest = 255 - u32::from(p[3]);
-            for (c, hole) in p.iter_mut().zip(HOLE) {
-                *c += (u32::from(hole) * rest / 255) as u8;
-            }
-            p[3] = 255;
-        }
-    }
+/// Where the PNG of the icon `file` drawn `side` square lives, from this crate.
+#[cfg(test)]
+pub(crate) fn png_path(file: &str, side: u32) -> std::path::PathBuf {
+    let (dir, name) = file.split_once('/').unwrap();
+    format!("assets/input_icons/{dir}/rendered/{name}_{side}.png").into()
+}
+
+/// A PNG's pixels as RGBA8 bytes, exactly as stored; `None` unless it decodes
+/// to `side` square.
+pub(crate) fn png_rgba(png: &[u8], side: u32) -> Option<Vec<u8>> {
+    let image = image::load_from_memory_with_format(png, image::ImageFormat::Png).ok()?;
+    let rgba = image.into_rgba8();
+    (rgba.dimensions() == (side, side)).then(|| rgba.into_raw())
 }
 
 /// `sheet` at `px` square as straight-alpha RGBA8 with its size; `None` when it
-/// is not one of the icons, or its SVG fails to parse.
+/// is not one of the icons or `px` is not one of [`ICON_SIZES`].
 pub fn rasterize(sheet: &str, px: u32) -> Option<(Vec<u8>, u32, u32)> {
-    let tree = resvg::usvg::Tree::from_str(svg(sheet)?, &resvg::usvg::Options::default()).ok()?;
     let scale = HOLE_SEARCH_PX.div_ceil(px).max(1);
     let big = px * scale;
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(big, big)?;
-    let ink = tree.root().abs_stroke_bounding_box();
-    let side = big as f32;
-    let k = side * ICON_FILL / ink.width().fmax(ink.height());
-    let at = |start: f32, len: f32| (side - len * k) * 0.5 - start * k;
-    resvg::render(
-        &tree,
-        resvg::tiny_skia::Transform::from_row(
-            k,
-            0.0,
-            0.0,
-            k,
-            at(ink.x(), ink.width()),
-            at(ink.y(), ink.height()),
-        ),
-        &mut pixmap.as_mut(),
-    );
-    fill_holes(pixmap.data_mut(), big as usize);
+    let at = RENDER_SIDES.iter().position(|side| *side == big)?;
+    let data = png_rgba(art(sheet)?.pngs[at], big)?;
     // Down to `px`, a box over premultiplied texels, then straight alpha.
-    let (scale, px_us, data) = (scale as usize, px as usize, pixmap.data());
+    let (scale, px_us) = (scale as usize, px as usize);
     let mut rgba = Vec::with_capacity(px_us * px_us * 4);
     for y in 0..px_us {
         for x in 0..px_us {

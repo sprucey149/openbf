@@ -230,31 +230,18 @@ fn tables() -> Result<&'static [Table]> {
     static TABLES: OnceLock<Result<Vec<Table>, String>> = OnceLock::new();
     let result = TABLES.get_or_init(|| {
         [
-            (
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf1-pc.json"),
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf1-pc-programs.json"),
-            ),
-            (
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf1-xbox.json"),
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf1-xbox-programs.json"),
-            ),
-            (
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf2-pc.json"),
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf2-pc-programs.json"),
-            ),
-            (
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf2-pc-gog.json"),
-                include_str!(
-                    "../../manifest/data/gameplay/corrections-v1/bf2-pc-gog-programs.json"
-                ),
-            ),
-            (
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf2-xbox.json"),
-                include_str!("../../manifest/data/gameplay/corrections-v1/bf2-xbox-programs.json"),
-            ),
+            ("bf1-pc.json", "bf1-pc-programs.json"),
+            ("bf1-xbox.json", "bf1-xbox-programs.json"),
+            ("bf2-pc.json", "bf2-pc-programs.json"),
+            ("bf2-pc-gog.json", "bf2-pc-gog-programs.json"),
+            ("bf2-xbox.json", "bf2-xbox-programs.json"),
         ]
         .into_iter()
         .map(|(text, programs)| {
+            // Embedded once, packed, in mungefs::corrections.
+            let text = mungefs::corrections::file(text).ok_or("missing correction table")?;
+            let programs =
+                mungefs::corrections::file(programs).ok_or("missing correction programs")?;
             let mut table: Table = serde_json::from_str(text).map_err(|e| e.to_string())?;
             let programs: program::Programs =
                 serde_json::from_str(programs).map_err(|e| e.to_string())?;

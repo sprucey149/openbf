@@ -14,6 +14,7 @@ pub mod mods_worker;
 pub mod paths;
 pub mod pipeline;
 pub mod runner;
+pub mod sources;
 pub mod ui;
 pub mod ui_mods;
 pub mod updater;

@@ -1,8 +1,9 @@
 //! Embedded mission-generation and Lua-extraction helper.
 //!
-//! Embeds the exact Python mission scripts and correction JSONs inside
-//! `openbf-launcher` via `include_str!` and materializes them inside the
-//! setup's temporary staging directory (which is deleted once packing finishes),
+//! Embeds the exact Python mission scripts (via `include_str!`) and correction
+//! JSONs (packed once in mungefs::corrections) inside `openbf-launcher` and
+//! materializes them inside the setup's temporary staging directory (which is
+//! deleted once packing finishes),
 //! keeping the game folder completely free of `scripts/` and `engine/` clutter.
 
 use super::extract_lua;
@@ -49,32 +50,23 @@ const EMBEDDED_PY: &[(&str, &str)] = &[
     ),
 ];
 
-const EMBEDDED_CORRECTIONS: &[(&str, &str)] = &[
-    (
-        "bf1-pc.json",
-        include_str!("../../../manifest/data/gameplay/corrections-v1/bf1-pc.json"),
-    ),
-    (
-        "bf1-xbox.json",
-        include_str!("../../../manifest/data/gameplay/corrections-v1/bf1-xbox.json"),
-    ),
-    (
-        "bf2-pc.json",
-        include_str!("../../../manifest/data/gameplay/corrections-v1/bf2-pc.json"),
-    ),
-    (
-        "bf2-pc-campaign.json",
-        include_str!("../../../manifest/data/gameplay/corrections-v1/bf2-pc-campaign.json"),
-    ),
-    (
-        "bf2-xbox.json",
-        include_str!("../../../manifest/data/gameplay/corrections-v1/bf2-xbox.json"),
-    ),
-    (
-        "bf2-xbox-campaign.json",
-        include_str!("../../../manifest/data/gameplay/corrections-v1/bf2-xbox-campaign.json"),
-    ),
+/// Correction tables the mission scripts read, in build stamp order. The text
+/// is embedded once, packed, in mungefs::corrections.
+const EMBEDDED_CORRECTIONS: &[&str] = &[
+    "bf1-pc.json",
+    "bf1-xbox.json",
+    "bf2-pc.json",
+    "bf2-pc-campaign.json",
+    "bf2-xbox.json",
+    "bf2-xbox-campaign.json",
 ];
+
+fn embedded_corrections() -> impl Iterator<Item = (&'static str, &'static str)> {
+    EMBEDDED_CORRECTIONS.iter().map(|name| {
+        let body = mungefs::corrections::file(name).expect("correction table is embedded");
+        (*name, body)
+    })
+}
 
 const BF1_LUA_LVLS: &[(&str, &str)] = &[
     ("mission", "MISSION.LVL"),
@@ -94,8 +86,8 @@ const BF2_LUA_LVLS: &[(&str, &str)] = &[
 pub(crate) fn embedded_files() -> impl Iterator<Item = (&'static str, &'static str)> {
     EMBEDDED_PY
         .iter()
-        .chain(EMBEDDED_CORRECTIONS)
         .map(|(name, body)| (*name, *body))
+        .chain(embedded_corrections())
 }
 
 /// Materialized copies of the embedded mission scripts inside the setup temp dir.
@@ -116,7 +108,7 @@ impl MaterializedMissions {
             std::fs::write(scripts_dir.join(name), body)
                 .with_context(|| format!("writing embedded {name}"))?;
         }
-        for (name, body) in EMBEDDED_CORRECTIONS {
+        for (name, body) in embedded_corrections() {
             std::fs::write(corrections_dir.join(name), body)
                 .with_context(|| format!("writing embedded {name}"))?;
         }
@@ -252,6 +244,33 @@ impl MaterializedMissions {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    // The build stamp hashes these names and bodies in this order. They must
+    // match the files on disk exactly, as the old plain embed did, so existing
+    // installs see the same data key.
+    #[test]
+    fn embedded_corrections_match_files_in_stamp_order() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../manifest/data/gameplay/corrections-v1");
+        let names: Vec<&str> = embedded_corrections().map(|(name, _)| name).collect();
+        assert_eq!(
+            names,
+            [
+                "bf1-pc.json",
+                "bf1-xbox.json",
+                "bf2-pc.json",
+                "bf2-pc-campaign.json",
+                "bf2-xbox.json",
+                "bf2-xbox-campaign.json",
+            ]
+        );
+        for (name, body) in embedded_corrections() {
+            let disk = std::fs::read(dir.join(name)).unwrap();
+            assert!(body.as_bytes() == disk.as_slice(), "{name} differs from disk");
+        }
+        let all: Vec<&str> = embedded_files().map(|(name, _)| name).collect();
+        assert_eq!(&all[EMBEDDED_PY.len()..], names.as_slice());
+    }
 
     #[test]
     fn materialized_embedded_py_modules_all_import_cleanly() {

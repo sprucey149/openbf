@@ -42,13 +42,14 @@ egui = "0.33"
 egui-wgpu = "0.33"
 egui-winit = "0.33"
 gilrs = { version = "0.11", features = ["serde-serialize"] }
-kira = "0.10"
+# No mp3 (no game sound is mp3) and no cpal: the audio crate drives cpal itself.
+kira = { version = "0.10", default-features = false, features = ["ogg", "flac", "wav"] }
 flate2 = "1"
 zstd = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ron = "0.10"
-gltf = { version = "1", features = ["extras"] }
+gltf = { version = "1", default-features = false, features = ["extras", "names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 png = "0.17"
 ktx2 = "0.4"

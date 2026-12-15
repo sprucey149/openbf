@@ -181,46 +181,25 @@ fn lvl_files(dir: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// Run the full asset bake (equivalent to `rebake.sh` across every active group).
-pub fn run_all_bake_groups(
-    ctx: &ExecCtx,
-    plan: &BuildPlan,
-    trees: &BakeTrees,
-    missions: &MaterializedMissions,
-) -> Result<()> {
-    std::fs::create_dir_all(&trees.out_dir)
-        .with_context(|| format!("creating {}", trees.out_dir.display()))?;
-
-    bake_tat(ctx, trees)?;
-    bake_common(ctx, plan, trees, missions)?;
-    bake_sides(ctx, trees)?;
-    bake_dlc(ctx, plan, trees)?;
-    bake_classes(ctx, trees)?;
-    bake_sounds(ctx, trees)?;
-    bake_global_sound(ctx, trees)?;
-    bake_load_screens(ctx, trees)?;
-    bake_maps(ctx, trees)?;
-    bake_beep(ctx, trees)?;
-    check_foliage(ctx, plan, trees)?;
-    bake_stock_catalog(ctx, plan, trees)?;
-    Ok(())
+pub(super) fn bake_tat1(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+    let Some(b1) = &trees.bf1 else {
+        return Ok(());
+    };
+    ctx.log("== TAT1 (BF1) ==");
+    ctx.run_bake(
+        &with_donor(
+            vec![
+                "map".into(),
+                s(&ci_path(b1, "TAT/TAT1.LVL")),
+                s(&trees.out_dir.join("tat1")),
+            ],
+            trees.donors.lvl(GameId::Bf1, "TAT/TAT1.LVL"),
+        ),
+        &[],
+    )
 }
 
-fn bake_tat(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
-    if let Some(b1) = &trees.bf1 {
-        ctx.log("== TAT1 (BF1) ==");
-        ctx.run_bake(
-            &with_donor(
-                vec![
-                    "map".into(),
-                    s(&ci_path(b1, "TAT/TAT1.LVL")),
-                    s(&trees.out_dir.join("tat1")),
-                ],
-                trees.donors.lvl(GameId::Bf1, "TAT/TAT1.LVL"),
-            ),
-            &[],
-        )?;
-    }
+pub(super) fn bake_tat2(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== TAT2 (BF2) ==");
     ctx.run_bake(
         &with_donor(
@@ -235,7 +214,7 @@ fn bake_tat(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     )
 }
 
-fn bake_common(
+pub(super) fn bake_common(
     ctx: &ExecCtx,
     plan: &BuildPlan,
     trees: &BakeTrees,
@@ -438,7 +417,7 @@ fn bake_common(
     Ok(())
 }
 
-fn bake_sides(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_sides(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== soldiers + weapons + vehicles ==");
     let a2 = ci_path(&trees.bf2, "INGAME.LVL");
     let a2_str = s(&a2);
@@ -869,7 +848,7 @@ fn bake_side_effects(ctx: &ExecCtx, root: &Path, side_out: &Path, game: &str) ->
     Ok(())
 }
 
-fn bake_dlc(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_dlc(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
     let Some(dlc_dir) = &plan.dlc_dir else {
         return Ok(());
     };
@@ -931,7 +910,7 @@ fn bake_dlc(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
     Ok(())
 }
 
-fn bake_classes(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_classes(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== entity/weapon classes ==");
     let classes_dir = trees.out_dir.join("classes");
     std::fs::create_dir_all(&classes_dir)?;
@@ -1034,7 +1013,7 @@ fn map_sound_job(
     Some(vec![args])
 }
 
-fn bake_sounds(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_sounds(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== map & resident sound banks (parallel) ==");
     let d1 = trees.donors.sound_bank(GameId::Bf1);
     let d2 = trees.donors.sound_bank(GameId::Bf2);
@@ -1104,8 +1083,10 @@ fn bake_sounds(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
         s(&c2),
         s(&trees.out_dir.join("core_bf2")),
     ]]);
-    ctx.run_parallel_bakes(&sound_jobs)?;
+    ctx.run_parallel_bakes(&sound_jobs)
+}
 
+pub(super) fn bake_sound_names(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== sound names ==");
     let lua_paths = if trees.bf1.is_some() {
         format!(
@@ -1130,7 +1111,7 @@ fn bake_sounds(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.run_bake(&args, &[])
 }
 
-fn bake_global_sound(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_global_sound(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== global VO streams ==");
     let audio_dir = trees.out_dir.join("audio");
     std::fs::create_dir_all(&audio_dir)?;
@@ -1162,7 +1143,7 @@ fn bake_global_sound(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     Ok(())
 }
 
-fn bake_load_screens(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_load_screens(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== load screens ==");
     if let Some(b1) = &trees.bf1 {
         ctx.run_bake(
@@ -1208,7 +1189,7 @@ fn bake_load_screens(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     )
 }
 
-fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     ctx.log("== other ground maps (parallel) ==");
     let mut ground_jobs: Vec<Vec<Vec<String>>> = Vec::new();
     if let Some(b1) = &trees.bf1 {
@@ -1295,7 +1276,7 @@ fn bake_maps(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     Ok(())
 }
 
-fn bake_beep(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_beep(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     if let Some(b1) = &trees.bf1 {
         ctx.log("== BF1 loading beep ==");
         ctx.run_bake(
@@ -1310,7 +1291,7 @@ fn bake_beep(ctx: &ExecCtx, trees: &BakeTrees) -> Result<()> {
     Ok(())
 }
 
-fn check_foliage(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
+pub(super) fn check_foliage(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
     let mut args = vec!["check-foliage".into(), s(&trees.out_dir)];
     if let Some(bf1) = &plan.bf1 {
         if !matches!(bf1, GameSource::Ps2Iso(_)) {
@@ -1333,7 +1314,7 @@ fn platform_key(p: Platform) -> &'static str {
     }
 }
 
-fn bake_stock_catalog(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
+pub(super) fn bake_stock_catalog(ctx: &ExecCtx, plan: &BuildPlan, trees: &BakeTrees) -> Result<()> {
     ctx.log("== stock resource catalog ==");
     let out = s(&trees.out_dir);
     let bf2_plat = platform_key(plan.bf2.platform());

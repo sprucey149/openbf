@@ -1,7 +1,7 @@
 //! Native `openbf-launcher` binary entry point (winit + wgpu + egui).
 //!
-//! Opens a frameless `740×450` desktop window using the workspace's existing
-//! `winit`/`wgpu`/`egui` stack. A `UserEvent::Wake` proxy lets the background
+//! Opens a resizable desktop window with the system's own frame using the
+//! workspace's existing `winit`/`wgpu`/`egui` stack. A `UserEvent::Wake` proxy lets the background
 //! setup thread trigger repaints on new progress lines with zero polling.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -9,7 +9,9 @@
 use anyhow::{Context, Result};
 use egui_wgpu::ScreenDescriptor;
 use launcher::paths::LauncherPaths;
-use launcher::ui::{HostActions, LauncherApp, WINDOW_HEIGHT, WINDOW_WIDTH};
+use launcher::ui::{
+    HostActions, LauncherApp, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH, WINDOW_HEIGHT, WINDOW_WIDTH,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
@@ -200,10 +202,21 @@ impl ApplicationHandler<UserEvent> for Host {
             return;
         }
         let attrs = Window::default_attributes()
-            .with_title("openbf — launcher")
+            .with_title("openbf launcher")
             .with_inner_size(LogicalSize::new(WINDOW_WIDTH as f64, WINDOW_HEIGHT as f64))
-            .with_resizable(false)
-            .with_decorations(false);
+            .with_min_inner_size(LogicalSize::new(
+                MIN_WINDOW_WIDTH as f64,
+                MIN_WINDOW_HEIGHT as f64,
+            ))
+            .with_resizable(true)
+            .with_decorations(true);
+        // App id (Wayland) and WM_CLASS (X11), so a desktop file can match it.
+        #[cfg(target_os = "linux")]
+        let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
+            attrs,
+            "openbf-launcher",
+            "openbf-launcher",
+        );
         let window = Arc::new(
             event_loop
                 .create_window(attrs)
@@ -276,12 +289,6 @@ impl ApplicationHandler<UserEvent> for Host {
             }
             WindowEvent::RedrawRequested => {
                 let (actions, repaint_after) = gpu.render(&mut self.app);
-                if actions.drag_window {
-                    let _ = gpu.window.drag_window();
-                }
-                if actions.minimize {
-                    gpu.window.set_minimized(true);
-                }
                 if actions.launch_and_close && !self.app.is_installing_update() {
                     gpu.window.set_visible(false);
                     self.app.stop_build_for_exit();
@@ -335,6 +342,10 @@ fn main() -> Result<()> {
             "--headless-setup" => {
                 return run_headless_setup(&args[1..]);
             }
+            "--scan" => {
+                run_scan(&args[1..]);
+                return Ok(());
+            }
             _ => {}
         }
     }
@@ -377,6 +388,34 @@ impl launcher::pipeline::ProgressSink for StdoutSink {
     fn on_line(&self, line: &str) {
         println!("{line}");
     }
+}
+
+/// `--scan <path>...`: print what each game files path holds and which
+/// copies a build would use, as the Game files page shows it.
+fn run_scan(roots: &[String]) {
+    use launcher::sources::{scan_path, select, shown_below};
+    let mut scans: Vec<_> = roots.iter().map(|r| scan_path(r.as_ref())).collect();
+    let selection = select(&mut scans);
+    for scan in &scans {
+        println!("{}", scan.root.display());
+        if scan.missing {
+            println!("  not found");
+        }
+        for copy in &scan.copies {
+            let shown = shown_below(&scan.root, &copy.path);
+            println!("  {} ({shown}): {:?}", copy.title(), copy.used);
+        }
+        for skip in &scan.skipped {
+            let shown = shown_below(&scan.root, &skip.path);
+            println!("  not used: {shown} is {}", skip.why);
+        }
+        if scan.cut_short {
+            println!("  stopped early at the scan limit");
+        }
+    }
+    println!("bf2: {:?}", selection.bf2);
+    println!("bf1: {:?}", selection.bf1);
+    println!("dlc: {:?}", selection.dlc_dir);
 }
 
 /// `--<bf1|bf2>-<pc|ps2|xbox>` as its game and platform. A game may be

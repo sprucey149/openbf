@@ -56,6 +56,11 @@ pub struct BuildStamp {
     pub data_key: String,
     /// `bake format-versions` as printed (for reports only).
     pub bake_formats: String,
+    /// Digest of the per-unit bake record beside the game
+    /// (`pipeline::bake_units`), so the next setup can reuse unchanged units.
+    /// Absent in stamps from v0.2.0 and older: that game bakes in full once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bake_groups: Option<String>,
 }
 
 /// What the launcher should do before Play.
@@ -195,6 +200,18 @@ pub fn data_key(bake_formats: &str) -> String {
     hex(&h.finalize())
 }
 
+/// Digest of the embedded mission scripts and correction files alone.
+pub fn missions_digest() -> String {
+    let mut h = Sha256::new();
+    for (name, body) in crate::pipeline::missions::embedded_files() {
+        for bytes in [name.as_bytes(), body.as_bytes()] {
+            h.update((bytes.len() as u64).to_le_bytes());
+            h.update(bytes);
+        }
+    }
+    hex(&h.finalize())
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -328,6 +345,16 @@ pub fn check(paths: &LauncherPaths) -> Freshness {
 
 /// Write the stamp for a game just built from `base_engine` with `bake_bin`.
 pub fn write(game_out: &Path, base_engine: &Path, bake_bin: &Path) -> Result<BuildStamp> {
+    write_with_groups(game_out, base_engine, bake_bin, None)
+}
+
+/// [`write`], naming the per-unit bake record written beside the game.
+pub fn write_with_groups(
+    game_out: &Path,
+    base_engine: &Path,
+    bake_bin: &Path,
+    bake_groups: Option<String>,
+) -> Result<BuildStamp> {
     let formats = bake_formats(bake_bin)?;
     let stamp = BuildStamp {
         schema: SCHEMA,
@@ -335,6 +362,7 @@ pub fn write(game_out: &Path, base_engine: &Path, bake_bin: &Path) -> Result<Bui
         engine_sha256: sha256_file(base_engine)?,
         data_key: data_key(&formats),
         bake_formats: formats,
+        bake_groups,
     };
     stamp.save(game_out)?;
     Ok(stamp)
@@ -385,6 +413,7 @@ mod tests {
             engine_sha256: "e".into(),
             data_key: key.into(),
             bake_formats: "{}".into(),
+            bake_groups: None,
         }
     }
 
