@@ -19,6 +19,7 @@ extensions = { path = "../extensions" }
 flate2 = { workspace = true }
 mungefs = { path = "../mungefs" }
 pak = { path = "../pak" }
+png = { workspace = true }
 pollster = { workspace = true }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 ron = { workspace = true }
@@ -30,3 +31,6 @@ ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] 
 wgpu = { workspace = true }
 winit = { workspace = true }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+png = { workspace = true }

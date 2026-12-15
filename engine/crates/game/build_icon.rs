@@ -3,10 +3,11 @@
 //! `engine/branding_baked/windows/openbf.ico` with `scripts/make_icons.py`, and
 //! names that file in `OPENBF_ICON` when it runs cargo. `rc.exe` compiles it into
 //! `openbf.res` under `OUT_DIR`, and the `cargo:rustc-link-arg-bin` here hands that
-//! resource to `link.exe`, so `game.exe` (and the launcher, whose build script includes
-//! this file) carries the icon in its resource directory
+//! resource to `link.exe`, so `game.exe` carries the icon in its resource directory
 //! and Explorer, a shortcut and the taskbar show it instead of the generic one. The
 //! icon is data the OS reads, not the game's: nothing changes at run time.
+//! The launcher does not take `OPENBF_ICON`: it always embeds its own logo
+//! through [`link_icon_file`] (`launcher/src/icon_art.rs`).
 //!
 //! No icon is committed. A build without `OPENBF_ICON`, or with it naming a file
 //! that is not there yet (pack.py's first build, before the bake), embeds nothing
@@ -176,6 +177,21 @@ fn icon_to_embed(target_os: Option<&str>, icon: Option<PathBuf>) -> Option<PathB
         return None;
     }
     icon.filter(|p| p.is_file())
+}
+
+/// Embed `ico` in `bin` for a Windows target, whatever `OPENBF_ICON` says. The
+/// launcher uses this for its own logo, which its build script writes to `OUT_DIR`.
+pub fn link_icon_file(bin: &str, ico: &Path) {
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").ok();
+    let Some(ico) = icon_to_embed(target_os.as_deref(), Some(ico.to_path_buf())) else {
+        return;
+    };
+    match std::env::var("OUT_DIR") {
+        Ok(out) => emit(&ico, Path::new(&out), bin),
+        Err(_) => {
+            println!("cargo:warning=branding: OUT_DIR is not set, so the icon is not embedded")
+        }
+    }
 }
 
 pub fn link_icon(bin: &str) {

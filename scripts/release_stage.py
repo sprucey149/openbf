@@ -9,6 +9,7 @@ with a single cross-platform, unit-tested script:
   - Enforces a BAD_EXT asset guard so game data can never enter a release.
   - Packages third-party notices (cargo-about Rust crate licenses, CPython
     license, and FFmpeg LGPL license/source notice when bundled).
+  - Puts the launcher logo (.icns) in the macOS bundle and names it in Info.plist.
   - Runs package structure checks (expected files, exec bits, no links, no
     game assets, FFmpeg licence and source notice) and optional live binary
     smoke checks (`OpenBF --version`, `openbf-engine --list-extensions`,
@@ -64,9 +65,32 @@ MACOS_INFO_PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleExecutable</key><string>OpenBF</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>NSHighResolutionCapable</key><true/>
-</dict>
+@ICON@</dict>
 </plist>
 """
+
+# The launcher logo in the bundle: `openbf-launcher --write-app-icon <dir>`
+# writes it from the launcher's own drawing code (launcher/src/icon_art.rs).
+MACOS_ICNS_NAME = "OpenBF.icns"
+MACOS_ICNS_REL = f"Contents/Resources/{MACOS_ICNS_NAME}"
+MACOS_ICON_KEY = f"  <key>CFBundleIconFile</key><string>{MACOS_ICNS_NAME}</string>\n"
+
+
+def macos_info_plist(with_icon: bool) -> str:
+    return MACOS_INFO_PLIST.replace("@ICON@", MACOS_ICON_KEY if with_icon else "")
+
+
+def check_icns(data: bytes, where: str) -> None:
+    """Refuse anything that is not a whole .icns container."""
+    if len(data) < 16 or data[:4] != b"icns" or int.from_bytes(data[4:8], "big") != len(data):
+        raise RuntimeError(f"{where} is not an .icns file")
+    at = 8
+    while at < len(data):
+        size = int.from_bytes(data[at + 4 : at + 8], "big")
+        if size < 8 or at + size > len(data):
+            raise RuntimeError(f"{where} has a broken entry at byte {at}")
+        at += size
+
 
 # Text every real CPython LICENSE carries; a stub or wrong file fails staging and smoke-check.
 PSF_LICENSE_MARKER = "PYTHON SOFTWARE FOUNDATION LICENSE VERSION 2"
@@ -430,6 +454,7 @@ def stage_release(
     ffmpeg_notice: Path | None = None,
     stage_parent: Path | None = None,
     ad_hoc_sign: bool = False,
+    icns: Path | None = None,
 ) -> Path:
     lay = layout_for(platform_id)
     sfx = lay["exe_suffix"]
@@ -443,6 +468,13 @@ def stage_release(
     ]:
         if not p.is_file():
             raise FileNotFoundError(f"missing {label}: {p}")
+
+    if icns is not None:
+        if platform_id != "macos-arm64":
+            raise RuntimeError("--icns is for the macOS bundle only")
+        if not icns.is_file():
+            raise FileNotFoundError(f"missing icns: {icns}")
+        check_icns(icns.read_bytes(), str(icns))
 
     if ffmpeg_bin is not None:
         if not ffmpeg_bin.is_file():
@@ -483,7 +515,10 @@ def stage_release(
         if platform_id == "macos-arm64":
             plist_path = top / "Contents" / "Info.plist"
             plist_path.parent.mkdir(parents=True, exist_ok=True)
-            plist_path.write_text(MACOS_INFO_PLIST, encoding="utf-8")
+            plist_path.write_text(macos_info_plist(icns is not None), encoding="utf-8")
+            if icns is not None:
+                # Before codesign, so the seal covers it.
+                _copy_file(icns, top / MACOS_ICNS_REL, executable=False)
 
         ffmpeg_dst = None
         if ffmpeg_bin is not None:
@@ -558,6 +593,7 @@ def smoke_check_archive(
     archive: Path,
     require_ffmpeg: bool = False,
     run_binaries: bool = False,
+    require_icon: bool = False,
 ) -> dict:
     """Verify staged archive structure, exec bits, asset guard, and optional live launch."""
     lay = layout_for(platform_id)
@@ -616,12 +652,23 @@ def smoke_check_archive(
     required = [launcher_key, engine_key, bake_key, python_key, licenses_key, cpy_license_key]
     if platform_id == "macos-arm64":
         required.append(f"{top_prefix}Contents/Info.plist")
+        if require_icon:
+            required.append(f"{top_prefix}{MACOS_ICNS_REL}")
     if require_ffmpeg:
         required.append(ffmpeg_key)
 
     missing = [k for k in required if k not in members]
     if missing:
         raise RuntimeError(f"archive {archive.name} missing required files: {missing}")
+
+    if platform_id == "macos-arm64":
+        plist = _read_archive_member(archive, f"{top_prefix}Contents/Info.plist").decode("utf-8", "replace")
+        icns_key = f"{top_prefix}{MACOS_ICNS_REL}"
+        names_icon = "<key>CFBundleIconFile</key>" in plist
+        if names_icon != (icns_key in members):
+            raise RuntimeError(f"Info.plist CFBundleIconFile and {MACOS_ICNS_REL} disagree in {archive.name}")
+        if icns_key in members:
+            check_icns(_read_archive_member(archive, icns_key), icns_key)
 
     if lay["is_unix"]:
         exec_required = [launcher_key, engine_key, bake_key, python_key]
@@ -782,12 +829,14 @@ def main(argv: list[str] | None = None) -> int:
     p_stage.add_argument("--delta-dir", required=True, type=Path)
     p_stage.add_argument("--stage-dir", type=Path, default=None)
     p_stage.add_argument("--ad-hoc-sign", action="store_true")
+    p_stage.add_argument("--icns", type=Path, default=None, help="macOS: the launcher logo for the bundle")
 
     p_smoke = sub.add_parser("smoke-check", help="Verify a packed release archive")
     p_smoke.add_argument("--platform", required=True, choices=sorted(PINNED_CPYTHON))
     p_smoke.add_argument("--archive", required=True, type=Path)
     p_smoke.add_argument("--require-ffmpeg", action="store_true")
     p_smoke.add_argument("--run-binaries", action="store_true")
+    p_smoke.add_argument("--require-icon", action="store_true", help="macOS: the bundle must carry OpenBF.icns")
 
     args = parser.parse_args(argv)
     if args.cmd == "python-info":
@@ -818,6 +867,7 @@ def main(argv: list[str] | None = None) -> int:
             ffmpeg_notice=args.ffmpeg_notice,
             stage_parent=args.stage_dir,
             ad_hoc_sign=args.ad_hoc_sign,
+            icns=args.icns,
         )
         print(f"staged {args.platform} -> {args.out_archive}")
         return 0
@@ -828,6 +878,7 @@ def main(argv: list[str] | None = None) -> int:
             archive=args.archive,
             require_ffmpeg=args.require_ffmpeg,
             run_binaries=args.run_binaries,
+            require_icon=args.require_icon,
         )
         print(
             f"smoke-check OK: {res['platform']} ({res['file_count']} files, "

@@ -46,6 +46,32 @@ const SUPERSAMPLE: u32 = 2;
 /// side, leaving a margin all round.
 const FILL: f32 = 0.86;
 
+/// The helmet the launcher renders after a build, beside the profiles.
+pub const WINDOW_ICON: &str = "icons/openbf.png";
+
+/// The rendered helmet as the window icon, or None when it is missing or
+/// unreadable (the window then keeps the default icon).
+pub fn window_icon(data_dir: &Path) -> Option<winit::window::Icon> {
+    let bytes = std::fs::read(data_dir.join(WINDOW_ICON)).ok()?;
+    let img = image::load_from_memory(&bytes).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    winit::window::Icon::from_rgba(img.into_raw(), w, h).ok()
+}
+
+/// The game window's identity: the helmet icon (X11 and Windows) and, on
+/// Linux, the app id and class "openbf" that the launcher's openbf.desktop
+/// names in StartupWMClass, so a Wayland panel shows that entry's icon.
+pub fn identify(
+    attrs: winit::window::WindowAttributes,
+    data_dir: &Path,
+) -> winit::window::WindowAttributes {
+    let attrs = attrs.with_window_icon(window_icon(data_dir));
+    #[cfg(target_os = "linux")]
+    let attrs =
+        winit::platform::wayland::WindowAttributesExtWayland::with_name(attrs, "openbf", "openbf");
+    attrs
+}
+
 /// The first baked trooper body under `assets`.
 pub fn find_trooper(assets: &Path) -> Option<PathBuf> {
     TROOPERS
@@ -397,5 +423,19 @@ mod tests {
         assert!(TROOPERS[1].starts_with("side_bf1/"));
         let none = std::env::temp_dir().join("openbf-icon-no-bake");
         assert_eq!(find_trooper(&none), None);
+    }
+
+    #[test]
+    fn the_window_icon_is_the_rendered_helmet_or_nothing() {
+        let dir = std::env::temp_dir().join(format!("openbf-window-icon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(window_icon(&dir).is_none());
+        std::fs::create_dir_all(dir.join("icons")).unwrap();
+        std::fs::write(dir.join(WINDOW_ICON), b"not a png").unwrap();
+        assert!(window_icon(&dir).is_none());
+        let png = render::encode_png(&[255u8; 4 * 4 * 4], 4, 4).unwrap();
+        std::fs::write(dir.join(WINDOW_ICON), png).unwrap();
+        assert!(window_icon(&dir).is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

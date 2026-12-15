@@ -1054,22 +1054,15 @@ fn draw_card_right_controls(
         if order_arrow_button(ui, true, idx > 0) {
             action = Some(CardControlAction::MoveUp);
         }
-        // Fixed-width right-aligned order slot so #1..#99 align vertically
-        // regardless of proportional digit width.
-        ui.allocate_ui_with_layout(
-            Vec2::new(28.0, 22.0),
-            Layout::right_to_left(Align::Center),
-            |ui| {
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(format!("#{}", idx + 1))
-                            .font(bold_font(12.0))
-                            .color(TEXT_MUTED),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .selectable(false),
-                );
-            },
+        // Fixed-width order slot; the number is painted against its right
+        // edge so #1..#99 line up with any font, even without tabular digits.
+        let (slot, _) = ui.allocate_exact_size(Vec2::new(28.0, 22.0), egui::Sense::hover());
+        ui.painter().text(
+            slot.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            format!("#{}", idx + 1),
+            bold_font(12.0),
+            TEXT_MUTED,
         );
         if let Some((status_text, status_color)) = status {
             ui.add(

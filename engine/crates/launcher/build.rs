@@ -1,10 +1,26 @@
+#[allow(dead_code)]
 #[path = "../game/build_icon.rs"]
 mod build_icon;
+#[path = "src/icon_art.rs"]
+#[allow(dead_code)]
+mod icon_art;
 
 use std::path::PathBuf;
 
+/// The launcher logo as an .ico in OUT_DIR, linked into the Windows exe.
+fn launcher_icon() {
+    println!("cargo:rerun-if-changed=src/icon_art.rs");
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
+    let ico = out.join("openbf-launcher.ico");
+    std::fs::write(&ico, icon_art::logo_ico()).expect("write openbf-launcher.ico");
+    build_icon::link_icon_file("openbf-launcher", &ico);
+}
+
 fn main() {
-    build_icon::link_icon("openbf-launcher");
+    launcher_icon();
 
     println!("cargo:rerun-if-env-changed=OPENBF_EMBED_FFMPEG");
     let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));

@@ -621,5 +621,76 @@ class TestReleaseStageFixes(unittest.TestCase):
                            out_archive=tmp / "again.tar.gz", ad_hoc_sign=True)
 
 
+def _fake_icns(dest: Path) -> Path:
+    entry = b"ic07" + (8 + 8).to_bytes(4, "big") + b"\x89PNG\r\n\x1a\n"
+    dest.write_bytes(b"icns" + (8 + len(entry)).to_bytes(4, "big") + entry)
+    return dest
+
+
+class TestMacosIcon(unittest.TestCase):
+    def test_icns_is_staged_named_in_plist_and_sealed(self) -> None:
+        real_run = release_stage.subprocess.run
+        seen_at_sign: list[bool] = []
+
+        def fake_codesign(cmd, *a, **kw):
+            if cmd[:1] == ["codesign"]:
+                target = Path(cmd[-1])
+                if target.name == "OpenBF.app":
+                    seen_at_sign.append((target / release_stage.MACOS_ICNS_REL).is_file())
+                    seal = target / release_stage.MACOS_CODE_RESOURCES_REL
+                    seal.parent.mkdir(parents=True, exist_ok=True)
+                    seal.write_text("<plist>seal</plist>\n", encoding="utf-8")
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, *a, **kw)
+
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            py_tar, py_sha = _make_fake_python_tar(tmp / "py.tar.gz", platform_id="macos-arm64")
+            icns = _fake_icns(tmp / "OpenBF.icns")
+            with mock.patch.object(release_stage.subprocess, "run", side_effect=fake_codesign):
+                arc = _stage(tmp, "macos-arm64", py_tar, py_sha, ad_hoc_sign=True, icns=icns)
+            self.assertEqual(seen_at_sign, [True], "icns must be in the bundle before it is signed")
+            with tarfile.open(arc, "r:gz") as tf:
+                plist = tf.extractfile("OpenBF.app/Contents/Info.plist").read().decode()
+                staged = tf.extractfile("OpenBF.app/Contents/Resources/OpenBF.icns").read()
+            self.assertIn("<key>CFBundleIconFile</key><string>OpenBF.icns</string>", plist)
+            self.assertNotIn("@ICON@", plist)
+            self.assertEqual(staged, icns.read_bytes())
+            res = release_stage.smoke_check_archive(platform_id="macos-arm64", archive=arc, require_icon=True)
+            self.assertEqual(res["platform"], "macos-arm64")
+
+    def test_bundle_without_icns_has_no_icon_key_and_fails_require_icon(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            py_tar, py_sha = _make_fake_python_tar(tmp / "py.tar.gz", platform_id="macos-arm64")
+            arc = _stage(tmp, "macos-arm64", py_tar, py_sha)
+            with tarfile.open(arc, "r:gz") as tf:
+                plist = tf.extractfile("OpenBF.app/Contents/Info.plist").read().decode()
+            self.assertNotIn("CFBundleIconFile", plist)
+            self.assertNotIn("@ICON@", plist)
+            release_stage.smoke_check_archive(platform_id="macos-arm64", archive=arc)
+            with self.assertRaisesRegex(RuntimeError, "OpenBF.icns"):
+                release_stage.smoke_check_archive(platform_id="macos-arm64", archive=arc, require_icon=True)
+
+    def test_broken_or_misplaced_icns_is_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp = Path(tmp_str)
+            py_tar, py_sha = _make_fake_python_tar(tmp / "py.tar.gz", platform_id="macos-arm64")
+            bad = tmp / "bad.icns"
+            bad.write_bytes(b"icns\x00\x00\x00\x40not really")
+            with self.assertRaisesRegex(RuntimeError, "not an .icns"):
+                _stage(tmp, "macos-arm64", py_tar, py_sha, icns=bad)
+            good = _fake_icns(tmp / "OpenBF.icns")
+            lin_tar, lin_sha = _make_fake_python_tar(tmp / "lin.tar.gz", platform_id="linux-x64")
+            with self.assertRaisesRegex(RuntimeError, "macOS bundle only"):
+                _stage(tmp, "linux-x64", lin_tar, lin_sha, icns=good)
+
+    def test_release_workflow_stages_and_requires_the_icon(self) -> None:
+        text = (ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+        self.assertIn("openbf-launcher --write-app-icon app_icon", text)
+        self.assertIn("--icns app_icon/OpenBF.icns", text)
+        self.assertIn("--require-icon", text)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -200,6 +200,10 @@ pub struct LauncherConfig {
     /// (pack names as the launcher lists them). Packs are on by default.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_visual_packs: BTreeSet<String>,
+    /// True when the player turned "Desktop shortcut" off (on by default):
+    /// no menu entry or Start Menu shortcut after a build (`app_icons`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub desktop_shortcut_off: bool,
     /// True when `load` converted an older per-game file (save it again).
     #[serde(skip)]
     pub migrated_from_slots: bool,

@@ -1,12 +1,56 @@
-# Branding: the application icon
+# Branding: the application icons
 
-The application icon is the classic Battlefront II clone trooper's helmet, drawn from
-your own copy of the games when you pack. No icon artwork is kept in the repository:
-like every other picture the game shows, it exists only after `scripts/pack.py` has
-baked your copy. The only committed branding file is the Linux
-application entry's text template, `branding/linux/openbf.desktop.template`.
+There are two icons.
 
-## How it is made
+- **The launcher's logo**, our own drawing: a blue rounded tile with a thick white
+  ring that is broken open at the upper right, and an amber dot in the opening. It is
+  drawn by code in `engine/crates/launcher/src/icon_art.rs` (signed distances, the
+  same bytes on every OS), so no picture file is committed. It ships with the
+  launcher from GitHub.
+- **The game's icon**, the classic Battlefront II clone trooper's helmet, drawn from
+  your own copy of the games. No helmet artwork is kept in the repository: like every
+  other picture the game shows, it exists only after your copy has been built, by the
+  launcher or by `scripts/pack.py`. The Linux application entry's text template,
+  `branding/linux/openbf.desktop.template`, is the other committed branding file.
+
+## The launcher's logo on each platform
+
+- **Windows.** `engine/crates/launcher/build.rs` writes the logo as an `.ico`
+  (16 to 256 px, PNG entries) to `OUT_DIR` and links it into `openbf-launcher.exe`
+  (released as `OpenBF.exe`) through `build_icon.rs`, on every Windows build. The
+  launcher ignores `OPENBF_ICON`, which only the game takes.
+- **macOS.** The release workflow runs `openbf-launcher --write-app-icon app_icon`,
+  and `scripts/release_stage.py stage --icns app_icon/OpenBF.icns` puts it in
+  `OpenBF.app/Contents/Resources/` and names it `CFBundleIconFile` in `Info.plist`,
+  before the ad-hoc signature. `smoke-check --require-icon` checks both.
+- **Every OS.** The launcher window sets the logo as its window icon. X11 and Windows
+  show it; a Wayland session uses the desktop entry below, and macOS the bundle.
+
+## The game's icon after a launcher build
+
+When setup succeeds, the launcher runs the built game's `--render-icon` (it reads the
+trooper from `openbf.pak`, about 2 s cold and well under 1 s warm on a desktop GPU)
+and keeps `openbf_data/icons/openbf.png` (256 px) and `openbf.ico`. A failed render
+only logs a line and keeps an earlier icon. The game window loads that PNG as its
+icon and, on Linux, uses the app id `openbf`.
+
+With **Options > Desktop shortcut** on (the default), a release install also gets:
+
+- **Linux:** `$XDG_DATA_HOME/applications/openbf.desktop` (Name openbf, Exec the
+  launcher, Icon openbf, StartupWMClass openbf, so the game window matches it) and a
+  hidden `openbf-launcher.desktop` for the launcher window, with
+  `icons/hicolor/<size>/apps/openbf.png` and `openbf-launcher.png` (16 to 256 px). An
+  entry the launcher did not write (one from `scripts/install_linux.sh`) is kept.
+- **Windows:** a Start Menu shortcut `openbf.lnk` to the launcher with the helmet
+  `.ico`, written by one PowerShell call (WScript.Shell) when it is missing or the
+  icon changed.
+- **macOS:** no shortcut; the app bundle shows the launcher logo, and the game window
+  and Dock keep the default icon (winit sets no window icon on macOS).
+
+Turning the option off removes the launcher's own entries. A development checkout
+skips the shortcuts unless `OPENBF_DESKTOP_ENTRY=1`.
+
+## How `scripts/pack.py` makes it
 
 `scripts/pack.py`, after the bake and before it packs the game:
 
@@ -41,17 +85,15 @@ the pack over the icon. A previous render's containers are kept.
 
 - **Windows.** Windows shows the icon stored in the `.exe`. pack.py runs cargo with
   `OPENBF_ICON` set to `engine/branding_baked/windows/openbf.ico`.
-  `engine/crates/game/build.rs` and `engine/crates/launcher/build.rs` run the same
-  `build_icon.rs`, which finds `rc.exe` (through
+  `engine/crates/game/build.rs` runs `build_icon.rs`, which finds `rc.exe` (through
   `WindowsSdkDir`, then `C:\Program Files (x86)\Windows Kits\10\bin\<version>\x64`,
   then `PATH`; `windres` on a MinGW target), compiles the `.ico` into `openbf.res` in
-  `OUT_DIR`, and passes it to `link.exe` with `cargo:rustc-link-arg-bin=<bin>=…`
-  (`game` or `openbf-launcher`). On the first pack the `.ico` does not exist yet when
-  they are first built, so pack.py builds both again after rendering it. The build
-  scripts watch the file, so that second build relinks `game.exe` and
-  `openbf-launcher.exe` with the icon, and later packs do nothing extra unless the icon
-  changes. `dist/openbf.exe` and `dist/openbf-launcher.exe` are copies of those
-  binaries.
+  `OUT_DIR`, and passes it to `link.exe` with `cargo:rustc-link-arg-bin=game=…`.
+  On the first pack the `.ico` does not exist yet when the game is first built, so
+  pack.py builds it again after rendering it. The build script watches the file, so
+  that second build relinks `game.exe` with the icon, and later packs do nothing extra
+  unless the icon changes. `dist/openbf.exe` is a copy of that binary. The launcher
+  uses the same `build_icon.rs` for its own logo, never the helmet.
 - **Linux.** An executable carries no icon, so the icon comes from the icon theme and
   the application entry. pack.py writes `dist/openbf.desktop` beside the game from the
   template. `scripts/install_linux.sh` installs it to
@@ -93,6 +135,6 @@ python3 scripts/make_icons.py --check  # fail when a container does not draw wha
   each container), not bytes, so a different Pillow version is not reported as stale.
   `scripts/tests/test_make_icons.py` tests every container from a synthetic image drawn
   by the test itself. It runs in `python3 -m unittest discover -s scripts/tests`.
-- The window itself is given no icon in code: `window_attributes` in
-  `engine/crates/game/src/main/windowed.rs` sets only the title, and the OS shows the
-  bundle, `.desktop` and `.exe` icons.
+- The game window takes `openbf_data/icons/openbf.png` as its icon when the launcher
+  rendered one (`game::icon::identify`); without it the OS shows the bundle,
+  `.desktop` and `.exe` icons.

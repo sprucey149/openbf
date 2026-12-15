@@ -104,7 +104,10 @@ impl winit::application::ApplicationHandler for App {
         );
         let window = Arc::new(
             event_loop
-                .create_window(window_attributes(window_size_env(), fullscreen))
+                .create_window(game::icon::identify(
+                    window_attributes(window_size_env(), fullscreen),
+                    &self.data_dir,
+                ))
                 .expect("create window"),
         );
         self.display_opened(mode);

@@ -62,6 +62,23 @@ impl LauncherApp {
         ui.add_space(20.0);
 
         ui.horizontal(|ui| {
+            row_label(ui, "Desktop shortcut", LABEL_W);
+            let enabled = !self.config.desktop_shortcut_off;
+            if extension_toggle(ui, "desktop_shortcut", enabled, true) {
+                self.config.desktop_shortcut_off = enabled;
+                changed = true;
+                if enabled {
+                    crate::app_icons::remove_shortcuts(&|_| {});
+                }
+            }
+        });
+        help(
+            ui,
+            "Add openbf to the app menu or Start Menu after each build",
+        );
+        ui.add_space(20.0);
+
+        ui.horizontal(|ui| {
             row_label(ui, "Logs", LABEL_W);
             if flat_button(ui, "Open logs folder", Vec2::new(150.0, 34.0), true) {
                 let (folder, note) = logs_folder_to_open(&self.paths);

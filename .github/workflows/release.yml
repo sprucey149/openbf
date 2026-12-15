@@ -412,9 +412,12 @@ jobs:
           set -euo pipefail
           PY_URL="$(python3 -I scripts/release_stage.py python-info --platform macos-arm64 --field url)"
           curl -fsSL -o py.tar.gz "$PY_URL"
+          # The launcher logo for the bundle, drawn by the launcher's own code.
+          engine/target/dist/openbf-launcher --write-app-icon app_icon
 
           python3 -I scripts/release_stage.py stage \
             --platform macos-arm64 \
+            --icns app_icon/OpenBF.icns \
             --launcher engine/target/dist/openbf-launcher \
             --engine engine/target/dist/game \
             --bake engine/target/dist/bake \
@@ -434,6 +437,7 @@ jobs:
           python3 -I scripts/release_stage.py smoke-check \
             --platform macos-arm64 \
             --archive openbf-macos-arm64.tar.gz \
+            --require-icon \
             --require-ffmpeg \
             --run-binaries
 

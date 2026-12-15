@@ -209,7 +209,8 @@ impl ApplicationHandler<UserEvent> for Host {
                 MIN_WINDOW_HEIGHT as f64,
             ))
             .with_resizable(true)
-            .with_decorations(true);
+            .with_decorations(true)
+            .with_window_icon(launcher_window_icon());
         // App id (Wayland) and WM_CLASS (X11), so a desktop file can match it.
         #[cfg(target_os = "linux")]
         let attrs = winit::platform::wayland::WindowAttributesExtWayland::with_name(
@@ -342,6 +343,10 @@ fn main() -> Result<()> {
             "--headless-setup" => {
                 return run_headless_setup(&args[1..]);
             }
+            "--write-app-icon" => {
+                let dir = args.get(1).context("--write-app-icon <dir>")?;
+                return write_app_icon(std::path::Path::new(dir));
+            }
             "--scan" => {
                 run_scan(&args[1..]);
                 return Ok(());
@@ -376,6 +381,33 @@ fn main() -> Result<()> {
             host.app.launch_force_desktop,
             &host.app.extension_profile,
         );
+    }
+    Ok(())
+}
+
+/// The logo as the window icon (X11 and Windows show it; Wayland and macOS
+/// use the desktop entry and the app bundle instead).
+fn launcher_window_icon() -> Option<winit::window::Icon> {
+    const SIZE: u32 = 64;
+    winit::window::Icon::from_rgba(launcher::icon_art::logo_rgba(SIZE), SIZE, SIZE).ok()
+}
+
+/// `--write-app-icon <dir>`: the logo as OpenBF.icns (release staging puts it
+/// in the macOS bundle), openbf-launcher.ico and a few PNG sizes.
+fn write_app_icon(dir: &std::path::Path) -> Result<()> {
+    use launcher::icon_art::{encode_png, logo_icns, logo_ico, logo_rgba};
+    std::fs::create_dir_all(dir).with_context(|| dir.display().to_string())?;
+    let mut files = vec![
+        ("OpenBF.icns".to_owned(), logo_icns()),
+        ("openbf-launcher.ico".to_owned(), logo_ico()),
+    ];
+    for s in [16, 32, 64, 256] {
+        files.push((format!("openbf-launcher-{s}.png"), encode_png(&logo_rgba(s), s)));
+    }
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).with_context(|| path.display().to_string())?;
+        println!("{}", path.display());
     }
     Ok(())
 }

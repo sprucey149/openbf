@@ -657,6 +657,9 @@ pub fn run_setup(
         Err(e) => ctx.log(&format!("build stamp not written: {e:#}")),
     }
 
+    // The game's helmet icon and the shortcuts: best effort, never an error.
+    crate::app_icons::after_setup(paths, !config.desktop_shortcut_off, &|line| ctx.log(line));
+
     let elapsed = started.elapsed().as_secs();
     ctx.log(&format!(
         "Setup complete in {:02}:{:02} -> {}",

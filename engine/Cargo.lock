@@ -2153,6 +2153,7 @@ dependencies = [
  "flate2",
  "mungefs",
  "pak",
+ "png 0.17.16",
  "pollster",
  "rfd",
  "ron",
