@@ -23,7 +23,7 @@ release. The rest of this section is the source checkout's `pack.py` route
 | `scratch_bake.sh`, `cmp_bake.sh` | bake into a scratch tree, and compare it byte for byte |
 | `world_fingerprint.py` | hash baked gameplay inputs, independently of texture and asset resolution |
 | `pack_cache.py`, `pack_profiles.sh` | the pack output's ownership, locking and verified input extraction, and packing several source profiles from one release binary |
-| `global_sound_cache.py`, `restore_audio.py`, `source_gameplay_bake.py` | the global-sound recipe and its per-edition cache, offline audio restoration for the bake, and one source's gameplay set baked into its own folder |
+| `global_sound_cache.py`, `restore_audio.py` | the global-sound recipe and its per-edition cache, and offline audio restoration for the bake |
 | `visual_packs.py`, `visual_pack_formats.py` | visual pack discovery and substitutions, and the checks on each pack file format |
 | `build_ffmpeg.py` | build and check the small LGPL FFmpeg that releases bundle as `bin/ffmpeg` |
 | `release_stage.py` | stage, pack and smoke-check the release archives. The release manifest and the signing-key checks are `cargo xtask release manifest` and `cargo xtask release keys` (engine/xtask) |
@@ -42,7 +42,7 @@ different pack lookup folder. See [formats and author requirements](../docs/visu
 |---|---|
 | `gameplay_table.py`, `gameplay_foliage.py`, `gameplay_corrections.py`, `gameplay_programs.py` | export input values measured in the original game and generate the shared gameplay corrections applied to a player's own files |
 | `version_census.py`, `version_geometry.py`, `version_collision.py`, `version_heights.py`, `version_sky.py`, `version_terrain_play.py` | measure how editions differ: names and numbers, never assets |
-| `version_report.py`, `version_parity_check.py` | the measurement receipt, and seeded rounds across source combinations |
+| `version_report.py` | the measurement receipt |
 | `render_collision_check.py`, `render_scene_surface.py`, `render_model_dependencies.py`, `render_gpu_bounds.py` | require continuous surface certificates for every placed model, LOWD and far extension against the original artwork, charging world draw rounding for every placement; unresolved coverage, opacity, motion or LOD correspondence fails; `gates.py --groups alignment` |
 | `render_contact_check.py`, `render_contact_proxy.py`, `render_contact_groups.py`, `render_query_frame.py` | alternative complete contact-surface proof within 1 cm, with identical active soldier/ordnance domains, complete primitive proxies, outward query-frame bounds and every matching placement; asymmetric or unsupported domains fail unresolved |
 | `render_terrain_check.py`, `render_attachment_check.py` | the alignment gate's required terrain and moving-object receipts; absent or unmeasured inputs fail |
@@ -80,7 +80,7 @@ not a complete alignment acceptance result.
 | `gpu_tests.sh --render`, `--game FILTER`, `--game-lib [CARGO_ARGS]`, `--ui-sharp`, `--hud-item-layer` | headless serial GPU checks. Add `--include-ignored` before the filter to run both ordinary and ignored suite or library cases. All GPU checks use `--test-threads=1`. |
 | `fdiff.py` | first divergence between two sim traces |
 | `parity.py` | score the port against stored frames of the original game |
-| `sound_bake_check.py`, `audition.sh`, `flythrough.sh` | check baked sounds; listen to a bank; one orbit video per map |
+| `audition.sh`, `flythrough.sh` | listen to a bank; one orbit video per map |
 | `size_report.sh`, `size_waivers.txt` | file sizes and the crate map. Provisional values must name their measurement: `cargo xtask check-provisional` (engine/xtask) |
 | `tools/pure_move_check.py` | check a source split against a Git revision; retain the extraction proof and check rustfmt-only wrapping separately |
 | `tests/` | `python3 -m unittest discover -s scripts/tests` |
@@ -133,7 +133,6 @@ These read files extracted from your own copy; nothing here ships game data.
 |---|---|
 | `re_check.py`, `re_calc.py`, `re_calc_selftest.sh` | the main RE checks and arithmetic |
 | `annotate_hashes.py`, `analysis_index.py` | annotate name hashes in the listings; generate the research notes' index |
-| `callgraph.py`, `scan_tables.py` | reachability and Lua binding tables |
 | `campaign_ir.py`, `gen_missions.py` | translate the original campaign scripts into the action tree the interpreter reads and generate the mission RON (local game data, gitignored) |
 | `ucfb_tree.py` | print an LVL's chunk tree |
 | `tools/` | small helpers; see `tools/README.md` |
@@ -146,5 +145,5 @@ Reusable agent briefs and standing lane rules are in [docs/agents](../docs/agent
 |---|---|
 | `gate_policy.py` | shared gate declaration and landing-group policy |
 | `cards.py` | check, list, show and create issue-linked technical cards |
-| `heavy.sh`, `cleanse_delete.sh`, `target_cleanup.py` | run a heavy job under the machine's job locks; delete regenerable bloat |
+| `heavy.sh` | run a heavy job under the machine's job locks |
 | `claude_guard.sh`, `oracle_guard.py` | agent hooks that refuse risky commands and writes to what the gates judge against |

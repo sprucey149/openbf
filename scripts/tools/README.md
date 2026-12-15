@@ -6,7 +6,6 @@ ships game data.
 | tool | what it does | usage |
 |---|---|---|
 | `mix.py` | renders the event sounds of a playtest black-box snapshot (or a SOUND_LOG csv) to a WAV and reports overloads; needs numpy, and ffmpeg for Ogg takes | `python3 scripts/tools/mix.py <snapshot.json> engine/assets_baked --wav out.wav` |
-| `charge_survey.py` | every weapon / ordnance class with charge keys or `NextCharge` stages, from the baked classes | `python3 -I scripts/tools/charge_survey.py table` |
 | `pure_move_check.py` | checks that every meaningful old line survives a split, reporting visibility changes and new-only lines | `python3 scripts/tools/pure_move_check.py <parent-sha>:<old.rs> <new files...>` |
 | `win_run.sh` / `xkey.py` | the windowed game on a private Xvfb display with a scratch profile and no sound device, driven by a key script | header of `win_run.sh` |
 
