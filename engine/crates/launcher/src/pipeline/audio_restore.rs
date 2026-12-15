@@ -676,10 +676,14 @@ mod tests {
         match ffmpeg_filter(pcm, rate, profile.channels, &filters, "ffmpeg", "s16le") {
             Ok(out) => Some(out),
             Err(err) => {
-                if err
-                    .chain()
-                    .any(|c| c.to_string().contains("No such file or directory"))
-                {
+                // Skip when ffmpeg is not installed (the message differs by OS).
+                let missing = err.chain().any(|c| {
+                    c.downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+                        || c.to_string().contains("No such file or directory")
+                        || c.to_string().contains("program not found")
+                });
+                if missing {
                     None
                 } else {
                     panic!("ffmpeg reference failed: {err:#}");
