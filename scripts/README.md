@@ -5,35 +5,35 @@ Scripts stay in this flat folder because notes and code comments cite them by pa
 
 ## Build a game from your own copy
 
-Players use the launcher, which runs `extract_lua.py`, `gen_missions.py`,
-`gameplay_missions.py`, `campaign_ir.py`, `campaign_programs.py`,
-`version_census.py`, `version_geometry.py` and `version_sky.py` from inside
-itself with its own bundled Python. Edit those with care: they ship in every
-release. The rest of this section is the source checkout's `pack.py` route
-([building](../docs/building.md#the-packpy-route)).
+Players use the launcher, whose setup is all Rust. A source checkout builds
+the same way with `cargo xtask pack` (in `engine/`, see
+[building](../docs/building.md#cargo-xtask-pack)): it builds the game, the bake
+and the launcher, then runs the launcher's setup on your copies.
+`extract_lua.py`, `gen_missions.py`, `gameplay_missions.py`,
+`campaign_ir.py`, `campaign_programs.py`, `version_census.py`,
+`version_geometry.py` and `version_sky.py` are the Python originals of those
+steps, kept for `rebake.sh` and the parity checks.
 
 | script | what it does |
 |---|---|
-| `pack.py` | what you own in `iso/` to a self-contained game; `--bake-only` keeps a checkout's own `engine/missions` and `engine/assets_baked` current with the same cache |
-| `make_icons.py`, `install_linux.sh` | the app icon's containers for each OS from the clone trooper `pack.py` renders from your bake (`engine/branding_baked/`), and installing the Linux application entry and icon into `~/.local/share` |
+| `install_linux.sh` | installing the Linux application entry and the icon `cargo xtask pack` renders from your bake (`engine/branding_baked/`) into `~/.local/share` |
 | `input_scan.py`, `console_input.py`, `dlc_inputs.py` | recognize inputs by content, and say what a build makes of them |
 | `rebake.sh`, `bake_dlc.py` | bake assets, and the two optional DLC heroes (`DLC.md`) |
-| `bake_cache.py`, `bake_versions.py` | which bake groups a pack redoes (version, input content, audio tools; `pack.py --explain` says why), and the landing guard that makes a bake-code change bump its groups or prove them unchanged |
+| `bake_versions.py` | the landing guard that makes a bake-code change bump its groups or prove them unchanged (the launcher rebakes a group when its version moves) |
 | `extract_lua.py`, `gen_missions.py`, `gameplay_missions.py` | mission files from the mod tools' Lua |
 | `scratch_bake.sh`, `cmp_bake.sh` | bake into a scratch tree, and compare it byte for byte |
 | `world_fingerprint.py` | hash baked gameplay inputs, independently of texture and asset resolution |
-| `pack_cache.py`, `pack_profiles.sh` | the pack output's ownership, locking and verified input extraction, and packing several source profiles from one release binary |
-| `global_sound_cache.py`, `restore_audio.py` | the global-sound recipe and its per-edition cache, and offline audio restoration for the bake |
-| `visual_packs.py`, `visual_pack_formats.py` | visual pack discovery and substitutions, and the checks on each pack file format |
+| `pack_profiles.sh` | packing several source profiles from one release binary |
+| `global_sound_cache.py` | the global-sound recipe and its per-edition cache, for `rebake.sh` |
 | `build_ffmpeg.py` | build and check the small LGPL FFmpeg that releases bundle as `bin/ffmpeg` |
 | `release_stage.py` | stage, pack and smoke-check the release archives. The release manifest and the signing-key checks are `cargo xtask release manifest` and `cargo xtask release keys` (engine/xtask) |
 
 Visual packs are optional. Players add them on the launcher's Textures page
 ([visual packs in the launcher](../docs/visual-packs.md#in-the-launcher)). In a
-source checkout's `pack.py` route, unzip a pack to
+source checkout, unzip a pack to
 `visual_packs/<pack-name>/pack.json` at the repository root and run the normal
-`python3 scripts/pack.py`. Remove that pack folder and run the same command to
-restore stock content from the cached bake. `--visual-packs <dir>` selects a
+`cargo xtask pack`. Remove that pack folder and run the same command to
+restore stock content. `--visual-packs <dir>` selects a
 different pack lookup folder. See [formats and author requirements](../docs/visual-packs.md).
 
 ## Same game on every source
@@ -105,8 +105,7 @@ one switch to flip at V1, which also stops the black box and match log; a
 packed build's match logs are deleted after 7 days too);
 `OPENBF_SESSION_STATS=0` turns only them off. Automated rounds
 (`game --headless --seconds N`, `--net-host` / `--net-join`) write one only
-with `OPENBF_SESSION_STATS=1`. `pack.py --session-stats` is no longer needed
-and does nothing. The fields are listed in
+with `OPENBF_SESSION_STATS=1`. The fields are listed in
 `engine/crates/game/src/session_stats.rs`. Since schema 2 a round also lists
 every unit life (class, spawn and end, how it ended, its kills and damage),
 per-class totals, and each hero's unlock, offer and lives. Schema 3 adds, per
