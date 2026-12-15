@@ -1046,3 +1046,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     println!("{report}");
     Ok(rc)
 }
+
+#[cfg(test)]
+#[path = "sweep_seeds_tests.rs"]
+mod sweep_tests;

@@ -411,12 +411,16 @@ fn smoke_check_rejects_dotdot_tar_member() {
 fn bad_ext_includes_bin_like_export_guard() {
     assert!(BAD_EXT.is_match("data/common.bin"));
     assert!(BAD_EXT.is_match("X.JPEG") && !BAD_EXT.is_match("a.binx"));
-    // Private only: the export guard's list must be the same set.
-    let export = crate::util::repo_root().join("scripts/export_public.py");
-    let Ok(src) = std::fs::read_to_string(export) else {
+    // Private only: the export guard's list must be the same set. The public
+    // tree has no private folder; a private build must find it.
+    let export = crate::util::repo_root().join("engine/xtask/src/private/export/rules.rs");
+    let Ok(src) = std::fs::read_to_string(&export) else {
+        if cfg!(xtask_private) {
+            panic!("{} is missing", export.display());
+        }
         return;
     };
-    let re = regex::Regex::new(r#"(?m)^BAD_EXT = re\.compile\(r"\\\.\((.*?)\)\$""#).unwrap();
+    let re = regex::Regex::new(r#"(?m)^\s*bad_ext: Re::new\(r"\\\.\((.*?)\)\$""#).unwrap();
     let theirs: std::collections::BTreeSet<&str> = re
         .captures(&src)
         .unwrap()

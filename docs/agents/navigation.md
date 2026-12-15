@@ -32,11 +32,11 @@ To prevent duplicate explanations or stale contradictions, each topic has one au
   - Fast simulation hash: `cargo run --release -p game -- --sim-hash 100` (must match the pinned hash in the core determinism test)
 - **Evidence & Debugging**:
   - F9 blackbox snapshot: `cargo run --release -p game --example blackbox_read -- path/to/snapshot.json`
-  - Long simulation sweeps: `python3 scripts/sweep_seeds.py --seeds 1..3 --maps tat1,hot1`
+  - Long simulation sweeps: `cargo xtask fidelity sweep-seeds --out DIR --seeds 1-3 --maps tat1 hot1` (from `engine/`)
 
 ### 2. Missions & Input Profiles
 - **Player-Visible Scope**: Game profile selection (one copy type or mixed), mission playlist generation, era rosters.
-- **Entry Points**: `cargo xtask rebake scan` (`engine/xtask/src/rebake/inputs.rs`), `scripts/gen_missions.py`
+- **Entry Points**: `cargo xtask rebake scan` (`engine/xtask/src/rebake/inputs.rs`), `engine/crates/missiongen` (`cargo run -p missiongen`)
 - **Core Implementation**:
   - Manifest schema: `engine/crates/manifest/src/lib.rs`
   - Mission definition loading: `engine/crates/game/src/mission.rs`, `engine/crates/game/src/roster.rs`

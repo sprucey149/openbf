@@ -22,7 +22,7 @@ use std::sync::LazyLock;
 pub const PLATFORMS: [&str; 3] = ["linux-x64", "macos-arm64", "windows-x64"];
 
 /// Game asset and OS-litter extensions that must never enter a bundle.
-/// The same list as export_public's BAD_EXT (a test checks).
+/// The same list as the export's bad_ext (a test checks).
 pub const BAD_EXT_ALTS: &str =
     "png|jpe?g|tga|dds|ktx2|glb|gltf|wav|ogg|vag|mp3|ron|lvl|iso|bin|elf|p2s|luac?|mvs|pak";
 

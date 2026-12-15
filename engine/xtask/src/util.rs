@@ -103,6 +103,14 @@ impl Args {
         }
     }
 
+    /// Every argument left, after refusing unknown options.
+    pub fn rest(self) -> Result<Vec<String>> {
+        if let Some(bad) = self.items.iter().find(|a| a.starts_with("--")) {
+            return usage(format!("unrecognized argument: {bad}"));
+        }
+        Ok(self.items)
+    }
+
     /// The positional arguments left, after refusing unknown options.
     pub fn positional(self, count: usize, names: &str) -> Result<Vec<String>> {
         if let Some(bad) = self.items.iter().find(|a| a.starts_with("--")) {
@@ -211,6 +219,32 @@ pub fn which(name: &str) -> Option<PathBuf> {
         let p = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         p.is_file().then_some(p)
     })
+}
+
+/// Copy a file that will be run. On Unix a child cp writes it, so this
+/// process never holds it open for writing. Otherwise a fork by another
+/// thread can inherit that handle, and running the file then fails with
+/// "text file busy" (ETXTBSY). The tests use rebake::testing::write_exe,
+/// the same child cp (it also builds in the rebake_sh test crate).
+pub fn copy_exe(src: &Path, dst: &Path) -> Result<()> {
+    #[cfg(unix)]
+    {
+        let ok = Command::new("cp")
+            .arg("--")
+            .arg(src)
+            .arg(dst)
+            .status()
+            .context("running cp")?
+            .success();
+        if !ok {
+            bail!("cp {} {} failed", src.display(), dst.display());
+        }
+        // Mode as fs::copy sets it, also over an existing file.
+        std::fs::set_permissions(dst, std::fs::metadata(src)?.permissions())?;
+    }
+    #[cfg(not(unix))]
+    std::fs::copy(src, dst).with_context(|| format!("copying {}", src.display()))?;
+    Ok(())
 }
 
 /// SHA-256 of a file, lower-case hex.

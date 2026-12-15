@@ -8,7 +8,7 @@ Removed from the published crate: examples, its Cargo.lock, the dev-dependencies
 CHANGELOG.md, README.md (and the manifest's `readme` key), and the DB's README,
 mapping guide image and helper script. The DB itself stays: the game's
 `pads.txt` only fills its gaps. The public export ships this folder
-(`engine/vendor/` in `scripts/export_public.py`, with a reviewed budget for the
+(`engine/vendor/` in the export's rules, with a reviewed budget for the
 DB), so the `[patch.crates-io]` path resolves in the public tree too.
 
 Changes, marked `openbf:`:

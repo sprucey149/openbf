@@ -3,10 +3,10 @@
 //! The launcher's setup (`launcher::pipeline::bake_units`) keys every `scripts/rebake.sh` group on its version here, the inputs it reads and the tools that
 //! encode it, never on the bake's source or binary. A group bakes again on a player's machine only when one of those
 //! changes. So: when a change makes a group's output different, raise that group's number here, in the same commit
-//! (`python3 scripts/bake_versions.py bump <group>`, or `bump --card <ID>` from the card's `rebake=`). A change that
-//! leaves every byte the same keeps the number (`bake_versions.py neutral <group>`; the bake gate proves it).
-//! `engine/crates/bake/bake_versions.lock` records which code each number was checked against, and land.py's
-//! `bake_versions.py check` refuses a code change that did neither.
+//! (`cargo xtask bake-versions bump <group>`, or `bump --card <ID>` from the card's `rebake=`). A change
+//! that leaves every byte the same keeps the number (`bake-versions neutral <group>`; the bake gate proves it).
+//! `engine/crates/bake/bake_versions.lock` records which code each number was checked against, and land's
+//! `bake-versions check` refuses a code change that did neither.
 //!
 //! `extract-iso` covers what `bake extract-iso` and `bake extract-xiso` write: raising it makes every player extract
 //! the discs again.

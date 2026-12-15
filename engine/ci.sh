@@ -8,6 +8,9 @@
 # --all-targets; `arena` is the one example with tests of its own (`test = true` in game/Cargo.toml) and is named.
 set -euo pipefail
 cd "$(dirname "$0")"
+# No Python tracked or run by a script, workflow, hook or skill. First, so a
+# fmt failure cannot hide it.
+cargo xtask check-no-python
 cargo fmt --all -- --check
 # A new provisional value must name the measurement that replaces it.
 cargo xtask check-provisional --selftest

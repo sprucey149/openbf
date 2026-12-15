@@ -630,8 +630,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Parity with scripts/extract_lua.py on a real LVL:
-    /// python3 scripts/extract_lua.py LVL --out EXPECTED, then run this with
+    /// Parity with the old scripts/extract_lua.py (now deleted) on a
+    /// real LVL: with that script from git history, extract LVL to EXPECTED,
+    /// then run this with
     /// OPENBF_TEST_LVL=LVL OPENBF_TEST_LVL_EXPECTED_DIR=EXPECTED.
     #[test]
     #[ignore = "requires OPENBF_TEST_LVL and OPENBF_TEST_LVL_EXPECTED_DIR"]

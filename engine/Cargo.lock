@@ -1261,6 +1261,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "fancy-regex"
+version = "0.21.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4c0c707940e9d2a4b631e00c38ca68e562893adadfb411ec81e4dad22e052f2"
+dependencies = [
+ "bit-set",
+ "regex-automata",
+ "regex-syntax",
+]
+
+[[package]]
 name = "fastrand"
 version = "2.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3784,6 +3795,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5412,6 +5434,7 @@ name = "xtask"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "fancy-regex",
  "flate2",
  "launcher",
  "lzma-rs",
@@ -5422,9 +5445,11 @@ dependencies = [
  "num-traits",
  "regex",
  "serde_json",
+ "sha1",
  "sha2",
  "tar",
  "tempfile",
+ "toml_edit",
  "ureq",
  "zip",
 ]

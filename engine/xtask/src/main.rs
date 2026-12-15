@@ -7,10 +7,13 @@
 //! drops; build.rs sets cfg xtask_private only when that folder exists.
 
 mod alignment;
+mod audition;
+mod check_no_python;
 mod check_provisional;
 mod parity;
 mod fidelity;
 mod gameplay;
+mod gates;
 mod pack;
 #[cfg(xtask_private)]
 mod private;
@@ -18,10 +21,16 @@ mod re;
 mod rebake;
 mod release;
 mod sim;
+mod size_report;
 mod util;
 mod version;
 
 use std::process::ExitCode;
+
+// Only the private commands use these; the public build names them so cargo
+// does not warn of unused dependencies.
+#[cfg(not(xtask_private))]
+use {fancy_regex as _, sha1 as _};
 
 const HELP: &str = "\
 cargo xtask <command> [args]
@@ -58,6 +67,12 @@ fn print_help() {
     for line in alignment::HELP.lines() {
         println!("{line}");
     }
+    for line in gates::HELP.lines() {
+        println!("{line}");
+    }
+    println!("{}", check_no_python::HELP);
+    println!("{}", size_report::HELP);
+    println!("{}", audition::HELP);
     #[cfg(xtask_private)]
     for (cmd, help) in private::HELP {
         println!("{cmd:<50}{help}");
@@ -82,6 +97,12 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
         "version" => version::run(args),
         "gameplay" => gameplay::run(args),
         "alignment" => alignment::run(args),
+        "gates" => gates::run(args),
+        "bake-versions" => gates::bake_versions::run(args),
+        "oracle-guard" => gates::oracle_guard::run(args),
+        "check-no-python" => check_no_python::run(args),
+        "size-report" => size_report::run(args),
+        "audition" => audition::run(args),
         _ => {
             #[cfg(xtask_private)]
             if let Some(res) = private::run(&cmd, args) {

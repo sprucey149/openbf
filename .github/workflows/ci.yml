@@ -78,6 +78,10 @@ jobs:
           cargo test --locked -p extensions --lib
           cargo test --locked -p xtask
 
+      - name: Repository language guard
+        working-directory: engine
+        run: cargo xtask check-no-python
+
       - name: Run launch smoke checks
         run: |
           engine/target/dist/openbf-launcher --version

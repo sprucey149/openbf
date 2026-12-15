@@ -64,7 +64,7 @@ Later, and not current scope:
   acceptance.
 - **Parallel work.** Agree scope and ownership first; honor other contributors' claims; verify combined behaviour before
   integration.
-- **Gates** (`scripts/gates.py`, with a maintainer-only gate list): CI, GPU tests and goldens, sim hashes, the round sweep,
+- **Gates** (`cargo xtask gates`, with a maintainer-only gate list): CI, GPU tests and goldens, sim hashes, the round sweep,
   the arenas, byte-identical bakes. Goldens that move are declared, quantified and viewed before they are committed.
 - **RE discipline** (`cargo xtask re check`): [V]/[D]/[H] tags, results marked `[O] UNAUDITED` until an auditor re-derives
   them, and PROVISIONAL on every unproven constant.

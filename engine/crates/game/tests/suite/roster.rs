@@ -1420,7 +1420,7 @@ fn every_held_slots_hand_model_is_baked() {
         return;
     }
     // A side bake from before card WHELD's `rebake.sh side` holds none of
-    // the models it added (land.py's branch ci runs on that bake before its
+    // the models it added (a landing's branch check runs on that bake before its
     // rebake): skip. A bake holding some of them and not others fails below.
     let added = [
         "side_bf1/weapons/all_weap_inf_pistol.glb",

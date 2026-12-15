@@ -8,7 +8,7 @@
 //! that encode audio, and the keys of the units whose output it reads.
 //! Missions are not in any key: setup generates them on every run. The
 //! bake's own code is not in it: a change to a group's output raises that
-//! group's version (`bake_versions.py`).
+//! group's version (`cargo xtask bake-versions`).
 //! Texture packs are not in it either: they are applied after the bake, and
 //! the archive keeps the stock originals under `visual_stock/`.
 //!

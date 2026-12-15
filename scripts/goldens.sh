@@ -3,7 +3,7 @@
 #
 #   scripts/goldens.sh                    # regenerate every group + show the diff summary
 #   scripts/goldens.sh --check            # only check (fails if anything differs)
-#   scripts/goldens.sh [--check] hud shell   # only these groups (gates.py picks them from engine/goldens/deps.toml)
+#   scripts/goldens.sh [--check] hud shell   # only these groups (cargo xtask gates picks them from engine/goldens/deps.toml)
 #
 # Groups: tat1 (overview capture + golden_tat1), hud, shell, spawn, gallery (32 maps, 52 units, load screens),
 # walkabout (walkabout_stats.ron). A new golden test joins here AND in engine/goldens/deps.toml.
@@ -26,7 +26,7 @@ GROUPS_WANTED=("$@")
 export OPENBF_TEXTURE_TIER=1
 
 # walkabout_stats (item 7): per-panel mean/σ of a quarter-size walkabout; its reference engine/goldens/walkabout_stats.ron
-# moves with any look change and is regenerated with the images (land.py counts it as declared when a golden image is).
+# moves with any look change and is regenerated with the images (the gates count it as declared when a golden image is).
 GPU_TESTS=()
 CAPTURE_TAT1=0
 for g in "${GROUPS_WANTED[@]}"; do

@@ -13,6 +13,7 @@
 #
 # Usage, from the repository root:
 #   scripts/xdet.sh setup     # once: zig, the rustup target, qemu, linker wrappers
+#                             # (needs curl, sha256sum, tar with xz, jq)
 #   scripts/xdet.sh [label]   # build, run, compare; outputs in $XDET_DIR/out/<label>
 #
 # Environment (defaults in brackets):
@@ -32,6 +33,13 @@ set -euo pipefail
 : "${WINE:=wine}"
 : "${QEMU_AARCH64:=$XDET_DIR/qemu/usr/bin/qemu-aarch64-static}"
 root=$(git rev-parse --show-toplevel)
+
+# zig, the cross linker: an official tarball, pinned by version and sha256
+# (the same 0.17.1 the ziglang pip wheel carried). x86_64 Linux hosts only.
+ZIG_VERSION=0.17.1
+ZIG_TARBALL=zig-x86_64-linux-$ZIG_VERSION.tar.xz
+ZIG_SHA256=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a
+ZIG=$XDET_DIR/zig-$ZIG_VERSION/zig
 
 # The tests whose hash literals are pinned in core, the scalar-math referee, and the max/min/clamp and
 # hashed-NaN known answers (fmath: x86's answers on every CPU).
@@ -58,7 +66,7 @@ $3
     *) args+=("\$a") ;;
   esac
 done
-exec "$XDET_DIR/venv/bin/python" -m ziglang cc -target $2 "\${args[@]}"
+exec "$ZIG" cc -target $2 "\${args[@]}"
 EOF
   chmod +x "$XDET_DIR/bin/$1"
 }
@@ -66,8 +74,20 @@ EOF
 setup() {
   mkdir -p "$XDET_DIR/bin" "$XDET_DIR/zig-cache" "$XDET_DIR/rpm" "$XDET_DIR/qemu"
   rustup target add aarch64-unknown-linux-musl x86_64-pc-windows-gnu
-  [ -x "$XDET_DIR/venv/bin/python" ] || /usr/bin/python3 -m venv "$XDET_DIR/venv"
-  "$XDET_DIR/venv/bin/pip" install -q ziglang
+  if [ ! -x "$ZIG" ]; then
+    [ "$(uname -sm)" = "Linux x86_64" ] || { echo "xdet: zig is pinned for x86_64 Linux only" >&2; exit 1; }
+    curl -fsSL -o "$XDET_DIR/$ZIG_TARBALL" "https://ziglang.org/download/$ZIG_VERSION/$ZIG_TARBALL"
+    if ! printf '%s  %s\n' "$ZIG_SHA256" "$XDET_DIR/$ZIG_TARBALL" | sha256sum -c --quiet -; then
+      rm -f "$XDET_DIR/$ZIG_TARBALL"
+      echo "xdet: $ZIG_TARBALL does not match its pinned sha256" >&2
+      exit 1
+    fi
+    rm -rf "$XDET_DIR/zig-$ZIG_VERSION.tmp"
+    mkdir -p "$XDET_DIR/zig-$ZIG_VERSION.tmp"
+    tar -xJf "$XDET_DIR/$ZIG_TARBALL" -C "$XDET_DIR/zig-$ZIG_VERSION.tmp" --strip-components=1
+    mv "$XDET_DIR/zig-$ZIG_VERSION.tmp" "$XDET_DIR/zig-$ZIG_VERSION"
+    rm -f "$XDET_DIR/$ZIG_TARBALL"
+  fi
   if [ ! -x "$QEMU_AARCH64" ]; then
     # Fedora; elsewhere put a static qemu-aarch64 at $QEMU_AARCH64.
     (cd "$XDET_DIR/rpm" && dnf download qemu-user-static-aarch64)
@@ -83,7 +103,7 @@ setup() {
     -l:libpthread.a|-lmingwex|-lmingw32|-lmsvcrt) ;;
     -Wl,--disable-auto-image-base|-Wl,--dynamicbase|-Wl,--large-address-aware) ;;
     -Wl,--high-entropy-va|-Wl,--nxcompat) ;;'
-  "$XDET_DIR/venv/bin/python" -m ziglang version
+  "$ZIG" version
   "$QEMU_AARCH64" --version | head -n 1
 }
 
@@ -100,17 +120,9 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=${CARGO_TARGET_X86_64_PC_WINDOW
 
 # The test executable cargo reports for core's lib tests.
 test_exe() {
-  python3 -I -c '
-import json, sys
-for line in sys.stdin:
-    try:
-        m = json.loads(line)
-    except ValueError:
-        continue
-    if m.get("reason") == "compiler-artifact" and m.get("executable") \
-            and m["target"]["name"] == "core" and m["profile"]["test"]:
-        print(m["executable"])
-'
+  jq -r -R 'fromjson? | select(type == "object" and .reason == "compiler-artifact"
+    and ((.executable // "") != "") and .target.name == "core" and .profile.test)
+    | .executable'
 }
 
 build() { # target-or-empty
