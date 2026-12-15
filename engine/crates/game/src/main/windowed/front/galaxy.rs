@@ -271,7 +271,7 @@ pub(super) fn fleet_markers(
             let Some(pos) = project_world_to_screen(camera, world_pos, viewport) else {
                 continue;
             };
-            let dist = (camera.position - world_pos).length().max(1.0);
+            let dist = (camera.position - world_pos).length().fmax(1.0);
             let def = state
                 .galaxy
                 .era
@@ -306,7 +306,7 @@ pub(super) fn fleet_markers(
         if let (Some(body), Some(def)) = (state.galaxy.bodies.get(body_id), def) {
             let world_pos = anchor(body, side).w_axis.truncate();
             if let Some(pos) = project_world_to_screen(camera, world_pos, viewport) {
-                let dist = (camera.position - world_pos).length().max(1.0);
+                let dist = (camera.position - world_pos).length().fmax(1.0);
                 out.push(ui::shell_ps2::galactic::GcProjectedFleet {
                     body_id: body_id.to_owned(),
                     side,
@@ -349,7 +349,7 @@ pub(super) fn frame_globe(
     fill: f32,
 ) -> Camera {
     let dir = dir.normalize_or(Vec3::NEG_Z);
-    let radius = radius.max(1.0e-3);
+    let radius = radius.fmax(1.0e-3);
     let right = dir.cross(Vec3::Y).normalize_or(Vec3::X);
     let up = right.cross(dir);
     // Pixels per unit of tangent off the axis.
@@ -357,7 +357,7 @@ pub(super) fn frame_globe(
     let room = [fill * (area[2] - area[0]), fill * (area[3] - area[1])];
     let want = [(area[0] + area[2]) * 0.5, (area[1] + area[3]) * 0.5];
     // Start on the axis at the distance that gives the disc its size there.
-    let k = (0.5 * room[0].min(room[1]) / focal).max(1.0e-3);
+    let k = (0.5 * room[0].fmin(room[1]) / focal).fmax(1.0e-3);
     let mut d = radius * (1.0 + k * k).sqrt() / k;
     // The aim's angle off the globe (tangents right and up): aiming right
     // moves the globe left, aiming up moves it down.
@@ -371,7 +371,7 @@ pub(super) fn frame_globe(
         // The disc's outline: the circle where the eye's lines graze the
         // globe, r^2/d towards the eye, radius r sqrt(d^2 - r^2) / d.
         let ring = centre - dir * (radius * radius / d);
-        let rho = radius * (d * d - radius * radius).max(0.0).sqrt() / d;
+        let rho = radius * (d * d - radius * radius).fmax(0.0).sqrt() / d;
         let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         for i in 0..48 {
             let a = TAU * i as f32 / 48.0;
@@ -379,15 +379,15 @@ pub(super) fn frame_globe(
             let Some(q) = project_world_to_screen(&cam, p, viewport) else {
                 continue;
             };
-            b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[0]), b[3].max(q[1])];
+            b = [b[0].fmin(q[0]), b[1].fmin(q[1]), b[2].fmax(q[0]), b[3].fmax(q[1])];
         }
         if b[0] > b[2] {
             break;
         }
         off[0] += (want[0] - (b[0] + b[2]) * 0.5) / focal;
         off[1] += (want[1] - (b[1] + b[3]) * 0.5) / focal;
-        let scale = ((b[2] - b[0]) / room[0]).max((b[3] - b[1]) / room[1]);
-        d = (d * scale).max(radius * 1.05);
+        let scale = ((b[2] - b[0]) / room[0]).fmax((b[3] - b[1]) / room[1]);
+        d = (d * scale).fmax(radius * 1.05);
     }
     camera(d, off)
 }
@@ -796,12 +796,12 @@ impl GalaxyView {
                 .positions
                 .iter()
                 .map(|p| Vec3::from(*p).length())
-                .fold(0.0f32, f32::max);
+                .fold(0.0f32, core::fmath::max);
             let scale = rotation
                 .iter()
                 .map(|c| Vec3::from(*c).length())
-                .fold(0.0f32, f32::max);
-            (far > 0.0).then_some(far * scale.max(1.0e-3))
+                .fold(0.0f32, core::fmath::max);
+            (far > 0.0).then_some(far * scale.fmax(1.0e-3))
         };
         let mut globe_radii = HashMap::new();
         let mut fleet_radii = HashMap::new();
@@ -998,9 +998,9 @@ impl GalaxyView {
     /// A body's globe radius as the camera draws it, in a `viewport`'s pixels.
     fn globe_radius_px(&self, body: &Body, viewport: [f32; 2]) -> f32 {
         let d = (self.camera.position - self.body_world_pos(body)).length();
-        let r = self.globe_radius(body).min(d * 0.999);
+        let r = self.globe_radius(body).fmin(d * 0.999);
         let focal = 0.5 * viewport[1] / (0.5 * self.camera.fov_y).tan();
-        focal * (r / (d * d - r * r).max(1.0e-6).sqrt())
+        focal * (r / (d * d - r * r).fmax(1.0e-6).sqrt())
     }
 
     pub(super) fn camera(&self) -> Camera {
@@ -1152,7 +1152,7 @@ impl GalaxyView {
     pub(super) fn advance_and_build(&mut self, state: &GcState, dt: f32) -> GalaxyFrame {
         self.spin_angle = (self.spin_angle + dt * PLANET_SPIN_RAD_PER_SEC).rem_euclid(TAU);
         self.galaxy_angle = (self.galaxy_angle + dt * GALAXY_SPIN_RAD_PER_SEC).rem_euclid(TAU);
-        self.clock += dt.max(0.0);
+        self.clock += dt.fmax(0.0);
 
         let target_cam = self.target_camera(state);
         self.camera = if dt <= 0.0 {
@@ -1397,7 +1397,7 @@ impl GalaxyView {
                     .or_else(|| state.galaxy.bodies.get(&pb.body_id).map(|b| b.name.clone()))
                     .unwrap_or_else(|| pb.body_id.clone());
                 let active = usize::from(state.active_side.min(1));
-                let dist = (self.camera.position - pb.world_pos).length().max(1.0);
+                let dist = (self.camera.position - pb.world_pos).length().fmax(1.0);
                 overlay.bodies.push(GcProjectedBody {
                     id: pb.body_id,
                     name,

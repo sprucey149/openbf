@@ -220,7 +220,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
                 .alive_units()
                 .filter(|(o, _)| *o != w.handle)
                 .map(|(_, o)| (o.soldier.pos - at).length())
-                .fold(f32::INFINITY, f32::min);
+                .fold(f32::INFINITY, core::fmath::min);
             let rest = stick.0.unsigned_abs() < 2000 && stick.1.unsigned_abs() < 2000;
             if !rest && w.stick_at.is_none() {
                 w.stick_at = Some(b.tick);

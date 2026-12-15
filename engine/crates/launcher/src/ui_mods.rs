@@ -1,12 +1,11 @@
 //! Launcher Mods tab UI: bundled engine extensions + filesystem-discovered
 //! legacy Battlefront II content mods with manual priority load order.
 //!
-//! Filesystem `openbf_data/mods/` is the sole source of truth — there is
-//! intentionally no Import Mod button or wizard.
+//! Filesystem `openbf_data/mods/` is the sole source of truth. Import
+//! Archive (mod_archive.rs) only unpacks a .zip into it; no wizard.
 
 use crate::config::GraphicsApi;
 use crate::mods_worker::{DiscoveredModState, ModsEnv};
-use crate::paths::open_folder;
 use crate::ui::{
     bold_font, draw_badge_flow, draw_notice_box, extension_badge, extension_toggle, flat_button,
     regular_font, LauncherApp, BG_MAIN, BG_SIDEBAR, DOT_BUILDING, DOT_MISSING, DOT_READY,
@@ -361,20 +360,7 @@ impl LauncherApp {
             });
 
         // Bottom-left action controls opposite the bottom-right BF1/BF2 status indicators.
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if flat_button(ui, "Open Mods Folder", Vec2::new(124.0, 26.0), true) {
-                    if let Err(e) = open_folder(&mods_dir) {
-                        self.show_toast(format!("Could not open mods folder: {e}"));
-                    }
-                }
-                if flat_button(ui, "Refresh", Vec2::new(72.0, 26.0), true) {
-                    self.refresh_fs_state();
-                }
-            });
-        });
+        self.draw_mods_footer_actions(ui, &mods_dir);
     }
 
     fn draw_content_mod_card(

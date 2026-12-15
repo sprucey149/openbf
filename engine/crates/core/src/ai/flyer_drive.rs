@@ -658,6 +658,7 @@ fn up_blocked(sim: &Sim, v: &Vehicle, handle: VehicleHandle) -> bool {
 }
 
 /// BF1's agent and steering: the four sticks.
+#[allow(clippy::too_many_arguments)]
 fn bf1_sticks(
     sim: &Sim,
     me: UnitHandle,

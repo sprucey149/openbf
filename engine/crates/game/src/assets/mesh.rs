@@ -464,7 +464,7 @@ mod tests {
             }}"#
             );
             let mut json = json.into_bytes();
-            while json.len() % 4 != 0 {
+            while !json.len().is_multiple_of(4) {
                 json.push(b' ');
             }
             let mut bin = Vec::new();
@@ -567,7 +567,7 @@ mod tests {
         bin: Option<&[u8]>,
     ) -> Result<(gltf::Document, Vec<u8>)> {
         let mut json = json.to_vec();
-        while json.len() % 4 != 0 {
+        while !json.len().is_multiple_of(4) {
             json.push(b' ');
         }
         let bin_len = bin.map_or(0, |b| 8 + b.len());

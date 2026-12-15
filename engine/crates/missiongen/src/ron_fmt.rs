@@ -3,9 +3,10 @@
 
 use crate::build::{CampaignMeta, CtfFacts, Mission, SpaceFacts};
 use crate::tables::{
-    bf1_hunt_roster, era_name, hunt_alive_ok, hunt_alive_rows, hunt_point_targets, hunt_skill_ok,
-    hunt_skill_pct, hunt_targets_ok, hunt_units, hunt_units_ok, mission_mode, mode_name,
-    pretty_name, HUNT_ALIVE_FLOOR, HUNT_SKILL_FLOOR, NO_TICKET_LIMIT,
+    bf1_hunt_roster, era_name, hunt_alive_extra, hunt_alive_ok, hunt_alive_rows, hunt_extra_ok,
+    hunt_point_targets, hunt_skill_ok, hunt_skill_pct, hunt_targets_ok, hunt_units, hunt_units_ok,
+    mission_mode, mode_name, pretty_name, HUNT_ALIVE_FLOOR, HUNT_EXTRA_MAX, HUNT_SKILL_FLOOR,
+    NO_TICKET_LIMIT,
 };
 use anyhow::{bail, Result};
 use std::collections::BTreeSet;
@@ -208,6 +209,10 @@ pub fn render_ron(m: &Mission, campaign_script_ron: Option<&str>) -> Result<Stri
                 .collect::<Vec<_>>()
                 .join(", ");
             lines.push(format!("    hunt_points_to_win: Some(({txt})),"));
+        }
+        let extra = hunt_alive_extra(&m.key);
+        if !hunt_extra_ok(&extra) {
+            bail!("{}: Hunt extra alive outside 0..{HUNT_EXTRA_MAX}", m.key);
         }
         let rows = hunt_alive_rows(&m.key);
         if !hunt_alive_ok(&rows) {

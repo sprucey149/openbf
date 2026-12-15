@@ -680,83 +680,125 @@ pub fn bf1_hunt_roster(key: &str) -> Option<Bf1HuntRoster> {
     }
 }
 
+pub const HUNT_POINT_TARGETS: &[(&str, [(i64, i64); 4])] = &[
+    ("bf1_end1", [(94, 81), (109, 77), (99, 71), (104, 78)]),
+    ("bf1_geo1", [(55, 59), (50, 55), (57, 52), (64, 43)]),
+    ("bf1_kas1", [(146, 103), (155, 122), (168, 117), (211, 141)]),
+    ("bf1_kas2", [(105, 80), (117, 93), (135, 90), (136, 91)]),
+    ("bf1_nab1", [(92, 67), (98, 69), (77, 52), (83, 87)]),
+    ("bf1_nab2", [(194, 132), (207, 147), (180, 147), (183, 149)]),
+    ("bf1_tat2", [(62, 93), (68, 95), (82, 102), (88, 103)]),
+    ("bf2_end1", [(214, 175), (206, 177), (175, 157), (187, 161)]),
+    ("bf2_geo1", [(110, 90), (113, 90), (105, 87), (108, 78)]),
+    ("bf2_hot1", [(133, 89), (115, 80), (97, 88), (91, 111)]),
+    ("bf2_kas2", [(192, 145), (193, 149), (162, 132), (169, 113)]),
+    ("bf2_nab2", [(166, 111), (205, 137), (265, 177), (264, 176)]),
+    ("tat1", [(129, 93), (153, 118), (141, 139), (137, 147)]),
+    ("tat2", [(151, 185), (172, 222), (177, 224), (191, 215)]),
+];
+
+pub const HUNT_ALIVE_KEYS: &[&str] = &[
+    "bf1_end1", "bf1_geo1", "bf1_kas1", "bf1_kas2", "bf1_nab1", "bf1_nab2", "bf1_tat2", "bf2_end1",
+    "bf2_geo1", "bf2_hot1", "bf2_kas2", "bf2_nab2", "tat1", "tat2",
+];
+
+pub const HUNT_SKILL_PCT: &[(&str, [(i64, i64); 4])] = &[
+    ("bf1_end1", [(30, 100), (40, 100), (40, 100), (30, 100)]),
+    ("bf1_geo1", [(40, 100), (35, 100), (35, 100), (30, 100)]),
+    ("bf1_kas1", [(30, 100), (30, 100), (30, 100), (30, 100)]),
+    ("bf1_kas2", [(30, 100), (30, 100), (30, 100), (30, 100)]),
+    ("bf1_nab1", [(70, 100), (65, 100), (45, 100), (45, 100)]),
+    ("bf1_tat2", [(100, 45), (100, 50), (100, 80), (100, 100)]),
+    ("bf2_end1", [(65, 100), (55, 100), (45, 100), (45, 100)]),
+    ("bf2_geo1", [(50, 100), (50, 100), (45, 100), (45, 100)]),
+    ("bf2_hot1", [(30, 100), (30, 100), (100, 100), (100, 100)]),
+    ("bf2_kas2", [(45, 100), (40, 100), (30, 100), (30, 100)]),
+    ("bf2_nab2", [(30, 100), (30, 100), (30, 100), (30, 100)]),
+    ("tat1", [(75, 100), (100, 100), (100, 100), (100, 100)]),
+    ("tat2", [(100, 30), (100, 45), (100, 80), (100, 100)]),
+];
+
 pub fn hunt_point_targets(key: &str) -> Option<[(i64, i64); 4]> {
-    match key {
-        "bf1_end1" => Some([(94, 81), (109, 77), (99, 71), (104, 78)]),
-        "bf1_geo1" => Some([(55, 59), (50, 55), (57, 52), (64, 43)]),
-        "bf1_kas1" => Some([(146, 103), (155, 122), (168, 117), (211, 141)]),
-        "bf1_kas2" => Some([(105, 80), (117, 93), (135, 90), (136, 91)]),
-        "bf1_nab1" => Some([(92, 67), (98, 69), (77, 52), (83, 87)]),
-        "bf1_nab2" => Some([(194, 132), (207, 147), (180, 147), (183, 149)]),
-        "bf1_tat2" => Some([(62, 93), (68, 95), (82, 102), (88, 103)]),
-        "bf2_end1" => Some([(214, 175), (206, 177), (175, 157), (187, 161)]),
-        "bf2_geo1" => Some([(110, 90), (113, 90), (105, 87), (108, 78)]),
-        "bf2_hot1" => Some([(133, 89), (115, 80), (97, 88), (91, 111)]),
-        "bf2_kas2" => Some([(192, 145), (193, 149), (162, 132), (169, 113)]),
-        "bf2_nab2" => Some([(166, 111), (205, 137), (265, 177), (264, 176)]),
-        "tat1" => Some([(129, 93), (153, 118), (141, 139), (137, 147)]),
-        "tat2" => Some([(151, 185), (172, 222), (177, 224), (191, 215)]),
-        _ => None,
-    }
+    HUNT_POINT_TARGETS
+        .iter()
+        .find(|&&(k, _)| k == key)
+        .map(|&(_, rows)| rows)
+}
+
+pub fn hunt_alive_with_extra(
+    base: [(i64, i64); 4],
+    extra: [(i64, i64); 4],
+) -> [(i64, i64); 4] {
+    [
+        (base[0].0 + extra[0].0, base[0].1 + extra[0].1),
+        (base[1].0 + extra[1].0, base[1].1 + extra[1].1),
+        (base[2].0 + extra[2].0, base[2].1 + extra[2].1),
+        (base[3].0 + extra[3].0, base[3].1 + extra[3].1),
+    ]
+}
+
+// Extra alive per tier for the side that loses too often, added on top of
+// the side count. Empty since the 2026-11-21 refit, as in gen_missions.py.
+pub const HUNT_ALIVE_EXTRA: &[(&str, [(i64, i64); 4])] = &[];
+
+pub fn hunt_alive_extra(key: &str) -> [(i64, i64); 4] {
+    HUNT_ALIVE_EXTRA
+        .iter()
+        .find(|&&(k, _)| k == key)
+        .map_or([(0, 0); 4], |&(_, rows)| rows)
 }
 
 pub fn hunt_alive_rows(key: &str) -> [(i64, i64); 4] {
-    match key {
-        "bf1_end1" | "bf1_geo1" | "bf1_kas1" | "bf1_kas2" | "bf1_nab1" | "bf1_nab2"
-        | "bf1_tat2" | "bf2_end1" | "bf2_geo1" | "bf2_hot1" | "bf2_kas2" | "bf2_nab2" | "tat1"
-        | "tat2" => [(32, 32); 4],
-        _ => [(HUNT_ALIVE_DEFAULT, HUNT_ALIVE_DEFAULT); 4],
-    }
+    let base = if HUNT_ALIVE_KEYS.contains(&key) {
+        [(32, 32); 4]
+    } else {
+        [(HUNT_ALIVE_DEFAULT, HUNT_ALIVE_DEFAULT); 4]
+    };
+    hunt_alive_with_extra(base, hunt_alive_extra(key))
 }
 
 pub fn hunt_units(key: &str) -> Option<(i64, i64)> {
-    match key {
-        "bf1_end1" | "bf1_geo1" | "bf1_kas1" | "bf1_kas2" | "bf1_nab1" | "bf1_nab2"
-        | "bf1_tat2" | "bf2_end1" | "bf2_geo1" | "bf2_hot1" | "bf2_kas2" | "bf2_nab2" | "tat1"
-        | "tat2" => Some((64, 64)),
-        _ => None,
-    }
+    HUNT_ALIVE_KEYS.contains(&key).then_some((64, 64))
 }
 
 pub fn hunt_skill_pct(key: &str) -> Option<[(i64, i64); 4]> {
-    match key {
-        "bf1_end1" => Some([(30, 100), (40, 100), (40, 100), (30, 100)]),
-        "bf1_geo1" => Some([(40, 100), (35, 100), (35, 100), (30, 100)]),
-        "bf1_kas1" => Some([(30, 100), (30, 100), (30, 100), (30, 100)]),
-        "bf1_kas2" => Some([(30, 100), (30, 100), (30, 100), (30, 100)]),
-        "bf1_nab1" => Some([(70, 100), (65, 100), (45, 100), (45, 100)]),
-        "bf1_tat2" => Some([(100, 45), (100, 50), (100, 80), (100, 100)]),
-        "bf2_end1" => Some([(65, 100), (55, 100), (45, 100), (45, 100)]),
-        "bf2_geo1" => Some([(50, 100), (50, 100), (45, 100), (45, 100)]),
-        "bf2_hot1" => Some([(30, 100), (30, 100), (100, 100), (100, 100)]),
-        "bf2_kas2" => Some([(45, 100), (40, 100), (30, 100), (30, 100)]),
-        "bf2_nab2" => Some([(30, 100), (30, 100), (30, 100), (30, 100)]),
-        "tat1" => Some([(75, 100), (100, 100), (100, 100), (100, 100)]),
-        "tat2" => Some([(100, 30), (100, 45), (100, 80), (100, 100)]),
-        _ => None,
-    }
+    HUNT_SKILL_PCT
+        .iter()
+        .find(|&&(k, _)| k == key)
+        .map(|&(_, rows)| rows)
 }
 
-pub fn hunt_targets_ok(rows: &[(i64, i64); 4]) -> bool {
-    rows.iter().all(|&(a, b)| {
-        let mn = a.min(b);
-        let mx = a.max(b) as f64;
-        mn > 0 && mx <= HUNT_TARGET_CAP * ((a + b) as f64) + 1e-9
-    })
+pub fn hunt_targets_ok(rows: &[(i64, i64)]) -> bool {
+    rows.len() == 4
+        && rows.iter().all(|&(a, b)| {
+            let mn = a.min(b);
+            let mx = a.max(b) as f64;
+            mn > 0 && mx <= HUNT_TARGET_CAP * ((a + b) as f64) + 1e-9
+        })
 }
 
-pub fn hunt_alive_ok(rows: &[(i64, i64); 4]) -> bool {
-    rows.iter()
-        .all(|&(a, b)| a >= HUNT_ALIVE_FLOOR && b >= HUNT_ALIVE_FLOOR)
+pub fn hunt_alive_ok(rows: &[(i64, i64)]) -> bool {
+    rows.len() == 4
+        && rows
+            .iter()
+            .all(|&(a, b)| a >= HUNT_ALIVE_FLOOR && b >= HUNT_ALIVE_FLOOR)
 }
 
-pub fn hunt_skill_ok(rows: &[(i64, i64); 4]) -> bool {
-    rows.iter().all(|&(a, b)| {
-        (HUNT_SKILL_FLOOR..=100).contains(&a) && (HUNT_SKILL_FLOOR..=100).contains(&b)
-    })
+pub fn hunt_extra_ok(rows: &[(i64, i64)]) -> bool {
+    rows.len() == 4
+        && rows
+            .iter()
+            .all(|&(a, b)| (0..=HUNT_EXTRA_MAX).contains(&a) && (0..=HUNT_EXTRA_MAX).contains(&b))
 }
 
-pub fn hunt_units_ok(pair: (i64, i64), alive: &[(i64, i64); 4]) -> bool {
+pub fn hunt_skill_ok(rows: &[(i64, i64)]) -> bool {
+    rows.len() == 4
+        && rows.iter().all(|&(a, b)| {
+            (HUNT_SKILL_FLOOR..=100).contains(&a) && (HUNT_SKILL_FLOOR..=100).contains(&b)
+        })
+}
+
+pub fn hunt_units_ok(pair: (i64, i64), alive: &[(i64, i64)]) -> bool {
     let max0 = alive.iter().map(|r| r.0).max().unwrap_or(0);
     let max1 = alive.iter().map(|r| r.1).max().unwrap_or(0);
     pair.0 >= max0 && pair.1 >= max1
@@ -864,69 +906,82 @@ pub fn bf1_conquest_hero_override(key: &str, era: &str, faction: &str) -> Option
     }
 }
 
+pub const CTF_SIDE_TARGETS: &[(&str, (i64, i64))] = &[
+    ("cor1g_ctf", (6, 4)),
+    ("dag1g_ctf", (5, 7)),
+    ("kas2g_ctf", (6, 4)),
+    ("kas2c_ctf", (6, 4)),
+    ("mus1g_ctf", (5, 6)),
+    ("myg1g_ctf", (4, 6)),
+    ("nab2g_ctf", (4, 5)),
+    ("nab2c_ctf", (4, 6)),
+    ("pol1g_ctf", (6, 5)),
+    ("pol1c_ctf", (6, 5)),
+    ("tat2g_ctf", (4, 6)),
+    ("tat2c_ctf", (4, 6)),
+    ("geo1c_ctf", (7, 6)),
+    ("fel1g_1flag", (6, 5)),
+    ("end1g_1flag", (5, 4)),
+    ("kam1g_1flag", (4, 5)),
+    ("uta1c_1flag", (4, 5)),
+    ("tan1g_1flag", (4, 5)),
+    ("tan1c_1flag", (4, 5)),
+    ("dea1g_1flag", (6, 4)),
+    ("dea1c_1flag", (6, 4)),
+    ("mus1c_ctf", (7, 8)),
+    ("yav1c_1flag", (5, 4)),
+    ("yav1g_1flag", (4, 6)),
+];
+
+pub const CTF_GOAL_WEIGHTS: &[(&str, (i64, i64))] = &[
+    ("cor1g_ctf", (100, 100)),
+    ("cor1c_ctf", (100, 65)),
+    ("kas2g_ctf", (100, 80)),
+    ("kas2c_ctf", (100, 100)),
+    ("mus1g_ctf", (100, 100)),
+    ("mus1c_ctf", (100, 60)),
+    ("myg1g_ctf", (80, 100)),
+    ("myg1c_ctf", (85, 100)),
+    ("nab2g_ctf", (100, 80)),
+    ("nab2c_ctf", (100, 100)),
+    ("pol1g_ctf", (100, 85)),
+    ("pol1c_ctf", (100, 88)),
+    ("tat2g_ctf", (60, 100)),
+    ("tat2c_ctf", (60, 100)),
+    ("geo1c_ctf", (100, 100)),
+    ("end1g_1flag", (100, 55)),
+    ("fel1g_1flag", (100, 64)),
+    ("tan1g_1flag", (100, 95)),
+    ("yav1c_1flag", (70, 100)),
+    ("dea1g_1flag", (60, 100)),
+    ("dea1c_1flag", (70, 100)),
+];
+
+pub const CTF_ARC_FIXES: &[(&str, &[(&str, bool)])] = &[
+    ("dea1g_1flag", &[("compactor", false)]),
+    ("dea1c_1flag", &[("compactor", false), ("Connection41", false)]),
+];
+
 pub fn ctf_side_targets(ps2_lower: &str) -> Option<(i64, i64)> {
-    match ps2_lower {
-        "cor1g_ctf" => Some((6, 4)),
-        "dag1g_ctf" => Some((5, 7)),
-        "kas2g_ctf" => Some((6, 4)),
-        "kas2c_ctf" => Some((6, 4)),
-        "mus1g_ctf" => Some((5, 6)),
-        "myg1g_ctf" => Some((4, 6)),
-        "nab2g_ctf" => Some((4, 5)),
-        "nab2c_ctf" => Some((4, 6)),
-        "pol1g_ctf" => Some((6, 5)),
-        "pol1c_ctf" => Some((6, 5)),
-        "tat2g_ctf" => Some((4, 6)),
-        "tat2c_ctf" => Some((4, 6)),
-        "geo1c_ctf" => Some((7, 6)),
-        "fel1g_1flag" => Some((6, 5)),
-        "end1g_1flag" => Some((5, 4)),
-        "kam1g_1flag" => Some((4, 5)),
-        "uta1c_1flag" => Some((4, 5)),
-        "tan1g_1flag" => Some((4, 5)),
-        "tan1c_1flag" => Some((4, 5)),
-        "dea1g_1flag" => Some((6, 4)),
-        "dea1c_1flag" => Some((6, 4)),
-        "mus1c_ctf" => Some((7, 8)),
-        "yav1c_1flag" => Some((5, 4)),
-        "yav1g_1flag" => Some((4, 6)),
-        _ => None,
-    }
+    CTF_SIDE_TARGETS
+        .iter()
+        .find(|&&(k, _)| k == ps2_lower)
+        .map(|&(_, v)| v)
 }
 
 pub fn ctf_goal_weights(ps2_lower: &str) -> Option<(i64, i64)> {
-    match ps2_lower {
-        "cor1g_ctf" => Some((100, 100)),
-        "cor1c_ctf" => Some((100, 65)),
-        "kas2g_ctf" => Some((100, 80)),
-        "kas2c_ctf" => Some((100, 100)),
-        "mus1g_ctf" => Some((100, 100)),
-        "mus1c_ctf" => Some((100, 60)),
-        "myg1g_ctf" => Some((80, 100)),
-        "myg1c_ctf" => Some((85, 100)),
-        "nab2g_ctf" => Some((100, 80)),
-        "nab2c_ctf" => Some((100, 100)),
-        "pol1g_ctf" => Some((100, 85)),
-        "pol1c_ctf" => Some((100, 88)),
-        "tat2g_ctf" => Some((60, 100)),
-        "tat2c_ctf" => Some((60, 100)),
-        "geo1c_ctf" => Some((100, 100)),
-        "end1g_1flag" => Some((100, 55)),
-        "fel1g_1flag" => Some((100, 64)),
-        "tan1g_1flag" => Some((100, 95)),
-        "yav1c_1flag" => Some((70, 100)),
-        "dea1g_1flag" => Some((60, 100)),
-        "dea1c_1flag" => Some((70, 100)),
-        _ => None,
-    }
+    CTF_GOAL_WEIGHTS
+        .iter()
+        .find(|&&(k, _)| k == ps2_lower)
+        .map(|&(_, v)| v)
 }
 
 pub fn ctf_arc_fixes(ps2_lower: &str) -> &'static [(&'static str, bool)] {
-    match ps2_lower {
-        "dea1g_1flag" => &[("compactor", false)],
-        "dea1c_1flag" => &[("compactor", false), ("Connection41", false)],
-        _ => &[],
-    }
+    CTF_ARC_FIXES
+        .iter()
+        .find(|&&(k, _)| k == ps2_lower)
+        .map(|&(_, v)| v)
+        .unwrap_or(&[])
 }
 
 const KAM1_PODROOM_LOCKS: &[(&str, bool)] = &[

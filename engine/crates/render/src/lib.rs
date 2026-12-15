@@ -83,6 +83,7 @@ mod lighting;
 mod look;
 pub mod made;
 mod mesh;
+pub mod normal_matrix;
 mod particle_blur;
 mod particles;
 mod pipelines;

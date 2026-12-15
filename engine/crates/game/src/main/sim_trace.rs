@@ -196,7 +196,7 @@ impl TransportReport {
                 .and_then(|cp| cp.owner);
             let hostile = owner.is_some_and(|o| sim.hostile(team, o));
             if hostile {
-                hostile_dist = hostile_dist.min(pos.distance(region.center));
+                hostile_dist = core::fmath::min(hostile_dist, pos.distance(region.center));
             }
             if region.contains(pos) {
                 kind = if hostile { "hostile" } else { "own" };

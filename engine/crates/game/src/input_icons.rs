@@ -24,10 +24,11 @@ pub enum IconChoice {
     Ds5,
     XboxOriginal,
     XboxOne,
+    SwitchPro,
 }
 
 impl IconChoice {
-    pub const ALL: [IconChoice; 7] = [
+    pub const ALL: [IconChoice; 8] = [
         IconChoice::Auto,
         IconChoice::KeyboardMouse,
         IconChoice::Ds2,
@@ -35,6 +36,7 @@ impl IconChoice {
         IconChoice::Ds5,
         IconChoice::XboxOriginal,
         IconChoice::XboxOne,
+        IconChoice::SwitchPro,
     ];
 
     pub fn label(self) -> &'static str {
@@ -46,6 +48,7 @@ impl IconChoice {
             IconChoice::Ds5 => "PlayStation 5",
             IconChoice::XboxOriginal => "Original Xbox",
             IconChoice::XboxOne => "Xbox One",
+            IconChoice::SwitchPro => "Nintendo Switch",
         }
     }
 
@@ -74,6 +77,7 @@ pub fn set_for(choice: IconChoice, device: Device) -> IconSet {
             Device::Pad(input::PadFamily::Ds5) => IconSet::Ds5,
             Device::Pad(input::PadFamily::XboxOriginal) => IconSet::XboxOriginal,
             Device::Pad(input::PadFamily::XboxOne) => IconSet::XboxOne,
+            Device::Pad(input::PadFamily::SwitchPro) => IconSet::SwitchPro,
         },
         IconChoice::KeyboardMouse => IconSet::KeyboardMouse,
         IconChoice::Ds2 => IconSet::Ds2,
@@ -81,6 +85,7 @@ pub fn set_for(choice: IconChoice, device: Device) -> IconSet {
         IconChoice::Ds5 => IconSet::Ds5,
         IconChoice::XboxOriginal => IconSet::XboxOriginal,
         IconChoice::XboxOne => IconSet::XboxOne,
+        IconChoice::SwitchPro => IconSet::SwitchPro,
     }
 }
 
@@ -311,7 +316,7 @@ macro_rules! drawn {
 /// the player's disc when baked (`bake::xbox_icons`); these are what shows
 /// otherwise: its face and White / Black buttons drawn for this project, the
 /// rest shared with the Xbox One.
-pub(crate) static ARTS: [Art; 53] = [
+pub(crate) static ARTS: [Art; 63] = [
     kenney!(["icon_ps_cross", "btna"], "playstation_button_color_cross"),
     kenney!(["icon_ps_circle"], "playstation_button_color_circle"),
     kenney!(["icon_ps_square"], "playstation_button_color_square"),
@@ -342,24 +347,34 @@ pub(crate) static ARTS: [Art; 53] = [
     kenney!(["icon_xbone_rb"], "xbox_rb"),
     kenney!(["icon_xbone_lt", "icon_duke_l"], "xbox_lt"),
     kenney!(["icon_xbone_rt", "icon_duke_r"], "xbox_rt"),
-    kenney!(["icon_xbone_l3", "icon_duke_l3"], "xbox_stick_l_press"),
-    kenney!(["icon_xbone_r3", "icon_duke_r3"], "xbox_stick_r_press"),
+    kenney!(["icon_xbone_l3", "icon_duke_l3", "icon_switch_l3"], "xbox_stick_l_press"),
+    kenney!(["icon_xbone_r3", "icon_duke_r3", "icon_switch_r3"], "xbox_stick_r_press"),
     kenney!(["icon_xbone_view"], "xbox_button_view"),
     kenney!(["icon_xbone_menu"], "xbox_button_menu"),
     kenney!(["icon_duke_back"], "xbox_button_back"),
     kenney!(["icon_duke_start"], "xbox_button_start"),
-    kenney!(["icon_xbone_dpad", "icon_duke_dpad"], "xbox_dpad_all"),
-    kenney!(["icon_xbone_dpad_lr", "icon_duke_dpad_lr"], "xbox_dpad_horizontal"),
-    kenney!(["icon_xbone_dpad_up", "icon_duke_dpad_up"], "xbox_dpad_up"),
-    kenney!(["icon_xbone_dpad_down", "icon_duke_dpad_down"], "xbox_dpad_down"),
-    kenney!(["icon_xbone_dpad_left", "icon_duke_dpad_left"], "xbox_dpad_left"),
-    kenney!(["icon_xbone_dpad_right", "icon_duke_dpad_right"], "xbox_dpad_right"),
+    kenney!(["icon_xbone_dpad", "icon_duke_dpad", "icon_switch_dpad"], "xbox_dpad_all"),
+    kenney!(["icon_xbone_dpad_lr", "icon_duke_dpad_lr", "icon_switch_dpad_lr"], "xbox_dpad_horizontal"),
+    kenney!(["icon_xbone_dpad_up", "icon_duke_dpad_up", "icon_switch_dpad_up"], "xbox_dpad_up"),
+    kenney!(["icon_xbone_dpad_down", "icon_duke_dpad_down", "icon_switch_dpad_down"], "xbox_dpad_down"),
+    kenney!(["icon_xbone_dpad_left", "icon_duke_dpad_left", "icon_switch_dpad_left"], "xbox_dpad_left"),
+    kenney!(["icon_xbone_dpad_right", "icon_duke_dpad_right", "icon_switch_dpad_right"], "xbox_dpad_right"),
     drawn!(["icon_duke_a"], "duke_a"),
     drawn!(["icon_duke_b"], "duke_b"),
     drawn!(["icon_duke_x"], "duke_x"),
     drawn!(["icon_duke_y"], "duke_y"),
     drawn!(["icon_duke_white"], "duke_white"),
     drawn!(["icon_duke_black"], "duke_black"),
+    drawn!(["icon_switch_a"], "switch_a"),
+    drawn!(["icon_switch_b"], "switch_b"),
+    drawn!(["icon_switch_x"], "switch_x"),
+    drawn!(["icon_switch_y"], "switch_y"),
+    drawn!(["icon_switch_l"], "switch_l"),
+    drawn!(["icon_switch_r"], "switch_r"),
+    drawn!(["icon_switch_zl"], "switch_zl"),
+    drawn!(["icon_switch_zr"], "switch_zr"),
+    drawn!(["icon_switch_minus"], "switch_minus"),
+    drawn!(["icon_switch_plus"], "switch_plus"),
     kenney!(["icon_kb_enter"], "keyboard_enter"),
     kenney!(["icon_kb_backspace"], "keyboard_backspace"),
     kenney!(["icon_kb_space"], "keyboard_space"),
@@ -514,7 +529,7 @@ mod tests {
         for c in IconChoice::ALL {
             assert!(!c.label().contains("DS"), "{c:?} names a pad plainly");
         }
-        assert_eq!(IconChoice::Auto.cycled(-1), IconChoice::XboxOne);
+        assert_eq!(IconChoice::Auto.cycled(-1), IconChoice::SwitchPro);
     }
 
     /// Auto draws the device in use; a fixed choice ignores it.
@@ -528,6 +543,7 @@ mod tests {
         assert_eq!(auto(pad(PadFamily::Ds5)), IconSet::Ds5);
         assert_eq!(auto(pad(PadFamily::XboxOriginal)), IconSet::XboxOriginal);
         assert_eq!(auto(pad(PadFamily::XboxOne)), IconSet::XboxOne);
+        assert_eq!(auto(pad(PadFamily::SwitchPro)), IconSet::SwitchPro);
         // A GameSir G7 Pro and a pad nothing names: the Xbox One's letters.
         let family = |name, hw, kind| input::family_of(name, hw, kind);
         for f in [
@@ -639,5 +655,43 @@ mod tests {
         // It leaves and none is left: the keyboard.
         t.step(1, 0, none);
         assert_eq!(t.device(), Device::KeyboardMouse);
+    }
+
+    #[test]
+    fn switch_pro_uses_nintendo_positions_and_covers_every_action_icon() {
+        let map = input::Mapping::default();
+        let sw = icons(IconSet::SwitchPro, &map);
+        // Nintendo positions: A right (East), B bottom (South), X top (North), Y left (West).
+        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::East), "icon_switch_a");
+        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::South), "icon_switch_b");
+        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::North), "icon_switch_x");
+        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::West), "icon_switch_y");
+        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::East), "A");
+        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::South), "B");
+        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::North), "X");
+        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::West), "Y");
+        assert_eq!(sw.class_keys(), "R / -");
+
+        // Every prompt and every mapped pad button gets a Switch icon with real art.
+        for prompt in Prompt::ALL {
+            let sheet = sw.sheet(prompt);
+            assert!(sheet.starts_with("icon_switch_"), "{prompt:?} -> {sheet}");
+            assert!(has_art(sheet), "missing art for {sheet}");
+        }
+        for button in PadButton::ALL {
+            let sheet = ui::input_icons::pad_sheet(IconSet::SwitchPro, button);
+            assert!(sheet.starts_with("icon_switch_"), "{button:?} -> {sheet}");
+            assert!(has_art(sheet), "missing art for {sheet}");
+        }
+        for button in sw.controls {
+            let sheet = ui::input_icons::pad_sheet(IconSet::SwitchPro, button);
+            assert!(sheet.starts_with("icon_switch_"), "control {button:?} -> {sheet}");
+        }
+        for &(gilrs_btn, _) in &map.table {
+            let pad_btn = pad_button(gilrs_btn).expect("default mapping button has PadButton");
+            let sheet = ui::input_icons::pad_sheet(IconSet::SwitchPro, pad_btn);
+            assert!(sheet.starts_with("icon_switch_"), "action {gilrs_btn:?} -> {sheet}");
+            assert!(has_art(sheet), "missing art for {sheet}");
+        }
     }
 }

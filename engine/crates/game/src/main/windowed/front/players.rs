@@ -90,6 +90,7 @@ fn device_name(family: input::PadFamily) -> &'static str {
         input::PadFamily::Ds4 => "DualShock 4",
         input::PadFamily::Ds5 => "DualSense",
         input::PadFamily::XboxOriginal | input::PadFamily::XboxOne => "Xbox controller",
+        input::PadFamily::SwitchPro => "Switch Pro controller",
     }
 }
 

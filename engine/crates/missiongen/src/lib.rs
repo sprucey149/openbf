@@ -21,6 +21,9 @@ pub mod ron_fmt;
 pub mod tables;
 pub mod vm;
 
+#[cfg(test)]
+mod tests;
+
 use build::{BuildCtx, Script};
 use campaign_facts::{build_campaign, campaign_libs, load_bf2_campaign_programs};
 use campaign_ir::{ron_lib, ron_script};
@@ -59,7 +62,7 @@ pub struct Summary {
 /// Version of what the generator writes. Raise it by one in the same commit
 /// as any change that alters the generated mission files. The launcher keys
 /// its built game on it, so a bump makes every install regenerate missions.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// Run the mission generator, printing its notes to stdout.
 pub fn run(cfg: &Config) -> Result<Summary> {

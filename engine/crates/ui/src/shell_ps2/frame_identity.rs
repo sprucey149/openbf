@@ -275,6 +275,7 @@ pub(crate) fn saves_digest(size: [f32; 2]) -> u64 {
 ///   pieces instead of a rounded bottom;
 /// - value rows: the right arrow sits half a row in from the bar's end
 ///   (`pause_draw::ARROW_INSET`), clear of the rounded cap.
+///
 /// The save list column changed again for the save Options: the help line
 /// reads Options and shows in Load mode too.
 /// The pause column moved when Graphics Options gained the vehicle and starfighter

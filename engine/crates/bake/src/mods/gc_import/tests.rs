@@ -206,7 +206,7 @@ fn ucfb_chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut v = tag.to_vec();
     v.extend((payload.len() as u32).to_le_bytes());
     v.extend(payload);
-    while v.len() % 4 != 0 {
+    while !v.len().is_multiple_of(4) {
         v.push(0);
     }
     v

@@ -13,6 +13,7 @@ pub mod config;
 pub mod detect;
 pub mod icon_art;
 pub mod logo_raster;
+pub mod mod_archive;
 pub mod mods_worker;
 pub mod paths;
 pub mod pipeline;

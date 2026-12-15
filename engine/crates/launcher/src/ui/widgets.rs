@@ -449,6 +449,13 @@ pub(crate) fn pick_disc_image(title: &str) -> Option<PathBuf> {
         .pick_file()
 }
 
+pub(crate) fn pick_mod_archive(title: &str) -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title(title)
+        .add_filter("ZIP archives", &["zip"])
+        .pick_file()
+}
+
 pub(crate) fn truncate_banner_text(s: &str, max_chars: usize) -> String {
     let single_line = s.split_whitespace().collect::<Vec<_>>().join(" ");
     let mut chars = single_line.chars();

@@ -207,7 +207,7 @@ impl GcSession {
         let Some(mut r) = self.replay.take() else {
             return;
         };
-        let real = std::mem::replace(&mut self.state, Some(r.shown));
+        let real = self.state.replace(r.shown);
         let real_fleet = std::mem::replace(&mut self.selected_fleet_body, r.fleet.clone());
         self.sync_ui(ui);
         if let Some(i) = select.and_then(|id| ui.bodies.iter().position(|b| b.id == id)) {
@@ -348,8 +348,10 @@ mod tests {
     /// Card Pick names what the AI played, or that it played nothing.
     #[test]
     fn card_pick_names_the_ai_card() {
-        let mut ui = GcUiState::default();
-        ui.side_names = ["Republic".into(), "CIS".into()];
+        let mut ui = GcUiState {
+            side_names: ["Republic".into(), "CIS".into()],
+            ..Default::default()
+        };
         show_played(&mut ui, &[(1, Some("adrenaline".into()))]);
         assert_eq!(ui.status_message.as_deref(), Some("CIS plays Adrenaline."));
         show_played(&mut ui, &[(1, None)]);

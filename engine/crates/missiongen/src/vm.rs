@@ -89,6 +89,43 @@ pub fn new_table() -> TableRef {
     Rc::new(RefCell::new(Table::new()))
 }
 
+/// Deep-clone a table graph inside globals and upvalues while preserving
+/// shared table aliasing and keeping closure/unknown values untouched.
+pub fn snapshot_tables(
+    globs: &std::collections::BTreeMap<String, Val>,
+    ups: &[Val],
+) -> (std::collections::BTreeMap<String, Val>, Vec<Val>) {
+    let mut memo: std::collections::BTreeMap<usize, TableRef> = std::collections::BTreeMap::new();
+    let new_globs = globs
+        .iter()
+        .map(|(k, v)| (k.clone(), snapshot_val(v, &mut memo)))
+        .collect();
+    let new_ups = ups.iter().map(|v| snapshot_val(v, &mut memo)).collect();
+    (new_globs, new_ups)
+}
+
+fn snapshot_val(val: &Val, memo: &mut std::collections::BTreeMap<usize, TableRef>) -> Val {
+    match val {
+        Val::Table(t) => {
+            let key = Rc::as_ptr(t) as usize;
+            if let Some(existing) = memo.get(&key) {
+                return Val::Table(Rc::clone(existing));
+            }
+            let copy = new_table();
+            memo.insert(key, Rc::clone(&copy));
+            let entries: Vec<(TableKey, Val)> = t
+                .borrow()
+                .entries
+                .iter()
+                .map(|(k, v)| (k.clone(), snapshot_val(v, memo)))
+                .collect();
+            copy.borrow_mut().entries = entries;
+            Val::Table(copy)
+        }
+        other => other.clone(),
+    }
+}
+
 /// Abstract value tracked during straight-line bytecode interpretation.
 #[derive(Debug, Clone)]
 pub enum Val {

@@ -13,6 +13,7 @@ mod gpu_smoke;
 mod gpu_turns;
 mod light_path;
 mod lod_switch;
+mod normal_matrix;
 mod particle_blend;
 mod pc_bump;
 mod pc_envmap;

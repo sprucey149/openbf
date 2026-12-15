@@ -86,6 +86,42 @@ jobs:
         run: |
           python3 -I -m unittest discover -s scripts/tests -p 'test_release_*.py' -v
 
+  clippy:
+    # Public openbf repository only - never run on private mirrors or forks.
+    # Same gate as engine/ci.sh: the whole workspace, every target, no warnings.
+    if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
+    steps:
+      - name: Install Linux build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential pkg-config cmake python3 \
+            libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100.0"
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: engine -> target
+          prefix-key: ci-clippy-ubuntu2204
+
+      - name: Clippy (workspace, all targets, deny warnings)
+        working-directory: engine
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
   desktop:
     # Public openbf repository only — never run on private mirrors or forks.
     if: github.event.repository.private == false && github.repository == 'sprucey149/openbf'

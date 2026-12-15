@@ -37,7 +37,7 @@ fn vs_grass(in: GrassIn) -> GrassOut {
     // A BF2 leaf (`leaf.rs`, PROVISIONAL): the static `Lit` set on the
     // quad's ±up normal through its object's matrix, per vertex as the VU.
     if in.params.x > 0.5 {
-        let n = normalize((model * vec4<f32>(0.0, in.up, 0.0, 0.0)).xyz);
+        let n = normalize(normal_matrix_mul(model, vec3<f32>(0.0, in.up, 0.0)));
         let ambient = mix(globals.ambient_ground, globals.ambient_sky, n.y * 0.5 + 0.5);
         let sun = globals.sun_color * max(dot(n, -globals.sun_dir), 0.0);
         let light2 = globals.light2_color * max(dot(n, -normalize(globals.light2_dir)), 0.0);
@@ -46,6 +46,8 @@ fn vs_grass(in: GrassIn) -> GrassOut {
             out.light = ambient + sun + light2;
         }
     } else if in.params.y < 0.5 {
+        // PS2 grass patches intentionally multiply (0, 127/128, 0) directly by
+        // model without normalization so the Y column scales VU lighting.
         let n = (model * vec4<f32>(0.0, 127.0 / 128.0, 0.0, 0.0)).xyz;
         let ambient = mix(
             linear_to_srgb(globals.ambient_ground),

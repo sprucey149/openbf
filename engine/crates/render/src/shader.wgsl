@@ -277,14 +277,65 @@ fn mesh_eye_delta(pos: vec3<f32>, light: u32) -> vec3<f32> {
     return pos - globals.camera_pos;
 }
 
+// True for rotation + uniform scale (mirrors too), and for a zero matrix.
+fn uniform_orthogonal(model: mat4x4<f32>) -> bool {
+    let c0 = model[0].xyz;
+    let c1 = model[1].xyz;
+    let c2 = model[2].xyz;
+    let l0 = dot(c0, c0);
+    let l1 = dot(c1, c1);
+    let l2 = dot(c2, c2);
+    let max_l = max(l0, max(l1, l2));
+    let scale_diff = max(abs(l0 - l1), max(abs(l1 - l2), abs(l2 - l0)));
+    let ortho_err = max(abs(dot(c0, c1)), max(abs(dot(c1, c2)), abs(dot(c2, c0))));
+    return max_l <= 0.0 || (scale_diff <= 1e-5 * max_l && ortho_err <= 1e-5 * max_l);
+}
+
+// Inverse-transpose of the upper 3x3 for non-uniform scale or shear; direct
+// multiply for rotation + uniform scale so uniform-scale draws stay bit-equal.
+fn normal_matrix_mul(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    if uniform_orthogonal(model) {
+        return (model * vec4<f32>(n, 0.0)).xyz;
+    }
+    let c0 = model[0].xyz;
+    let c1 = model[1].xyz;
+    let c2 = model[2].xyz;
+    let max_l = max(dot(c0, c0), max(dot(c1, c1), dot(c2, c2)));
+    let inv_s = inverseSqrt(max_l);
+    let a0 = c0 * inv_s;
+    let a1 = c1 * inv_s;
+    let a2 = c2 * inv_s;
+    let cof0 = cross(a1, a2);
+    let cof1 = cross(a2, a0);
+    let cof2 = cross(a0, a1);
+    let det = dot(a0, cof0);
+    if abs(det) <= 1e-7 {
+        return (model * vec4<f32>(n, 0.0)).xyz;
+    }
+    let t = (cof0 * n.x + cof1 * n.y + cof2 * n.z) / det;
+    let t_len2 = dot(t, t);
+    if t_len2 <= 1e-24 {
+        return vec3<f32>(0.0);
+    }
+    return t * (length(n) * inverseSqrt(t_len2));
+}
+
+// A skinned normal: the blended joint matrix turns it directly, as before
+// (a blend of turns is not orthogonal, but that is how the skin is lit).
+// Only a stretched instance matrix takes the inverse-transpose.
+fn skinned_normal(model: mat4x4<f32>, skin: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    if uniform_orthogonal(model) {
+        return ((model * skin) * vec4<f32>(n, 0.0)).xyz;
+    }
+    return normal_matrix_mul(model, (skin * vec4<f32>(n, 0.0)).xyz);
+}
+
 fn mesh_vertex(in: VsIn) -> VsOut {
     let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
     var out: VsOut;
     let world_pos = model * vec4<f32>(in.position, 1.0);
     out.clip_pos = mesh_clip(world_pos, in.light);
-    // NOTE: correct for rotation + uniform scale only (fine for map props);
-    // non-uniform scale would need an inverse-transpose normal matrix.
-    out.world_normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
+    out.world_normal = normal_matrix_mul(model, in.normal);
     out.uv = in.uv;
     out.color = in.color * in.inst_color;
     // A self-lit BF2 segment's colour word replaces the draw's (card GLOW):
@@ -1246,7 +1297,7 @@ fn vs_spec(in: VsIn) -> VsSpecOut {
     // The same expressions as `vs_main`, so the pass lands on its base's
     // depth and the LessEqual test keeps it.
     let world_pos = model * vec4<f32>(in.position, 1.0);
-    let world_normal = (model * vec4<f32>(in.normal, 0.0)).xyz;
+    let world_normal = normal_matrix_mul(model, in.normal);
     return spec_varyings(world_pos, world_normal, in.uv, in.color, in.inst_color, in.cull, in.cull_near, in.light, fade_alpha(in.m3.xyz, in.fade), in.lights, in.region_bottom, in.region_top);
 }
 
@@ -1263,7 +1314,7 @@ fn vs_spec_skinned(in: VsSkinnedIn) -> VsSpecOut {
         + in.weights.w * palette.joints[in.joints.w];
     let world = model * skin;
     let world_pos = world * vec4<f32>(in.position, 1.0);
-    let world_normal = (world * vec4<f32>(in.normal, 0.0)).xyz;
+    let world_normal = skinned_normal(model, skin, in.normal);
     return spec_varyings(world_pos, world_normal, in.uv, in.color, in.inst_color, in.cull, in.cull_near, in.light, 1.0, in.lights, in.region_bottom, vec4<f32>(0.0));
 }
 
@@ -1503,7 +1554,7 @@ fn vs_skinned(in: VsSkinnedIn) -> VsOut {
     var out: VsOut;
     let world_pos = world * vec4<f32>(in.position, 1.0);
     out.clip_pos = mesh_clip(world_pos, in.light);
-    out.world_normal = (world * vec4<f32>(in.normal, 0.0)).xyz;
+    out.world_normal = skinned_normal(model, skin, in.normal);
     out.uv = in.uv;
     out.color = in.color * in.inst_color;
     out.view_dist = length(mesh_eye_delta(world_pos.xyz, in.light));

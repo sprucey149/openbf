@@ -584,7 +584,7 @@
 //! columns): reversals, path / net, spacing, team kills, contact, map use.
 //! `BOT_SAMPLES_SECS=<n>` stops the rows after n seconds of the round (the
 //! PS2's samples are 3 to 9 minutes long). It only READS the sim.
-#![allow(clippy::disallowed_methods)] // f32::max/min: a harness, not the LAN sim (LAN_MULTIPLAYER.md §7)
+#![allow(clippy::disallowed_methods, clippy::type_complexity, clippy::unnecessary_unwrap)] // a harness, not the LAN sim: f32::max/min allowed (LAN_MULTIPLAYER.md §7)
 
 use core::sim::PadState;
 use game::walk::WalkSim;
@@ -2859,7 +2859,7 @@ impl MeleeCensus {
                 }
             }
         }
-        if t % 15 != 0 {
+        if !t.is_multiple_of(15) {
             return;
         }
         let brawlers: Vec<_> = sim
@@ -7027,7 +7027,7 @@ fn run_map(
                     *n += 1;
                 }
             }
-            if t % 300 == 0 {
+            if t.is_multiple_of(300) {
                 let c = w.sim.ctf.as_ref().expect("ctf");
                 carrier_seen.resize(c.flags.len(), None);
                 for (i, f) in c.flags.iter().enumerate() {
@@ -7117,7 +7117,7 @@ fn run_map(
                         _ => {}
                     }
                 }
-                if t % 1800 == 0 {
+                if t.is_multiple_of(1800) {
                     // Per team: each CTF step's members, their behaviours,
                     // and the Fetch members' mean distance to their flag.
                     for team in 0..2u8 {
@@ -7153,7 +7153,7 @@ fn run_map(
                         );
                     }
                 }
-                if t % 150 == 0 && std::env::var("SWEEP_CTF_UNITS").is_ok() {
+                if t.is_multiple_of(150) && std::env::var("SWEEP_CTF_UNITS").is_ok() {
                     for (i, u) in w.sim.units.iter().enumerate() {
                         if !u.alive {
                             continue;
@@ -7174,7 +7174,7 @@ fn run_map(
                         }
                     }
                 }
-                if t % 300 == 0 {
+                if t.is_multiple_of(300) {
                     for f in &c.flags {
                         if let core::sim::ctf::FlagStatus::Carried { carrier } = f.status {
                             if let Some(u) = w.sim.unit(carrier) {

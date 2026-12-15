@@ -706,11 +706,17 @@ impl BuildCtx {
                 (facts.objectives.clone(), nm)
             }
             Some((bgame, bscript)) => {
-                let Some(f) = self.load_ps2(bgame, bscript)? else {
-                    m.prov.push(format!(
-                        "objective lines: no PS2 script {bscript}.luac to borrow"
-                    ));
-                    return Ok(Vec::new());
+                let f = match self.load_ps2(bgame, bscript)? {
+                    Some(s) => s,
+                    None => match self.load_donor_script(bgame, bscript)? {
+                        Some(s) => s,
+                        None => {
+                            m.prov.push(format!(
+                                "objective lines: no PS2 script {bscript}.luac to borrow"
+                            ));
+                            return Ok(Vec::new());
+                        }
+                    },
                 };
                 let calls = match f {
                     Script::Lua40(ref p) => calls40(p)?,

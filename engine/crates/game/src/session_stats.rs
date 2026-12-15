@@ -955,8 +955,7 @@ impl SessionStats {
                         return exact(first);
                     }
                     let w = mine()
-                        .filter(|(k, _)| *k < at)
-                        .next_back()
+                        .rfind(|(k, _)| *k < at)
                         .map_or(first, |x| x.1);
                     return Attr {
                         weapon: Some(w),

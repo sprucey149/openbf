@@ -912,7 +912,7 @@ fn hold_point(sim: &Sim, i: usize, u: &crate::unit::Unit, from: Vec3, region: Ve
     for w in way.windows(2) {
         let leg = crate::nav::xz_dist(w[0], w[1]);
         if leg >= ahead {
-            let p = w[0] + (w[1] - w[0]) * (ahead / leg.max(1e-3));
+            let p = w[0] + (w[1] - w[0]) * (ahead / crate::fmath::max(leg, 1e-3));
             let q = g.clear_goal(p.xz(), crate::unit::SOLDIER_RADIUS, crate::nav::SOLDIER);
             return Some(Vec3::new(q.x, w[1].y, q.y));
         }

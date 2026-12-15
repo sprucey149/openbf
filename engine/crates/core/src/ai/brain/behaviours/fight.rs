@@ -62,7 +62,7 @@ fn spot_clear_of(sim: &Sim, me: UnitHandle, p: Vec3, r: f32, team: Option<u8>) -
 ///
 /// OURS (2026-10-05), measure: spacing and ring distance in matched original fights.
 /// Standers seek space from other fighters ([`stand_spot`]). A ring is no
-/// wider than the bot's current distance to its target ([`ring_point`]).
+/// wider than the bot's current distance to its target (`ring_point_from`).
 pub(in crate::ai) fn fight_position(
     sim: &Sim,
     tk: &Tick,
@@ -274,11 +274,12 @@ pub(in crate::ai) fn ring_walk(sim: &Sim, st: &AiState) -> Option<Vec3> {
 /// rifle whatever the distance). The bearing is any, as the PS2's: a point
 /// beyond the target is walked to (kept off the far side, 8 seeds x 32 maps
 /// lost the gain in contact: 11.2 -> 10.2 % against the old 10.0 %).
+#[cfg(test)]
 fn ring_point(sim: &Sim, tk: &Tick, target: Vec3) -> Option<Vec3> {
     ring_point_from(sim, tk, target, false)
 }
 
-/// [`ring_point`]; `steep` (the target past the gun's pitch,
+/// `ring_point`; `steep` (the target past the gun's pitch,
 /// [`beyond_pitch`]) takes the PS2's own band, not capped at the bot's
 /// distance, and lets the point lie farther back: a bot under or over its
 /// target has to step back to get a shot at all. Without it two last units
@@ -393,7 +394,7 @@ fn stand_ok(sim: &Sim, u: &Unit, from: Vec3, p: Vec3) -> bool {
 /// STRAFES ([`HOLD_STRAFE`] aside, the other way from its last step), it
 /// ROLLS aside and stands where the roll ends, or it MOVES to a new
 /// position — a point of the ring round the target it sees
-/// ([`ring_point`], walked as a circler's; [`FightState::MOVE`]), and with
+/// (`ring_point_from`, walked as a circler's; [`FightState::MOVE`]), and with
 /// no target in sight, a scoped weapon or no ring point, a spot within
 /// [`REACT_STEP`], in a hub of the graph as the roll's end is ([`in_hub`]).
 /// A roll with no floor for it and a move with nowhere to go are a strafe; a bot already walking to a ring point rolls or walks on.

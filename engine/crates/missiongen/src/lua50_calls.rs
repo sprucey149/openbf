@@ -7,7 +7,7 @@
 //! barrier_calls50, hangar_war_calls50, callback_protos50, frigate_turrets50,
 //! timed_death_regions50, world_events50, ai_goals50).
 
-use crate::vm::{new_table, Call, TableKey, Val};
+use crate::vm::{new_table, snapshot_tables, Call, TableKey, Val};
 use mungefs::lua50::{rk_base, LuaConst, Proto};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,6 +80,31 @@ pub fn calls50(
     globs: &mut BTreeMap<String, Val>,
     ups: &[Val],
     recurse: bool,
+    out: &mut Vec<Call>,
+) {
+    calls50_impl(tree, proto_id, globs, ups, recurse, false, out);
+}
+
+/// Abstract-interpret a Lua 5.0 prototype tree while isolating sibling
+/// prototype globals and table snapshots (matching isolate_prototypes=True).
+pub fn calls50_isolated(
+    tree: &ProtoTree<'_>,
+    proto_id: usize,
+    globs: &mut BTreeMap<String, Val>,
+    ups: &[Val],
+    recurse: bool,
+    out: &mut Vec<Call>,
+) {
+    calls50_impl(tree, proto_id, globs, ups, recurse, true, out);
+}
+
+fn calls50_impl(
+    tree: &ProtoTree<'_>,
+    proto_id: usize,
+    globs: &mut BTreeMap<String, Val>,
+    ups: &[Val],
+    recurse: bool,
+    isolate_prototypes: bool,
     out: &mut Vec<Call>,
 ) {
     let f = tree.proto(proto_id);
@@ -349,7 +374,20 @@ pub fn calls50(
         let child_ids: Vec<usize> = tree.child_ids(proto_id).to_vec();
         for (i, cid) in child_ids.into_iter().enumerate() {
             let child_ups = closure_ups.get(&i).cloned().unwrap_or_default();
-            calls50(tree, cid, globs, &child_ups, true, out);
+            if isolate_prototypes {
+                let (mut snap_globs, snap_ups) = snapshot_tables(globs, &child_ups);
+                calls50_impl(
+                    tree,
+                    cid,
+                    &mut snap_globs,
+                    &snap_ups,
+                    true,
+                    isolate_prototypes,
+                    out,
+                );
+            } else {
+                calls50_impl(tree, cid, globs, &child_ups, true, isolate_prototypes, out);
+            }
         }
     }
 }

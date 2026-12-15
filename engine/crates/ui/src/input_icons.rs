@@ -30,6 +30,7 @@ pub enum IconSet {
     Ds5,
     XboxOriginal,
     XboxOne,
+    SwitchPro,
 }
 
 /// A physical pad control, by position.
@@ -313,6 +314,8 @@ fn dpad_sheet(set: IconSet, lr: bool) -> &'static str {
         (IconSet::Ds4 | IconSet::Ds5, true) => "icon_ps_dpad_lr",
         (IconSet::XboxOriginal, false) => "icon_duke_dpad",
         (IconSet::XboxOriginal, true) => "icon_duke_dpad_lr",
+        (IconSet::SwitchPro, false) => "icon_switch_dpad",
+        (IconSet::SwitchPro, true) => "icon_switch_dpad_lr",
         (_, false) => "icon_xbone_dpad",
         (_, true) => "icon_xbone_dpad_lr",
     }
@@ -359,9 +362,34 @@ pub fn pad_sheet(set: IconSet, b: PadButton) -> &'static str {
             P::DPadLeft => "icon_duke_dpad_left",
             P::DPadRight => "icon_duke_dpad_right",
         },
+        IconSet::SwitchPro => switch_pro(b),
         // Reached only through a direct call: a keyboard has no pad buttons,
         // so its answer is the commonest layout.
         IconSet::XboxOne | IconSet::KeyboardMouse => xbox_one(b),
+    }
+}
+
+// Nintendo physical positions: A right (East), B bottom (South), X top (North),
+// Y left (West). Confirm remains physical South; only pictures and names change.
+fn switch_pro(b: PadButton) -> &'static str {
+    use PadButton as P;
+    match b {
+        P::South => "icon_switch_b",
+        P::East => "icon_switch_a",
+        P::West => "icon_switch_y",
+        P::North => "icon_switch_x",
+        P::L1 => "icon_switch_l",
+        P::R1 => "icon_switch_r",
+        P::L2 => "icon_switch_zl",
+        P::R2 => "icon_switch_zr",
+        P::L3 => "icon_switch_l3",
+        P::R3 => "icon_switch_r3",
+        P::Select => "icon_switch_minus",
+        P::Start => "icon_switch_plus",
+        P::DPadUp => "icon_switch_dpad_up",
+        P::DPadDown => "icon_switch_dpad_down",
+        P::DPadLeft => "icon_switch_dpad_left",
+        P::DPadRight => "icon_switch_dpad_right",
     }
 }
 
@@ -446,6 +474,22 @@ pub fn pad_name(set: IconSet, b: PadButton) -> &'static str {
             },
         };
     }
+    if set == IconSet::SwitchPro {
+        return match b {
+            P::South => "B",
+            P::East => "A",
+            P::West => "Y",
+            P::North => "X",
+            P::L1 => "L",
+            P::R1 => "R",
+            P::L2 => "ZL",
+            P::R2 => "ZR",
+            P::L3 => "Left stick press",
+            P::R3 => "Right stick press",
+            P::Select => "-",
+            _ => "+",
+        };
+    }
     let duke = set == IconSet::XboxOriginal;
     match b {
         P::South => "A",
@@ -470,13 +514,14 @@ pub fn pad_name(set: IconSet, b: PadButton) -> &'static str {
 }
 
 /// Every set, for the tests that check each has art.
-pub const ALL_SETS: [IconSet; 6] = [
+pub const ALL_SETS: [IconSet; 7] = [
     IconSet::KeyboardMouse,
     IconSet::Ds2,
     IconSet::Ds4,
     IconSet::Ds5,
     IconSet::XboxOriginal,
     IconSet::XboxOne,
+    IconSet::SwitchPro,
 ];
 
 #[cfg(test)]
