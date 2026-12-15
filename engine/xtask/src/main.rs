@@ -7,12 +7,18 @@
 //! drops; build.rs sets cfg xtask_private only when that folder exists.
 
 mod check_provisional;
+mod parity;
+mod fidelity;
+mod gameplay;
 mod pack;
 #[cfg(xtask_private)]
 mod private;
+mod re;
 mod rebake;
 mod release;
+mod sim;
 mod util;
+mod version;
 
 use std::process::ExitCode;
 
@@ -25,9 +31,27 @@ check-provisional [--selftest | GIT_DIFF_ARGS...]
 
 fn print_help() {
     println!("{HELP}");
+    for line in parity::HELP.lines() {
+        println!("{line}");
+    }
+    for line in fidelity::HELP.lines() {
+        println!("{line}");
+    }
     println!("{}", pack::HELP);
     println!("{}", rebake::HELP);
     for line in release::help().lines() {
+        println!("{line}");
+    }
+    for line in re::HELP.lines() {
+        println!("{line}");
+    }
+    for line in version::HELP.lines() {
+        println!("{line}");
+    }
+    for line in gameplay::HELP.lines() {
+        println!("{line}");
+    }
+    for line in sim::HELP.lines() {
         println!("{line}");
     }
     #[cfg(xtask_private)]
@@ -44,9 +68,15 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
     let cmd = args.remove(0);
     match cmd.as_str() {
         "check-provisional" => check_provisional::run(args),
+        "parity" => parity::run(args),
+        "fidelity" => fidelity::run(args),
         "pack" => pack::run(args),
+        "re" => re::run(args),
         "rebake" => rebake::run(args),
         "release" => release::run(args),
+        "sim" => sim::run(args),
+        "version" => version::run(args),
+        "gameplay" => gameplay::run(args),
         _ => {
             #[cfg(xtask_private)]
             if let Some(res) = private::run(&cmd, args) {

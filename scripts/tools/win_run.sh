@@ -7,8 +7,8 @@
 #   flock engine/artifacts/loop/ci.lock scripts/tools/win_run.sh ...
 # GAME=<binary> (default engine/target/release/game) and ENGINE=<dir to run in>
 # (default <repo>/engine) pick the build; OPENBF_DEV=1 is set.
-#   script: a shell snippet run with $D (the display number) and $XK (xkey.py),
-#           e.g. 'sleep 30; python3 $XK $D key 0xffc6; sleep 5; python3 $XK $D close'
+#   script: a shell snippet run with $D (the display number) and $XK (xtask re xkey),
+#           e.g. 'sleep 30; $XK $D key 0xffc6; sleep 5; $XK $D close'
 # Extra environment for the game comes from the caller's GAME_ENV (a string of
 # NAME=value words).
 set -u
@@ -16,7 +16,7 @@ OUT=$1; SECS=$2; SCRIPT=$3; shift 3
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
 ENGINE=${ENGINE:-$ROOT/engine}
 GAME=${GAME:-$ROOT/engine/target/release/game}
-XK=$ROOT/scripts/tools/xkey.py
+XK="cargo run --locked -q --manifest-path $ROOT/engine/Cargo.toml -p xtask -- re xkey"
 mkdir -p "$OUT/run"
 D=141
 while [ -e /tmp/.X11-unix/X$D ]; do D=$((D + 1)); done

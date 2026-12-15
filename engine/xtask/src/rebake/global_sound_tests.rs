@@ -20,10 +20,31 @@ fn roots(t: &Temp) -> (PathBuf, PathBuf) {
     (out[0].clone(), out[1].clone())
 }
 
+// Exact on Linux. On a case-insensitive filesystem (Windows, macOS) the asked
+// name resolves as is, so the path keeps that spelling: compare upper case.
 fn names(paths: &[PathBuf]) -> Vec<String> {
     paths
         .iter()
         .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+        .map(|n| {
+            if cfg!(target_os = "linux") {
+                n
+            } else {
+                n.to_ascii_uppercase()
+            }
+        })
+        .collect()
+}
+
+fn expect(want: &[&str]) -> Vec<String> {
+    want.iter()
+        .map(|n| {
+            if cfg!(target_os = "linux") {
+                n.to_string()
+            } else {
+                n.to_ascii_uppercase()
+            }
+        })
         .collect()
 }
 
@@ -34,11 +55,11 @@ fn recipe_streams_and_references_by_name_in_any_case() {
     write(&bf1.join("sound/ABC.lvl"), b"abc");
     write(&bf1.join("sound/notes.txt"), b"x");
     let (sources, refs) = recipe("bf1", &bf1).unwrap();
-    assert_eq!(names(&sources), ["CW.LvL", "GCW.LvL"]);
-    assert_eq!(names(&refs), ["ABC.lvl", "NAB.LvL"]);
+    assert_eq!(names(&sources), expect(&["CW.LvL", "GCW.LvL"]));
+    assert_eq!(names(&refs), expect(&["ABC.lvl", "NAB.LvL"]));
     let (sources, refs) = recipe("bf2", &bf2).unwrap();
-    assert_eq!(names(&sources), ["GLOBAL.LvL"]);
-    assert_eq!(names(&refs), ["NAB.LvL"]);
+    assert_eq!(names(&sources), expect(&["GLOBAL.LvL"]));
+    assert_eq!(names(&refs), expect(&["NAB.LvL"]));
 }
 
 #[test]

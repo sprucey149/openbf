@@ -17,7 +17,9 @@ impl Temp {
             std::env::temp_dir().join(format!("xtask_rebake_{name}_{}_{n}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        // macOS temp lives under /var, a symlink to /private/var; the output
+        // guards refuse symlinked ancestors, so use the real path.
+        Self(std::fs::canonicalize(&dir).unwrap_or(dir))
     }
 
     pub fn path(&self) -> &Path {

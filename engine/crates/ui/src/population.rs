@@ -96,7 +96,7 @@ pub fn summary(table: &[Entry], team_pct: u32, ticket_pct: u32) -> Summary {
     }
 }
 
-/// The measured model (`match_length.rs`, from `scripts/calibrate_match_length.py`):
+/// The measured model (`match_length.rs`, from `cargo xtask fidelity calibrate-match-length`):
 /// the team-size curve on log-log axes, flat at its population cap, times
 /// the measured ticket-size curve (its end slopes extrapolate).
 pub fn match_minutes(team_pct: u32, ticket_pct: u32) -> f32 {

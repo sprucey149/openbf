@@ -255,6 +255,34 @@ pub fn py_splitlines(text: &str) -> Vec<&str> {
     out
 }
 
+/// Python 3.12+ sum() of floats: Neumaier compensated, so means match the Python tools.
+pub fn py_sum(vals: impl IntoIterator<Item = f64>) -> f64 {
+    let (mut s, mut c) = (0.0f64, 0.0f64);
+    for x in vals {
+        let t = s + x;
+        c += if s.abs() >= x.abs() {
+            (s - t) + x
+        } else {
+            (x - t) + s
+        };
+        s = t;
+    }
+    if c != 0.0 && c.is_finite() {
+        s += c;
+    }
+    s
+}
+
+/// Python str(float) for plain values (no exponent form): 1.0, 0.5.
+pub fn py_float_str(v: f64) -> String {
+    let s = format!("{v}");
+    if v.is_finite() && !s.contains('.') {
+        format!("{s}.0")
+    } else {
+        s
+    }
+}
+
 /// Python repr() of a str, close enough for error messages.
 pub fn py_repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
@@ -423,6 +451,16 @@ mod tests {
         assert_eq!(a.positional(2, "X Y").unwrap(), ["x", "y"]);
         let a = Args::new(vec!["--bad".into()]);
         assert!(a.positional(0, "").is_err());
+    }
+
+    #[test]
+    fn py_sum_matches_python_compensated_sum() {
+        // Values from python3.12+: sum([0.1] * 10) == 1.0, a plain fold gives 0.9999999999999999.
+        assert_eq!(py_sum([0.1; 10]), 1.0);
+        assert_eq!(py_sum([1e100, 1.0, -1e100]), 1.0);
+        assert_eq!(py_sum([]), 0.0);
+        assert_eq!(py_float_str(1.0), "1.0");
+        assert_eq!(py_float_str(0.5), "0.5");
     }
 
     #[test]

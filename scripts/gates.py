@@ -14,7 +14,7 @@ Groups:
   gpu    gpu_tests.sh --render, then goldens.sh REGENERATES in the tree: moved goldens are quantified (goldens/QUANT.md),
          sheeted (goldens/pair_*.png) and restored from HEAD unless --keep-goldens
   sim    scripts/sim_gates.sh (walk/aim/600 hashes + motion.csv vs motion_base) and `game --sim-hash 100`
-  rounds  round_goldens.py (pinned ground proxy and space round hashes)
+  rounds  cargo xtask sim round-goldens (pinned ground proxy and space round hashes)
   sweep  round_to_outcome 60000 42 twice: the pair identical, and identical to <baseline_dir>/sweep_main_1.txt
   arena  arena 3000 42 flat all / arena 9000 42 tat2 all, twice each: pairs identical and identical to the baselines
   leak   leak_census (card LEAK) twice: the pair identical, and identical to <baseline_dir>/leak_main_1.txt; its footer's
@@ -335,10 +335,10 @@ class Gates:
         # with this group and let later groups build their own examples.
         if s.build_release("round_to_outcome", failure_gate="rounds"):
             return
-        cmd = shlex.join([sys.executable, os.path.join(s.tree, "scripts/round_goldens.py"),
+        cmd = shlex.join(["cargo", "xtask", "sim", "round-goldens",
                           "--tree", s.tree, "--target", s.target, "--out", s.p("rounds")])
         log = s.p("rounds.log")
-        rc = sh(cmd, s.tree, s.env, log)
+        rc = sh(cmd, os.path.join(s.tree, "engine"), s.env, log)
         with open(log, errors="replace") as f:
             summary = next((line.strip() for line in f if line.startswith("round goldens: ")), None)
         verdict = {0: "PASS", 3: "MOVED"}.get(rc, "FAIL") if summary else "FAIL"
@@ -466,8 +466,8 @@ class Gates:
         """The PS2 parity score (scripts/parity.py gate): the tree vs main HEAD, per map. It takes ci.lock + gpu.lock
         itself, around the rendering only. Exit 3 = main has no pose_render yet (no baseline): PASS, said so."""
         allow = f" --allow {s.parity_allow}" if s.parity_allow else ""
-        cmd = f"{sys.executable} {REPO}/scripts/parity.py gate --tree {s.tree} --target {s.target} --out {s.p('parity')}{allow}"
-        rc = sh(cmd, s.tree, s.env, s.p("parity.txt"))
+        cmd = f"cargo xtask parity gate --tree {s.tree} --target {s.target} --out {s.p('parity')}{allow}"
+        rc = sh(cmd, os.path.join(s.tree, "engine"), s.env, s.p("parity.txt"))
         try:
             j = json.load(open(s.p("parity", "parity.json")))
         except (OSError, ValueError):
@@ -526,10 +526,10 @@ class Gates:
             d = s.p("fidelity")
             if s.build_release("round_to_outcome"):
                 return
-            cmd = " ".join([sys.executable, os.path.join(s.tree, "scripts/sweep_seeds.py"), "--out", d, "--seeds",
+            cmd = " ".join(["cargo", "xtask", "fidelity", "sweep-seeds", "--out", d, "--seeds",
                             str(cfg.get("seeds", "1-8")), "--ticks", str(cfg.get("ticks", 60000)), "--target", s.target,
                             "--botq", "--jobs", str(cfg.get("jobs", 8))])
-            rc = run_split(cmd, s.tree, s.env, s.p("fidelity_run.txt"), s.p("fidelity_run.err"))
+            rc = run_split(cmd, os.path.join(s.tree, "engine"), s.env, s.p("fidelity_run.txt"), s.p("fidelity_run.err"))
             if rc:
                 s.row("fidelity", "sweep_seeds.py --botq", rc, "the sweep FAILED - see fidelity_run.txt / .err", "", "FAIL")
                 return
@@ -547,14 +547,14 @@ class Gates:
             return
         if s.fidelity_both and cfg.get("confirm_seeds") and not s.fidelity_dir:   # a baseline run: main on the confirm seeds too
             d2 = s.p("fidelity_confirm")
-            cmd2 = " ".join([sys.executable, os.path.join(s.tree, "scripts/sweep_seeds.py"), "--out", d2, "--seeds",
+            cmd2 = " ".join(["cargo", "xtask", "fidelity", "sweep-seeds", "--out", d2, "--seeds",
                              str(cfg["confirm_seeds"]), "--ticks", str(cfg.get("ticks", 60000)), "--target", s.target,
                              "--botq", "--jobs", str(cfg.get("jobs", 8))])
             receipt = s.p("fidelity", "fidelity_confirm_new.json")
             if os.path.exists(receipt):
                 os.remove(receipt)   # a failed requested block must not retain a prior baseline receipt
             try:
-                rc = run_split(cmd2, s.tree, s.env, s.p("fidelity_confirm_run.txt"), s.p("fidelity_confirm_run.err"))
+                rc = run_split(cmd2, os.path.join(s.tree, "engine"), s.env, s.p("fidelity_confirm_run.txt"), s.p("fidelity_confirm_run.err"))
                 if rc:
                     s.row("fidelity", "sweep_seeds.py --botq (required confirm block)", rc,
                           "the requested confirm sweep FAILED - see fidelity_confirm_run.txt / .err", "", "FAIL")
@@ -581,10 +581,10 @@ class Gates:
         dropped = []
         if res["regress"] and cfg.get("confirm_seeds") and (not s.fidelity_dir or s.fidelity_confirm_dir):   # per-map counts and
             d2 = s.fidelity_confirm_dir or s.p("fidelity_confirm")                                             # sums are noisy: look again
-            cmd2 = " ".join([sys.executable, os.path.join(s.tree, "scripts/sweep_seeds.py"), "--out", d2, "--seeds",
+            cmd2 = " ".join(["cargo", "xtask", "fidelity", "sweep-seeds", "--out", d2, "--seeds",
                              str(cfg["confirm_seeds"]), "--ticks", str(cfg.get("ticks", 60000)), "--target", s.target,
                              "--botq", "--jobs", str(cfg.get("jobs", 8))])
-            if s.fidelity_confirm_dir or run_split(cmd2, s.tree, s.env, s.p("fidelity_confirm_run.txt"), s.p("fidelity_confirm_run.err")) == 0:
+            if s.fidelity_confirm_dir or run_split(cmd2, os.path.join(s.tree, "engine"), s.env, s.p("fidelity_confirm_run.txt"), s.p("fidelity_confirm_run.err")) == 0:
                 try:
                     new2 = fidelity_measure(d2)
                     if not fidelity_missing(cfg, new2):
@@ -1221,7 +1221,8 @@ def selftest_fidelity(a=None):
         measured = fidelity_measure(t)
         chk("FIDSP: loop20 sums seeds and maps, retaining a measured zero",
             measured.get("loop20") == dict(maps={"a": 2, "b": 4, "c": 0}, agg=6))
-        cli = subprocess.check_output([sys.executable, os.path.join(REPO, "scripts/loop_spells.py"), bq], text=True)
+        cli = subprocess.check_output(["cargo", "xtask", "fidelity", "loop-spells", bq],
+                                      cwd=os.path.join(REPO, "engine"), text=True)
         chk("FIDSP: hand CLI agrees with gate per-map and aggregate counts",
             "| a | 2 |" in cli and "| b | 4 |" in cli and "total spells 6," in cli)
         loop_cfg = dict(metrics={"loop20": dict(dir="down", agg=0, maps={"a": 0, "b": 0, "c": 0})})
@@ -1348,7 +1349,7 @@ def auto_groups(tree, base):
     g = ["ci", "gpu", "map", "protect"]
     if any(re.match(r"engine/crates/(core|game|input|net)/", f) for f in files):
         g += ["sim", "rounds", "sweep", "arena", "leak"]   # sweep also runs the fidelity rows
-    elif ROUND_PINS in files or "scripts/round_goldens.py" in files:
+    elif ROUND_PINS in files or "engine/xtask/src/sim/round_goldens.rs" in files:
         g += ["rounds"]
     if touches_bake(files):
         g += ["bake"]

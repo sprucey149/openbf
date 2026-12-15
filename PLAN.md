@@ -66,7 +66,7 @@ Later, and not current scope:
   integration.
 - **Gates** (`scripts/gates.py`, with a maintainer-only gate list): CI, GPU tests and goldens, sim hashes, the round sweep,
   the arenas, byte-identical bakes. Goldens that move are declared, quantified and viewed before they are committed.
-- **RE discipline** (`scripts/re_check.py`): [V]/[D]/[H] tags, results marked `[O] UNAUDITED` until an auditor re-derives
+- **RE discipline** (`cargo xtask re check`): [V]/[D]/[H] tags, results marked `[O] UNAUDITED` until an auditor re-derives
   them, and PROVISIONAL on every unproven constant.
 
 

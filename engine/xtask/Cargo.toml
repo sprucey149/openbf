@@ -13,6 +13,7 @@ flate2 = { workspace = true }
 launcher = { path = "../crates/launcher", default-features = false }
 lzma-rs = "0.3"
 missiongen = { path = "../crates/missiongen" }
+mungefs = { path = "../crates/mungefs" }
 regex = "1"
 serde_json = { workspace = true }
 sha2 = "0.10"

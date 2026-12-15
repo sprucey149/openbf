@@ -1,5 +1,5 @@
 //! The port's view from a PCSX2 save state's camera pose, so a reference frame and a port frame stand in the
-//! same place (card PARITY; was the scratch `pxc_pose.rs` of the PXC captures). `scripts/parity.py` and
+//! same place (card PARITY; was the scratch `pxc_pose.rs` of the PXC captures). `cargo xtask parity` and
 //! `engine/artifacts/pcsx2/port.py` call it:
 //!
 //!   OPENBF_TEXTURE_TIER=1 pose_render <map_dir> <out.png=x,y,z,yaw_deg,pitch_deg[,fov_y_deg[,w,h]]>...

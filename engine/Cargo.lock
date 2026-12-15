@@ -5416,6 +5416,7 @@ dependencies = [
  "launcher",
  "lzma-rs",
  "missiongen",
+ "mungefs",
  "regex",
  "serde_json",
  "sha2",

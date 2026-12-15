@@ -3,7 +3,7 @@ import ast, contextlib, csv, importlib.util, io, json, os, pathlib, sys, tempfil
 from unittest.mock import patch
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts'))
-import parity, sweep_seeds as sweep, re_check
+import sweep_seeds as sweep, re_check
 
 def exit_code(fn):
     try:
@@ -11,37 +11,8 @@ def exit_code(fn):
     except SystemExit as e: return e.code
     return 0
 
-class Parity(unittest.TestCase):
-    def setUp(self):
-        lock_dir = tempfile.TemporaryDirectory()
-        self.addCleanup(lock_dir.cleanup)
-        self.enterContext(patch.object(parity, 'LOCK', os.path.join(lock_dir.name, 'ci.lock')))
-
-    def test_selected_inventory(self):
-        selected = [('a','one','j','p'), ('a','two','j','p'), ('b','one','j','p')]
-        full = [dict(map=m, spot=s) for m,s,_,_ in selected]
-        for actual in (full, full[:1], full[:2], []):
-            with self.subTest(actual=actual), patch.object(parity,'poses',return_value=(selected,['unbaked'])), patch.object(parity,'git_head',return_value='head'), patch.object(parity,'render',return_value=0), patch.object(parity,'score_all',return_value=actual), patch.object(parity,'summary',return_value=({},0)) as summary, patch.object(parity,'worst_sheet'), patch.object(parity,'drop_renders'):
-                rc = exit_code(lambda: parity.run_tree('.',None,'.'))
-                self.assertEqual(rc == 0, actual == full)
-                self.assertEqual(summary.called, actual == full)
-                if actual == full: self.assertEqual(summary.call_args.args[1], ['unbaked'])
-    def test_gate_and_historical_intersection(self):
-        with tempfile.TemporaryDirectory() as d:
-            d=pathlib.Path(d); (d/'tree').mkdir()
-            def write(p, keys):
-                with open(p,'w') as f:
-                    w=csv.DictWriter(f,parity.COLS);w.writeheader()
-                    for m,s in keys:w.writerow(dict(map=m,spot=s,block=2,dluma=0,dp99=0))
-            a=types.SimpleNamespace(out=str(d),allow=None,tree='.',target=None,base=str(d/'base.csv'),threshold=.5)
-            for old,new,expected in [([],[],False),([('a','old')],[('b','new')],False),([('a','old'),('a','common')],[('a','common'),('a','added')],True)]:
-                write(d/'base.csv',old);write(d/'tree/scores.csv',new)
-                with patch.object(parity,'run_tree',return_value=([],{},2,'head')):
-                    self.assertEqual(exit_code(lambda:parity.cmd_gate(a)) == 0, expected)
-                self.assertEqual(json.load(open(d/'parity.json'))['status'], 'compared' if expected else 'error')
-            a.base=None
-            with patch.object(parity,'run_tree',return_value=([],{},2,'head')),patch.object(parity,'main_scores',return_value=None):self.assertEqual(exit_code(lambda:parity.cmd_gate(a)),3)
-
+class GatesParity(unittest.TestCase):
+    # parity scoring moved to cargo xtask parity; the gates.py wrapper stays here.
     def test_wrapper_errors_and_prerequisite(self):
         # Execute only the existing wrapper method, with its external command stubbed.
         tree=ast.parse((ROOT/'scripts/gates.py').read_text())
