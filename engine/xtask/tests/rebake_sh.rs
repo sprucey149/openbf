@@ -143,6 +143,16 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// A path as compared here: upper-cased where the filesystem ignores case,
+/// since there a lookup returns the name it was asked for.
+fn fold(s: &str) -> String {
+    if cfg!(target_os = "linux") {
+        s.to_string()
+    } else {
+        s.to_ascii_uppercase()
+    }
+}
+
 fn starting<'a>(calls: &'a [String], word: &str) -> Vec<&'a String> {
     calls
         .iter()
@@ -375,7 +385,11 @@ fn xbox_trees_reach_every_map_and_side_bake() {
         &["maps", "side", "tat1", "tat2"],
         &[("XB1", &x1), ("XB2", &x2)],
     );
-    let ends = |kind: &str, tail: String| starting(&calls, kind).iter().any(|l| l.ends_with(&tail));
+    let ends = |kind: &str, tail: String| {
+        starting(&calls, kind)
+            .iter()
+            .any(|l| fold(l).ends_with(&fold(&tail)))
+    };
     assert!(ends("map", format!("{}/bes/bes1.lvl", x1.display())));
     assert!(ends("map", format!("{}/mus/mus1.lvl", x2.display())));
     for kind in ["soldier", "weapon", "vehicle"] {
@@ -625,7 +639,7 @@ fn a_tree_with_lowercase_names_reaches_the_first_person_bake() {
     let (stdout, _, calls) = c.rebake(&["side"], &[("OPENBF_BF1_TREE", &lower)]);
     let fpm = starting(&calls, "fpm");
     assert!(
-        fpm[0].contains(lower.join("fpm/all/alltroop.lvl").to_str().unwrap()),
+        fold(fpm[0]).contains(&fold(lower.join("fpm/all/alltroop.lvl").to_str().unwrap())),
         "{fpm:?}"
     );
     assert!(stdout.contains(&format!("Gameplay data: BF1={} BF2=PS2", lower.display())));

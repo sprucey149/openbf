@@ -37,8 +37,28 @@ if [ -z "${OUT:-}" ]; then
   echo "scratch_bake: OUT is unset — refusing (that would bake into $SHIPPED)" >&2
   exit 2
 fi
-out_abs=$(realpath -m "$OUT")
-shipped_abs=$(realpath -m "$SHIPPED")
+# Absolute path that need not exist. GNU realpath -m when present; else
+# resolve the longest existing prefix and append the rest. A missing tail
+# with .. in it is refused, so the guard below cannot be stepped around.
+abs_path() {
+  realpath -m -- "$1" 2>/dev/null && return
+  local p=$1 tail=""
+  case "$p" in /*) ;; *) p="$PWD/$p" ;; esac
+  while [ ! -e "$p" ]; do
+    tail="/${p##*/}$tail"
+    p=${p%/*}
+    [ -n "$p" ] || p=/
+  done
+  case "$tail/" in */../*|*/./*)
+    echo "scratch_bake: $1 has . or .. under a missing folder - refusing" >&2
+    return 1 ;;
+  esac
+  [ -d "$p" ] || { echo "scratch_bake: $p is not a folder" >&2; return 1; }
+  p=$(cd "$p" && pwd -P) || return 1
+  printf '%s%s\n' "${p%/}" "$tail"
+}
+out_abs=$(abs_path "$OUT") || exit 2
+shipped_abs=$(abs_path "$SHIPPED") || exit 2
 case "$out_abs" in
   "$shipped_abs"|"$shipped_abs"/*)
     echo "scratch_bake: OUT=$out_abs is at or under $shipped_abs — refusing" >&2
