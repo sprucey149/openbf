@@ -26,7 +26,7 @@ release. The rest of this section is the source checkout's `pack.py` route
 | `global_sound_cache.py`, `restore_audio.py`, `source_gameplay_bake.py` | the global-sound recipe and its per-edition cache, offline audio restoration for the bake, and one source's gameplay set baked into its own folder |
 | `visual_packs.py`, `visual_pack_formats.py` | visual pack discovery and substitutions, and the checks on each pack file format |
 | `build_ffmpeg.py` | build and check the small LGPL FFmpeg that releases bundle as `bin/ffmpeg` |
-| `release_stage.py`, `release_manifest.py`, `release_keys.py` | stage, pack and smoke-check the release archives, write the release manifest, and read the update signing keys built into the launcher |
+| `release_stage.py` | stage, pack and smoke-check the release archives. The release manifest and the signing-key checks are `cargo xtask release manifest` and `cargo xtask release keys` (engine/xtask) |
 
 Visual packs are optional. Players add them on the launcher's Textures page
 ([visual packs in the launcher](../docs/visual-packs.md#in-the-launcher)). In a
@@ -51,8 +51,8 @@ different pack lookup folder. See [formats and author requirements](../docs/visu
 | `render_input_stability.py` | record every GLB, RON, KTX2 and JSON input, optional sidecar presence and measuring source before and after; changes, missing files or a stale receipt fail |
 | `data/` | the measurement receipt and the UI dependency list |
 
-| `render_class_inputs.py`, `render_identity_baseline.py`, `render_recovery_bounds.py` | track placement inputs, identity baselines and conservative recovered surface bounds |
-| `render_skin_support.py`, `render_terrain_dependencies.py` | verify moving skin support and terrain proof dependencies |
+| `render_class_inputs.py`, `render_identity_baseline.py` | track placement inputs and identity baselines |
+| `render_terrain_dependencies.py` | verify terrain proof dependencies |
 
 ## Checks
 
@@ -72,7 +72,7 @@ not a complete alignment acceptance result.
 
 | script | what it does |
 |---|---|
-| `gates.py`, `gates_selftest.py`, `gates_history.py` | run the gates and compare them with the stored values; test the shortcuts; replay a golden skip rule over history |
+| `gates.py`, `gates_selftest.py` | run the gates and compare them with the stored values; test the shortcuts |
 | `sim_gates.sh`, `gpu_tests.sh`, `goldens.sh` | sim referees, GPU referees, golden pictures |
 | `xdet.sh` | the cross-platform determinism check: core's hash battery and pins on Linux, Windows (Wine) and aarch64 (qemu), compared line for line |
 | `round_goldens.py` | pinned whole-round sim hashes for Space Assault, space one-flag CTF and the ground proxy maps at every tier. Run with `gates.py --groups rounds` using the maintainer checkout’s gate config, pins and local bakes. Missing inputs fail and name how to rebuild them (`--make-space-inputs DIR` rebuilds the space inputs); `--bless` prints new pins. |
@@ -81,7 +81,7 @@ not a complete alignment acceptance result.
 | `fdiff.py` | first divergence between two sim traces |
 | `parity.py` | score the port against stored frames of the original game |
 | `sound_bake_check.py`, `audition.sh`, `flythrough.sh` | check baked sounds; listen to a bank; one orbit video per map |
-| `size_report.sh`, `size_waivers.txt`, `check_provisional.py` | file sizes and the crate map; provisional values must name their measurement |
+| `size_report.sh`, `size_waivers.txt` | file sizes and the crate map. Provisional values must name their measurement: `cargo xtask check-provisional` (engine/xtask) |
 | `tools/pure_move_check.py` | check a source split against a Git revision; retain the extraction proof and check rustfmt-only wrapping separately |
 | `tests/` | `python3 -m unittest discover -s scripts/tests` |
 
@@ -133,7 +133,7 @@ These read files extracted from your own copy; nothing here ships game data.
 |---|---|
 | `re_check.py`, `re_calc.py`, `re_calc_selftest.sh` | the main RE checks and arithmetic |
 | `annotate_hashes.py`, `analysis_index.py` | annotate name hashes in the listings; generate the research notes' index |
-| `callgraph.py`, `scan_tables.py`, `bindings_diff.py` | reachability, Lua binding tables and their BF1/BF2 difference |
+| `callgraph.py`, `scan_tables.py` | reachability and Lua binding tables |
 | `campaign_ir.py`, `gen_missions.py` | translate the original campaign scripts into the action tree the interpreter reads and generate the mission RON (local game data, gitignored) |
 | `ucfb_tree.py` | print an LVL's chunk tree |
 | `tools/` | small helpers; see `tools/README.md` |
@@ -144,7 +144,6 @@ Reusable agent briefs and standing lane rules are in [docs/agents](../docs/agent
 
 | script | what it does |
 |---|---|
-| `loopctl.py` | retain historical audit prerequisites and explicit reviewed resets |
 | `gate_policy.py` | shared gate declaration and landing-group policy |
 | `cards.py` | check, list, show and create issue-linked technical cards |
 | `heavy.sh`, `cleanse_delete.sh`, `target_cleanup.py` | run a heavy job under the machine's job locks; delete regenerable bloat |
