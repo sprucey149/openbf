@@ -25,8 +25,12 @@ steps, kept for `rebake.sh` and the parity checks.
 | `world_fingerprint.py` | hash baked gameplay inputs, independently of texture and asset resolution |
 | `pack_profiles.sh` | packing several source profiles from one release binary |
 | `global_sound_cache.py` | the global-sound recipe and its per-edition cache, for `rebake.sh` |
-| `build_ffmpeg.py` | build and check the small LGPL FFmpeg that releases bundle as `bin/ffmpeg` |
-| `release_stage.py` | stage, pack and smoke-check the release archives. The release manifest and the signing-key checks are `cargo xtask release manifest` and `cargo xtask release keys` (engine/xtask) |
+
+The release tools are Rust, in `engine/xtask` (run from `engine/`):
+`cargo xtask release ffmpeg` builds and checks the small LGPL FFmpeg that
+releases bundle as `bin/ffmpeg`, `cargo xtask release stage` and
+`smoke-check` stage, pack and check the archives, and `cargo xtask release
+manifest` and `keys` write the update manifest and check the signing keys.
 
 Visual packs are optional. Players add them on the launcher's Textures page
 ([visual packs in the launcher](../docs/visual-packs.md#in-the-launcher)). In a
