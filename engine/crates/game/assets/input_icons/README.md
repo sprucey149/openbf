@@ -36,5 +36,7 @@ Original art made for this project, under the project's own licence:
 - `duke_*`: the original Xbox pad's A, B, X, Y, White and Black buttons, shown when no Xbox disc was supplied. With an
   Xbox disc, `bake xbox-icons` writes that pad's icons from the player's own disc into the local bake; they never
   enter the repo.
+- `switch_*`: Nintendo Switch Pro-style A, B, X, Y, L, R, ZL, ZR, Minus and Plus buttons in Nintendo positions
+  (A right, B bottom, X top, Y left), with no Nintendo logos.
 
 A pad the input library cannot name shows the Xbox One set, the layout most third-party pads copy.
