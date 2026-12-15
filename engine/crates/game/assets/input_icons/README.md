@@ -1,11 +1,22 @@
-Button icons for the control prompts (`game::input_icons`, looked up through `ui::input_icons`). All of them are
-SVG text compiled into the game and rasterized the first time a prompt shows one. Nothing here comes from a game disc.
+Button icons for the control prompts (`game::input_icons`, looked up through `ui::input_icons`). Nothing here comes
+from a game disc. The SVGs are the source. The game does not read them: it compiles in the PNGs in each `rendered/`
+folder and boxes one down the first time a prompt shows an icon at a size.
+
+## `rendered/`
+
+Each SVG drawn at the two sides the game draws icons from, `<name>_192.png` and `<name>_256.png` (every prompt size,
+24 to 256 px, is a box down from one of them). Their RGBA is premultiplied, not straight: each is the SVG as resvg
+draws it, with the enclosed cut-outs already backed by the dark fill. So a PNG viewer shows soft edges darker than
+they are. The test `prerendered::the_pngs_draw_exactly_what_the_svgs_drew` checks that every icon at every size is
+byte for byte what drawing the SVG gives. After changing an SVG, rewrite them and the export's list of them
+(`scripts/public_images.txt`, exact paths and SHA-256) with
+`cargo test -p game --lib prerendered -- --ignored`.
 
 ## `kenney/`
 
 From Kenney's Input Prompts, version 1.5A, the `Vector` folders of `PlayStation Series`, `Xbox Series` and
-`Keyboard & Mouse`. The SVG files are unmodified; when `game::input_icons` rasterizes them it backs their cut-out
-letters with a dark fill, so they read over any backdrop.
+`Keyboard & Mouse`. The SVG files are unmodified; their pre-rendered PNGs back the cut-out letters with a dark fill, so
+they read over any backdrop.
 
 - Author: Kenney (www.kenney.nl)
 - Source: https://kenney.nl/assets/input-prompts
