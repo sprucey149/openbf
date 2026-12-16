@@ -702,7 +702,7 @@ struct App {
     music_voice: Option<audio::MusicVoice>,
     /// The round's end movie's sound track, keyed by clip
     /// (`game::round_end::step_one_shot_movie`).
-    end_movie_voice: Option<(String, audio::Shot)>,
+    end_movie_voice: Option<(String, audio::MusicVoice)>,
     /// The battle's soldier foley (card FOLY), when the map has a table.
     foley: Option<game::foley::Foley>,
     /// The battle's vehicle engines (card VSND).

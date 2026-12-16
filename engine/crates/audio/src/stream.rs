@@ -18,6 +18,8 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 
 #[cfg(feature = "backend")]
+mod movie;
+#[cfg(feature = "backend")]
 mod restored;
 #[cfg(feature = "backend")]
 mod sinc;
@@ -332,16 +334,15 @@ pub fn restored_has_signal(take: &StreamTake) -> anyhow::Result<bool> {
     }
 }
 
-/// Start `dec` on `track`, through the sinc stage when its rate is not the
+/// `dec` as a stream, through the sinc stage when its rate is not the
 /// device's `to` ([`sinc`]).
 #[cfg(feature = "backend")]
-fn play_decoder<D>(
-    track: &mut kira::track::TrackHandle,
+fn stream_data<D>(
     dec: D,
     to: u32,
     volume_db: f32,
     looping: bool,
-) -> anyhow::Result<kira::sound::streaming::StreamingSoundHandle<std::io::Error>>
+) -> kira::sound::streaming::StreamingSoundData<std::io::Error>
 where
     D: kira::sound::streaming::Decoder<Error = std::io::Error> + 'static,
 {
@@ -355,8 +356,23 @@ where
     if looping {
         data = data.loop_region(..);
     }
+    data
+}
+
+/// Start `dec` on `track` ([`stream_data`]).
+#[cfg(feature = "backend")]
+fn play_decoder<D>(
+    track: &mut kira::track::TrackHandle,
+    dec: D,
+    to: u32,
+    volume_db: f32,
+    looping: bool,
+) -> anyhow::Result<kira::sound::streaming::StreamingSoundHandle<std::io::Error>>
+where
+    D: kira::sound::streaming::Decoder<Error = std::io::Error> + 'static,
+{
     track
-        .play(data)
+        .play(stream_data(dec, to, volume_db, looping))
         .map_err(|e| anyhow::anyhow!("music stream: {e}"))
 }
 
@@ -429,6 +445,31 @@ impl crate::Audio {
         #[cfg(not(feature = "backend"))]
         {
             let _ = (take, volume_db, looping);
+            Ok(MusicVoice {})
+        }
+    }
+
+    /// Start a movie's decoded sound track on [`crate::Bus::Menu`] at
+    /// `volume_db`, converted to the device rate as it plays (`stream::movie`).
+    pub fn play_movie(
+        &mut self,
+        sound: &crate::SoundData,
+        volume_db: f32,
+    ) -> anyhow::Result<MusicVoice> {
+        #[cfg(feature = "backend")]
+        {
+            let volume_db = crate::sane(volume_db, 1.0, 0.0).0;
+            let data = movie::data(&sound.inner, crate::resample::target_rate(), volume_db);
+            let played = self.manager.play(data);
+            if let Err(e) = &played {
+                self.refused.note("menu", || e.to_string());
+            }
+            let inner = played.map_err(|e| anyhow::anyhow!("movie sound: {e}"))?;
+            Ok(MusicVoice { inner })
+        }
+        #[cfg(not(feature = "backend"))]
+        {
+            let _ = (sound, volume_db);
             Ok(MusicVoice {})
         }
     }

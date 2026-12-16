@@ -848,11 +848,6 @@ impl Audio {
         self.play_shot_on(Bus::Game, sound, volume_db, rate, pan, air)
     }
 
-    /// Play a one-shot on `Bus::Menu` (unaffected by game pause, stopped on [`Shot`] drop).
-    pub fn play_menu_shot(&mut self, sound: &SoundData, volume_db: f32) -> Option<Shot> {
-        self.play_shot_on(Bus::Menu, sound, volume_db, 1.0, 0.0, None)
-    }
-
     fn play_shot_on(
         &mut self,
         bus: Bus,

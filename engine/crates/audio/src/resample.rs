@@ -10,7 +10,7 @@
 //! Doppler, on a buffer that is now oversampled (where Hermite is close to
 //! exact). Measured in the tests below. WAV takes (the effects) convert at
 //! load; the Ogg voice-over at its first play ([`converts`], [`crate::lazy`]),
-//! and streamed music as it plays (`stream::sinc`).
+//! and streamed music and movie sound tracks as they play (`stream::sinc`).
 //!
 //! The take keeps its length in time: `m = round(n * to / from)` output
 //! frames span the same period as the `n` input frames, so a loop stays a

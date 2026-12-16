@@ -38,7 +38,7 @@ pub(crate) fn hermite(src: &[f32], from: u32, to: u32) -> Vec<f32> {
 
 /// Level in dB (re full scale of a 1.0 sine) of frequency `f` in `x` at
 /// `rate`, through a Blackman-Harris window over the middle of `x`.
-fn level_db(x: &[f32], rate: u32, f: f64) -> f64 {
+pub(crate) fn level_db(x: &[f32], rate: u32, f: f64) -> f64 {
     let x = &x[x.len() / 4..x.len() * 3 / 4];
     let n = x.len() as f64;
     let (mut re, mut im, mut wsum) = (0.0, 0.0, 0.0);

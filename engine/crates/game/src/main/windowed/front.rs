@@ -88,7 +88,7 @@ pub(super) struct FrontShell {
     sounds: Option<game::sounds::SoundLib>,
     pub(super) music: Option<audio::MusicVoice>,
     /// Synced audio track for an active cutscene in `cutscenes`.
-    pub(super) movie_audio: Option<(String, audio::Shot)>,
+    pub(super) movie_audio: Option<(String, audio::MusicVoice)>,
     /// Queued full-screen campaign cutscenes (`crawl1`/`crawl2`, `*tran1`, `*mon01`, `*mon02`).
     pub(super) cutscenes: std::collections::VecDeque<String>,
     /// Mission index in `ui::campaign::RISE_OF_THE_EMPIRE` waiting on `cutscenes`.

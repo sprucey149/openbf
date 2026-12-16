@@ -329,7 +329,7 @@ pub fn step_one_shot_movie(
     movie: &mut crate::shell_movie::ShellMovie,
     clip: &str,
     audio: Option<&mut audio::Audio>,
-    voice: &mut Option<(String, audio::Shot)>,
+    voice: &mut Option<(String, audio::MusicVoice)>,
     volume: f32,
     dt: f32,
 ) -> Option<(Vec<u8>, u32, u32)> {
@@ -337,15 +337,13 @@ pub fn step_one_shot_movie(
         *voice = None;
         if volume > 0.0 {
             if let (Some(path), Some(a)) = (movie.audio_path(clip), audio) {
-                // As decoded: the clips are 48 kHz stereo already, and
-                // converting a 98 s clip for a 44.1 kHz device held this
-                // frame about 0.3 s (the load conversion).
-                match audio::decode_at(path, 0) {
-                    Ok(sound) => {
-                        *voice = a
-                            .play_menu_shot(&sound, crate::sounds::level_db(volume))
-                            .map(|shot| (clip.to_owned(), shot));
-                    }
+                // Decoded as it is (48 kHz stereo); play_movie converts it
+                // to the device rate as it plays, so a 98 s clip does not
+                // hold this frame for the conversion.
+                let played = audio::decode_at(path, 0)
+                    .and_then(|sound| a.play_movie(&sound, crate::sounds::level_db(volume)));
+                match played {
+                    Ok(v) => *voice = Some((clip.to_owned(), v)),
                     Err(e) => eprintln!("movie audio {}: {e:#}", path.display()),
                 }
             }
@@ -364,7 +362,7 @@ pub fn step_end_movie(
     r: &mut RoundEnd,
     movie: Option<&mut crate::shell_movie::ShellMovie>,
     audio: Option<&mut audio::Audio>,
-    voice: &mut Option<(String, audio::Shot)>,
+    voice: &mut Option<(String, audio::MusicVoice)>,
     volume: f32,
     dt: f32,
     skip: bool,
