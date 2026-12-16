@@ -2428,7 +2428,6 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "mungefs",
- "serde",
  "serde_json",
  "sha2",
 ]

@@ -2,33 +2,8 @@ use super::*;
 
 pub(super) fn setup(cap: Option<u32>) -> BattleSetup {
     BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
         ai_cap: cap,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
-        teams: None,
-        classes_dir: PathBuf::new(),
-        mission: None,
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
-        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-        gc: None,
+        ..BattleSetup::base(42, Default::default(), PathBuf::new())
     }
 }
 

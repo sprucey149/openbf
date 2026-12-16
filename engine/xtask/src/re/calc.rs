@@ -6,7 +6,6 @@ use regex::Regex;
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 pub const ELF_VA_BASE: i128 = 0x160000;
 pub const ELF_FILE_BASE: i128 = 0x1000;
@@ -515,14 +514,4 @@ pub fn run(args: Vec<String>) -> Result<i32> {
             Ok(2)
         }
     }
-}
-
-#[allow(dead_code)]
-pub fn elf_exists(c: &str) -> bool {
-    let rel = match c {
-        "b1" => "extracted/bf1/SWBFRONT.ELF",
-        "b2" => "extracted/bf2/SWBFRNT2.ELF",
-        _ => return false,
-    };
-    Path::new(&main_checkout_root().join(rel)).exists()
 }

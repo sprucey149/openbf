@@ -200,10 +200,8 @@ impl ClassDb {
             return Ok(0);
         }
         let bf1_map = !self.disc
-            && pak::read_to_string(map_dir.join("manifest.ron"))
-                .ok()
-                .and_then(|txt| ron::from_str::<manifest::ManifestHead>(&txt).ok())
-                .is_some_and(|h| crate::normalize::covers_map(&h.source_game));
+            && crate::assets::map_source_game(map_dir)
+                .is_some_and(|g| crate::normalize::covers_map(&g));
         self.load_file(&p, bf1_map)
     }
 

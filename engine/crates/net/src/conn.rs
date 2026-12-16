@@ -218,11 +218,6 @@ impl Conn {
         self.units.is_empty()
     }
 
-    /// Reliable units not yet acknowledged.
-    pub fn reliable_pending(&self) -> usize {
-        self.units.len()
-    }
-
     /// Takes a datagram's header and chunks. Returns the chunks the session
     /// core handles (reliable ones are consumed here), or `None` for a
     /// duplicate or stale packet.

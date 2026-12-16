@@ -280,30 +280,19 @@ fn project_world_to_screen_center_offset_and_behind_camera() {
 }
 
 #[test]
-fn pick_body_at_selects_nearest_within_radius_and_rejects_outside() {
+fn projects_bodies_and_lanes() {
     let (state, positions, _) = sample_state();
     let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
     let vp = [1280.0, 720.0];
     let projected = project_bodies_with_positions(&cam, &state, &positions, vp);
     assert_eq!(projected.len(), 3);
 
-    let nab = projected.iter().find(|b| b.body_id == "nab").unwrap();
-    let hit = pick_nearest_body(
-        &projected,
-        [nab.screen_pos[0] + 6.0, nab.screen_pos[1] - 4.0],
-        DEFAULT_BODY_HIT_RADIUS_PX,
-    );
-    assert_eq!(hit.as_deref(), Some("nab"));
-
-    let miss = pick_nearest_body(&projected, [10.0, 10.0], DEFAULT_BODY_HIT_RADIUS_PX);
-    assert_eq!(miss, None);
-
     let lanes = project_lanes_with_positions(&cam, &state, &positions, vp);
     assert_eq!(lanes.len(), 2);
 }
 
 #[test]
-fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
+fn beacons_map_owner_and_dormant_visuals() {
     let (state, positions, orbitals) = sample_state();
     let cam = camera_looking_at(
         Vec3::new(40.0, 0.0, 60.0),
@@ -322,78 +311,6 @@ fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
     assert_eq!(tat3.visual, BeaconVisual::Side(1));
     assert_eq!(tan1.visual, BeaconVisual::Dormant);
     assert!(tan1.is_orbital);
-
-    let picked = pick_nearest_site(
-        &beacons,
-        [tat3.screen_pos[0] + 3.0, tat3.screen_pos[1]],
-        DEFAULT_SITE_HIT_RADIUS_PX,
-    );
-    assert_eq!(picked.as_deref(), Some("bf2.tat3"));
-    assert_eq!(
-        pick_nearest_site(&beacons, [0.0, 0.0], DEFAULT_SITE_HIT_RADIUS_PX),
-        None
-    );
-}
-
-#[test]
-fn stick_nav_press_and_release_hysteresis() {
-    let mut nav = StickNav::new();
-    let cur = [640.0, 360.0];
-    let neighbours = [("east", [800.0, 360.0]), ("west", [480.0, 360.0])];
-
-    assert_eq!(nav.step([0.63, 0.0], cur, &neighbours), None);
-    assert!(nav.is_armed());
-
-    assert_eq!(
-        nav.step([0.64, 0.0], cur, &neighbours).as_deref(),
-        Some("east")
-    );
-    assert!(!nav.is_armed());
-
-    assert_eq!(nav.step([0.90, 0.0], cur, &neighbours), None);
-    assert_eq!(nav.step([0.11, 0.0], cur, &neighbours), None);
-    assert!(!nav.is_armed());
-
-    assert_eq!(nav.step([0.10, 0.0], cur, &neighbours), None);
-    assert!(nav.is_armed());
-
-    assert_eq!(
-        nav.step([-0.80, 0.0], cur, &neighbours).as_deref(),
-        Some("west")
-    );
-    assert!(!nav.is_armed());
-}
-
-#[test]
-fn stick_nav_picks_best_matching_lane_neighbour_by_screen_direction() {
-    let mut nav = StickNav::new();
-    let cur = [640.0, 360.0];
-    let neighbours = [
-        ("north", [640.0, 200.0]),
-        ("east", [820.0, 360.0]),
-        ("south", [640.0, 520.0]),
-        ("west", [460.0, 360.0]),
-    ];
-
-    assert_eq!(
-        nav.step([0.0, 0.9], cur, &neighbours).as_deref(),
-        Some("north")
-    );
-    nav.reset();
-
-    assert_eq!(
-        nav.step([0.85, -0.25], cur, &neighbours).as_deref(),
-        Some("east")
-    );
-    nav.reset();
-    assert_eq!(
-        nav.step([0.20, -0.90], cur, &neighbours).as_deref(),
-        Some("south")
-    );
-    nav.reset();
-
-    let east_only = [("east", [820.0, 360.0])];
-    assert_eq!(nav.step([-1.0, 0.0], cur, &east_only), None);
 }
 
 #[test]
@@ -410,172 +327,6 @@ fn camera_lerp_and_fallback_body_camera_frame_target() {
     let projected = project_world_to_screen(&fallback, pos, [1280.0, 720.0]).unwrap();
     assert!((projected[0] - 640.0).abs() < 1.0);
     assert!((projected[1] - 360.0).abs() < 1.0);
-}
-
-#[test]
-fn pad_only_navigation_sequence_move_select_fleet_move_and_open_body() {
-    let (mut state, positions, _) = sample_state();
-    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
-    let vp = [1280.0, 720.0];
-    let mut nav = GalaxyNavState::new("bes");
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    let ev = nav.step(
-        GalaxyNavInput {
-            stick: [0.95, 0.0],
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("nab".into())));
-
-    assert_eq!(nav.step(GalaxyNavInput::default(), &state, &proj), None);
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::FleetSelected("nab".into())));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            stick: [0.95, 0.0],
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("tat".into())));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(
-        ev,
-        Some(GalaxyNavEvent::MoveFleet {
-            from: "nab".into(),
-            to: "tat".into(),
-        })
-    );
-    state.set_fleet("nab", 0, false);
-    state.set_fleet("tat", 0, true);
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    assert_eq!(
-        nav.step(
-            GalaxyNavInput {
-                confirm: true,
-                ..Default::default()
-            },
-            &state,
-            &proj,
-        ),
-        Some(GalaxyNavEvent::FleetSelected("tat".into()))
-    );
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::OpenedBody("tat".into())));
-    assert_eq!(nav.camera_mode, GalaxyCameraMode::Body("tat".into()));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            back: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::ClosedBody));
-    assert_eq!(nav.camera_mode, GalaxyCameraMode::Overview);
-}
-
-#[test]
-fn keyboard_only_navigation_sequence_move_select_fleet_move_and_open_body() {
-    let (mut state, positions, _) = sample_state();
-    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
-    let vp = [1280.0, 720.0];
-    let mut nav = GalaxyNavState::new("tat");
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    let ev = nav.step(
-        GalaxyNavInput {
-            cycle_fleet_next: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::FleetSelected("nab".into())));
-    assert_eq!(nav.cursor_body, "nab");
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            stick: [-1.0, 0.0],
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("bes".into())));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(
-        ev,
-        Some(GalaxyNavEvent::MoveFleet {
-            from: "nab".into(),
-            to: "bes".into(),
-        })
-    );
-    state.set_fleet("nab", 0, false);
-    state.set_fleet("bes", 0, true);
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    assert_eq!(
-        nav.step(
-            GalaxyNavInput {
-                confirm: true,
-                ..Default::default()
-            },
-            &state,
-            &proj,
-        ),
-        Some(GalaxyNavEvent::FleetSelected("bes".into()))
-    );
-    assert_eq!(
-        nav.step(
-            GalaxyNavInput {
-                confirm: true,
-                ..Default::default()
-            },
-            &state,
-            &proj,
-        ),
-        Some(GalaxyNavEvent::OpenedBody("bes".into()))
-    );
-    assert_eq!(nav.camera_mode, GalaxyCameraMode::Body("bes".into()));
 }
 
 #[test]

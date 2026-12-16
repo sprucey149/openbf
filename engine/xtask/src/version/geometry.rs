@@ -472,7 +472,6 @@ pub fn parse_collision(buf: &[u8]) -> Result<Vec<CollisionRow>, GeometryError> {
     }])
 }
 
-#[allow(dead_code)]
 pub fn collision_positions(buf: &[u8]) -> Result<(String, String, Vec<[f32; 3]>), GeometryError> {
     let Some(pos) = child(buf, b"POSI")? else {
         return Err(GeometryError("collision vertex count".into()));

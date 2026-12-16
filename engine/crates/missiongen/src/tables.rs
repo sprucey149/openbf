@@ -1,8 +1,6 @@
 //! Static mission tables and Hunt/CTF balance configurations ported verbatim
 //! from scripts/gen_missions.py (lines 749-1936).
 
-use std::collections::BTreeMap;
-
 /// Map entry: (key, source_game, planet_dir, eras [(era, pc_stem, ps2_script)]).
 pub struct MapEntry {
     pub key: &'static str,
@@ -1038,10 +1036,4 @@ pub fn is_camp_sky_only(layer: &str) -> bool {
         layer.to_ascii_lowercase().as_str(),
         "cor" | "kas" | "mus" | "yav"
     )
-}
-
-/// Keep unused import clean if needed later.
-#[allow(dead_code)]
-pub fn empty_str_map() -> BTreeMap<String, String> {
-    BTreeMap::new()
 }

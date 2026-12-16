@@ -192,6 +192,7 @@ impl RoundState {
 
 impl HostCore {
     /// The round's phase.
+    #[cfg(test)]
     pub fn round_phase(&self) -> RoundPhase {
         self.round.phase
     }

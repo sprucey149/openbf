@@ -3252,33 +3252,11 @@ fn shell_app(
     let (gilrs, pad_warning) = open_pads(&profile.settings.controller_bindings);
     let audio = audio::Audio::new();
     let setup = BattleSetup {
-        seed: 42,
-        difficulty: core::skill::Difficulty::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: core::sim::Cheats::default(),
-        teams: None,
-        classes_dir: assets_dir.join("classes"),
-        mission: None,
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
-        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-        gc: None,
+        ..BattleSetup::base(
+            42,
+            core::skill::Difficulty::default(),
+            assets_dir.join("classes"),
+        )
     };
     let autopilot = game::dev::on() && std::env::var("OPENBF_AUTOPILOT").is_ok_and(|v| v == "1");
     let quit_at = quit_at();

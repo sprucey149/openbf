@@ -136,22 +136,11 @@ fn setup_for(
     }
     let space = mode == "ass";
     let setup = BattleSetup {
-        seed,
-        // The shell round takes the PROFILE's tier (no CLI flag here);
-        // Session Options' AI Difficulty writes it.
-        difficulty,
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
         xl,
-        ai: None,
         // Explicit CLI cap is separate from the percentage setting.
         ai_cap: space.then_some(session.ass_numbots.max(0) as u32),
         // Map-relative team size, including the human.
         team_size_pct: (!assault && !space && !hunt && !ctf).then_some(session.con_numbots as u32),
-        // Calibrated map tickets, scaled by the shell percentage.
-        tickets: 250,
-        tickets_set: false,
         ticket_pct: if assault || space || hunt || ctf || xl {
             100
         } else {
@@ -167,17 +156,12 @@ fn setup_for(
             session.con_timer.max(0) as u32
         },
         space_score_limit: session.ass_score.max(1) as u32,
-        cheats: core::sim::Cheats::default(),
         teams: Some(teams),
-        classes_dir: assets_dir.join("classes"),
         mission,
-        vehicle: None,
         mission_file,
         player_team,
         heroes: game::heroes::rules(session),
         dlc_heroes: session.dlc_heroes,
-        netplay_rows: false,
-        opening_humans: [0; 2],
         // Hunt's 0 is "Per map": the mission's per-tier, per-side targets (battle.rs).
         score_limit: if hunt {
             session.hun_score.max(0) as u32
@@ -186,7 +170,9 @@ fn setup_for(
         } else {
             session.ass_score.max(0) as u32
         },
-        gc: None,
+        // The shell round takes the PROFILE's tier (no CLI flag here);
+        // Session Options' AI Difficulty writes it.
+        ..BattleSetup::base(seed, difficulty, assets_dir.join("classes"))
     };
     Ok(setup)
 }
@@ -274,36 +260,15 @@ pub(super) fn campaign_setup(
         mission.teams[0].faction.clone(),
         mission.teams[1].faction.clone(),
     ];
-    let tickets = mission.teams[0].tickets.max(100);
     let player_team = mission.initial_player_team();
     Ok(BattleSetup {
-        seed,
-        difficulty,
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: core::sim::Cheats::default(),
         teams: Some(teams),
-        classes_dir: assets_dir.join("classes"),
         mission: Some(mission),
-        vehicle: None,
         mission_file: Some(format!("bf2_{}.ron", entry.script)),
         player_team,
         heroes: game::heroes::rules(&ui::shell::SessionOptions::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
         score_limit: 0,
-        gc: None,
+        ..BattleSetup::base(seed, difficulty, assets_dir.join("classes"))
     })
 }
 
@@ -799,7 +764,7 @@ mod tests {
 
     fn summary(b: &BattleSetup) -> String {
         format!(
-            "{} {:?} {:?} {:?} {:?} {} {} {} {} {:?} {:?} {} {:?} {} {} {:?} {}",
+            "{} {:?} {:?} {:?} {:?} {:?} {} {} {} {:?} {:?} {} {:?} {} {} {:?} {}",
             b.seed,
             b.difficulty,
             b.ai,

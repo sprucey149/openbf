@@ -216,33 +216,8 @@ mod tests {
         }
         let (scene, _) = game::assets::load_battle_scene(&map, "con").unwrap();
         let setup = crate::BattleSetup {
-            seed: 42,
-            difficulty: Default::default(),
-            spawn: (0.0, 0.0),
-            spawn_set: false,
-            targets: false,
-            ai: None,
-            ai_cap: None,
-            team_size_pct: None,
-            xl: false,
-            tickets: 250,
-            tickets_set: false,
-            ticket_pct: 100,
-            time_limit: 0,
-            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-            cheats: Default::default(),
-            teams: None,
-            classes_dir: assets.join("classes"),
-            mission: None,
             vehicle: Some("hailfire".into()),
-            mission_file: None,
-            player_team: 0,
-            heroes: Some(core::sim::heroes::HeroRules::default()),
-            dlc_heroes: false,
-            netplay_rows: false,
-            opening_humans: [0; 2],
-            score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-            gc: None,
+            ..crate::BattleSetup::base(42, Default::default(), assets.join("classes"))
         };
         let walk = super::super::make_walk(&scene, &setup).unwrap();
         let (h, _) = walk.sim.seat_of(walk.player).expect("player starts seated");

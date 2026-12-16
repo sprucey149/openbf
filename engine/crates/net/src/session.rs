@@ -371,6 +371,7 @@ impl<C: SessionCore> NetSession<C> {
     }
 
     /// Every waiting event.
+    #[cfg(test)]
     pub fn drain_events(&self) -> Vec<C::Event> {
         self.rx.try_iter().collect()
     }

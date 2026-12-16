@@ -35,7 +35,9 @@ use core::sim::{PadState, Sim};
 use core::soldier::Soldier;
 #[cfg(test)]
 pub(crate) use core::soldier::Stance;
-use core::unit::{capsule_height, Controller, UnitHandle, UnitSpec};
+#[cfg(test)]
+use core::unit::UnitSpec;
+use core::unit::{capsule_height, Controller, UnitHandle};
 use glam::{Mat4, Quat, Vec3};
 use render::Camera;
 
@@ -502,30 +504,6 @@ impl WalkSim {
             accum: 0.0,
             locals: Vec::new(),
             held_ears: None,
-        }
-    }
-
-    /// Drop a line of enemy troopers ahead of the spawn (one pacing
-    /// sideways, reversing every 3 s), feet on the terrain.
-    pub fn spawn_dummy_targets(&mut self) {
-        let base = self.soldier().pos;
-        for (dx, dz, vx) in [
-            (-4.0, -18.0, 0.0),
-            (5.0, -25.0, 0.0),
-            (0.0, -35.0, 2.0), // pacer
-        ] {
-            let controller = if vx != 0.0 {
-                Controller::Pacer {
-                    vel: Vec3::new(vx, 0.0, 0.0),
-                    period: 3 * core::TICK_HZ,
-                }
-            } else {
-                Controller::Idle
-            };
-            self.sim.spawn(&UnitSpec {
-                controller,
-                ..UnitSpec::trooper(1, base + Vec3::new(dx, 0.0, dz))
-            });
         }
     }
 
@@ -1619,5 +1597,7 @@ pub use locals::{LocalPlayer, LocalView, Suspended};
 pub use spectate::{Spectate, SPECTATE_HOLD_TICKS};
 pub use walker_view::walker_section;
 
+#[cfg(test)]
+mod dummy_targets;
 #[cfg(test)]
 mod tests;

@@ -6,8 +6,7 @@ use crate::campaign_ir::{do_files, translate, ScriptIr};
 use crate::campaign_programs::{apply_fields, canonical_script, load_table, CampaignProgramTable};
 use crate::facts::{facts_from_calls, overlay_facts, MissionFacts};
 use crate::lua50_calls::{
-    arc_calls50, barrier_calls50, calls50, const_to_val, door_locks50, ProtoTree, ARC_VERBS,
-    BARRIER_VERBS,
+    arc_calls50, barrier_calls50, calls50, door_locks50, ProtoTree, ARC_VERBS, BARRIER_VERBS,
 };
 use crate::ron_fmt::f32_text;
 use crate::tables::is_camp_sky_only;
@@ -1252,9 +1251,4 @@ pub fn load_bf2_campaign_programs(ctx: &BuildCtx) -> Result<Option<CampaignProgr
         &bf2_ref.mission_lvl_sha256,
         "bf2",
     )?))
-}
-
-#[allow(dead_code)]
-fn _keep_const_to_val() {
-    let _ = const_to_val;
 }

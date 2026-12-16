@@ -268,33 +268,7 @@ fn occupied_binding_leaves_the_displaced_action_unassigned() {
 #[test]
 fn rejected_wheel_binding_explains_rejection_and_focus_loss_cancels() {
     let setup = crate::BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
-        teams: None,
-        classes_dir: Default::default(),
-        mission: None,
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
-        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-        gc: None,
+        ..crate::BattleSetup::base(42, Default::default(), Default::default())
     };
     let mut app = App::new(
         Default::default(),
@@ -330,33 +304,7 @@ fn rejected_wheel_binding_explains_rejection_and_focus_loss_cancels() {
 #[test]
 fn controls_model_shows_friendly_key_names_in_shell_and_battle() {
     let setup = crate::BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
-        teams: None,
-        classes_dir: Default::default(),
-        mission: None,
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
-        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-        gc: None,
+        ..crate::BattleSetup::base(42, Default::default(), Default::default())
     };
     let mut app = App::new(
         Default::default(),

@@ -20,33 +20,12 @@ fn load_from(
     let (scene, report) = game::assets::load_battle_scene(&root.join(key), "con").unwrap();
     assert!(!matches!(report.common, Some((_, Err(_)))));
     let setup = BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
         spawn: (-140.0, 230.0),
-        spawn_set: false,
-        targets: false,
         ai: Some(16),
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
         score_limit: 180,
-        gc: None,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
         teams: Some(mission.factions()),
-        classes_dir: root.join("classes"),
         mission: Some(mission),
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
+        ..BattleSetup::base(42, Default::default(), root.join("classes"))
     };
     make_walk(&scene, &setup).expect("ordinary Conquest fixture")
 }
@@ -67,33 +46,12 @@ fn kth_walk(mode: &str) -> (game::assets::Scene, WalkSim) {
     )
     .unwrap();
     let setup = BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
         ai: Some(0),
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
         score_limit: 180,
-        gc: None,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
         teams: Some(mission.factions()),
-        classes_dir,
         mission: Some(mission),
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
         heroes: None,
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
+        ..BattleSetup::base(42, Default::default(), classes_dir)
     };
     let walk = make_walk(&scene, &setup).unwrap();
     (scene, walk)

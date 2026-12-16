@@ -288,6 +288,7 @@ impl ClientCore {
         }
     }
 
+    #[cfg(test)]
     pub fn host_addr(&self) -> SocketAddr {
         self.host
     }

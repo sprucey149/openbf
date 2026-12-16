@@ -241,14 +241,6 @@ impl TeamBonuses {
         }
     }
 
-    /// Record the starting max reinforcements for `team`'s Garrison check.
-    /// Optional: if unset, the first tick latches `battle.teams[team].reinforcements`.
-    pub fn set_garrison_initial(&mut self, team: u8, initial: f32) {
-        if let Some(slot) = self.garrison_initial.get_mut(usize::from(team)) {
-            *slot = Some(initial);
-        }
-    }
-
     pub fn active_for(&self, team: u8) -> &[TeamBonusConfig] {
         self.teams.get(usize::from(team)).map_or(&[], Vec::as_slice)
     }
@@ -329,10 +321,6 @@ impl TeamBonuses {
 
     pub fn has_sensor_array(&self, team: u8) -> bool {
         self.has(team, TeamBonusKind::SensorArray)
-    }
-
-    pub fn has_autoturrets(&self, team: u8) -> bool {
-        self.has(team, TeamBonusKind::Autoturrets)
     }
 
     pub fn garrison_fired(&self, team: u8) -> bool {

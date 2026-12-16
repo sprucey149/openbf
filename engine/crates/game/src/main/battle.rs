@@ -21,6 +21,8 @@ use game::viewer::{upload_scene, SceneGpu};
 use game::walk::WalkSim;
 use render::{DrawCmd, MeshHandle, Renderer};
 
+/// Both teams' reinforcements on a round with no mission and no --tickets.
+pub(super) const DEFAULT_TICKETS: u32 = 250;
 /// Walk-mode soldier marker tint (orange — reads on sand and rock).
 const MARKER_COLOR: [f32; 4] = [0.9, 0.45, 0.1, 1.0];
 
@@ -486,8 +488,8 @@ pub(super) fn make_walk_with_counts(
     } else {
         defaults.map(|d| d.scaled(team_pct, b.ticket_pct))
     };
-    let tickets = if b.tickets_set {
-        [b.tickets; 2]
+    let tickets = if let Some(n) = b.tickets {
+        [n; 2]
     } else if let Some(d) = resolved.filter(|_| b.xl) {
         // XL's spawn capacity: its own team sizes, never the mission's tickets.
         d.tickets
@@ -510,7 +512,7 @@ pub(super) fn make_walk_with_counts(
     } else {
         b.mission
             .as_ref()
-            .map_or([b.tickets; 2], |m| m.tickets())
+            .map_or([DEFAULT_TICKETS; 2], |m| m.tickets())
             .map(|n| core::sim::scale_reinforcements(n, b.ticket_pct))
     };
     sim.battle = core::battle::Battle::new(tickets);
@@ -612,9 +614,6 @@ pub(super) fn make_walk_with_counts(
         scene.install_collision_without(&mut walk.sim, kills);
     }
     walk.camera_blockers = game::camera_collide::CameraBlockers::from_scene(scene);
-    if b.targets {
-        walk.spawn_dummy_targets();
-    }
     // Percentages use the map's combatant slots. A bench's explicit counts
     // win, then --ai; legacy CLI launches without percentages use authored
     // mission counts.
@@ -1810,33 +1809,9 @@ mod tests {
             contact_surface: false,
         });
         let setup = BattleSetup {
-            seed: 42,
-            difficulty: Default::default(),
-            spawn: (0.0, 0.0),
             spawn_set: true,
-            targets: false,
             ai: Some(0),
-            ai_cap: None,
-            team_size_pct: None,
-            xl: false,
-            tickets: 250,
-            tickets_set: false,
-            ticket_pct: 100,
-            time_limit: 0,
-            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-            cheats: Default::default(),
-            teams: None,
-            classes_dir: dir.join("absent_sides"),
-            mission: None,
-            vehicle: None,
-            mission_file: None,
-            player_team: 0,
-            heroes: Some(core::sim::heroes::HeroRules::default()),
-            dlc_heroes: false,
-            netplay_rows: false,
-            opening_humans: [0; 2],
-            score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-            gc: None,
+            ..BattleSetup::base(42, Default::default(), dir.join("absent_sides"))
         };
         let mut walk = make_walk(&scene, &setup).unwrap();
         assert_eq!(walk.vehicle_classes, ["fixture_dish"]);
@@ -1876,33 +1851,9 @@ mod tests {
         let mut scene = game::assets::load_scene(&path).unwrap();
         scene.apply_mode_layer("con");
         let mut setup = BattleSetup {
-            seed: 42,
-            difficulty: Default::default(),
-            spawn: (0.0, 0.0),
-            spawn_set: false,
-            targets: false,
-            ai: None,
-            ai_cap: None,
             team_size_pct: Some(100),
-            xl: false,
-            tickets: 250,
-            tickets_set: false,
-            ticket_pct: 100,
-            time_limit: 0,
-            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-            cheats: Default::default(),
-            teams: None,
-            classes_dir: assets.join("classes"),
-            mission: None,
-            vehicle: None,
-            mission_file: None,
             player_team: 1,
-            heroes: Some(core::sim::heroes::HeroRules::default()),
-            dlc_heroes: false,
-            netplay_rows: false,
-            opening_humans: [0; 2],
-            score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-            gc: None,
+            ..BattleSetup::base(42, Default::default(), assets.join("classes"))
         };
         // Resolve missions independently of the bake location.
         setup.mission = Some(
@@ -2039,33 +1990,11 @@ mod tests {
             session.hero_unlock_val = 42;
             session.hero_respawn = -1;
             let setup = BattleSetup {
-                seed: 42,
-                difficulty: Default::default(),
-                spawn: (0.0, 0.0),
-                spawn_set: false,
-                targets: false,
-                ai: None,
-                ai_cap: None,
                 team_size_pct: Some(100),
-                xl: false,
-                tickets: 250,
-                tickets_set: false,
-                ticket_pct: 100,
-                time_limit: 0,
-                space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-                cheats: Default::default(),
                 teams: Some(mission.factions()),
-                classes_dir: assets.join("classes"),
                 mission: Some(mission.clone()),
-                vehicle: None,
-                mission_file: None,
-                player_team: 0,
                 heroes: game::heroes::rules(&session),
-                dlc_heroes: false,
-                netplay_rows: false,
-                opening_humans: [0; 2],
-                score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-                gc: None,
+                ..BattleSetup::base(42, Default::default(), assets.join("classes"))
             };
             walks.push(make_walk(&scene, &setup).unwrap());
         }

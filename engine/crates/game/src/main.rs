@@ -32,7 +32,6 @@
 //!     --missions <dir>            mission RONs (default missions)
 //!   --map <baked-dir>             open the map viewer (windowed)
 //!     --walk                      soldier walk mode instead of fly-cam
-//!     --targets                   spawn enemy dummy troopers (walk mode)
 //!     --seed <n>                  sim seed (spread RNG; default 42)
 //!     --difficulty <tier>         easy|normal|hard|elite (default: the profile's, Normal)
 //!     --ai <n>                    conquest: CPs from the layout + n AI per team
@@ -265,7 +264,6 @@ struct ViewerArgs {
     seconds: Option<u32>,
     capture_frame: Option<PathBuf>,
     walk: bool,
-    targets: bool,
     seed: u32,
     /// `--difficulty <easy|normal|hard|elite>`: the round's tier. `None` =
     /// take the profile's (PLAN "PHASE C DESIGN" decision 4).
@@ -275,8 +273,8 @@ struct ViewerArgs {
     spawn_set: bool,
     ai: Option<u32>,
     ai_cap: Option<u32>,
-    tickets: u32,
-    tickets_set: bool,
+    /// `--tickets <n>` for both teams; `None` = the mission's.
+    tickets: Option<u32>,
     /// `--time-limit <minutes>`: the conquest time limit; 0 = Off (default).
     time_limit: u32,
     events: Option<PathBuf>,
@@ -591,7 +589,6 @@ fn main() -> Result<()> {
                 seconds: None,
                 capture_frame: None,
                 walk: vr_requested,
-                targets: false,
                 seed: 42,
                 difficulty: None,
                 cheats: core::sim::Cheats::default(),
@@ -615,8 +612,7 @@ fn main() -> Result<()> {
                 bench_seats: "idle",
                 ai: None,
                 ai_cap: None,
-                tickets: 250,
-                tickets_set: false,
+                tickets: None,
                 time_limit: 0,
                 events: None,
                 cam_set: false,
@@ -642,7 +638,6 @@ fn main() -> Result<()> {
                         v.seconds = Some(it.next().context("--seconds <n>")?.parse()?);
                     }
                     "--walk" => v.walk = true,
-                    "--targets" => v.targets = true,
                     "--hud" => v.hud = true,
                     "--seed" => v.seed = it.next().context("--seed <n>")?.parse()?,
                     "--difficulty" => {
@@ -661,13 +656,13 @@ fn main() -> Result<()> {
                         v.ai_cap = Some(n);
                     }
                     "--tickets" => {
-                        v.tickets = it.next().context("--tickets <n>")?.parse()?;
-                        if v.tickets == 0 {
+                        let n: u32 = it.next().context("--tickets <n>")?.parse()?;
+                        if n == 0 {
                             bail!(
                                 "--tickets 0: a round with no reinforcements cannot spawn anyone"
                             );
                         }
-                        v.tickets_set = true;
+                        v.tickets = Some(n);
                     }
                     "--time-limit" => {
                         v.time_limit = it.next().context("--time-limit <minutes>")?.parse()?
@@ -978,22 +973,23 @@ struct BattleSetup {
     /// The round's difficulty tier (D2). `--difficulty` wins over the
     /// profile; `None` at neither is `Difficulty::default()` (Normal).
     difficulty: core::skill::Difficulty,
+    /// The player's start (x, z) before the opening wave moves them.
     spawn: (f32, f32),
+    /// A `--spawn` pin: the player stays at `spawn`.
     spawn_set: bool,
-    targets: bool,
     ai: Option<u32>,
     /// Explicit CLI alive-AI limit for stress runs. Interactive battles use
     /// the map-relative combatant percentage; other CLI launches use the mission.
     ai_cap: Option<u32>,
     team_size_pct: Option<u32>,
     xl: bool,
-    tickets: u32,
     /// Explicit --tickets wins over the mission's (and ignores
-    /// `ticket_pct`).
-    tickets_set: bool,
+    /// `ticket_pct`). `None` = the mission's, or `battle::DEFAULT_TICKETS`
+    /// without one.
+    tickets: Option<u32>,
     /// The shell's reinforcement % (`con_mult`, 10..500, default 100):
     /// scales each team's calibrated map count (mission count on the legacy CLI),
-    /// or `tickets` without a mission
+    /// or the default count without a mission
     /// (queue TLO, `core::sim::scale_reinforcements`).
     ticket_pct: u32,
     /// The conquest time limit in minutes; 0 = Off (queue TLO).
@@ -1034,6 +1030,38 @@ fn file_name(p: &std::path::Path) -> Option<String> {
 }
 
 impl BattleSetup {
+    /// Every option at its default: no mission, no pinned spawn, the
+    /// retail hero rules. Callers set what differs with `..base`.
+    fn base(seed: u32, difficulty: core::skill::Difficulty, classes_dir: PathBuf) -> Self {
+        Self {
+            seed,
+            difficulty,
+            spawn: (0.0, 0.0),
+            spawn_set: false,
+            ai: None,
+            ai_cap: None,
+            team_size_pct: None,
+            xl: false,
+            tickets: None,
+            ticket_pct: 100,
+            time_limit: 0,
+            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
+            cheats: core::sim::Cheats::default(),
+            teams: None,
+            classes_dir,
+            mission: None,
+            vehicle: None,
+            mission_file: None,
+            player_team: 0,
+            heroes: Some(core::sim::heroes::HeroRules::default()),
+            dlc_heroes: false,
+            netplay_rows: false,
+            opening_humans: [0; 2],
+            score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
+        }
+    }
+
     fn from_args(v: &ViewerArgs, seed: u32) -> Result<Self> {
         let mission_file = v.mission.clone().or_else(|| {
             (v.mode == "eli").then(|| {
@@ -1072,21 +1100,21 @@ impl BattleSetup {
             }
             _ => false,
         };
+        let classes_dir = v.classes.clone().unwrap_or_else(|| {
+            v.map
+                .parent()
+                .map(|p| p.join("classes"))
+                .unwrap_or_else(|| PathBuf::from("classes"))
+        });
         Ok(Self {
-            seed,
-            difficulty: v.difficulty.unwrap_or_default(),
             spawn: v.spawn,
             spawn_set: v.spawn_set,
-            targets: v.targets,
             ai: v.ai,
             ai_cap: v.ai_cap,
             team_size_pct: v.team_size.or(v.xl.then_some(100)),
             xl: v.xl,
             tickets: v.tickets,
-            tickets_set: v.tickets_set,
-            ticket_pct: 100,
             time_limit: v.time_limit,
-            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
             cheats: v.cheats,
             teams: v
                 .teams
@@ -1097,22 +1125,13 @@ impl BattleSetup {
             vehicle: v.vehicle.clone(),
             mission_file: mission_file.as_deref().and_then(file_name),
             player_team: u8::from(own_seat),
-            heroes: Some(core::sim::heroes::HeroRules::default()),
             dlc_heroes: v.mode == "eli",
-            netplay_rows: false,
-            opening_humans: [0; 2],
             score_limit: if v.mode == "hunt" {
                 0
             } else {
                 core::sim::deathmatch::ASSAULT_SCORE_LIMIT
             },
-            classes_dir: v.classes.clone().unwrap_or_else(|| {
-                v.map
-                    .parent()
-                    .map(|p| p.join("classes"))
-                    .unwrap_or_else(|| PathBuf::from("classes"))
-            }),
-            gc: None,
+            ..Self::base(seed, v.difficulty.unwrap_or_default(), classes_dir)
         })
     }
 }

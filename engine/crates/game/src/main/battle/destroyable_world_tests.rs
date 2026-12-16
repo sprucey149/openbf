@@ -22,33 +22,11 @@ fn walk_for(map: &str, mission: &str, mode: &str) -> Option<WalkSim> {
     let mission = game::mission::MissionDef::load(&path).unwrap();
     let (scene, _) = game::assets::load_battle_scene(&root.join(map), mode).unwrap();
     let setup = BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
         ai: Some(0),
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
         score_limit: 180,
-        gc: None,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
         teams: Some(mission.factions()),
-        classes_dir: root.join("classes"),
         mission: Some(mission),
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
+        ..BattleSetup::base(42, Default::default(), root.join("classes"))
     };
     Some(make_walk(&scene, &setup).unwrap())
 }

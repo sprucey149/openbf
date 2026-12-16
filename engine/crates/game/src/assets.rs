@@ -1823,10 +1823,7 @@ pub fn load_loading_galaxy(map_dir: &Path) -> Option<(String, CpuTexture)> {
 /// and never a BF1 one, even where the BF1 battle reads BF2's files.
 /// Called before anything of the battle is read, the prefetch included.
 pub fn scope_overlays_to_map(dir: &Path) {
-    let game = pak::read_to_string(dir.join("manifest.ron"))
-        .ok()
-        .and_then(|t| ron::from_str::<manifest::ManifestHead>(&t).ok())
-        .map(|h| h.source_game.to_ascii_lowercase());
+    let game = map_source_game(dir).map(|g| g.to_ascii_lowercase());
     pak::set_overlay_scope(game.as_deref());
     pak::set_level_scope(dir.file_name().and_then(|n| n.to_str()));
 }

@@ -1001,10 +1001,7 @@ impl SoundLib {
     /// bank only — there is nothing that says which disc's speech it would use.
     pub fn load(map_dir: &Path) -> Option<SoundLib> {
         let mut map = Bank::load(&map_dir.join("sounds"))?;
-        let game = pak::read_to_string(map_dir.join("manifest.ron"))
-            .ok()
-            .and_then(|txt| ron::from_str::<manifest::ManifestHead>(&txt).ok())
-            .map(|h| h.source_game);
+        let game = crate::assets::map_source_game(map_dir);
         let buses = bus_table(game.as_deref().unwrap_or(""));
         let root = map_dir.parent();
         let mut indexed: HashMap<u32, bool> = HashMap::new();
@@ -1091,11 +1088,7 @@ impl SoundLib {
         if local.is_some() && (!addon || sound_banks.is_empty()) {
             return local;
         }
-        let game = pak::read_to_string(map_dir.join("manifest.ron"))
-            .ok()
-            .and_then(|txt| ron::from_str::<manifest::ManifestHead>(&txt).ok())
-            .map(|h| h.source_game)
-            .unwrap_or_else(|| "bf2".into());
+        let game = crate::assets::map_source_game(map_dir).unwrap_or_else(|| "bf2".into());
         let root = map_dir
             .parent()
             .filter(|p| {

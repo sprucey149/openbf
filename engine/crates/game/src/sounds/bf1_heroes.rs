@@ -27,10 +27,8 @@ impl SoundLib {
         heroes: impl Iterator<Item = &'a str>,
     ) -> Option<Table> {
         let root = map.parent()?;
-        let bf1 = pak::read_to_string(map.join("manifest.ron"))
-            .ok()
-            .and_then(|s| ron::from_str::<manifest::ManifestHead>(&s).ok())
-            .is_some_and(|m| m.source_game.eq_ignore_ascii_case("bf1"));
+        let bf1 =
+            crate::assets::map_source_game(map).is_some_and(|g| g.eq_ignore_ascii_case("bf1"));
         if !bf1 {
             return None;
         }

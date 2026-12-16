@@ -538,40 +538,24 @@ pub(super) fn run(args: &[String]) -> Result<()> {
             }
         }
         let setup = BattleSetup {
-            seed,
-            difficulty,
             spawn: (-140.0, 230.0),
-            spawn_set: false,
-            targets: false,
             ai: (mode != "hunt").then_some(16),
-            ai_cap: None,
-            team_size_pct: None,
-            xl: false,
-            tickets: 250,
-            tickets_set: false,
-            ticket_pct: 100,
-            time_limit: 0,
             space_score_limit: score_limit.unwrap_or(core::sim::DEFAULT_SCORE_LIMIT),
-            cheats: Default::default(),
             teams: mission.as_ref().map(|m| m.factions()),
-            classes_dir: map
-                .parent()
-                .unwrap_or_else(|| std::path::Path::new("."))
-                .join("classes"),
             mission,
-            vehicle: None,
             mission_file: mission_file.as_ref().map(|p| p.display().to_string()),
-            player_team: 0,
-            heroes: Some(core::sim::heroes::HeroRules::default()),
-            dlc_heroes: false,
-            netplay_rows: false,
-            opening_humans: [0; 2],
-            gc: None,
             score_limit: score_limit.unwrap_or(if mode == "hunt" {
                 0
             } else {
                 core::sim::deathmatch::ASSAULT_SCORE_LIMIT
             }),
+            ..BattleSetup::base(
+                seed,
+                difficulty,
+                map.parent()
+                    .unwrap_or_else(|| std::path::Path::new("."))
+                    .join("classes"),
+            )
         };
         let walk = super::battle::make_walk(&scene, &setup)?;
         (

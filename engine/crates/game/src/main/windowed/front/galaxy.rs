@@ -1,9 +1,7 @@
-//! Galactic Conquest 3D galaxy renderer, projection, picking and stick lane navigation
+//! Galactic Conquest 3D galaxy renderer and screen projection
 //! (`analysis/plan/GALACTIC_CONQUEST.md` §4.3, §4.5, §4.13). Loads `bf2_gal1`: its sky
 //! (`galaxy/sky.rs`), globes, `dea`, `tantive`, the `gal_prp_galaxy` backdrop, the fleet
 //! classes, `<node>_camera` poses, `<node>_fleet1`/`2` anchors and `star01..star20` slots.
-
-#![allow(dead_code)]
 
 use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
@@ -11,7 +9,7 @@ use std::path::Path;
 
 use core::fmath::FloatExt;
 use galactic::{GcState, SiteOwner};
-use glam::{Mat4, Vec2, Vec3};
+use glam::{Mat4, Vec3};
 use manifest::galactic::{Anchor, Body, BodyKind, SiteMarker, SiteRole};
 use manifest::ManifestInstance;
 use render::{Camera, DrawCmd, ParticleDraw, PointLight, Renderer};
@@ -25,8 +23,6 @@ use super::gal::{
 mod card_ease;
 #[path = "galaxy/lanes.rs"]
 mod lanes;
-#[path = "galaxy/nav.rs"]
-mod nav;
 #[path = "galaxy/pan.rs"]
 pub(super) mod pan;
 #[path = "galaxy/scene.rs"]
@@ -42,8 +38,6 @@ mod tests;
 mod units;
 
 pub(super) use lanes::{project_lanes_with_positions, ProjectedLane};
-#[allow(unused_imports)]
-pub(super) use nav::{GalaxyNavEvent, GalaxyNavInput, GalaxyNavState, StickNav};
 pub(super) use showcase::GalaxyShowcase;
 
 /// All planet, moon, and station globe instances in `bf2_gal1`.
@@ -112,9 +106,7 @@ const ZOOM1_PITCH_ADD: f32 = -0.025;
 const OVERVIEW_TARGET: Vec3 = Vec3::new(10.0, 0.0, 15.0);
 const CAMERA_LERP_SPEED: f32 = 7.0;
 
-/// Screen-space picking radii (pixels) and site-beacon ring radii.
-pub(super) const DEFAULT_BODY_HIT_RADIUS_PX: f32 = 28.0;
-pub(super) const DEFAULT_SITE_HIT_RADIUS_PX: f32 = 18.0;
+/// The overview's site-beacon ring radius (pixels).
 const OVERVIEW_BEACON_RING_PX: f32 = 18.0;
 /// `[ours]` The body view's beacon ring as a share of the globe's drawn
 /// radius, so the beacons sit on the globe at any window size.
@@ -617,40 +609,6 @@ pub(super) fn project_beacons_with_positions(
     out
 }
 
-/// Picks the nearest projected body within `hit_radius` pixels of `screen_pos`.
-pub(super) fn pick_nearest_body(
-    bodies: &[ProjectedBody],
-    screen_pos: [f32; 2],
-    hit_radius: f32,
-) -> Option<String> {
-    let (max_d2, p) = (hit_radius * hit_radius, Vec2::from(screen_pos));
-    bodies
-        .iter()
-        .filter_map(|b| {
-            let d2 = Vec2::from(b.screen_pos).distance_squared(p);
-            (d2 <= max_d2).then_some((d2, b.body_id.as_str()))
-        })
-        .min_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)))
-        .map(|(_, id)| id.to_owned())
-}
-
-/// Picks the nearest projected site beacon within `hit_radius` pixels of `screen_pos`.
-pub(super) fn pick_nearest_site(
-    beacons: &[ProjectedSiteBeacon],
-    screen_pos: [f32; 2],
-    hit_radius: f32,
-) -> Option<String> {
-    let (max_d2, p) = (hit_radius * hit_radius, Vec2::from(screen_pos));
-    beacons
-        .iter()
-        .filter_map(|b| {
-            let d2 = Vec2::from(b.screen_pos).distance_squared(p);
-            (d2 <= max_d2).then_some((d2, b.site_id.as_str()))
-        })
-        .min_by(|(da, ida), (db, idb)| da.total_cmp(db).then_with(|| ida.cmp(idb)))
-        .map(|(_, id)| id.to_owned())
-}
-
 fn collect_range(
     gpu_draws: &[DrawCmd],
     range: std::ops::Range<usize>,
@@ -976,10 +934,6 @@ impl GalaxyView {
         }
     }
 
-    pub(super) fn camera_mode(&self) -> &GalaxyCameraMode {
-        &self.camera_mode
-    }
-
     pub(super) fn set_camera_mode(&mut self, mode: GalaxyCameraMode) {
         if mode != self.camera_mode {
             self.pan = Vec3::ZERO;
@@ -1014,11 +968,8 @@ impl GalaxyView {
         focal * (r / (d * d - r * r).fmax(1.0e-6).sqrt())
     }
 
-    pub(super) fn camera(&self) -> Camera {
-        self.camera
-    }
-
     /// Immediately snaps the camera to the active mode's target pose.
+    #[cfg(test)]
     pub(super) fn snap_camera(&mut self, state: &GcState) {
         self.camera = self.target_camera(state);
     }
@@ -1399,26 +1350,5 @@ impl GalaxyView {
             &self.body_positions_map(state),
             viewport,
         )
-    }
-
-    pub(super) fn pick_body_at(
-        &self,
-        state: &GcState,
-        screen_pos: [f32; 2],
-        viewport: [f32; 2],
-    ) -> Option<String> {
-        let bodies = self.project_body_positions(state, viewport);
-        pick_nearest_body(&bodies, screen_pos, DEFAULT_BODY_HIT_RADIUS_PX)
-    }
-
-    pub(super) fn pick_site_at(
-        &self,
-        state: &GcState,
-        body_id: &str,
-        screen_pos: [f32; 2],
-        viewport: [f32; 2],
-    ) -> Option<String> {
-        let beacons = self.project_site_beacons(state, body_id, viewport);
-        pick_nearest_site(&beacons, screen_pos, DEFAULT_SITE_HIT_RADIUS_PX)
     }
 }

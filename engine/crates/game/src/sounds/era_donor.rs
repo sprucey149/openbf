@@ -70,10 +70,7 @@ impl SoundLib {
         let Some(root) = map_dir.parent() else {
             return 0;
         };
-        let Some(game) = pak::read_to_string(map_dir.join("manifest.ron"))
-            .ok()
-            .and_then(|s| ron::from_str::<manifest::ManifestHead>(&s).ok())
-            .map(|m| m.source_game.to_ascii_lowercase())
+        let Some(game) = crate::assets::map_source_game(map_dir).map(|g| g.to_ascii_lowercase())
         else {
             return 0;
         };
