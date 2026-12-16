@@ -391,6 +391,8 @@ pub fn selftest(root: &Path) -> (String, usize) {
     // main.rs is open: it must forward to guarded_commands.rs first and keep
     // no arm of its own for a guarded command.
     if let Ok(main) = std::fs::read_to_string(root.join("engine/xtask/src/main.rs")) {
+        // A Windows checkout may have CRLF line ends; the snippets below use LF.
+        let main = main.replace("\r\n", "\n");
         let why = main_rs_fault(&main).unwrap_or_default();
         line(&mut out, "main.rs forwards the guarded commands and names none", why.is_empty(), &why);
         let fwd = "if let Some(res) = guarded_commands::run(&cmd, &mut args) {\n        return res;\n    }";
