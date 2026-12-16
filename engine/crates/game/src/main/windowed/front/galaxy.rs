@@ -36,10 +36,13 @@ mod scene;
 mod showcase;
 #[path = "galaxy/units.rs"]
 mod units;
+#[path = "galaxy/lanes.rs"]
+mod lanes;
 #[cfg(test)]
 #[path = "galaxy/tests.rs"]
 mod tests;
 
+pub(super) use lanes::{project_lanes_with_positions, ProjectedLane};
 #[allow(unused_imports)]
 pub(super) use nav::{GalaxyNavEvent, GalaxyNavInput, GalaxyNavState, StickNav};
 pub(super) use showcase::GalaxyShowcase;
@@ -165,15 +168,6 @@ pub(super) struct ProjectedSiteBeacon {
     pub(super) is_orbital: bool,
 }
 
-/// Projected 2D endpoints of an era-filtered hyperspace lane.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct ProjectedLane {
-    pub(super) a: String,
-    pub(super) b: String,
-    pub(super) start: [f32; 2],
-    pub(super) end: [f32; 2],
-}
-
 struct ModelGroup {
     center: Vec3,
     draws: Vec<(usize, Mat4)>,
@@ -229,6 +223,8 @@ pub(super) struct GalaxyView {
     /// Fleet sheets by name: whether the bake holds them
     /// (`shell_movie::shell_sheet_exists`), looked up once each.
     sheet_ok: std::cell::RefCell<HashMap<String, bool>>,
+    /// The lanes as beams (galaxy/lanes.rs).
+    lane_beams: lanes::LaneBeams,
     assets_dir: std::path::PathBuf,
 }
 
@@ -594,34 +590,6 @@ pub(super) fn project_beacons_with_positions(
     out
 }
 
-/// Pure projection of era-filtered hyperspace lanes.
-pub(super) fn project_lanes_with_positions(
-    camera: &Camera,
-    state: &GcState,
-    positions: &BTreeMap<String, Vec3>,
-    viewport: [f32; 2],
-) -> Vec<ProjectedLane> {
-    let mut out = Vec::with_capacity(state.galaxy.lanes.len());
-    for (a, b) in &state.galaxy.lanes {
-        let (Some(&wa), Some(&wb)) = (positions.get(a), positions.get(b)) else {
-            continue;
-        };
-        let (Some(start), Some(end)) = (
-            project_world_to_screen(camera, wa, viewport),
-            project_world_to_screen(camera, wb, viewport),
-        ) else {
-            continue;
-        };
-        out.push(ProjectedLane {
-            a: a.clone(),
-            b: b.clone(),
-            start,
-            end,
-        });
-    }
-    out
-}
-
 /// Picks the nearest projected body within `hit_radius` pixels of `screen_pos`.
 pub(super) fn pick_nearest_body(
     bodies: &[ProjectedBody],
@@ -937,6 +905,7 @@ impl GalaxyView {
             galaxy_angle: 0.0,
             clock: 0.0,
             sheet_ok: Default::default(),
+            lane_beams: lanes::LaneBeams::load(assets_dir, r),
             assets_dir: assets_dir.to_path_buf(),
         })
     }
@@ -1303,31 +1272,23 @@ impl GalaxyView {
             clock: self.clock,
             ..Default::default()
         };
-        let selected_body_id = gc_ui.current_body().map(|b| b.id.as_str());
         let on_summary = gc_ui.screen == GcScreen::TurnSummary;
         let selected_fleet_body = gc_ui.selected_fleet_body.as_deref().filter(|_| !on_summary);
         let focal = 0.5 * viewport[1] / (0.5 * self.camera.fov_y).tan();
 
         if gc_ui.screen == GcScreen::GalaxyOverview || on_summary {
-            let can_move_selected = gc_ui.current_body().is_some_and(|b| b.can_move_here);
-            let lanes = (!on_summary).then(|| self.project_lanes(state, viewport));
+            // HUD lines only when the bake lacks the beam sheet (galaxy/lanes.rs).
+            let lanes = (!on_summary && !self.has_lane_beams())
+                .then(|| self.project_lanes(state, viewport));
             for lane in lanes.unwrap_or_default() {
-                let highlighted = selected_fleet_body
-                    .is_some_and(|fb| fb == lane.a || fb == lane.b)
-                    || selected_body_id.is_some_and(|sb| sb == lane.a || sb == lane.b);
-                let is_target_lane = can_move_selected
-                    && selected_fleet_body.is_some_and(|fb| {
-                        selected_body_id.is_some_and(|sb| {
-                            (lane.a == fb && lane.b == sb) || (lane.a == sb && lane.b == fb)
-                        })
-                    });
+                let look = lanes::lane_state(gc_ui, &lane.a, &lane.b);
                 overlay.lanes.push(GcProjectedLane {
                     a_id: lane.a,
                     b_id: lane.b,
                     a: lane.start,
                     b: lane.end,
-                    highlighted,
-                    is_target_lane,
+                    highlighted: look != lanes::LaneState::Idle,
+                    is_target_lane: matches!(look, lanes::LaneState::Target { .. }),
                 });
             }
             for pb in self.project_body_positions(state, viewport) {

@@ -89,6 +89,10 @@ impl Shots {
                         render::advance_clocks(self.r.time, self.r.water_time, 1.0 / 60.0);
                     frame = self.galaxy.advance_and_build(state, 1.0 / 60.0);
                 }
+                // The lanes with the zoom fade settled.
+                frame
+                    .particles
+                    .extend(self.galaxy.lane_beams(state, &menus.galactic, 0.0));
                 self.r.set_point_lights(frame.lights);
                 self.r.set_particles(frame.particles);
                 menus.galactic.overlay = self.galaxy.build_ui_overlay(state, &menus.galactic, size);
@@ -401,6 +405,15 @@ fn gc_shared_renderer_shots() {
                 let id = m.galactic.bodies[i].id.clone();
                 command(&mut session, &mut m, &save_dir, GcUiCommand::SelectBody(id));
                 s.gc("13i_gc_galaxy_move", &mut m, &session);
+                // The lanes (frames 02, 04, 11): the move at Zoom 0, then
+                // both without the lane sheet, the HUD lines fallback.
+                m.galactic.galaxy_zoom_out = true;
+                s.gc("13j_gc_galaxy_move_zoom0", &mut m, &session);
+                let sheet = s.galaxy.swap_lane_sheet(None);
+                s.gc("13k_gc_galaxy_move_zoom0_lines", &mut m, &session);
+                m.galactic.galaxy_zoom_out = false;
+                s.gc("13l_gc_galaxy_move_lines", &mut m, &session);
+                s.galaxy.swap_lane_sheet(sheet);
             }
             None => missing.push("13i_gc_galaxy_move (no reachable planet)".into()),
         }

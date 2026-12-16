@@ -537,10 +537,11 @@ impl Ctx<'_> {
         let t = o.clock;
         let names = self.planet_name_boxes(gc, size, map);
 
-        // Every lane once, white `lane_selected`: alpha 32, 200 when it
-        // touches the selected planet, 255 from a picked fleet to a target,
-        // its texture repeated 8 times and scrolling 2 a second toward the
-        // target (main.f23).
+        // The game draws the lanes as 3D beams (DrawBeamBetween, main.f23);
+        // it projects them here only for a bake without the `lane_selected`
+        // sheet. Alpha 32, 200 when a lane touches the selected planet, 255
+        // from a picked fleet to a target, 8 dashes scrolling 2 a second
+        // toward the target.
         for lane in &o.lanes {
             let (a, b) = (units(&s, lane.a), units(&s, lane.b));
             let white = [255.0; 3];

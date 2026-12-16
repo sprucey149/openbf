@@ -1628,7 +1628,7 @@ impl App {
                         gv.edge_pan(self.shell_pointer.pos().filter(|_| self.focused), dt);
                     }
                     (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);
-                    let frame = gv.advance_and_build(state, dt);
+                    let frame = gv.advance_with_lanes(state, &front.menus.galactic, dt);
                     r.set_point_lights(frame.lights);
                     r.set_particles(frame.particles);
                     (frame.camera, frame.draws, frame.skinned)
