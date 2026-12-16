@@ -80,6 +80,7 @@ fn press(fresh: u16) -> PartyPress {
         l2: fresh & L2 != 0,
         r2: fresh & R2 != 0,
         remove: false,
+        select: fresh & SELECT != 0,
     }
 }
 

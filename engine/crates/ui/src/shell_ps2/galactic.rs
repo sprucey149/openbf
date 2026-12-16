@@ -268,6 +268,8 @@ pub struct GcExtraInput {
     pub select_body: Option<usize>,
     /// Keyboard Escape: the pause menu on the galaxy and planet screens.
     pub pause: bool,
+    /// Pad Select / keyboard Tab: the Help pages (`help.rs`).
+    pub help: bool,
 }
 
 /// Commands emitted from the Galactic Conquest UI back to `game`.
@@ -553,6 +555,9 @@ pub struct GcUiState {
     /// The AI's turn plays out on the map (`ifs_freeform_ai`): Select
     /// hurries it, Start still pauses, nothing else acts.
     pub replaying: bool,
+    /// The Help pages from the text table, and the page open (`help.rs`).
+    pub help_pages: GcHelpPages,
+    pub help: Option<GcHelpOpen>,
     /// The turn summary's texts ([`summary::GcSummaryTexts`]).
     pub summary_texts: GcSummaryTexts,
 }
@@ -615,6 +620,8 @@ impl Default for GcUiState {
             focus_name: None,
             view_menus: Vec::new(),
             replaying: false,
+            help_pages: GcHelpPages::default(),
+            help: None,
             summary_texts: GcSummaryTexts::default(),
         }
     }
@@ -644,6 +651,7 @@ impl GcUiState {
         self.secondary_cursor = 0;
         self.save_ask = None;
         self.list_first = 0;
+        self.help = None;
     }
 
     /// Whether this screen opens the purchase menu on the shop button (pad North, keyboard P;
@@ -806,6 +814,9 @@ pub fn step_state(
         );
     let start = (start && !input.confirm) || pause;
     let input = MenuInput { back: input.back && !pause, ..input };
+    if let Some(out) = help::step_help(gc, input, extra) {
+        return out;
+    }
     match gc.screen {
         GcScreen::ScenarioSelect => step_scenario_select(gc, input),
         GcScreen::CustomSetup => step_custom_setup(gc, input),
@@ -1386,6 +1397,8 @@ mod chrome;
 pub mod custom;
 pub use chrome::GC_FIXED_SHEETS;
 mod draw;
+mod help;
+pub use help::{gc_help_target_at, GcHelpOpen, GcHelpPages, GcHelpTopic};
 mod hit;
 mod saves;
 mod scenarios;
@@ -1407,6 +1420,8 @@ use summary::{open_summary, step_turn_summary};
 
 #[cfg(test)]
 mod bodies_tests;
+#[cfg(test)]
+mod help_tests;
 #[cfg(test)]
 mod shop_tests;
 #[cfg(test)]

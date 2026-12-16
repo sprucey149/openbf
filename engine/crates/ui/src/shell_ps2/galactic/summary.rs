@@ -15,7 +15,7 @@ use super::chrome::{gc_team_rgb, GcChrome, GcInfoBox, GcPrompt, PROMPT_Y};
 use super::draw::menu_sheet;
 use super::{GcScreen, GcUiCommand, GcUiState};
 use crate::hud_draw::Ctx;
-use crate::input_icons::{pad_sheet, IconSet, PadButton, Prompt};
+use crate::input_icons::Prompt;
 use crate::menu::MenuInput;
 use crate::shell_feel::MenuSound;
 use crate::spawn_draw::{screen_at, Anchor, ICON, SAFE_X};
@@ -32,10 +32,9 @@ pub struct GcSummaryTexts {
     /// "Fleets Deployed: %s".
     pub fleets: String,
     pub end_turn: String,
-    pub help: String,
 }
 
-const KEYS: [(&str, &str); 6] = [
+const KEYS: [(&str, &str); 5] = [
     ("ifs.freeform.summary.name", "Summary"),
     ("ifs.freeform.overview.name", "Galaxy Overview:"),
     (
@@ -44,12 +43,11 @@ const KEYS: [(&str, &str); 6] = [
     ),
     ("ifs.freeform.overview.fleetsowned", "Fleets Deployed: %s"),
     ("ifs.freeform.newturn", "End Turn"),
-    ("ifs.freeform.help", "Help"),
 ];
 
 impl GcSummaryTexts {
     pub fn new(text: &dyn Fn(&str, &str) -> String) -> Self {
-        let [title, caption, planets, fleets, end_turn, help] =
+        let [title, caption, planets, fleets, end_turn] =
             KEYS.map(|(k, e)| text(k, e).trim().to_owned());
         Self {
             title,
@@ -57,7 +55,6 @@ impl GcSummaryTexts {
             planets,
             fleets,
             end_turn,
-            help,
         }
     }
 }
@@ -146,16 +143,11 @@ pub(super) fn step_turn_summary(
 /// The summary's chrome: the title, the player strip, the info window and
 /// the prompts (Help and Back on the left, End Turn on the right).
 ///
-/// `[ours]` Help is drawn on pad North (East is openbf's Back) and does
-/// nothing yet; keyboard and mouse have no Help key, so it is hidden there.
-/// trace: the tutorial pages 14-17 (Input_Misc2) when the GC help popup lands.
+/// Help is the GC Help prompt (`help.rs`): pad Select or keyboard Tab opens
+/// the tutorial pages 14-17 (Input_Misc2).
 pub(super) fn summary_chrome(ctx: &Ctx<'_>, gc: &GcUiState, back: &str) -> GcChrome {
     let icons = ctx.art.icons;
     let t = &gc.summary_texts;
-    let help_sheet = match icons.set {
-        IconSet::KeyboardMouse => None,
-        set => Some(pad_sheet(set, PadButton::North)),
-    };
     let lines = summary_lines(gc)
         .into_iter()
         .map(|l| (l, tint::UNSELECTED))
@@ -178,10 +170,7 @@ pub(super) fn summary_chrome(ctx: &Ctx<'_>, gc: &GcUiState, back: &str) -> GcChr
                 sheet: Some(menu_sheet(icons)),
                 label: back.to_owned(),
             }),
-            help_sheet.map(|sheet| GcPrompt {
-                sheet: Some(sheet),
-                label: t.help.clone(),
-            }),
+            super::help::help_prompt(gc, icons),
         ],
         right_prompts: [
             gc.can_act.then(|| GcPrompt {

@@ -255,7 +255,7 @@ impl Layout {
         let mut v = anim.view.get();
         let widths = widths
             .or_else(|| v.widths.filter(|(k, _)| *k == id).map(|(_, w)| w))
-            .unwrap_or_else(|| Widths {
+            .unwrap_or(Widths {
                 bar: least,
                 value: least * VALUE_WIDTH_RATIO,
             });

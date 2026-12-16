@@ -315,6 +315,19 @@ fn gc_shared_renderer_shots() {
     m.galactic.galaxy_zoom_out = true;
     s.gc("13b_gc_galaxy_zoom0", &mut m, &session);
     m.galactic.galaxy_zoom_out = false;
+    // Help over the Move screen: page 2 (its page marks and buttons), then
+    // with keyboard prompts.
+    {
+        use ui::input_icons::{IconSet, Icons};
+        use ui::shell_ps2::galactic::GcHelpOpen;
+        let help = m.galactic.help_topic();
+        m.galactic.help = help.map(|topic| GcHelpOpen { topic, page: 1 });
+        s.gc("13d_gc_help_page", &mut m, &session);
+        s.view.set_icons(Icons::of(IconSet::KeyboardMouse));
+        s.gc("13e_gc_help_keyboard", &mut m, &session);
+        s.view.set_icons(Icons::of(IconSet::Ds2));
+    }
+    m.galactic.help = None;
     // Skip on the map: the turn summary over the Zoom 0 galaxy (frame 10).
     let skip = ui::shell_ps2::galactic::GcExtraInput {
         end_turn: true,

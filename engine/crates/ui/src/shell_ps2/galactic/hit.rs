@@ -59,6 +59,12 @@ pub enum GcTarget {
         seat: u8,
         row: usize,
     },
+    /// The Help prompt: a click opens the pages (`help.rs`).
+    Help,
+    /// A Help page mark: a click turns the page that way.
+    HelpPage {
+        right: bool,
+    },
     /// A corner prompt a click presses: Accept, or Back.
     Prompt {
         accept: bool,
@@ -133,6 +139,10 @@ pub fn gc_target_at(
             }),
             _ => None,
         };
+    }
+    // The Help popup takes every click (`help::gc_help_target_at`).
+    if gc.help.is_some() {
+        return None;
     }
     match view::gc_page(gc, &m.back, &m.select) {
         GcPage::Scenarios(stack) => {
@@ -388,6 +398,11 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
             p.input.confirm = click;
         }
         GcTarget::Delete => p.extra.delete = click,
+        GcTarget::Help => p.extra.help = click,
+        GcTarget::HelpPage { right } => {
+            p.input.left = click && !right;
+            p.input.right = click && right;
+        }
         GcTarget::Prompt { accept } => {
             p.input.confirm = click && accept;
             p.input.back = click && !accept;

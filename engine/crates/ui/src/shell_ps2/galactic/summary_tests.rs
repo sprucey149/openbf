@@ -131,7 +131,6 @@ fn the_texts_come_from_the_games_table_with_english_fallbacks() {
     assert_eq!(english.title, "Summary");
     assert_eq!(english.caption, "Galaxy Overview:");
     assert_eq!(english.end_turn, "End Turn");
-    assert_eq!(english.help, "Help");
     let text = |k: &str, e: &str| match k {
         "ifs.freeform.overview.planetsowned" => "Planetas: %s de %s ".to_owned(),
         "ifs.freeform.newturn" => "Fin".to_owned(),

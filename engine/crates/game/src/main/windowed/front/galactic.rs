@@ -180,6 +180,8 @@ pub(in super::super) fn gc_extra_input(edges: u32) -> GcExtraInput {
         end_turn: square,
         select_body: None,
         pause: edges & game::kbm::MENU_ESCAPE != 0,
+        // [ours] Select / Tab: Help (help.rs in ui).
+        help: edges & game::kbm::MENU_MAP != 0,
     }
 }
 
@@ -362,6 +364,7 @@ pub(in super::super) fn gc_seat_presses<Id: Copy + PartialEq>(
                     end_turn: p.west,
                     select_body: None,
                     pause: false,
+                    help: p.select,
                 },
             })
         })
@@ -556,6 +559,7 @@ fn merge_press(merged: &mut GcSeatPress, p: &GcSeatPress) {
     x.zoom_in |= y.zoom_in;
     x.delete |= y.delete;
     x.end_turn |= y.end_turn;
+    x.help |= y.help;
     x.select_body = x.select_body.or(y.select_body);
 }
 

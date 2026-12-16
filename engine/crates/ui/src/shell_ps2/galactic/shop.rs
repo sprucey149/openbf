@@ -262,7 +262,8 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
                 sheet: Some(icons.sheet(Prompt::Back)),
                 label: back.to_owned(),
             }),
-            None,
+            // Help, upper left (main.f40 pc 521-529).
+            super::help::help_prompt(gc, icons),
         ],
         right_prompts: [
             Some(GcPrompt {

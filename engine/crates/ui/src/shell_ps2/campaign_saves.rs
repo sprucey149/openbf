@@ -867,6 +867,21 @@ pub(crate) const OK_LARGE: PopupSpec = PopupSpec {
     fit_buttons: false,
 };
 
+/// `Popup_Tutorial` (`popup_tutorial` main pc 4-47): the safe width across,
+/// 0.4 x the safe height, `ButtonHeightHint` 50, the text 80 above its
+/// centre, `OkButton_layout` (`yTop` 0). Its centre is ScreenRelative
+/// (0.5, 0.35) on the safe area: [`TUTORIAL_CENTRE`].
+pub(crate) const TUTORIAL: PopupSpec = PopupSpec {
+    width: SAFE[2],
+    height: 0.4 * SAFE[3],
+    hint: 50.0,
+    no_thin: false,
+    y2: -80.0,
+    y_top: 0.0,
+    fit_buttons: false,
+};
+pub(crate) const TUTORIAL_CENTRE: [f32; 2] = [MID[0], SAFE[1] + 0.35 * SAFE[3]];
+
 /// A list row of `lines` lines: the save list's two are [`LIST_ROW`], each
 /// more adds a [`LINE_PITCH`].
 pub(crate) fn list_row_h(lines: usize) -> f32 {
@@ -1088,16 +1103,6 @@ pub(crate) fn popup_layout(
     buttons: &[StackRow],
 ) -> PopupLayout {
     let style = &BODY;
-    let label = buttons
-        .iter()
-        .map(|r| crate::typography::width(font, style, &r.label))
-        .fold(0.0, f32::max);
-    let button_w = label + BAR_PAD;
-    let min_w = if spec.fit_buttons {
-        button_w + 20.0
-    } else {
-        0.0
-    };
     let measure = |room: f32| {
         let lines = crate::typography::wrap(font, style, text, room);
         let w = lines
@@ -1107,6 +1112,28 @@ pub(crate) fn popup_layout(
         let h = lines.len() as f32 * style.line;
         (lines, w, h)
     };
+    popup_layout_in(font, spec, MID, buttons, &measure)
+}
+
+/// [`popup_layout`] for a popup centred on `centre` (its `ScreenRelative`
+/// point), its text broken by `measure(room)` into (lines, widest, height).
+pub(crate) fn popup_layout_in(
+    font: &HudFont,
+    spec: &PopupSpec,
+    centre: [f32; 2],
+    buttons: &[StackRow],
+    measure: &dyn Fn(f32) -> (Vec<String>, f32, f32),
+) -> PopupLayout {
+    let label = buttons
+        .iter()
+        .map(|r| crate::typography::width(font, &BODY, &r.label))
+        .fold(0.0, f32::max);
+    let button_w = label + BAR_PAD;
+    let min_w = if spec.fit_buttons {
+        button_w + 20.0
+    } else {
+        0.0
+    };
     let thin = (spec.width * 0.75 - POPUP_PAD).max(min_w);
     let (mut lines, mut text_w, mut text_h) = measure(thin);
     if spec.no_thin || text_h > 0.45 * spec.height || thin < 1.5 * BUTTON_PAD {
@@ -1114,25 +1141,25 @@ pub(crate) fn popup_layout(
     }
     let w = text_w.max(min_w) + POPUP_PAD;
     let h = text_h + POPUP_PAD + spec.hint;
-    let text_top = MID[1] + spec.y2;
+    let text_top = centre[1] + spec.y2;
     let mid = text_top + h * 0.5 - 16.0;
     let first = text_top + text_h + 14.0 + spec.y_top + POPUP_ROW * 0.5;
     let buttons = (0..buttons.len())
         .map(|k| {
             let y = first + POPUP_PITCH * k as f32;
             [
-                MID[0] - button_w * 0.5,
+                centre[0] - button_w * 0.5,
                 y,
-                MID[0] + button_w * 0.5,
+                centre[0] + button_w * 0.5,
                 y + POPUP_ROW,
             ]
         })
         .collect();
     PopupLayout {
         frame: [
-            MID[0] - w * 0.5,
+            centre[0] - w * 0.5,
             mid - h * 0.5,
-            MID[0] + w * 0.5,
+            centre[0] + w * 0.5,
             mid + h * 0.5,
         ],
         lines,

@@ -202,6 +202,42 @@ fn a_new_fleet_can_move_with_the_keyboard() {
 }
 
 #[test]
+fn tab_and_select_open_help_over_the_galaxy() {
+    use ui::shell_ps2::galactic::GcHelpTopic;
+    let mut r = Rig::new("help");
+    r.key(KeyCode::Enter);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+    let pages = (1..=3).map(|n| format!("page {n}")).collect();
+    r.menus.galactic.help_pages.set(GcHelpTopic::Move, pages);
+    // Tab opens the pages; the arrows turn them; Space ends no turn.
+    r.key(KeyCode::Tab);
+    let page = |r: &Rig| r.menus.galactic.help.map(|h| h.page);
+    assert_eq!(page(&r), Some(0));
+    r.key(KeyCode::ArrowRight);
+    assert_eq!(page(&r), Some(1));
+    let turn = r.session.state.as_ref().unwrap().turn;
+    assert_eq!(r.key(KeyCode::Space), None);
+    r.session.sync_ui(&mut r.menus.galactic);
+    assert_eq!(r.session.state.as_ref().unwrap().turn, turn);
+    assert_eq!(page(&r), Some(1));
+    // Escape closes the pages, not into the pause menu; Enter closes too.
+    r.key(KeyCode::Escape);
+    assert_eq!((page(&r), r.screen()), (None, GcScreen::GalaxyOverview));
+    r.key(KeyCode::Tab);
+    r.key(KeyCode::Enter);
+    assert_eq!((page(&r), r.screen()), (None, GcScreen::GalaxyOverview));
+    // A seat's pad: Select is its Help press.
+    let mut owners = input::owners::PadOwners::<u32>::default();
+    owners.join_pad(7);
+    let select = game::local_seats::PartyPress {
+        select: true,
+        ..Default::default()
+    };
+    let p = gc_seat_presses(&owners, &[(0, 0)], &[(7, select)], 0);
+    assert!(p.len() == 1 && p[0].extra.help && !p[0].input.back);
+}
+
+#[test]
 fn skip_shows_the_summary_and_only_its_end_turn_ends_the_turn() {
     let mut r = Rig::new("summary");
     r.key(KeyCode::Enter);

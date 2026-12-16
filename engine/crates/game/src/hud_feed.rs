@@ -869,7 +869,11 @@ impl HudView {
         }
         let item = self.art.menu_font(ui::typography::ITEM.face.role())?;
         let body = self.art.menu_font(ui::typography::BODY.face.role())?;
-        ui::shell_ps2::galactic::gc_target_at(item, body, menus, anims, point, size)
+        let icons = self.art.icons;
+        let help = ui::shell_ps2::galactic::gc_help_target_at(body, icons, menus, point, size);
+        help.or_else(|| {
+            ui::shell_ps2::galactic::gc_target_at(item, body, menus, anims, point, size)
+        })
     }
 
     /// Hit-test the title screen's rendered Start prompt.

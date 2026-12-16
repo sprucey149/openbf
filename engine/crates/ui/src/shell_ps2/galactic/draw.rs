@@ -163,6 +163,9 @@ impl Ctx<'_> {
             GcPage::CampaignEnd => self.campaign_end_page(gc, size),
         }
 
+        if gc.help.is_some() {
+            self.gc_help_popup(gc, size, pulse);
+        }
         self.gc_view_menus(gc, anims, size);
     }
 
@@ -213,7 +216,8 @@ impl Ctx<'_> {
                     sheet: Some(menu_sheet(icons)),
                     label: "Menu".into(),
                 }),
-                None,
+                // Help, upper left (main.f40 pc 521-529).
+                super::help::help_prompt(gc, icons),
             ],
             right_prompts: [
                 gc.current_body().map(|_| GcPrompt {

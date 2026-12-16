@@ -1293,6 +1293,7 @@ impl App {
                     a.back |= b.back;
                     start |= p.start;
                     extra.delete |= p.extra.delete;
+                    extra.help |= p.extra.help;
                     extra.select_body = extra.select_body.or(p.extra.select_body);
                 }
                 front.menus.step_galactic_with_extra(input, start, extra)

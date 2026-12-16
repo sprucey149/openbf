@@ -330,6 +330,8 @@ pub struct PartyPress {
     /// keyboard: empty the lowest guest seat whose pad is gone ([`Party::step`]). Sent once per
     /// hold.
     pub remove: bool,
+    /// Select tapped: Galactic Conquest's Help.
+    pub select: bool,
 }
 
 /// How long Select (or Tab) is held to empty a lost seat: long enough never to happen by
@@ -1548,6 +1550,7 @@ mod tests {
         l2: false,
         r2: false,
         remove: false,
+        select: false,
     };
     const A: PartyPress = PartyPress { join: true, ..NONE };
     const START: PartyPress = PartyPress {
