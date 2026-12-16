@@ -1400,6 +1400,7 @@ mod draw;
 mod help;
 pub use help::{gc_help_target_at, GcHelpOpen, GcHelpPages, GcHelpTopic};
 mod hit;
+mod labels;
 mod saves;
 mod scenarios;
 mod shop;

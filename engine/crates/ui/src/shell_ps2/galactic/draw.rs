@@ -7,6 +7,7 @@ use super::chrome::{
     gc_team_rgb, seal_sheet, GcChrome, GcInfoBox, GcPrompt, GcTab, INFO_WINDOW, LETTERBOX_TOP,
     SAFE_TOP,
 };
+use super::labels::MapChrome;
 use super::view::{
     self, beacon_label_boxes, gc_credits, result_panel, sides_half,
     sides_seat_rect, site_list_name, waiting_line, GcPage, SIDES_CONFIRM_BAR, SIDES_NAME_Y, SIDES_SHOWN,
@@ -185,7 +186,6 @@ impl Ctx<'_> {
     /// chrome with the Bonus / Units tabs, the player strip, the selected
     /// planet's info window and the corner prompts.
     fn galaxy_overview(&mut self, gc: &GcUiState, size: [f32; 2]) {
-        self.galaxy_markers(gc, size);
         let icons = self.art.icons;
         let tab = |label: &str, pad, key| GcTab {
             label: label.into(),
@@ -230,6 +230,8 @@ impl Ctx<'_> {
                 }),
             ],
         };
+        let map = self.map_chrome(gc, &chrome);
+        self.galaxy_markers(gc, size, &map);
         self.gc_chrome(gc, size, &chrome);
     }
 
@@ -514,10 +516,11 @@ impl Ctx<'_> {
     /// world units at the planet; they are scaled here by the planet's
     /// projection (a 16-unit fleet icon is about 84 shell units across at
     /// Zoom 1 on a PS2 capture).
-    pub(super) fn galaxy_markers(&mut self, gc: &GcUiState, size: [f32; 2]) {
+    pub(super) fn galaxy_markers(&mut self, gc: &GcUiState, size: [f32; 2], map: &MapChrome) {
         let o = &gc.overlay;
         let s = pixel_screen(size);
         let t = o.clock;
+        let names = self.planet_name_boxes(gc, size, map);
 
         // Every lane once, white `lane_selected`: alpha 32, 200 when it
         // touches the selected planet, 255 from a picked fleet to a target,
@@ -561,7 +564,7 @@ impl Ctx<'_> {
             .and_then(|i| gc.bodies.get(i))
             .map(|b| b.id.as_str());
         let f = t.fract();
-        for body in &o.bodies {
+        for (body, name_box) in o.bodies.iter().zip(&names) {
             let c = units(&s, body.pos);
             let k = px_per_world(body, &s);
             let team = body.held_by.or(body.owner_side);
@@ -607,12 +610,18 @@ impl Ctx<'_> {
                     rgba((tint::SELECTED.0, 0.95)),
                 );
             }
-            // `[ours]` Planet names on the map. trace: the PS2 names only the
+            // `[ours]` Planet names on the map, clear of the chrome and of
+            // each other; star nodes have none. trace: the PS2 names only the
             // selected planet, in the info window.
-            if !body.is_star || is_selected {
-                let label_y = c[1] + marker_ring_r(body, &s) + 3.0;
+            if let Some(b) = name_box {
                 let style = if is_selected { tint::TITLE } else { tint::HELP };
-                self.text(&s, &LIST, &body.name, (c[0], label_y), HAlign::Center, style);
+                // A label pushed off its planet is tied to it by a line.
+                let near = [c[0].clamp(b[0], b[2]), c[1].clamp(b[1], b[3])];
+                if (near[0] - c[0]).hypot(near[1] - c[1]) > marker_ring_r(body, &s) + 6.0 {
+                    self.segment(&s, c, near, 0.6, rgba((style.0, 0.7)));
+                }
+                let at = ((b[0] + b[2]) * 0.5, b[1]);
+                self.text(&s, &LIST, &body.name, at, HAlign::Center, style);
             }
         }
 

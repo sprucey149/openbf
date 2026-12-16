@@ -328,6 +328,40 @@ fn gc_shared_renderer_shots() {
         s.view.set_icons(Icons::of(IconSet::Ds2));
     }
     m.galactic.help = None;
+    // The camera close on Bespin, then on a star node: the map's labels
+    // beside the strip and the info window (issue 214).
+    let was = m.galactic.current_body().map(|b| b.id.clone());
+    let star = session.shown_state().and_then(|st| {
+        st.galaxy
+            .bodies
+            .iter()
+            .find(|(_, b)| b.kind == manifest::galactic::BodyKind::Star)
+            .map(|(id, _)| id.clone())
+    });
+    for (name, body) in [
+        ("13f_gc_galaxy_bespin", Some("bes".to_owned())),
+        ("13g_gc_galaxy_star", star),
+    ] {
+        let Some(body) = body else {
+            missing.push(format!("{name} (no such body)"));
+            continue;
+        };
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::SelectBody(body),
+        );
+        s.gc(name, &mut m, &session);
+    }
+    if let Some(body) = was {
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::SelectBody(body),
+        );
+    }
     // Skip on the map: the turn summary over the Zoom 0 galaxy (frame 10).
     let skip = ui::shell_ps2::galactic::GcExtraInput {
         end_turn: true,

@@ -186,8 +186,9 @@ impl Ctx<'_> {
     /// The summary over the Zoom 0 galaxy: the planet and fleet icons
     /// (Update, main.f6), then the chrome.
     pub(super) fn turn_summary_page(&mut self, gc: &GcUiState, size: [f32; 2], back: &str) {
-        self.galaxy_markers(gc, size);
         let chrome = summary_chrome(self, gc, back);
+        let map = self.map_chrome(gc, &chrome);
+        self.galaxy_markers(gc, size, &map);
         self.gc_chrome(gc, size, &chrome);
     }
 }

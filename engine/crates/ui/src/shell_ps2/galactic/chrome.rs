@@ -67,7 +67,7 @@ const TAB_ICON: f32 = 32.0;
 /// bar's edge). replace: 40 once the tab art matches the PS2's height.
 pub(crate) const STRIP_Y: [f32; 2] = [SAFE_TOP + 46.0, SAFE_TOP + 78.0];
 const STRIP_NAME_X: f32 = SAFE_X[0] + 0.45 * 460.8;
-const STRIP_CREDITS_X: f32 = SAFE_X[0] + 0.55 * 460.8;
+pub(crate) const STRIP_CREDITS_X: f32 = SAFE_X[0] + 0.55 * 460.8;
 
 /// `[ours]` The box the player strip covers; the pointer picks no planet
 /// under it. measure: the strip's span on a PS2 galaxy capture.

@@ -4,6 +4,7 @@
 //! are the one source of both the drawing (`draw`) and the hit test (`hit`).
 
 use super::chrome::{SAFE_H, SAFE_TOP};
+use super::labels::{place_labels, Mark, Placing};
 use super::{
     gc_view_menu_reason, gc_view_menu_rows, GcScreen, GcUiState, GcVictoryType, GcViewMenu,
     SaveAskKind, GC_MENU_ROWS,
@@ -633,13 +634,10 @@ fn body_view(gc: &GcUiState, back: &str, select: &str) -> GcPage {
 
 /// Where the body view's beacon labels go, in the pixel screen's units
 /// (`draw::pixel_screen`): `beacons` are each beacon's middle and its
-/// label's width, `h` a label's height and `r` a beacon's radius. Each label
-/// takes the clear place nearest its beacon (beside it, under or over it,
-/// those stepped a line further at a time, each also slid across off the
-/// `avoid` boxes and into `bounds`), the side away from the beacons' middle
-/// first on a tie, so it clears every label already placed, every beacon and
-/// `avoid` (the site list) inside `bounds`. The `first` beacon's (the
-/// selected site's) is placed first. Each label's box, in `beacons`' order.
+/// label's width, `h` a label's height and `r` a beacon's radius; placed by
+/// [`super::labels::place_labels`] clear of each other, every beacon and
+/// `avoid` (the site list) inside `bounds`, the `first` beacon's (the
+/// selected site's) first. Each label's box, in `beacons`' order.
 pub(crate) fn beacon_label_boxes(
     beacons: &[([f32; 2], f32)],
     first: Option<usize>,
@@ -648,86 +646,9 @@ pub(crate) fn beacon_label_boxes(
     avoid: &[[f32; 4]],
     bounds: [f32; 4],
 ) -> Vec<[f32; 4]> {
-    let n = beacons.len().max(1) as f32;
-    let mid = beacons.iter().fold([0.0, 0.0], |m, (c, _)| {
-        [m[0] + c[0] / n, m[1] + c[1] / n]
-    });
-    let gap = r + 3.0;
-    let dots: Vec<[f32; 4]> = beacons
-        .iter()
-        .map(|(c, _)| [c[0] - r - 1.0, c[1] - r - 1.0, c[0] + r + 1.0, c[1] + r + 1.0])
-        .collect();
-    let overlaps =
-        |a: [f32; 4], b: [f32; 4]| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
-    // A box slid left off an avoid box it runs onto, then right into the
-    // bounds.
-    let slid = |mut b: [f32; 4]| {
-        for o in avoid {
-            if b[1] < o[3] && o[1] < b[3] && b[2] > o[0] && b[0] < o[0] {
-                let dx = b[2] - (o[0] - 2.0);
-                b[0] -= dx;
-                b[2] -= dx;
-            }
-        }
-        if b[0] < bounds[0] {
-            let dx = bounds[0] - b[0];
-            b[0] += dx;
-            b[2] += dx;
-        }
-        b
-    };
-    let first = first.filter(|&i| i < beacons.len());
-    let order = first
+    let marks: Vec<Mark> = beacons.iter().map(|&(c, w)| Mark { c, w, r }).collect();
+    place_labels(&marks, first, h, avoid, bounds, Placing::Beacon)
         .into_iter()
-        .chain((0..beacons.len()).filter(|i| Some(*i) != first));
-    let mut placed: Vec<[f32; 4]> = Vec::new();
-    let mut boxes = vec![[0.0; 4]; beacons.len()];
-    for i in order {
-        let (c, w) = beacons[i];
-        let [dx, dy] = [c[0] - mid[0], c[1] - mid[1]];
-        // The side away from the middle wins a tie, the axis the beacon is
-        // further out along first.
-        let out_x = if dx < 0.0 { -1.0 } else { 1.0 };
-        let out_y = if dy < 0.0 { -1.0 } else { 1.0 };
-        let (ax, ay) = if dx.abs() > dy.abs() { (0.0, 0.25) } else { (0.25, 0.0) };
-        let mut tries: Vec<([f32; 4], f32)> = Vec::new();
-        for k in 0..12 {
-            let step = k as f32 * h;
-            let ys = [c[1] + gap + step, c[1] - gap - h - step];
-            for (y, sy) in ys.into_iter().zip([1.0f32, -1.0]) {
-                let bias = ay + if sy == out_y { 0.0 } else { 0.5 };
-                tries.push(([c[0] - w * 0.5, y, c[0] + w * 0.5, y + h], bias));
-            }
-            for sy in [1.0f32, -1.0] {
-                let y = c[1] - h * 0.5 + sy * step;
-                for sx in [1.0f32, -1.0] {
-                    let x = if sx > 0.0 { c[0] + gap } else { c[0] - gap - w };
-                    let bias = ax + if sx == out_x { 0.0 } else { 0.5 };
-                    tries.push(([x, y, x + w, y + h], bias));
-                }
-            }
-        }
-        let clear = |b: [f32; 4]| {
-            b[0] >= bounds[0]
-                && b[1] >= bounds[1]
-                && b[2] <= bounds[2]
-                && b[3] <= bounds[3]
-                && !placed.iter().chain(&dots).chain(avoid).any(|o| overlaps(b, *o))
-        };
-        // How far a box is from the beacon (its nearest point), in lines.
-        let cost = |b: [f32; 4], bias: f32| {
-            let px = (b[0] - c[0]).max(c[0] - b[2]).max(0.0);
-            let py = (b[1] - c[1]).max(c[1] - b[3]).max(0.0);
-            px.hypot(py) / h + bias
-        };
-        let pick = tries
-            .iter()
-            .flat_map(|&(b, bias)| [(b, bias), (slid(b), bias)])
-            .filter(|(b, _)| clear(*b))
-            .min_by(|a, b| cost(a.0, a.1).total_cmp(&cost(b.0, b.1)))
-            .map_or(tries[0].0, |(b, _)| b);
-        placed.push(pick);
-        boxes[i] = pick;
-    }
-    boxes
+        .map(Option::unwrap_or_default)
+        .collect()
 }
