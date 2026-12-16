@@ -10,6 +10,8 @@ use std::process::Command;
 pub const FIELDS: &[&str] = &[
     "id", "title", "issue", "status", "branch", "files", "declares",
 ];
+// done means landed on private main; whether it is public yet goes in the
+// card's Result, not in its status.
 pub const STATUSES: &[&str] = &["todo", "in-progress", "review", "blocked", "done"];
 pub const PRIVATE_START: &str = concat!("<!-- ", "private -->\n");
 pub const PRIVATE_END: &str = concat!("<!-- /", "private -->\n");

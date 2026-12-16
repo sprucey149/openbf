@@ -112,3 +112,32 @@ fn helpers() {
     assert_eq!(parse_int("0123").unwrap(), 123);
     assert!(parse_int("").is_err());
 }
+
+#[test]
+fn check_map_reads_every_part_of_a_split_map() {
+    let t = fixture();
+    write(
+        t.path(),
+        "engine/CRATES.md",
+        "- `core/src/lib.rs` 10 the root\n",
+    );
+    write(
+        t.path(),
+        "engine/CRATES_MORE.md",
+        "- `core/src/big.rs` 2100 a table\n- `core/src/sim/tests.rs` 1600 tests\n- `core/src/tests/x.rs` 1700 more\nSee `no/such/part.rs`.\n",
+    );
+    write(
+        t.path(),
+        "engine/CRATES_NOTES.txt",
+        "- `core/src/never.rs` 1 not a map part\n",
+    );
+    let (rc, out) = run_on(t.path(), true, false);
+    assert_eq!(rc, 1, "{out}");
+    let tail = out.split("\n--check-map: ").nth(1).unwrap();
+    assert_eq!(
+        tail,
+        "4 src files, 0 not in engine/CRATES.md; 1 named paths missing; 0 stale line counts
+  NO SUCH PATH  no/such/part.rs
+"
+    );
+}

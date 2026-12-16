@@ -1,6 +1,7 @@
 //! size-report: source sizes for engine/crates, and the check that keeps
-//! engine/CRATES.md (the crate/module map) true. Ported from the Python inside
-//! scripts/size_report.sh, which now runs this; output and exit codes match.
+//! engine/CRATES.md (the crate/module map, with its engine/CRATES_*.md
+//! parts) true. Ported from the Python inside scripts/size_report.sh,
+//! which now runs this; output and exit codes match.
 //!
 //! "src" is engine/crates/<crate>/src/**/*.rs; lines are newline counts.
 //! "Non-test" drops src files that are test modules of their own (tests.rs,
@@ -20,7 +21,7 @@ pub const HELP: &str = "\
 size-report [--check-map] [--strict]               per-crate line totals and src files over 1,500 lines
                                                   (env ROOT: repo or worktree root, default this checkout)
                                                   --check-map: exit 1 unless every engine/crates/*/src/**/*.rs
-                                                  has its own row in engine/CRATES.md and every path named there
+                                                  has its own row in engine/CRATES.md (or a CRATES_*.md part) and every path named there
                                                   exists (stale line counts are listed, not a failure)
                                                   --strict: exit 1 for a src file over 2,000 lines that
                                                   scripts/size_waivers.txt does not name
@@ -269,7 +270,7 @@ pub fn report(root: &Path, check_map: bool, strict: bool, out: &mut dyn Write) -
             writeln!(out, "\n--check-map: engine/CRATES.md is missing")?;
             return Ok(2);
         }
-        let text = read_text(&map_path)?;
+        let text = map_text(root, &map_path)?;
         let tokens: BTreeSet<&str> = TOKEN
             .captures_iter(&text)
             .map(|c| c.get(1).unwrap().as_str())
@@ -381,6 +382,32 @@ pub fn report(root: &Path, check_map: bool, strict: bool, out: &mut dyn Write) -
         }
     }
     Ok(rc)
+}
+
+/// The crate map: engine/CRATES.md, then each engine/CRATES_*.md part in
+/// name order, joined so every part is read as one map.
+fn map_text(root: &Path, main: &Path) -> Result<String> {
+    let mut parts: Vec<PathBuf> = std::fs::read_dir(root.join("engine"))
+        .with_context(|| format!("reading {}", root.join("engine").display()))?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            name.starts_with("CRATES_") && name.ends_with(".md") && p.is_file()
+        })
+        .collect();
+    parts.sort();
+    let mut text = read_text(main)?;
+    for p in &parts {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push_str(&read_text(p)?);
+    }
+    Ok(text)
 }
 
 /// A decimal count from the map (Python int(): ASCII or other decimal digits).
