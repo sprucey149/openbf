@@ -17,8 +17,11 @@ fn selftest_table_passes() {
     // 2 for per-tree hooks and pins, 13 for read-only mentions of the hook,
     // 16 for the Rust landing and export, 7 for writes through their folders,
     // 16 for the modules they call directly, 8 for writes through src and
-    // xtask themselves.
-    assert_eq!(cases("/r/x").len(), 106);
+    // xtask themselves, 4 for the guarded command dispatch, 18 for work
+    // started outside the job (services, unit files), 17 for text that only
+    // names them and starts hidden in commands, 16 for shell options,
+    // wrappers, keywords, comments, arithmetic and nesting.
+    assert_eq!(cases("/r/x").len(), 161);
     // Payloads serde cannot read.
     assert_eq!(raw_cases().len(), 9);
 }
@@ -339,5 +342,19 @@ fn wrapper_pins_each_tree_and_fails_closed() {
         } else {
             assert!(reason(&out).contains(want), "{name}: {out}");
         }
+    }
+}
+
+#[test]
+fn sandbox_denials_say_sandbox() {
+    let deep = format!("{}{}", "echo $(".repeat(20), ")".repeat(20));
+    for cmd in [
+        "systemd-run --user true",
+        "cp x.service ~/.config/systemd/user/",
+        deep.as_str(),
+    ] {
+        let why = decide(&bash(cmd), &agent(), Path::new("/nonexistent")).unwrap().unwrap();
+        assert!(why.contains("outside the job's sandbox"), "{cmd}: {why}");
+        assert!(!why.contains("yardstick"), "{cmd}: {why}");
     }
 }

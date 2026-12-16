@@ -13,12 +13,26 @@
 //! Classes (matched anywhere in a path, so worktrees count too): goldens,
 //! pcsx2 (references and capture data), parity, baselines (gates.toml and
 //! loop_baselines), psref (bot_quality_ps2.json) and guards (the gate and
-//! hook code, .claude/settings.json).
+//! hook code, .claude/settings.json, the systemd user unit folders).
 //!
 //! The guard covers the named files and their folders, and the modules the
 //! landing, export and gate code calls directly (CALLED_CODE: the no-Python
-//! check, size report, util.rs, fidelity measures, PNG reader). Modules
-//! those call in turn, and the main.rs dispatch, are left to review.
+//! check, size report, util.rs, fidelity measures, PNG reader, and
+//! guarded_commands.rs, which dispatches them). Modules those call in turn
+//! are left to review. main.rs stays open so a new command needs no
+//! approval; the selftest checks it keeps no arm for a guarded command.
+//!
+//! Bash commands that start work outside the job's sandbox are guards too:
+//! systemd-run without --scope (a service the user manager starts, without
+//! the job's read-only paths), systemctl --user start, enable and the like,
+//! and busctl / dbus-send / gdbus calls naming the systemd manager. A scope
+//! stays in the caller's sandbox and is allowed. Only command position
+//! counts, so commit messages, heredoc bodies and grep patterns that name
+//! them pass. Left to review: a script file or an interpreter (python, perl)
+//! that starts a unit, a command name built at run time ($(...) or a
+//! variable as the command), a runner not in sandbox.rs's wrapper list
+//! (parallel, su -c, script -c and the like), and a nested scripts/agent_job.sh start
+//! --lane land.
 //!
 //! Who may write: OPENBF_ORACLE_EDIT=1 in the harness environment; a `land`
 //! lane job (every class but baselines); a card whose COMMITTED header says
@@ -40,7 +54,7 @@ pub const EXEMPT_JOBS: [&str; 1] = ["land"];
 const DATA_EXT: &str = r"(?:png|mp4|csv|json|log|p2s|sav|state|ron|gz|zst|bin|dump)";
 /// The files of engine/xtask/src/gates that were gates.py and oracle_guard.py.
 const GATE_CODE: &str =
-    "mod|groups|fidelity_gate|fidelity|goldens|plan|policy|state|exec|json|toml|oracle_guard|oracle_table";
+    "mod|groups|fidelity_gate|fidelity|goldens|plan|policy|state|exec|json|toml|oracle_guard|oracle_table|sandbox";
 /// The files of engine/xtask/src/private/export that were export_public.py
 /// (its tests stay open). A selftest checks every other file there is listed.
 pub const EXPORT_CODE: &str = "mod|corpus|data|expat|message|num|pyjson|pyre|rules|svg|tree";
@@ -48,7 +62,7 @@ pub const EXPORT_CODE: &str = "mod|corpus|data|expat|message|num|pyjson|pyre|rul
 /// gates call into directly. util.rs is guarded whole: it is small, shared
 /// and rarely changed, and moving its helpers out would touch every tool.
 const CALLED_CODE: &str = concat!(
-    "check_no_python|size_report|util|parity/png_io",
+    "check_no_python|guarded_commands|size_report|util|parity/png_io",
     "|fidelity/(?:mod|bot_quality|loop_spells|sweep_seeds)"
 );
 /// Python's `$` without MULTILINE: the end, or before a final newline.
@@ -131,6 +145,8 @@ fn rules() -> &'static [Rule] {
                 false,
             ),
             r("guards", format!(r"(?:^|/)engine/xtask(?:/src)?/?{END}"), false),
+            // User unit files: a unit written there starts outside the job.
+            r("guards", r"(?:^|/)\.(?:config|local/share)/systemd/.+".to_string(), false),
         ]
     })
 }
@@ -534,7 +550,7 @@ pub fn shlex_split(s: &str) -> Result<Vec<String>, String> {
     }
 }
 
-fn basename(p: &str) -> &str {
+pub fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
 }
 
@@ -559,7 +575,7 @@ pub fn bash_hits(cmd: &str, cwd: Option<&str>) -> Vec<(String, String)> {
         inplace: Regex::new(r"^-[A-Za-z]*i[A-Za-z]*[^\s\x1c-\x1f]*\z").unwrap(),
         interp: Regex::new(r"\b(?:python3?|perl|ruby|node)\b").unwrap(),
         writes: Regex::new(r#"open\([^)]*['"][wa]b?\+?['"]|write_text|write_bytes|\.write\(|shutil\.|os\.(?:remove|unlink|rename|replace)|\.unlink\(|to_csv|json\.dump|savefig|\.save\("#).unwrap(),
-        literal: Regex::new(r#"['"]([^'"\s\x1c-\x1f;|&<>]*(?:engine/goldens|artifacts/pcsx2|loop/parity|gates\.toml|loop_baselines|bot_quality_ps2|scripts/(?:gates|land|oracle_guard)\.py|claude_guard|\.claude/settings|xtask/src/(?:gates/|private/|fidelity/|parity/png_io|check_no_python|size_report|util\.rs))[^'"\s\x1c-\x1f;|&<>]*)['"]"#).unwrap(),
+        literal: Regex::new(r#"['"]([^'"\s\x1c-\x1f;|&<>]*(?:engine/goldens|artifacts/pcsx2|loop/parity|gates\.toml|loop_baselines|bot_quality_ps2|scripts/(?:gates|land|oracle_guard)\.py|claude_guard|\.claude/settings|xtask/src/(?:gates/|private/|fidelity/|parity/png_io|check_no_python|guarded_commands|size_report|util\.rs))[^'"\s\x1c-\x1f;|&<>]*)['"]"#).unwrap(),
         install: Regex::new(r"oracle[-_]guard\b[^;&|\n]*\binstall\b").unwrap(),
     });
     let mut hits: Vec<(String, String)> = Vec::new();
@@ -581,6 +597,9 @@ pub fn bash_hits(cmd: &str, cwd: Option<&str>) -> Vec<(String, String)> {
             "guards".into(),
             "the installed hook binary (oracle-guard install, openbf-hooks)".into(),
         ));
+    }
+    if let Some(why) = super::sandbox::unsandboxed_start(cmd) {
+        hits.push(("guards".into(), why));
     }
     for m in rx.redirect.captures_iter(cmd) {
         let tok = &m[1];
@@ -750,6 +769,15 @@ pub fn decide(d: &serde_json::Value, env: &Env, root: &Path) -> Result<Option<St
         .map(|(k, p)| format!("{p} [{k}]"))
         .collect();
     let classes: BTreeSet<&str> = bad.iter().map(|(k, _)| k.as_str()).collect();
+    if bad.iter().all(|(_, p)| super::sandbox::is_sandbox_hit(p)) {
+        return Ok(Some(format!(
+            "openbf oracle guard: this would start work outside the job's sandbox ({}). Run cargo, the game and \
+             heavy jobs under systemd-run --user --scope (a scope stays in the job's sandbox); a service or a started \
+             user unit does not. Text that only names these commands (a commit message, a grep) is allowed; if this \
+             card really needs a service, block it with `needs: maintainer`.",
+            lines.join("; ")
+        )));
+    }
     Ok(Some(format!(
         "openbf oracle guard: this would change the yardstick the gates judge against ({}). A builder session does \
          not rewrite goldens, PS2 references, parity scores, gates.toml baselines or the gate/hook code. If this card really \
@@ -888,7 +916,8 @@ oracle-guard install [--tree WORKTREE]            copy this binary into the tree
                                                   (<git dir>/openbf-hooks/xtask) and pin its sha256 in
                                                   the main checkout's .git/openbf-hooks/pins/; the tree
                                                   is the main checkout unless named (main checkout
-                                                  only, never in an agent job)";
+                                                  only, never in an agent job); it also removes
+                                                  the pins of worktrees git no longer has";
 
 fn git_dir(tree: &Path, flag: &str) -> Result<PathBuf> {
     let out = crate::util::git(
@@ -939,6 +968,29 @@ pub fn install_to(src: &Path, bin: &Path, pin: &Path) -> Result<String> {
     std::fs::write(&ptmp, format!("{sum}\n"))?;
     std::fs::rename(&ptmp, pin)?;
     Ok(sum)
+}
+
+/// Delete the pins of worktrees git no longer has (pins/wt-<name>.sha256
+/// with no <common>/worktrees/<name>), so a later worktree of that name
+/// starts unpinned. Returns the pin names removed.
+pub fn prune_pins(common: &Path) -> Result<Vec<String>> {
+    let pins = common.join("openbf-hooks").join("pins");
+    let Ok(dir) = std::fs::read_dir(&pins) else {
+        return Ok(Vec::new());
+    };
+    let mut gone = Vec::new();
+    for e in dir.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(wt) = name.strip_prefix("wt-").and_then(|n| n.strip_suffix(".sha256")) else {
+            continue;
+        };
+        if !wt.is_empty() && !common.join("worktrees").join(wt).is_dir() {
+            std::fs::remove_file(e.path())?;
+            gone.push(name);
+        }
+    }
+    gone.sort();
+    Ok(gone)
 }
 
 pub fn run(mut args: Vec<String>) -> Result<i32> {
@@ -1043,6 +1095,9 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
             let (bin, pin) = hook_paths(&tree)?;
             let sum = install_to(&std::env::current_exe()?, &bin, &pin)?;
             println!("oracle-guard: installed {} (sha256 {sum})", bin.display());
+            for p in prune_pins(&git_dir(&root, "--git-common-dir")?)? {
+                println!("oracle-guard: removed the stale pin {p}");
+            }
             Ok(0)
         }
         _ => usage(format!("unknown oracle-guard command {cmd}\nusage:\n{HELP}")),

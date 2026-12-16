@@ -214,24 +214,14 @@ fn scan_text_skips_comments_but_reads_a_python_shebang() {
 }
 
 #[test]
-fn a_named_exception_passes_only_its_own_line() {
+fn the_old_landing_fallback_line_is_refused() {
+    // land.rs once ran the pre-port scripts; no line is exempt any more.
     let r = clean();
-    let land = "engine/xtask/src/private/land.rs";
     r.add(
-        land,
+        "engine/xtask/src/private/land.rs",
         "let mut cmd = sv(&[\"python3\", \"scripts/bake_versions.py\"]);\n",
     );
-    assert_eq!(r.problems(), Vec::<String>::new());
-    r.add(
-        land,
-        "let mut cmd = sv(&[\"python3\", \"scripts/other.py\"]);\n",
-    );
     assert_eq!(r.problems().len(), 1);
-    r.add(
-        "engine/src/other.rs",
-        "sv(&[\"python3\", \"scripts/bake_versions.py\"]);\n",
-    );
-    assert_eq!(r.problems().len(), 2);
 }
 
 #[test]
@@ -329,17 +319,6 @@ fn a_shebang_without_a_slash_is_read() {
     assert_eq!(
         r.problems(),
         vec!["e04:1: runs Python: #!python3".to_string()]
-    );
-}
-
-#[test]
-fn an_exception_is_the_whole_line() {
-    let land = "engine/xtask/src/private/land.rs";
-    let line = "let mut cmd = sv(&[\"python3\", \"scripts/bake_versions.py\"]);";
-    assert!(scan_text(land, &format!("        {line}\n")).is_empty());
-    assert_eq!(
-        scan_text(land, &format!("{line} sv(&[\"python3\", \"x\"]);\n")).len(),
-        1
     );
 }
 

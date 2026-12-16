@@ -14,6 +14,7 @@ mod parity;
 mod fidelity;
 mod gameplay;
 mod gates;
+mod guarded_commands;
 mod json;
 mod pack;
 #[cfg(xtask_private)]
@@ -86,6 +87,12 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let cmd = args.remove(0);
+    // The guarded commands (land, publish, export-public, the gates and the
+    // hook) and the private ones run from guarded_commands.rs; keep no arm
+    // for them here.
+    if let Some(res) = guarded_commands::run(&cmd, &mut args) {
+        return res;
+    }
     match cmd.as_str() {
         "check-provisional" => check_provisional::run(args),
         "parity" => parity::run(args),
@@ -98,21 +105,11 @@ fn dispatch(mut args: Vec<String>) -> anyhow::Result<i32> {
         "version" => version::run(args),
         "gameplay" => gameplay::run(args),
         "alignment" => alignment::run(args),
-        "gates" => gates::run(args),
-        "bake-versions" => gates::bake_versions::run(args),
-        "oracle-guard" => gates::oracle_guard::run(args),
-        "check-no-python" => check_no_python::run(args),
         "size-report" => size_report::run(args),
         "audition" => audition::run(args),
-        _ => {
-            #[cfg(xtask_private)]
-            if let Some(res) = private::run(&cmd, args) {
-                return res;
-            }
-            util::usage(format!(
-                "unknown command {cmd} (cargo xtask --help lists them)"
-            ))
-        }
+        _ => util::usage(format!(
+            "unknown command {cmd} (cargo xtask --help lists them)"
+        )),
     }
 }
 

@@ -16,7 +16,6 @@
 //! python, pip or py used as a command (python x.py, pip install x, py -3).
 //! A markdown line marked <!-- history --> is not read. History notes and
 //! docs are out of scope; data files are fine.
-//! EXCEPTIONS names the few lines still allowed, each with its reason.
 //!
 //!     cargo xtask check-no-python            # this checkout
 //!     cargo xtask check-no-python --root DIR # another git work tree
@@ -123,20 +122,6 @@ static RUST_RUNS_PYTHON: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A markdown line with this mark is a history note and is not read.
 const HISTORY_MARK: &str = "<!-- history -->";
-
-/// Lines still allowed to run Python: (path, the whole trimmed line, reason).
-const EXCEPTIONS: &[(&str, &str, &str)] = &[
-    (
-        "engine/xtask/src/private/land.rs",
-        "let mut cmd = sv(&[\"python3\", \"scripts/bake_versions.py\"]);",
-        "land checks a branch from before the Rust port with its own script",
-    ),
-    (
-        "engine/xtask/src/private/land.rs",
-        "let mut cmd = sv(&[\"python3\", \"scripts/export_public.py\"]);",
-        "land exports a branch from before the Rust port with its own script",
-    ),
-];
 
 pub fn run(args: Vec<String>) -> Result<i32> {
     let mut a = Args::new(args);
@@ -508,10 +493,7 @@ pub fn scan_text(path: &str, text: &str) -> Vec<String> {
                 code_runs_python(code, any_case) | continued_install(code, &mut install)
             }
         };
-        let excepted = EXCEPTIONS
-            .iter()
-            .any(|(p, l, _)| *p == path && line.trim() == *l);
-        if hit && !excepted {
+        if hit {
             out.push(format!("{path}:{}: runs Python: {}", i + 1, line.trim()));
         }
     }

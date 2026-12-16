@@ -39,6 +39,7 @@ pub mod json;
 pub mod oracle_guard;
 pub mod oracle_table;
 pub mod plan;
+pub mod sandbox;
 pub mod policy;
 pub mod state;
 pub mod toml;

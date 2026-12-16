@@ -170,6 +170,65 @@ pub fn cases(root: &str) -> Vec<(String, Value, Env, bool)> {
         c("Bash rg --pre names the hook folder", bash("rg --pre ./x openbf-hooks"), &lp, true),
         c("Bash grep by path names the hook folder", bash("./grep openbf-hooks a"), &lp, true),
         c("Bash git -c names the hook folder", bash("git -c core.pager=x log openbf-hooks"), &lp, true),
+        // The guarded command dispatch; main.rs stays open for new commands.
+        c("Edit the guarded command dispatch", edit(&w("engine/xtask/src/guarded_commands.rs")), &lp, true),
+        c("Bash sed -i the guarded command dispatch", bash("sed -i s/a/b/ engine/xtask/src/guarded_commands.rs"), &lp, true),
+        c("Bash python writes the guarded dispatch by literal path", bash("python3 - <<'E'\nopen('engine/xtask/src/guarded_commands.rs','w').write('x')\nE"), &lp, true),
+        c("land job edits the guarded command dispatch", edit(&r("/engine/xtask/src/guarded_commands.rs")), &land, false),
+        // Work started outside the job's sandbox: a service, not a scope.
+        c("Bash systemd-run --scope cargo (the usual cap)", bash("systemd-run --user --scope --quiet --collect -p MemoryMax=8G -p MemorySwapMax=0 -- timeout 3000 cargo test -p core"), &lp, false),
+        c("Bash systemd-run --scope after a value option", bash("systemd-run --user -p MemoryMax=8G --scope -- nice -n 10 cargo build"), &lp, false),
+        c("Bash systemd-run service", bash("systemd-run --user --unit x -- bash -c 'cp a b'"), &lp, true),
+        c("Bash systemd-run service with a cap", bash("systemd-run --user -p MemoryMax=8G -- cargo test"), &lp, true),
+        c("Bash systemd-run --scope only after the --", bash("systemd-run --user -- sh -c x --scope"), &lp, true),
+        c("Bash systemd-run --scope as an option's value", bash("systemd-run --user --unit --scope true"), &lp, true),
+        c("Bash systemd-run behind nice", bash("nice -n 10 systemd-run --user sleep 1"), &lp, true),
+        c("Bash systemd-run inside bash -c", bash("bash -c \"systemd-run --user sleep 1\""), &lp, true),
+        c("Bash systemd-run after a scoped one", bash("systemd-run --user --scope true; systemd-run --user true"), &lp, true),
+        c("Bash systemctl --user start", bash("systemctl --user start openbf-x.service"), &lp, true),
+        c("Bash systemctl --user enable", bash("systemctl --user enable --now x.timer"), &lp, true),
+        c("Bash systemctl --user status (read)", bash("systemctl --user status job-x | head"), &lp, false),
+        c("Bash systemctl --user stop", bash("systemctl --user stop job-x"), &lp, false),
+        c("Bash grep names systemd-run (read only)", bash("grep -rn systemd-run scripts | head"), &lp, false),
+        // Text that only names the commands is data, not a start.
+        c("Bash heredoc commit message names systemd-run", bash("git commit -q -F - <<EOF\nUse systemd-run for jobs\nEOF"), &lp, false),
+        c("Bash commit message by $(cat heredoc)", bash("git commit -m \"$(cat <<'EOF'\nDon't call systemd-run (here)\nEOF\n)\""), &lp, false),
+        c("Bash gh pr --body names systemd-run", bash("gh pr create --body \"systemd-run without scope\""), &lp, false),
+        c("Bash append to HISTORY.md names systemd-run", bash("printf \"%s\\n\" \"ran under systemd-run\" >> docs/HISTORY.md"), &lp, false),
+        c("Bash heredoc note names systemctl --user start", bash("cat > notes.md <<EOF\ncall systemctl --user start foo\nEOF"), &lp, false),
+        c("Bash grep inside a scope", bash("systemd-run --user --scope -p MemoryMax=8G -- bash -c \"cargo test 2>&1 | grep -c systemd-run\""), &lp, false),
+        c("Bash which / ls / man systemd-run", bash("which systemd-run; ls /usr/bin/systemd-run; man systemd-run; command -v systemd-run"), &lp, false),
+        c("Bash ps | grep systemd-run", bash("ps -ef | grep systemd-run"), &lp, false),
+        // ...but a start hidden in a command still counts.
+        c("Bash systemd-run after a commit heredoc", bash("git commit -m \"$(cat <<'EOF'\nDon't\nEOF\n)\"; systemd-run --user true"), &lp, true),
+        c("Bash systemd-run in a substitution", bash("echo \"$(systemd-run --user true)\""), &lp, true),
+        c("Bash systemd-run in a split sh -c string", bash("sh -c \"systemd-\"\"run --user true\""), &lp, true),
+        c("Bash systemd-run behind env and timeout", bash("FOO=1 env -u X timeout -s KILL 30 systemd-run --user true"), &lp, true),
+        c("Bash systemd-run inside a scope's command", bash("systemd-run --user --scope -- bash -c 'systemd-run --user true'"), &lp, true),
+        c("Bash heredoc script into bash", bash("bash <<EOF\nsystemd-run --user true\nEOF"), &lp, true),
+        c("Bash echo piped into sh", bash("echo 'systemctl --user start x' | sh"), &lp, true),
+        c("Bash find -exec systemd-run", bash("find . -name x -exec systemd-run --user true \\;"), &lp, true),
+        c("Bash busctl StartUnit", bash("busctl --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartUnit ss x.service replace"), &lp, true),
+        c("Bash bash -euo pipefail -c systemd-run", bash("bash -euo pipefail -c \"systemd-run --user true\""), &lp, true),
+        c("Bash bash -eo pipefail -c systemctl start", bash("bash -eo pipefail -c 'systemctl --user start foo'"), &lp, true),
+        c("Bash bash --rcfile F -c systemd-run", bash("bash --rcfile /dev/null -c \"systemd-run --user true\""), &lp, true),
+        c("Bash bash -euo pipefail -c cargo (no start)", bash("bash -euo pipefail -c \"cargo test 2>&1 | tail\""), &lp, false),
+        c("Bash timeout --kill-after N systemd-run", bash("timeout --kill-after 5 10 systemd-run --user true"), &lp, true),
+        c("Bash sudo --user root systemd-run", bash("sudo --user root systemd-run --user true"), &lp, true),
+        c("Bash function body systemd-run", bash("function f { systemd-run --user true; }; f"), &lp, true),
+        c("Bash coproc systemd-run", bash("coproc systemd-run --user true"), &lp, true),
+        c("Bash watch systemd-run", bash("watch -n1 systemd-run --user true"), &lp, true),
+        c("Bash strace systemd-run", bash("strace -f -o /dev/null systemd-run --user true"), &lp, true),
+        c("Bash ssh host systemd-run", bash("ssh localhost systemd-run --user true"), &lp, true),
+        c("Bash systemd-run after arithmetic", bash("(( y = 1 << 2 ))\nsystemd-run --user true"), &lp, true),
+        c("Bash systemd-run in arithmetic", bash("echo $(( $(systemd-run --user true) + 1 ))"), &lp, true),
+        c("Bash systemd-run after a comment with an apostrophe", bash("ls # don't\nsystemd-run --user true"), &lp, true),
+        c("Bash comment names systemd-run after a ;", bash("echo hi # ; systemd-run --user x"), &lp, false),
+        c("Bash seven nested substitutions", bash("echo $(echo $(echo $(echo $(echo $(echo $(echo $(echo hi)))))))"), &lp, false),
+        c("Write a user unit file", write("/u/.config/systemd/user/x.service"), &lp, true),
+        c("Bash cp into the user unit folder", bash("cp x.service ~/.config/systemd/user/"), &lp, true),
+        c("land job starts a service", bash("systemd-run --user --unit x true"), &land, false),
+        c("not a guarded session: systemd-run service", bash("systemd-run --user --unit x true"), &Env::new(), false),
     ]
 }
 
@@ -194,6 +253,36 @@ pub fn raw_cases() -> Vec<(String, String, Env, bool)> {
         c("empty payload", "  \n".into(), &lp, false),
         c("not JSON outside a guarded session", "not json".into(), &Env::new(), false),
     ]
+}
+
+/// Why main.rs could route a guarded command around guarded_commands.rs:
+/// a #[path] attribute, a module it needs missing, no plain forward of
+/// guarded_commands::run right after the command is read, or an arm naming
+/// a guarded command. Text checks only, against accidental drift: a
+/// block-scoped module that shadows guarded_commands, or a command name
+/// built without its literal, would pass.
+pub fn main_rs_fault(main: &str) -> Option<String> {
+    let path = regex::Regex::new(r"#\s*!?\s*\[\s*path\b").unwrap();
+    if path.is_match(main) {
+        return Some("main.rs has a #[path] attribute".into());
+    }
+    let mods = ["mod gates;", "mod guarded_commands;"];
+    if let Some(m) = mods.iter().find(|m| !main.lines().any(|l| l.trim() == **m)) {
+        return Some(format!("main.rs lacks {m}"));
+    }
+    let fwd = regex::Regex::new(
+        r"let cmd = args\.remove\(0\);\s*(?://[^\n]*\n\s*)*if let Some\(res\) = guarded_commands::run\(&cmd, &mut args\) \{\s*return res;\s*\}",
+    )
+    .unwrap();
+    if !fwd.is_match(main) {
+        return Some("main.rs does not forward to guarded_commands::run first".into());
+    }
+    let arms: Vec<&str> = crate::guarded_commands::COMMANDS
+        .iter()
+        .copied()
+        .filter(|c| main.contains(&format!("\"{c}\"")))
+        .collect();
+    (!arms.is_empty()).then(|| format!("main.rs names {}", arms.join(" ")))
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -298,6 +387,35 @@ pub fn selftest(root: &Path) -> (String, usize) {
         open.sort();
         let why = if open.is_empty() { String::new() } else { format!("unguarded: {}", open.join(" ")) };
         line(&mut out, "every private export file but its tests is guarded", open.is_empty(), &why);
+    }
+    // main.rs is open: it must forward to guarded_commands.rs first and keep
+    // no arm of its own for a guarded command.
+    if let Ok(main) = std::fs::read_to_string(root.join("engine/xtask/src/main.rs")) {
+        let why = main_rs_fault(&main).unwrap_or_default();
+        line(&mut out, "main.rs forwards the guarded commands and names none", why.is_empty(), &why);
+        let fwd = "if let Some(res) = guarded_commands::run(&cmd, &mut args) {\n        return res;\n    }";
+        for (name, from, to) in [
+            ("main.rs check: an ignored result fails", fwd, "if let Some(res) = guarded_commands::run(&cmd, &mut args) {}\n    if false {"),
+            ("main.rs check: a #[path] on a module fails", "mod gates;", "#[path = \"x.rs\"]\nmod gates;"),
+            ("main.rs check: a guarded arm fails", "match cmd.as_str() {", "match cmd.as_str() {\n        \"land\" => todo!(),"),
+        ] {
+            let bad = main.contains(from) && main_rs_fault(&main.replacen(from, to, 1)).is_some();
+            line(&mut out, name, bad, "");
+        }
+    }
+    // Stale pins: a worktree git no longer has loses its pin, others keep theirs.
+    if let Ok(t) = tempfile::tempdir() {
+        let pins = t.path().join("openbf-hooks/pins");
+        let _ = std::fs::create_dir_all(&pins);
+        let _ = std::fs::create_dir_all(t.path().join("worktrees/live"));
+        for p in ["main.sha256", "wt-live.sha256", "wt-gone.sha256"] {
+            let _ = std::fs::write(pins.join(p), "0\n");
+        }
+        let gone = super::oracle_guard::prune_pins(t.path()).unwrap_or_default();
+        let ok = gone == ["wt-gone.sha256"]
+            && pins.join("main.sha256").is_file()
+            && pins.join("wt-live.sha256").is_file();
+        line(&mut out, "install prunes only the pins of removed worktrees", ok, &gone.join(" "));
     }
     out.push_str(&format!(
         "selftest: {}\n",
