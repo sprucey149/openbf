@@ -371,7 +371,7 @@ fn a_laid_out_target_hits_itself_back() {
         (2, GcVictoryType::TurnLimit)
     );
 
-    // Sides two-column layout: guest hits only its own seat, host hits Confirm Sides.
+    // Sides two-column layout: a guest hits only its own seat; no Confirm bar.
     let mut m = menus_on(GcScreen::Sides);
     m.galactic.lan_guest = true;
     m.galactic.seats = vec![
@@ -380,12 +380,14 @@ fn a_laid_out_target_hits_itself_back() {
             name: "Host".into(),
             side: 0,
             editable: false,
+            ..Default::default()
         },
         GcSeatAssignment {
             seat: 2,
             name: "Guest".into(),
             side: 1,
             editable: true,
+            ..Default::default()
         },
     ];
     let a = settled(&m);
@@ -393,7 +395,7 @@ fn a_laid_out_target_hits_itself_back() {
     assert!(point_of(&m, &a, size, GcTarget::Row(1)).is_some());
     assert_eq!(point_of(&m, &a, size, GcTarget::Row(2)), None);
     m.galactic.lan_guest = false;
-    assert!(point_of(&m, &a, size, GcTarget::Row(2)).is_some());
+    assert_eq!(point_of(&m, &a, size, GcTarget::Row(2)), None);
 
     // The purchase tabs: R1 from Bonus is Units.
     let mut m = menus_on(GcScreen::Purchase);
@@ -906,7 +908,7 @@ fn the_campaign_end_banner_shows_the_players_half_in_the_winners_colour() {
 }
 
 #[test]
-fn the_sides_rows_page_by_four_and_a_guest_waits_for_the_host() {
+fn the_sides_rows_page_by_four() {
     let size = [1280.0, 720.0];
     let mut m = menus_on(GcScreen::Sides);
     m.galactic.seats = (0..6u8)
@@ -915,6 +917,7 @@ fn the_sides_rows_page_by_four_and_a_guest_waits_for_the_host() {
             name: format!("P{}", i + 1),
             side: i % 2,
             editable: true,
+            ..Default::default()
         })
         .collect();
     // Rows from screen-relative y 0.35, 0.1h apart, in the seat's half.
@@ -930,18 +933,11 @@ fn the_sides_rows_page_by_four_and_a_guest_waits_for_the_host() {
     let a = settled(&m);
     assert!(point_of(&m, &a, size, GcTarget::Row(5)).is_some());
     assert!(point_of(&m, &a, size, GcTarget::Row(0)).is_none());
-    assert!(
-        point_of(&m, &a, size, GcTarget::Row(6)).is_some(),
-        "the confirm bar"
-    );
+    assert!(point_of(&m, &a, size, GcTarget::Row(6)).is_none(), "no confirm bar");
     // Every drawn vertex stays inside the window with six seats.
     for v in &frame(&m, &a, size).verts {
         assert!((-1.0..=size[1] + 1.0).contains(&v.pos[1]));
     }
-    assert_eq!(view::sides_confirm_label(&m.galactic), "Confirm Sides");
-    m.galactic.lan_guest = true;
-    assert_eq!(view::sides_confirm_label(&m.galactic), "Waiting for Host");
-    assert!(point_of(&m, &settled(&m), size, GcTarget::Row(6)).is_none());
 }
 
 #[test]

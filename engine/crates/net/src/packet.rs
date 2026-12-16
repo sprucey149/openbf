@@ -46,7 +46,9 @@ pub const MAGIC: [u8; 4] = *b"OBF1";
 /// 13: the lobby state's Galactic Conquest field is the campaign envelope
 /// (seats, phase, cut state, galaxy chunks) and guests' GC requests are
 /// actions, galaxy reports and side picks.
-pub const PROTOCOL: u16 = 13;
+/// 14: Galactic Conquest seats carry their sides-screen ready, and a guest's
+/// side pick says whether that seat is ready.
+pub const PROTOCOL: u16 = 14;
 /// The largest datagram either side sends or accepts.
 pub const MAX_DATAGRAM: usize = 1200;
 pub const HEADER_LEN: usize = 18;

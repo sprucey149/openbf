@@ -5,7 +5,7 @@
 
 use super::chrome::{shoulder_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_TOP, PLAYER_STRIP};
 use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
-use super::view::{self, sides_seat_rect, GcPage, PURCHASE_FLEET_BAR, SIDES_CONFIRM_BAR};
+use super::view::{self, GcPage, PURCHASE_FLEET_BAR};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
@@ -93,7 +93,7 @@ impl GcPointerPress {
     }
 }
 
-fn inside([x0, y0, x1, y1]: [f32; 4], [x, y]: [f32; 2]) -> bool {
+pub(super) fn inside([x0, y0, x1, y1]: [f32; 4], [x, y]: [f32; 2]) -> bool {
     x >= x0 && x <= x1 && y >= y0 && y <= y1
 }
 
@@ -271,25 +271,7 @@ pub fn gc_target_at(
             let card = gc.overlay.cards.iter().find(|k| inside(k.rect, point))?;
             (card.index < gc.card_pick_choices.len()).then_some(GcTarget::Row(card.index))
         }
-        GcPage::Sides => {
-            let c = centre_units(point, size);
-            let first = view::sides_first(gc.cursor, gc.seats.len());
-            let shown = gc
-                .seats
-                .iter()
-                .enumerate()
-                .skip(first)
-                .take(view::SIDES_SHOWN);
-            for (row, (i, seat)) in shown.enumerate() {
-                if seat.editable && inside(sides_seat_rect(row, seat.side), c) {
-                    return Some(GcTarget::Row(i));
-                }
-            }
-            if !gc.lan_guest && inside(SIDES_CONFIRM_BAR, c) {
-                return Some(GcTarget::Row(gc.seats.len()));
-            }
-            None
-        }
+        GcPage::Sides => super::sides::sides_target(gc, centre_units(point, size)),
         // No bar on either: `[ours]` a click anywhere is the Accept prompt
         // ("Done" / the PS2's Accept or Misc). replace: a clickable prompt.
         GcPage::BattleResult | GcPage::CampaignEnd => Some(GcTarget::Popup(0)),
@@ -337,6 +319,9 @@ pub fn gc_scroll(m: &ShellMenus, anims: &GcAnimations, wheel: f32, size: [f32; 2
 /// focuses (the cursor, the site, the highlighted marker) as `focus_row` does;
 /// `click` adds the confirm (or the step) the pad would press.
 pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointerPress {
+    if gc.screen == GcScreen::Sides {
+        return super::sides::sides_press(gc, target, click);
+    }
     let mut p = GcPointerPress::default();
     match target {
         // Accept starts a custom campaign from any row; a click on a value

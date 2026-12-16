@@ -604,45 +604,6 @@ fn a_long_save_list_scrolls_with_its_arrows() {
 }
 
 #[test]
-fn galactic_split_sides_each_seat_flips_only_its_own_side() {
-    let mut m = menus();
-    m.open_page(Page::GalacticConquest);
-    m.galactic.seats = (0..3)
-        .map(|seat| GcSeatAssignment {
-            seat,
-            name: format!("P{}", seat + 1),
-            side: 0,
-            editable: true,
-        })
-        .collect();
-    m.galactic.set_screen(GcScreen::Sides);
-    // P3 flips its own row, twice back and once more.
-    for (input, want) in [
-        (key(|i| i.right = true), 1),
-        (key(|i| i.left = true), 0),
-        (key(|i| i.confirm = true), 1),
-    ] {
-        assert_eq!(m.step_galactic_sides_for_seat(2, false, input, false), None);
-        let sides: Vec<u8> = m.galactic.seats.iter().map(|s| s.side).collect();
-        assert_eq!(sides, vec![0, 0, want]);
-    }
-    // A guest's Start and Back do nothing; the host's Start confirms everyone's picks.
-    assert_eq!(m.step_galactic_sides_for_seat(1, false, key(|i| i.back = true), true), None);
-    assert_eq!(m.galactic.screen, GcScreen::Sides);
-    assert_eq!(
-        m.step_galactic_sides_for_seat(0, true, MenuInput::default(), true),
-        Some(ShellCommand::Galactic(GcUiCommand::ConfirmSides(vec![
-            (0, 0),
-            (1, 0),
-            (2, 1)
-        ])))
-    );
-    // The host's Back returns to the setup.
-    m.step_galactic_sides_for_seat(0, true, key(|i| i.back = true), false);
-    assert_eq!(m.galactic.screen, GcScreen::CustomSetup);
-}
-
-#[test]
 fn a_lan_watcher_browses_but_every_action_input_is_disabled() {
     let mut m = menus();
     m.open_page(Page::GalacticConquest);
@@ -693,43 +654,6 @@ fn a_lan_watcher_browses_but_every_action_input_is_disabled() {
         m.step_galactic_with_extra(key(|i| i.confirm = true), false, GcExtraInput::default()),
         Some(ShellCommand::Galactic(GcUiCommand::PickCard { .. }))
     ));
-}
-
-#[test]
-fn a_lan_guest_moves_only_its_own_seats_and_cannot_start() {
-    let mut m = menus();
-    m.open_page(Page::GalacticConquest);
-    m.galactic.set_screen(GcScreen::Sides);
-    m.galactic.lan_guest = true;
-    m.galactic.seats = vec![
-        GcSeatAssignment {
-            seat: 0,
-            name: "Host".into(),
-            side: 0,
-            editable: false,
-        },
-        GcSeatAssignment {
-            seat: 2,
-            name: "Guest".into(),
-            side: 0,
-            editable: true,
-        },
-    ];
-    let none = GcExtraInput::default();
-    // The host's seat does not move.
-    assert_eq!(m.step_galactic_with_extra(key(|i| i.right = true), false, none), None);
-    assert_eq!(m.galactic.seats[0].side, 0);
-    // Its own seat does, and the move goes to the host.
-    m.step_galactic_with_extra(key(|i| i.down = true), false, none);
-    assert_eq!(
-        m.step_galactic_with_extra(key(|i| i.right = true), false, none),
-        Some(ShellCommand::Galactic(GcUiCommand::SetSeatSide { seat: 2, side: 1 }))
-    );
-    // Start and Back are the host's.
-    m.step_galactic_with_extra(key(|i| i.down = true), false, none);
-    assert_eq!(m.step_galactic_with_extra(key(|i| i.confirm = true), false, none), None);
-    assert_eq!(m.step_galactic_with_extra(key(|i| i.back = true), false, none), None);
-    assert_eq!(m.galactic.screen, GcScreen::Sides);
 }
 
 #[test]

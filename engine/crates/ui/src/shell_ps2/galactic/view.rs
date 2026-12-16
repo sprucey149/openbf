@@ -197,24 +197,6 @@ pub(crate) fn sides_seat_rect(row: usize, side: u8) -> [f32; 4] {
     [x0 + 14.0, y - 4.0, x1 - 14.0, y + 26.0]
 }
 
-/// `[ours]` The Confirm Sides bar under the four rows: the PS2 starts when
-/// every pad is ready, openbf's host confirms. replace: per-seat ready.
-pub(crate) const SIDES_CONFIRM_BAR: [f32; 4] = [
-    136.0,
-    SIDES_ROW_Y + 4.0 * SIDES_ROW_PITCH,
-    376.0,
-    SIDES_ROW_Y + 4.0 * SIDES_ROW_PITCH + ROW_H,
-];
-
-/// The Confirm Sides bar's label: a LAN guest waits for the host.
-pub(crate) fn sides_confirm_label(gc: &GcUiState) -> &'static str {
-    if gc.lan_guest {
-        "Waiting for Host"
-    } else {
-        "Confirm Sides"
-    }
-}
-
 /// The Battle Result panels (`ifs_freeform_result` main pc 40-342): two
 /// 0.6w x 0.2h windows, the player's 0.25 x safe w below the safe top and
 /// the enemy's as far above the safe bottom (the script uses the width).

@@ -245,6 +245,7 @@ fn gc_menus(text: &dyn Fn(&str, &str) -> String, seats: &[(u8, &str)]) -> ShellM
             name: name.into(),
             side: 0,
             editable: true,
+            ready: false,
         })
         .collect();
     m.on_page = 5.0;
@@ -703,10 +704,18 @@ fn gc_shared_renderer_shots() {
     let mut sm = gc_menus(&text, &seats);
     sm.galactic.set_screen(GcScreen::Sides);
     split.sync_ui(&mut sm.galactic);
+    // Four seats, P1 and P4 ready (their team colour), P2 and P3 not (grey).
     for (i, seat) in sm.galactic.seats.iter_mut().enumerate() {
         seat.side = (i % 2) as u8;
+        seat.ready = i % 3 == 0;
     }
     s.gc("12_gc_sides", &mut sm, &split);
+    // Two seats on one side, P2 ready.
+    let mut two = gc_menus(&text, &seats[..2]);
+    two.galactic.set_screen(GcScreen::Sides);
+    split.sync_ui(&mut two.galactic);
+    two.galactic.seats[1].ready = true;
+    s.gc("12b_gc_sides_two_seats", &mut two, &split);
     let pairs: Vec<(u8, u8)> = sm.galactic.seats.iter().map(|s| (s.seat, s.side)).collect();
     command(
         &mut split,

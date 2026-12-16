@@ -655,6 +655,7 @@ fn seat(slot: u8, machine: u8, name: &str, side: u8) -> GcLanSeat {
         machine,
         name: name.into(),
         side,
+        ready: false,
     }
 }
 
@@ -705,7 +706,10 @@ fn envelope_for(state: &GcState, sender: &mut GalaxySender, now_s: f64) -> GcEnv
         chunks: sender.total(),
         chunk: sender.chunk_at(now_s),
         seats: (0..16)
-            .map(|i| seat(i, i, &format!("Player {i}"), i % 2))
+            .map(|i| GcLanSeat {
+                ready: true,
+                ..seat(i, i, &format!("Player {i}"), i % 2)
+            })
             .collect(),
         seq: 1,
         state: Some(Box::new(m)),
@@ -1113,7 +1117,11 @@ fn every_gc_request_fits_a_request_and_none_reads_as_a_game_request() {
                 .map(|i| i + 190)
                 .collect(),
         },
-        GcRequest::GcSide { slot: 7, side: 1 },
+        GcRequest::GcSide {
+            slot: 7,
+            side: 1,
+            ready: true,
+        },
     ];
     for req in variants {
         let wire = req.encode().expect("encode");
@@ -1131,4 +1139,56 @@ fn every_gc_request_fits_a_request_and_none_reads_as_a_game_request() {
         on: true,
     };
     assert!(GcRequest::decode(&game.encode()).is_err());
+}
+
+#[test]
+fn each_machine_readies_its_own_seats_and_the_host_may_start_once_all_are_ready() {
+    let mut host = GcLanHost::new(vec![
+        seat(0, 0, "Host", 0),
+        seat(2, 2, "Guest A", 0),
+        seat(3, 2, "Guest B", 0),
+    ]);
+    assert!(!host.all_ready());
+    // A guest's pick for its own seat, through the wire: moved, then ready.
+    let wire = GcRequest::GcSide {
+        slot: 2,
+        side: 1,
+        ready: true,
+    }
+    .encode()
+    .expect("encode");
+    let GcRequest::GcSide { slot, side, ready } = GcRequest::decode(&wire).expect("decode") else {
+        panic!("not a side pick");
+    };
+    assert!(host.pick(2, slot, side, ready));
+    assert_eq!(host.side_of(2), Some(1));
+    // Another machine's seat is not its to move or ready.
+    assert!(!host.pick(2, 0, 1, true));
+    assert!(!host.pick(0, 3, 1, true));
+    assert_eq!(host.side_of(0), Some(0));
+    // A ready seat's side is fixed until it deselects.
+    assert!(!host.set_side(2, 0));
+    assert!(host.pick(2, 2, 0, false));
+    assert_eq!(host.side_of(2), Some(0));
+    assert!(host.pick(2, 2, 1, true));
+    // Not all ready: the host does not start.
+    assert!(host.pick(2, 3, 1, true));
+    assert!(!host.all_ready());
+    assert!(host.pick(0, 0, 0, true));
+    assert!(host.all_ready());
+    // The seats and their ready reach every guest in the envelope.
+    let env = GcEnvelope {
+        phase: GcLanPhase::Sides,
+        seats: host.seats().to_vec(),
+        ..GcEnvelope::setup()
+    };
+    let mut lobby = big_lobby_state();
+    lobby.gc = Some(env.clone());
+    let back = crate::netplay::lobby::LobbyState::decode(&lobby.encode()).expect("decode");
+    assert_eq!(back.gc, Some(env));
+    // A late machine is not ready; the sides screen opening again clears everyone.
+    host.seat(seat(5, 5, "Late", 1));
+    assert!(!host.all_ready());
+    host.clear_ready();
+    assert!(host.seats().iter().all(|s| !s.ready));
 }

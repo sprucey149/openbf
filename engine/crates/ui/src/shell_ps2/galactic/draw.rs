@@ -9,8 +9,8 @@ use super::chrome::{
 };
 use super::labels::MapChrome;
 use super::view::{
-    self, beacon_label_boxes, gc_credits, result_panel, sides_half,
-    sides_seat_rect, site_list_name, waiting_line, GcPage, SIDES_CONFIRM_BAR, SIDES_NAME_Y, SIDES_SHOWN,
+    self, beacon_label_boxes, gc_credits, result_panel, sides_half, sides_seat_rect,
+    site_list_name, waiting_line, GcPage, SIDES_NAME_Y, SIDES_SHOWN,
 };
 use super::{GcProjectedBody, GcResultPanel, GcScreen, GcUiState};
 use crate::hud_draw::{color, Ctx, Screen};
@@ -19,7 +19,7 @@ use crate::input_icons::{pad_sheet, IconSet, Icons, PadButton, Prompt};
 use crate::pause_draw::{draw_stack_in, Animation};
 use crate::shell_ps2::{players, ShellMenus, StackRow, ROW_REVEAL};
 use crate::spawn_draw::{screen_at, Anchor};
-use crate::typography::{tint, Tint, BODY, ITEM, LIST, TITLE};
+use crate::typography::{tint, Tint, BODY, LIST, TITLE};
 
 /// The GC screens' animations: the value stack's (entrance, pulse, list
 /// view) and one per seat quarter for the view-only menus.
@@ -159,7 +159,7 @@ impl Ctx<'_> {
             }
             GcPage::Purchase => self.purchase_page(gc, size, m.on_page, pulse, &m.back),
             GcPage::CardPick => self.card_pick_page(gc, size),
-            GcPage::Sides => self.sides_page(gc, size, m.on_page, pulse, &m.back),
+            GcPage::Sides => self.sides_page(gc, size),
             GcPage::BattleResult => self.battle_result_page(gc, size),
             GcPage::CampaignEnd => self.campaign_end_page(gc, size),
         }
@@ -286,7 +286,7 @@ impl Ctx<'_> {
     /// (screen-relative y 0.2) and its 64x64 seal at alpha 0.25 centred in
     /// its half, and the seats' rows from y 0.35, 0.1h apart, in the half of
     /// the side each seat picked.
-    fn sides_page(&mut self, gc: &GcUiState, size: [f32; 2], on_page: f32, pulse: f32, back: &str) {
+    fn sides_page(&mut self, gc: &GcUiState, size: [f32; 2]) {
         let px = pixel_screen(size);
         let full_w = (size[0] / px.scale[0]).max(512.0);
         let veil = color([0.0, 0.0, 0.0], 0.72);
@@ -320,19 +320,15 @@ impl Ctx<'_> {
             self.text(&centre, &TITLE, &name, at, HAlign::Center, (rgb, 1.0));
         }
 
-        // `[ours]` The cursor box: one pad or the keyboard moves through
-        // the seats. replace: a row per pad, as the PS2 gives each its own.
+        // Each seat's row in its side's half: colour 240 until ready, then the
+        // team colour (f0). The PS2 has no cursor; each pad drives its own row.
         let first = view::sides_first(gc.cursor, gc.seats.len());
-        let shown = gc.seats.iter().enumerate().skip(first).take(SIDES_SHOWN);
-        for (row, (i, seat)) in shown.enumerate() {
+        let shown = gc.seats.iter().skip(first).take(SIDES_SHOWN);
+        for (row, seat) in shown.enumerate() {
             let rect = sides_seat_rect(row, seat.side);
-            let focused = gc.cursor == i;
-            if focused && seat.editable {
-                self.cursor_box(&centre, rect);
-            }
             let fitted = self.ellipsized(&BODY, &seat.name, rect[2] - rect[0] - 8.0);
-            let style = if focused && seat.editable {
-                tint::TITLE
+            let style = if seat.ready {
+                (gc_team_rgb(Some(seat.side)), 1.0)
             } else {
                 ([240.0; 3], 1.0)
             };
@@ -340,27 +336,8 @@ impl Ctx<'_> {
             self.text(&centre, &BODY, &fitted, at, HAlign::Center, style);
         }
 
-        let confirm_row = StackRow {
-            id: crate::shell_ps2::RowId::Galactic(gc.seats.len() as u8),
-            label: view::sides_confirm_label(gc).into(),
-            enabled: !gc.lan_guest,
-        };
-        let focus = usize::from(gc.cursor < gc.seats.len());
-        let bar = Ctx::flashy_row_from_stack(
-            &confirm_row,
-            SIDES_CONFIRM_BAR,
-            0,
-            1,
-            true,
-            focus,
-            pulse,
-            &ITEM,
-        );
-        self.flashy_row(&centre, &bar, on_page - ROW_REVEAL);
-
-        // Prompts: Change (the D-pad's left and right), Select, and the
-        // shell's Back (`[ours]`: the PS2's Back is Deselect; openbf's
-        // returns to the setup. replace: Deselect with per-seat ready).
+        // Prompts (main pc 33-322): Change on the D-pad's left and right and
+        // Select on the right, Deselect on the left.
         let chrome = GcChrome {
             title: String::new(),
             left_tab: None,
@@ -369,15 +346,15 @@ impl Ctx<'_> {
             player_strip_override: None,
             info_box: None,
             left_prompts: [
-                (!gc.lan_guest).then(|| GcPrompt {
+                Some(GcPrompt {
                     alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Back)),
-                    label: back.to_owned(),
+                    label: "Deselect".into(),
                 }),
                 None,
             ],
             right_prompts: [
-                (!gc.lan_guest).then(|| GcPrompt {
+                Some(GcPrompt {
                     alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Accept)),
                     label: "Select".into(),

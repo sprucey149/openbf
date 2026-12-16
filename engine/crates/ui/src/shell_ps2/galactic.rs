@@ -162,13 +162,16 @@ impl GcCustomSetup {
 }
 
 /// One player seat's side assignment on `GcScreen::Sides`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GcSeatAssignment {
     pub seat: u8,
     pub name: String,
     pub side: u8,
-    /// This machine may move the seat (a LAN guest moves only its own seats).
+    /// This machine may move the seat (LAN: each machine moves only its own seats).
     pub editable: bool,
+    /// The seat pressed Select (`ifs_freeform_sides` controllerReady): its side is
+    /// fixed and its row takes the team colour until it deselects.
+    pub ready: bool,
 }
 
 /// One purchasable unit or bonus card in `GcScreen::Purchase`.
@@ -281,11 +284,8 @@ pub enum GcUiCommand {
     },
     StartCustom(GcCustomSetup),
     ConfirmSides(Vec<(u8, u8)>),
-    /// One seat moved to `side` on the sides screen (LAN: sent to the host).
-    SetSeatSide {
-        seat: u8,
-        side: u8,
-    },
+    /// Seats changed their side or readiness on the sides screen (LAN: sent to the host).
+    SetSeats(Vec<GcSeatPick>),
     SelectBody(String),
     OpenBody(String),
     CloseBody,
@@ -516,6 +516,8 @@ pub struct GcUiState {
     pub scenario_difficulty: u8,
     pub custom: GcCustomSetup,
     pub seats: Vec<GcSeatAssignment>,
+    /// Seconds left before a sides screen with every seat ready starts ([`sides::tick_sides`]).
+    pub sides_timer: Option<f32>,
     pub bodies: Vec<GcBodySummary>,
     pub selected_body: usize,
     pub selected_site: usize,
@@ -597,7 +599,9 @@ impl Default for GcUiState {
                 name: "P1".into(),
                 side: 0,
                 editable: true,
+                ready: false,
             }],
+            sides_timer: None,
             bodies: Vec::new(),
             selected_body: 0,
             selected_site: 0,
@@ -663,6 +667,9 @@ impl GcUiState {
         self.save_ask = None;
         self.list_first = 0;
         self.help = None;
+        if screen == GcScreen::Sides {
+            sides::enter(self);
+        }
     }
 
     /// Whether this screen opens the purchase menu on the shop button (pad North, keyboard P;
@@ -831,7 +838,7 @@ pub fn step_state(
     match gc.screen {
         GcScreen::ScenarioSelect => step_scenario_select(gc, input),
         GcScreen::CustomSetup => step_custom_setup(gc, input),
-        GcScreen::Sides => step_sides(gc, input),
+        GcScreen::Sides => sides::step_sides(gc, input),
         GcScreen::GalaxyOverview => step_galaxy_overview(gc, input, start, extra),
         GcScreen::BodyView => step_body_view(gc, input, start, extra),
         GcScreen::Purchase => step_purchase(gc, input, extra),
@@ -952,91 +959,6 @@ fn step_custom_setup(
             Some(MenuSound::Accept),
         )
     }
-}
-
-/// Move seat row `i` to the other side, if this machine may (LAN: its own seats).
-fn toggle_seat(gc: &mut GcUiState, i: usize) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    let Some(seat) = gc.seats.get_mut(i).filter(|s| s.editable) else {
-        return (None, false, None);
-    };
-    seat.side = 1 - (seat.side % 2);
-    let cmd = GcUiCommand::SetSeatSide {
-        seat: seat.seat,
-        side: seat.side,
-    };
-    (Some(cmd), false, Some(MenuSound::Select))
-}
-
-fn step_sides(
-    gc: &mut GcUiState,
-    input: MenuInput,
-) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    if input.back {
-        // A LAN guest's sides screen is the host's: it stays until the host starts.
-        if gc.lan_guest {
-            return (None, false, None);
-        }
-        gc.set_screen(GcScreen::CustomSetup);
-        return (None, false, Some(MenuSound::Exit));
-    }
-    let count = gc.seats.len() + 1;
-    if input.up {
-        gc.cursor = wrap_step(gc.cursor, count, -1);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if input.down {
-        gc.cursor = wrap_step(gc.cursor, count, 1);
-        return (None, false, Some(MenuSound::Select));
-    }
-    if (input.left || input.right) && gc.cursor < gc.seats.len() {
-        return toggle_seat(gc, gc.cursor);
-    }
-    if !input.confirm {
-        return (None, false, None);
-    }
-    if gc.cursor < gc.seats.len() {
-        return toggle_seat(gc, gc.cursor);
-    }
-    if gc.lan_guest {
-        return (None, false, None);
-    }
-    let pairs = gc.seats.iter().map(|s| (s.seat, s.side)).collect();
-    (
-        Some(GcUiCommand::ConfirmSides(pairs)),
-        false,
-        Some(MenuSound::Accept),
-    )
-}
-
-/// Splitscreen sides: one seat's own press (section 4.9). Left, Right or A flips that seat's
-/// own side; the host seat's Start (or its A on the Confirm row it holds) confirms, and its
-/// Back returns to the setup. The other seats' Back and Start do nothing here.
-pub fn step_sides_for_seat(
-    gc: &mut GcUiState,
-    seat: u8,
-    host: bool,
-    input: MenuInput,
-    start: bool,
-) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    if host && input.back {
-        gc.set_screen(GcScreen::CustomSetup);
-        return (None, false, Some(MenuSound::Exit));
-    }
-    if host && start {
-        let pairs = gc.seats.iter().map(|s| (s.seat, s.side)).collect();
-        return (
-            Some(GcUiCommand::ConfirmSides(pairs)),
-            false,
-            Some(MenuSound::Accept),
-        );
-    }
-    if input.left || input.right || input.confirm {
-        if let Some(row) = gc.seats.iter_mut().find(|s| s.seat == seat) {
-            row.side = 1 - (row.side % 2);
-            return (None, false, Some(MenuSound::Select));
-        }
-    }
-    (None, false, None)
 }
 
 fn step_galaxy_overview(
@@ -1350,26 +1272,6 @@ impl ShellMenus {
     }
 }
 
-impl ShellMenus {
-    /// Splitscreen `GcScreen::Sides`: one seat's own press ([`step_sides_for_seat`]).
-    pub fn step_galactic_sides_for_seat(
-        &mut self,
-        seat: u8,
-        host: bool,
-        input: MenuInput,
-        start: bool,
-    ) -> Option<ShellCommand> {
-        if self.page != Page::GalacticConquest || self.galactic.screen != GcScreen::Sides {
-            return None;
-        }
-        let (cmd, _, cue) = step_sides_for_seat(&mut self.galactic, seat, host, input, start);
-        if let Some(sound) = cue {
-            self.cues.play(sound);
-        }
-        cmd.map(ShellCommand::Galactic)
-    }
-}
-
 mod bodies;
 mod campaign_end;
 pub use bodies::{planet_desc_key, planet_description, GcBodySummary, GcSiteSummary};
@@ -1387,6 +1289,8 @@ mod map_accept;
 pub use map_accept::MapAccept;
 mod saves;
 mod scenarios;
+mod sides;
+pub use sides::{open_on_own_row, sides_shown_rows, step_sides_for_seat, tick_sides, GcSeatPick};
 mod shop;
 mod summary;
 mod view;
@@ -1411,6 +1315,8 @@ mod map_accept_tests;
 mod help_tests;
 #[cfg(test)]
 mod shop_tests;
+#[cfg(test)]
+mod sides_tests;
 #[cfg(test)]
 mod summary_tests;
 #[cfg(test)]

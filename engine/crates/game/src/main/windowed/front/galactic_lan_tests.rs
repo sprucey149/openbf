@@ -59,6 +59,7 @@ fn seat(slot: u8, machine: u8, name: &str) -> GcLanSeat {
         machine,
         name: name.into(),
         side: 0,
+        ready: false,
     }
 }
 
@@ -188,9 +189,9 @@ impl Lan {
             GcRequest::GcGalaxy { digest, missing } => {
                 self.host.lan_galaxy_report(machine, &digest, &missing);
             }
-            GcRequest::GcSide { slot, side } => {
+            GcRequest::GcSide { slot, side, ready } => {
                 self.host
-                    .lan_set_remote_side(machine, slot, side, &mut self.hui);
+                    .lan_remote_pick(machine, slot, side, ready, &mut self.hui);
             }
         }
     }
@@ -200,6 +201,11 @@ impl Lan {
         self.t += DT;
         for (m, req) in std::mem::take(&mut self.in_flight) {
             self.host_take(m, req);
+        }
+        // The host's sides screen starts once every seat is ready, as `App` ticks it.
+        if let Some(cmd) = ui::shell_ps2::galactic::tick_sides(&mut self.hui, DT as f32) {
+            self.host
+                .handle_command(cmd, &mut self.hui, &self.host_dir, "Pad");
         }
         if self.host.lan_host_tick(&mut self.hui, &self.host_dir) == GcCommandResult::LaunchBattle {
             self.launches += 1;
@@ -249,13 +255,40 @@ impl Lan {
         );
     }
 
-    /// The host confirms the sides with its pad (the row after the seats).
-    fn host_confirms(&mut self) {
-        while self.hui.cursor < self.hui.seats.len() {
-            self.host_press(2);
+    /// Every seat readies with its own pad, as `ifs_freeform_sides` asks: each guest's
+    /// own seats (first moved to side 1 when `guests_right`), then the host's. The host
+    /// starts a second after the last one.
+    fn all_ready(&mut self, guests_right: bool) {
+        assert!(self.run_until(30.0, |l| l
+            .guests
+            .iter()
+            .all(|g| g.ui.screen == GcScreen::Sides)));
+        for g in 0..self.guests.len() {
+            let own: Vec<u8> = self.guests[g]
+                .ui
+                .seats
+                .iter()
+                .filter(|s| s.editable)
+                .map(|s| s.seat)
+                .collect();
+            let seat_press = |seat, f: fn(&mut MenuInput)| {
+                let mut p = GcSeatPress {
+                    seat,
+                    ..Default::default()
+                };
+                f(&mut p.input);
+                p
+            };
+            if guests_right {
+                let right: Vec<_> = own.iter().map(|&s| seat_press(s, |i| i.right = true)).collect();
+                self.guest_seats(g, &right);
+            }
+            let accept: Vec<_> = own.iter().map(|&s| seat_press(s, |i| i.confirm = true)).collect();
+            self.guest_seats(g, &accept);
         }
         self.host_press(16);
-        assert_eq!(self.host.lan_phase(), Some(GcLanPhase::Playing));
+        assert!(self.hui.seats.iter().any(|s| s.seat == 0 && s.ready));
+        assert!(self.run_until(10.0, |l| l.host.lan_phase() == Some(GcLanPhase::Playing)));
     }
 
     /// Every guest holds the host's latest state.
@@ -292,19 +325,36 @@ fn a_guest_commands_its_side_by_pad_alone_over_a_lossy_link() {
     assert!(lan.run_until(30.0, |l| l.guests[0].ui.screen == GcScreen::Sides));
     assert!(lan.guests[0].ui.lan_guest);
     assert_eq!(lan.guests[0].ui.waiting_for.as_deref(), Some("Host"));
-    // Its pad: the host's seat is not its to move; its own is.
-    assert_eq!(lan.guest_press(0, 8), None, "the host's seat moved");
-    lan.guest_press(0, 2);
+    // Its pad drives its own seat; the host's is not its to move.
     assert_eq!(lan.guest_press(0, 8), Some(GcCommandResult::Stay));
-    // Back and Start do nothing on a guest's sides screen.
+    let host_side = |l: &Lan| l.hui.seats.iter().find(|s| s.seat == 0).map(|s| s.side);
+    // Back and Start do nothing on a guest's sides screen while it is not ready.
     assert_eq!(lan.guest_press(0, 32), None);
+    assert_eq!(lan.guest_press(0, 64), None);
     assert_eq!(lan.guests[0].ui.screen, GcScreen::Sides);
     assert!(lan.run_until(5.0, |l| l
         .hui
         .seats
         .iter()
         .any(|s| s.seat == 1 && s.side != first)));
-    lan.host_confirms();
+    assert_eq!(host_side(&lan), Some(first));
+    // The guest readies; the host waits for its own seat.
+    let guest_ready = |l: &Lan| l.hui.seats.iter().any(|s| s.seat == 1 && s.ready);
+    lan.guest_press(0, 16);
+    assert!(lan.run_until(5.0, guest_ready));
+    lan.run_until(3.0, |_| false);
+    assert_eq!(lan.host.lan_phase(), Some(GcLanPhase::Sides));
+    // Deselect reaches the host too; the host's ready alone starts nothing.
+    lan.guest_press(0, 32);
+    assert!(lan.run_until(5.0, |l| !guest_ready(l)));
+    lan.host_press(16);
+    lan.run_until(3.0, |_| false);
+    assert_eq!(lan.host.lan_phase(), Some(GcLanPhase::Sides));
+    // The host deselects (its own Back), then everyone readies: the host starts.
+    lan.host_press(32);
+    assert!(lan.hui.seats.iter().all(|s| !s.ready));
+    assert_eq!(lan.hui.screen, GcScreen::Sides);
+    lan.all_ready(false);
     assert!(lan.run_until(10.0, Lan::synced));
     assert_eq!(lan.guests[0].ui.screen, GcScreen::GalaxyOverview);
 
@@ -349,10 +399,8 @@ fn both_sides_pick_cards_then_the_host_launches_and_everyone_sees_the_result() {
     lan.host_starts();
     let first = lan.host.state.as_ref().unwrap().active_side;
     assert_eq!(first, 0, "the test galaxy's scenario starts with side 0");
-    // Versus: the guest takes side 1 (the host moves it on its sides screen).
-    lan.host_press(2);
-    lan.host_press(8);
-    lan.host_confirms();
+    // Versus: the guest takes side 1 on its own sides screen.
+    lan.all_ready(true);
     assert!(lan.run_until(30.0, Lan::synced));
     // The host attacks Tatooine: a space battle, both commanders pick.
     let r = lan.host.handle_command(
@@ -410,7 +458,7 @@ fn both_sides_pick_cards_then_the_host_launches_and_everyone_sees_the_result() {
 fn co_op_sides_fight_the_ai_which_plays_on_the_host() {
     let mut lan = Lan::new("coop", &[(1, &[(1, "Guest")])], 20);
     lan.host_starts();
-    lan.host_confirms();
+    lan.all_ready(false);
     let state = lan.host.state.as_ref().unwrap();
     assert!(matches!(
         state.sides[0].controller,
@@ -433,12 +481,8 @@ fn co_op_sides_fight_the_ai_which_plays_on_the_host() {
 fn on_a_two_player_guest_only_the_commander_seat_drives() {
     let mut lan = Lan::new("split", &[(1, &[(1, "Ann"), (2, "Ben")])], 0);
     lan.host_starts();
-    // Ann and Ben take side 1 (the host moves both); Ann (slot 1) commands it.
-    for _ in 0..2 {
-        lan.host_press(2);
-        lan.host_press(8);
-    }
-    lan.host_confirms();
+    // Ann and Ben take side 1 with their own pads; Ann (slot 1) commands it.
+    lan.all_ready(true);
     assert!(lan.run_until(30.0, Lan::synced));
     lan.host_end_turn();
     assert!(lan.run_until(10.0, Lan::synced));
@@ -457,11 +501,7 @@ fn a_leaving_guest_hands_command_on_or_to_the_ai_and_the_host_save_resumes() {
     let mut lan = Lan::new("leave", &[(1, &[(1, "Ann")]), (3, &[(3, "Cid")])], 10);
     lan.host_starts();
     // Ann and Cid on side 1: Ann commands it.
-    for _ in 0..2 {
-        lan.host_press(2);
-        lan.host_press(8);
-    }
-    lan.host_confirms();
+    lan.all_ready(true);
     assert!(lan.run_until(30.0, Lan::synced));
     let ctl = |l: &Lan| l.host.state.as_ref().unwrap().sides[1].controller.clone();
     assert_eq!(ctl(&lan), SideController::LanCommander(1));
@@ -510,9 +550,7 @@ fn a_leaving_guest_hands_command_on_or_to_the_ai_and_the_host_save_resumes() {
 fn a_guest_keeps_a_fork_copy_it_can_continue_alone() {
     let mut lan = Lan::new("fork", &[(1, &[(1, "Guest")])], 0);
     lan.host_starts();
-    lan.host_press(2);
-    lan.host_press(8);
-    lan.host_confirms();
+    lan.all_ready(true);
     assert!(lan.run_until(30.0, Lan::synced));
     let g = &lan.guests[0];
     let own = g.session.lan_own_side();
@@ -564,20 +602,20 @@ fn two_player_guest(tag: &str) -> Lan {
     lan.host_starts();
     assert!(lan.run_until(30.0, |l| l.guests[0].ui.screen == GcScreen::Sides));
     assert_eq!(gc_focus(&lan.guests[0].ui, Some(&lan.guests[0].session)), GcFocus::EachSeat);
-    // Ben flips his own row with his own pad; Ann's cursor moves to hers and flips it.
-    assert_eq!(
-        lan.guest_seats(0, &[press(2, 1, |p| p.input.right = true)]),
-        Some(GcCommandResult::Stay)
-    );
-    lan.guest_seats(0, &[press(1, 0, |p| p.input.down = true)]);
-    lan.guest_seats(0, &[press(1, 0, |p| p.input.right = true)]);
+    // Ben and Ann move their own rows with their own pads in the same frame: both
+    // picks reach the host.
+    let right = [
+        press(2, 1, |p| p.input.right = true),
+        press(1, 0, |p| p.input.right = true),
+    ];
+    assert_eq!(lan.guest_seats(0, &right), Some(GcCommandResult::Stay));
     assert!(lan.run_until(5.0, |l| l
         .hui
         .seats
         .iter()
         .filter(|s| s.seat != 0)
         .all(|s| s.side == 1)));
-    lan.host_confirms();
+    lan.all_ready(false);
     assert!(lan.run_until(30.0, Lan::synced));
     lan
 }
@@ -676,9 +714,7 @@ fn a_guest_seat_leaves_the_lan_game_from_its_view_menu() {
 fn each_lan_machine_hears_its_own_sides_advisor() {
     let mut lan = Lan::new("voice", &[(1, &[(1, "Guest")])], 0);
     lan.host_starts();
-    lan.host_press(2);
-    lan.host_press(8);
-    lan.host_confirms();
+    lan.all_ready(true);
     assert!(lan.run_until(30.0, Lan::synced));
     let says = |v: Vec<GcVoice>| -> Vec<String> {
         v.into_iter()
@@ -721,4 +757,39 @@ fn each_lan_machine_hears_its_own_sides_advisor() {
         says(lan.guests[0].session.take_voice()),
         vec!["mtg_cis_fleet_defended_us"]
     );
+}
+
+#[test]
+fn the_host_starts_only_when_its_own_record_has_every_seat_ready() {
+    let mut lan = Lan::new("ready", &[(1, &[(1, "Guest")])], 0);
+    lan.host_starts();
+    // The host's screen says everyone is ready, but its record does not.
+    for s in &mut lan.hui.seats {
+        s.ready = true;
+    }
+    let pairs = lan.hui.seats.iter().map(|s| (s.seat, s.side)).collect();
+    lan.host.handle_command(
+        GcUiCommand::ConfirmSides(pairs),
+        &mut lan.hui,
+        &lan.host_dir,
+        "Pad",
+    );
+    assert_eq!(lan.host.lan_phase(), Some(GcLanPhase::Sides));
+}
+
+#[test]
+fn a_guest_opens_the_sides_list_on_its_own_row() {
+    let four: &[(u8, &str)] = &[(1, "A"), (2, "B"), (3, "C"), (4, "D")];
+    let two: &[(u8, &str)] = &[(5, "E"), (6, "F")];
+    let mut lan = Lan::new("ownrow", &[(1, four), (2, two)], 0);
+    lan.host_starts();
+    assert!(lan.run_until(30.0, |l| l
+        .guests
+        .iter()
+        .all(|g| g.ui.screen == GcScreen::Sides && g.ui.seats.len() == 7)));
+    let ui = &lan.guests[1].ui;
+    let own = ui.seats.iter().position(|s| s.editable).unwrap();
+    assert_eq!(own, 5);
+    let shown = ui::shell_ps2::galactic::sides_shown_rows(ui);
+    assert!(shown.contains(&own), "own row {own}, shown {shown:?}");
 }

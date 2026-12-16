@@ -51,6 +51,7 @@ impl App {
             machine: 0,
             name: n.name_of(0),
             side: 0,
+            ready: false,
         }];
         for l in &n.locals {
             if let Some(slot) = l.slot.filter(|s| n.peer.host_local(*s) && *s != 0) {
@@ -59,6 +60,7 @@ impl App {
                     machine: 0,
                     name: l.name.clone(),
                     side: 0,
+                    ready: false,
                 });
             }
         }
@@ -68,6 +70,7 @@ impl App {
                 machine: g.machine,
                 name: g.name.clone(),
                 side: 0,
+                ready: false,
             });
         }
         seats
@@ -239,7 +242,9 @@ impl App {
             GcRequest::GcGalaxy { digest, missing } => {
                 gc.lan_galaxy_report(machine, &digest, &missing);
             }
-            GcRequest::GcSide { slot, side } => gc.lan_set_remote_side(machine, slot, side, ui),
+            GcRequest::GcSide { slot, side, ready } => {
+                gc.lan_remote_pick(machine, slot, side, ready, ui)
+            }
         }
     }
 
@@ -253,6 +258,7 @@ impl App {
             machine: n.peer.machine_of(slot),
             name: n.name_of(slot),
             side: 0,
+            ready: false,
         };
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;

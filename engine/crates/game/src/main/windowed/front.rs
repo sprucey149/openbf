@@ -1383,6 +1383,11 @@ impl App {
                     galactic::GcCommandResult::LaunchBattle
                 );
             }
+            // Every seat ready on the sides screen: its start timer (front/gc_sides.rs).
+            let sides = front.menus.tick_galactic_sides(dt);
+            if let Some(ui::shell_ps2::ShellCommand::Galactic(c)) = sides {
+                launch_gc |= self.dispatch_gc_command(&mut front, c);
+            }
         }
         let end_movie = self.step_gc_end_movie(&mut front, dt);
         let mut has_movie = false;
@@ -1749,6 +1754,7 @@ impl App {
                                 name,
                                 side: 0,
                                 editable: true,
+                                ready: false,
                             });
                         }
                     }
@@ -1765,6 +1771,7 @@ impl App {
                         },
                         side: 0,
                         editable: true,
+                        ready: false,
                     }];
                 }
                 session.refresh_saves(&save_dir);

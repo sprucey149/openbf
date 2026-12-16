@@ -165,7 +165,8 @@ pub enum GcLanPhase {
     /// The host is on the setup screens; nothing to show yet.
     #[default]
     Setup,
-    /// Every seat picks a side on the sides screen; the host starts.
+    /// Every seat picks a side on the sides screen and readies; the host
+    /// starts once every seat is ready.
     Sides,
     /// The galaxy screens and battles.
     Playing,
@@ -181,6 +182,8 @@ pub struct GcLanSeat {
     pub name: String,
     /// GC side 0 or 1.
     pub side: u8,
+    /// The seat pressed Select on the sides screen (its side is then fixed).
+    pub ready: bool,
 }
 
 /// The whole battle log's counts, beside the cut log on the wire.
@@ -269,8 +272,9 @@ pub enum GcRequest {
     /// lacks (empty: it has the whole galaxy). Capped at
     /// [`GcRequest::MAX_MISSING`] entries; the host sends any chunk it lacks.
     GcGalaxy { digest: String, missing: Vec<u16> },
-    /// One of the guest machine's own seats picks a side on the sides screen.
-    GcSide { slot: u8, side: u8 },
+    /// One of the guest machine's own seats picks a side on the sides screen,
+    /// and whether it is ready.
+    GcSide { slot: u8, side: u8, ready: bool },
 }
 
 impl GcRequest {
@@ -596,15 +600,52 @@ impl GcLanHost {
         self.seats.sort_by_key(|s| s.slot);
     }
 
-    /// Move `slot` to `side`; `false` if it is not seated.
+    /// Move `slot` to `side`; `false` if it is not seated or is ready (a ready
+    /// seat's side is fixed until it deselects).
     pub fn set_side(&mut self, slot: u8, side: u8) -> bool {
-        match self.seats.iter_mut().find(|s| s.slot == slot) {
+        match self.seats.iter_mut().find(|s| s.slot == slot && !s.ready) {
             Some(s) => {
                 s.side = side.min(1);
                 true
             }
             None => false,
         }
+    }
+
+    /// Ready or deselect `slot`; `false` if it is not seated.
+    pub fn set_ready(&mut self, slot: u8, ready: bool) -> bool {
+        match self.seats.iter_mut().find(|s| s.slot == slot) {
+            Some(s) => {
+                s.ready = ready;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Machine `machine`'s pick for one of its own seats: deselect, move, then
+    /// ready, in that order. `false` if the seat is not that machine's.
+    pub fn pick(&mut self, machine: u8, slot: u8, side: u8, ready: bool) -> bool {
+        if !self.seats.iter().any(|s| s.slot == slot && s.machine == machine) {
+            return false;
+        }
+        if !ready {
+            self.set_ready(slot, false);
+        }
+        self.set_side(slot, side);
+        self.set_ready(slot, ready)
+    }
+
+    /// The sides screen opens: nobody is ready.
+    pub fn clear_ready(&mut self) {
+        for s in &mut self.seats {
+            s.ready = false;
+        }
+    }
+
+    /// Every seated human is ready: the host may start.
+    pub fn all_ready(&self) -> bool {
+        !self.seats.is_empty() && self.seats.iter().all(|s| s.ready)
     }
 
     /// A machine left: its seats go; returns the sides they were on.

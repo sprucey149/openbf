@@ -395,9 +395,9 @@ pub(in super::super) fn gc_seat_presses<Id: Copy + PartialEq>(
 /// The mouse's press on a machine with several seats, acting for `mouse_seat` (the keyboard's,
 /// [`gc_keyboard_seat`]; `pane` its local seat) over `target`. Hover writes (the cursor, the
 /// site, the highlighted marker) happen only when that seat may drive the screen
-/// ([`gc_mouse_drives`]); otherwise the press changes nothing, except on the splitscreen sides
-/// screen: a click on the mouse seat's own row flips its side, and the host seat's click on
-/// Confirm Sides starts (its Start). The press goes to [`step_gc_seats`] with the pads'.
+/// ([`gc_mouse_drives`]); otherwise the press changes nothing, except on the sides screen,
+/// where a click acts on the mouse seat's own row only ([`sides::sides_pointer_press`]).
+/// The press goes to [`step_gc_seats`] with the pads'.
 pub(in super::super) fn gc_pointer_press(
     ui: &mut GcUiState,
     session: Option<&GcSession>,
@@ -406,13 +406,16 @@ pub(in super::super) fn gc_pointer_press(
     target: ui::shell_ps2::galactic::GcTarget,
     click: bool,
 ) -> Option<GcSeatPress> {
-    use ui::shell_ps2::galactic::{press_for, GcTarget};
+    use ui::shell_ps2::galactic::press_for;
     let mut press = GcSeatPress {
         seat: mouse_seat,
         pane,
         keyboard: true,
         ..Default::default()
     };
+    if gc_focus(ui, session) == GcFocus::EachSeat {
+        return sides::sides_pointer_press(ui, press, target, click);
+    }
     if gc_mouse_drives(ui, session, mouse_seat) {
         let p = press_for(ui, target, click);
         press.input = p.input;
@@ -420,44 +423,25 @@ pub(in super::super) fn gc_pointer_press(
         press.extra = p.extra;
         return p.any().then_some(press);
     }
-    let focus = gc_focus(ui, session);
-    if focus != GcFocus::EachSeat || !click {
-        return None;
-    }
-    let row = match target {
-        GcTarget::Row(row) | GcTarget::Step { row, .. } => row,
-        _ => return None,
-    };
-    match ui.seats.get(row) {
-        // A seat's own row flips its own side.
-        Some(seat) if seat.seat == mouse_seat => press.input.confirm = true,
-        Some(_) => return None,
-        // Confirm Sides: the host seat's Start.
-        None if mouse_seat == gc_lead_seat(ui, session) => press.start = true,
-        None => return None,
-    }
-    Some(press)
+    None
 }
 
 /// Whether the mouse, acting for `mouse_seat`, drives the live screens ([`gc_pointer_press`]).
+/// On the sides screen it drives only its own row.
 pub(in super::super) fn gc_mouse_drives(
     ui: &GcUiState,
     session: Option<&GcSession>,
     mouse_seat: u8,
 ) -> bool {
     match gc_focus(ui, session) {
-        GcFocus::EachSeat => {
-            session.is_some_and(GcSession::is_lan) && mouse_seat == gc_lead_seat(ui, session)
-        }
+        GcFocus::EachSeat => false,
         f => f.lets(mouse_seat),
     }
 }
 
 /// Step the GC screen on a machine with several seats (splitscreen, or a LAN machine with
 /// further players) with each seat's own presses:
-/// - Sides: each seat flips its own side and the host seat confirms (splitscreen). On a LAN
-///   machine the first seat moves the cursor over this machine's rows as a one-player
-///   machine does, and each other seat flips its own row.
+/// - Sides: each seat changes and readies its own row ([`sides::step_gc_sides`]).
 /// - Elsewhere the presses of the seat [`gc_focus`] lets drive go to the screen as one
 ///   player's would. Every other seat's Start (the keyboard's Esc) opens its own view-only
 ///   GC menu (section 4.13); while one is open that seat's presses go to it alone. A seat
@@ -482,7 +466,7 @@ pub(in super::super) fn step_gc_seats(
         _ => None,
     };
     if focus == GcFocus::EachSeat {
-        return step_gc_sides(menus, session, lead, presses);
+        return sides::step_gc_sides(menus, lead, presses);
     }
     let mut merged = GcSeatPress::default();
     let mut menu_cmd = None;
@@ -505,42 +489,6 @@ pub(in super::super) fn step_gc_seats(
     let cmd = menus.step_galactic_with_extra(merged.input, merged.start, merged.extra);
     // Leaving (a LAN guest's Leave Game) is this machine's own choice: it comes first.
     menu_cmd.or(cmd)
-}
-
-/// The sides screen's presses ([`step_gc_seats`]).
-fn step_gc_sides(
-    menus: &mut ui::shell_ps2::ShellMenus,
-    session: Option<&GcSession>,
-    lead: u8,
-    presses: &[GcSeatPress],
-) -> Option<ui::shell_ps2::ShellCommand> {
-    use ui::shell_ps2::ShellCommand;
-    let lan = session.is_some_and(GcSession::is_lan);
-    let mut cmd = None;
-    for p in presses {
-        if lan && p.seat == lead {
-            cmd = cmd.or(menus.step_galactic_with_extra(p.input, p.start, p.extra));
-            continue;
-        }
-        let side = |m: &ui::shell_ps2::ShellMenus| {
-            m.galactic
-                .seats
-                .iter()
-                .find(|s| s.seat == p.seat)
-                .map(|s| s.side)
-        };
-        let before = side(menus);
-        let c = menus.step_galactic_sides_for_seat(p.seat, !lan && p.seat == lead, p.input, p.start);
-        cmd = cmd.or(c);
-        // LAN: the seat's own row goes to the host as the first seat's cursor sends it.
-        if let (true, Some(side)) = (lan, side(menus).filter(|s| Some(*s) != before)) {
-            cmd = cmd.or(Some(ShellCommand::Galactic(GcUiCommand::SetSeatSide {
-                seat: p.seat,
-                side,
-            })));
-        }
-    }
-    cmd
 }
 
 /// Add `p` to the presses of the seat driving the screen.
@@ -1717,7 +1665,9 @@ impl GcSession {
                     seat: s.slot,
                     name: s.name.clone(),
                     side: s.side,
-                    editable: !lan.guest || lan.my_slots.contains(&s.slot),
+                    // Each machine moves and readies only its own seats.
+                    editable: lan.my_slots.contains(&s.slot),
+                    ready: s.ready,
                 })
                 .collect();
         }
@@ -1949,26 +1899,15 @@ impl GcSession {
             }
             GcUiCommand::ConfirmSides(pairs) => {
                 if self.is_lan_host() {
-                    self.lan_confirm_sides(&pairs, ui, save_dir);
+                    self.lan_confirm_sides(ui, save_dir);
                 } else {
                     let custom = ui.custom.clone();
                     self.start_custom_game(&custom, Some(&pairs), ui, save_dir, owner_profile);
                 }
                 GcCommandResult::Stay
             }
-            GcUiCommand::SetSeatSide { seat, side } => {
-                match &mut self.driver {
-                    GcDriver::Local => {}
-                    GcDriver::LanHost(h) => {
-                        h.auth.set_side(seat, side);
-                        h.seq += 1;
-                    }
-                    GcDriver::LanPeer(p) => {
-                        if p.my_slots.contains(&seat) {
-                            p.outbox.push(GcRequest::GcSide { slot: seat, side });
-                        }
-                    }
-                }
+            GcUiCommand::SetSeats(picks) => {
+                self.set_seats(&picks);
                 GcCommandResult::Stay
             }
             GcUiCommand::SelectBody(body_id) => {
@@ -2429,6 +2368,7 @@ impl GcSession {
             return;
         };
         let first = state.active_side;
+        h.auth.clear_ready();
         for seat in h.auth.seats().to_vec() {
             h.auth
                 .set_side(seat.slot, side_of(&seat.name).unwrap_or(first));
@@ -2454,19 +2394,25 @@ impl GcSession {
         }
         ui.set_screen(GcScreen::Sides);
         self.sync_ui(ui);
+        // The seats came in with the sync: show this machine's own row.
+        ui::shell_ps2::galactic::open_on_own_row(ui);
     }
 
     /// The host starts: the seats' sides decide each side's commander (a
-    /// side with no human is the AI's), and play begins.
-    fn lan_confirm_sides(&mut self, pairs: &[(u8, u8)], ui: &mut GcUiState, save_dir: &Path) {
+    /// side with no human is the AI's), and play begins. The host's own record
+    /// decides, not the screen's pairs: it starts only once every seat there is
+    /// ready, and a ready seat's side is already fixed.
+    fn lan_confirm_sides(&mut self, ui: &mut GcUiState, save_dir: &Path) {
         let GcDriver::LanHost(h) = &mut self.driver else {
             return;
         };
         let Some(state) = self.state.as_mut() else {
             return;
         };
-        for &(slot, side) in pairs {
-            h.auth.set_side(slot, side);
+        if !h.auth.all_ready() {
+            // Not yet: the timer runs again and asks once more.
+            ui.sides_timer = None;
+            return;
         }
         h.auth.apply_controllers(state);
         h.phase = GcLanPhase::Playing;
@@ -2531,12 +2477,17 @@ impl GcSession {
             self.sync_ui(ui);
             return;
         }
+        let opens_sides = target == GcScreen::Sides;
         if target == prev {
             ui.screen = prev;
         } else {
             ui.set_screen(target);
         }
         self.sync_ui(ui);
+        if opens_sides {
+            // The seats came in with the sync: show this machine's own row.
+            ui::shell_ps2::galactic::open_on_own_row(ui);
+        }
         if ui.screen == GcScreen::GalaxyOverview {
             self.focus_selected_fleet_body(ui);
         }
@@ -2568,18 +2519,6 @@ impl GcSession {
         ui.status_message = status;
         self.lan_after_change(ui, prev);
         Ok(self.ask_launch(res))
-    }
-
-    /// The host moves a seat on the sides screen for a guest machine (its own seats only).
-    pub(in super::super) fn lan_set_remote_side(&mut self, machine: u8, slot: u8, side: u8, ui: &mut GcUiState) {
-        let GcDriver::LanHost(h) = &mut self.driver else {
-            return;
-        };
-        let own = h.auth.seats().iter().any(|s| s.slot == slot && s.machine == machine);
-        if own && h.phase == GcLanPhase::Sides && h.auth.set_side(slot, side) {
-            h.seq += 1;
-            self.sync_ui(ui);
-        }
     }
 
     /// A guest machine joined the host's campaign: its seats join the side
@@ -3036,6 +2975,9 @@ mod replay;
 
 #[path = "gc_pick.rs"]
 mod pick;
+
+#[path = "gc_sides.rs"]
+mod sides;
 
 #[cfg(test)]
 #[path = "galactic_lan_tests.rs"]
@@ -4096,6 +4038,7 @@ pub(in super::super) mod tests {
                 name: format!("P{}", seat + 1),
                 side,
                 editable: true,
+                ready: false,
             })
             .collect();
         session.sync_ui(&mut menus.galactic);
@@ -4233,7 +4176,7 @@ pub(in super::super) mod tests {
     }
 
     #[test]
-    fn gc_split_sides_each_seat_picks_its_own_side_and_the_host_confirms() {
+    fn gc_split_sides_each_seat_readies_its_own_row_and_all_ready_starts() {
         for seats in [2u8, 4] {
             let mut menus = ShellMenus::new(&|_k, en| en.to_owned());
             menus.page = Page::GalacticConquest;
@@ -4242,25 +4185,28 @@ pub(in super::super) mod tests {
                 .map(|seat| ui::shell_ps2::galactic::GcSeatAssignment {
                     seat,
                     name: format!("P{}", seat + 1),
-                    side: 0,
                     editable: true,
+                    ..Default::default()
                 })
                 .collect();
             menus.galactic.set_screen(GcScreen::Sides);
             assert_eq!(gc_focus(&menus.galactic, None), GcFocus::EachSeat);
             let last = seats - 1;
-            // The last seat flips its own side only.
+            // The last seat moves its own row only.
             let cmd = step_gc_seats(
                 &mut menus,
                 None,
                 &[seat_press(last, |p| p.input.right = true)],
             );
-            assert!(cmd.is_none());
+            assert!(matches!(
+                cmd,
+                Some(ShellCommand::Galactic(GcUiCommand::SetSeats(_)))
+            ));
             let sides: Vec<u8> = menus.galactic.seats.iter().map(|s| s.side).collect();
             let mut want = vec![0; usize::from(seats)];
             want[usize::from(last)] = 1;
             assert_eq!(sides, want);
-            // Its Start and Back neither confirm nor leave.
+            // Its Start and Back neither start nor leave.
             let cmd = step_gc_seats(
                 &mut menus,
                 None,
@@ -4271,23 +4217,25 @@ pub(in super::super) mod tests {
             );
             assert!(cmd.is_none());
             assert_eq!(menus.galactic.screen, GcScreen::Sides);
-            // Two seats in one frame each flip their own.
-            step_gc_seats(
-                &mut menus,
-                None,
-                &[
-                    seat_press(0, |p| p.input.left = true),
-                    seat_press(last, |p| p.input.confirm = true),
-                ],
-            );
-            let sides: Vec<u8> = menus.galactic.seats.iter().map(|s| s.side).collect();
-            assert_eq!((sides[0], sides[usize::from(last)]), (1, 0));
-            // The host's Start confirms everyone's picks.
-            let cmd = step_gc_seats(&mut menus, None, &[seat_press(0, |p| p.start = true)]);
+            // P1 moves; then every seat readies in one frame, every pick in one command.
+            step_gc_seats(&mut menus, None, &[seat_press(0, |p| p.input.right = true)]);
+            let all: Vec<_> = (0..seats)
+                .map(|s| seat_press(s, |p| p.input.confirm = true))
+                .collect();
+            match step_gc_seats(&mut menus, None, &all) {
+                Some(ShellCommand::Galactic(GcUiCommand::SetSeats(v))) => {
+                    assert_eq!(v.len(), usize::from(seats));
+                    assert!(v.iter().all(|p| p.ready));
+                }
+                other => panic!("{other:?}"),
+            }
+            // A second later the campaign starts with everyone's picks.
+            assert_eq!(menus.tick_galactic_sides(0.5), None);
             let mut pairs: Vec<(u8, u8)> = (0..seats).map(|s| (s, 0)).collect();
             pairs[0].1 = 1;
+            pairs[usize::from(last)].1 = 1;
             assert_eq!(
-                cmd,
+                menus.tick_galactic_sides(0.6),
                 Some(ShellCommand::Galactic(GcUiCommand::ConfirmSides(pairs)))
             );
         }
@@ -4350,6 +4298,7 @@ pub(in super::super) mod tests {
                 name: format!("P{}", seat + 1),
                 side: 0,
                 editable: true,
+                ready: false,
             })
             .collect();
         for screen in [
@@ -4574,7 +4523,7 @@ pub(in super::super) mod tests {
     }
 
     #[test]
-    fn gc_split_sides_the_host_seats_click_on_confirm_confirms() {
+    fn gc_split_sides_a_click_acts_on_the_mouse_seats_own_row_only() {
         use ui::shell_ps2::galactic::GcTarget;
         let mut menus = ShellMenus::new(&|_k, en| en.to_owned());
         menus.page = Page::GalacticConquest;
@@ -4583,30 +4532,31 @@ pub(in super::super) mod tests {
             .map(|seat| ui::shell_ps2::galactic::GcSeatAssignment {
                 seat,
                 name: format!("P{}", seat + 1),
-                side: 0,
                 editable: true,
+                ..Default::default()
             })
             .collect();
         menus.galactic.set_screen(GcScreen::Sides);
-        let confirm = GcTarget::Row(2);
-        // P2's click on Confirm does nothing; on its own row it flips its side only.
-        assert!(gc_pointer_press(&mut menus.galactic, None, 1, 1, confirm, true).is_none());
+        let change = GcTarget::Step { row: 1, right: true };
+        let state = |m: &ShellMenus| -> Vec<(u8, bool)> {
+            m.galactic.seats.iter().map(|s| (s.side, s.ready)).collect()
+        };
+        // P1 (the host seat) may not touch P2's row.
+        for t in [change, GcTarget::Row(1)] {
+            assert!(gc_pointer_press(&mut menus.galactic, None, 0, 0, t, true).is_none());
+        }
+        // P2's click beside its row changes its side; on its row it readies, then deselects.
+        let p = gc_pointer_press(&mut menus.galactic, None, 1, 1, change, true).unwrap();
+        step_gc_seats(&mut menus, None, &[p]);
+        assert_eq!(state(&menus), [(0, false), (1, false)]);
         let p = gc_pointer_press(&mut menus.galactic, None, 1, 1, GcTarget::Row(1), true).unwrap();
-        assert_eq!(step_gc_seats(&mut menus, None, &[p]), None);
-        let sides: Vec<u8> = menus.galactic.seats.iter().map(|s| s.side).collect();
-        assert_eq!(sides, [0, 1]);
-        // P1 (the host seat) may not flip P2's row, and its click on Confirm starts.
-        assert!(
-            gc_pointer_press(&mut menus.galactic, None, 0, 0, GcTarget::Row(1), true).is_none()
-        );
-        let p = gc_pointer_press(&mut menus.galactic, None, 0, 0, confirm, true).unwrap();
-        assert_eq!(
-            step_gc_seats(&mut menus, None, &[p]),
-            Some(ShellCommand::Galactic(GcUiCommand::ConfirmSides(vec![
-                (0, 0),
-                (1, 1)
-            ])))
-        );
+        step_gc_seats(&mut menus, None, &[p]);
+        assert_eq!(state(&menus), [(0, false), (1, true)]);
+        let p = gc_pointer_press(&mut menus.galactic, None, 1, 1, GcTarget::Row(1), true).unwrap();
+        step_gc_seats(&mut menus, None, &[p]);
+        assert_eq!(state(&menus), [(0, false), (1, false)]);
+        // A hover presses nothing.
+        assert!(gc_pointer_press(&mut menus.galactic, None, 1, 1, GcTarget::Row(1), false).is_none());
     }
 
     #[test]
