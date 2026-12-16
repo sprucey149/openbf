@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 mod game_files;
+mod mod_import;
 mod options;
 mod packs;
 mod play;
@@ -137,6 +138,7 @@ pub struct LauncherApp {
     macos_unwritable: bool,
     health_marked: bool,
     toast: Option<(String, Instant)>,
+    archive_import: Option<mod_import::ArchiveImport>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -254,6 +256,7 @@ impl LauncherApp {
             macos_unwritable,
             health_marked: false,
             toast: None,
+            archive_import: None,
             wake,
         };
         app.refresh_fs_state();
@@ -374,8 +377,10 @@ impl LauncherApp {
         }
     }
 
-    /// Exit paths: kill setup children before the process can end.
+    /// Exit paths: kill setup children and stop a mod import before the
+    /// process can end.
     pub fn stop_build_for_exit(&self) {
+        self.stop_archive_import_for_exit();
         if let Some(handle) = &self.build {
             handle.cancel_blocking();
         }
@@ -498,6 +503,7 @@ impl LauncherApp {
         self.poll_build();
         self.poll_mods(Some(ctx));
         self.poll_background_tasks();
+        self.poll_archive_import(ctx);
         let building = self.build.is_some();
         let updating = self.update_worker.is_busy();
         let installing_update = self.update_worker.is_installing();

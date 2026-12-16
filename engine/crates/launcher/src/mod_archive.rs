@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use zip::ZipArchive;
 
 /// Default maximum number of entries allowed in one mod archive.
@@ -45,6 +45,41 @@ pub struct ImportedMod {
     pub dest_dir: PathBuf,
     pub files: usize,
     pub bytes: u64,
+}
+
+/// Shared between a background import and the UI: a cancel flag and the
+/// bytes unpacked so far out of the archive's declared total.
+#[derive(Debug, Default)]
+pub struct ImportControl {
+    cancel: AtomicBool,
+    done_bytes: AtomicU64,
+    total_bytes: AtomicU64,
+}
+
+impl ImportControl {
+    /// Ask the import to stop; it removes its staging folder and fails.
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// (bytes unpacked, declared total); the total is 0 until checked.
+    pub fn progress(&self) -> (u64, u64) {
+        (
+            self.done_bytes.load(Ordering::Relaxed),
+            self.total_bytes.load(Ordering::Relaxed),
+        )
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.is_cancelled() {
+            bail!("import cancelled");
+        }
+        Ok(())
+    }
 }
 
 /// RAII cleanup guard for the hidden staging folder inside mods/.
@@ -92,6 +127,17 @@ pub fn import_zip_mod_with_limits(
     mods_dir: &Path,
     limits: ArchiveLimits,
 ) -> Result<ImportedMod> {
+    import_zip_mod_controlled(archive_path, mods_dir, limits, &ImportControl::default())
+}
+
+/// Import as import_zip_mod_with_limits, reporting progress to control and
+/// stopping (with nothing left behind) once control is cancelled.
+pub fn import_zip_mod_controlled(
+    archive_path: &Path,
+    mods_dir: &Path,
+    limits: ArchiveLimits,
+    control: &ImportControl,
+) -> Result<ImportedMod> {
     if !archive_path.is_file() {
         bail!("archive does not exist: {}", archive_path.display());
     }
@@ -128,6 +174,7 @@ pub fn import_zip_mod_with_limits(
     let mut declared_total: u64 = 0;
 
     for idx in 0..entry_count {
+        control.check()?;
         let entry = archive
             .by_index(idx)
             .with_context(|| format!("reading ZIP entry #{idx}"))?;
@@ -201,6 +248,8 @@ pub fn import_zip_mod_with_limits(
     }
 
     // Pass 2: unpack into hidden staging dir with live decompressed byte cap.
+    control.total_bytes.store(declared_total, Ordering::Relaxed);
+    control.check()?;
     let staging = StagingDir::create(mods_dir)?;
     let staged_payload = staging.path().join("payload");
     fs::create_dir_all(&staged_payload)?;
@@ -233,6 +282,7 @@ pub fn import_zip_mod_with_limits(
             File::create(&target).with_context(|| format!("creating file {}", target.display()))?;
         let mut entry_bytes: u64 = 0;
         loop {
+            control.check()?;
             let n = reader.read(&mut buf)?;
             if n == 0 {
                 break;
@@ -245,6 +295,7 @@ pub fn import_zip_mod_with_limits(
                 );
             }
             out.write_all(&buf[..n])?;
+            control.done_bytes.fetch_add(n as u64, Ordering::Relaxed);
         }
         out.flush()?;
         total_bytes += entry_bytes;
@@ -252,6 +303,7 @@ pub fn import_zip_mod_with_limits(
 
     // Atomically move the completed mod folder into mods/<folder_name>.
     let dest_dir = mods_dir.join(&folder_name);
+    control.check()?;
     if has_existing_folder_ci(mods_dir, &folder_name)? {
         bail!("a mod folder named '{folder_name}' already exists in mods/");
     }
@@ -405,55 +457,6 @@ fn join_components(base: &Path, parts: &[String]) -> PathBuf {
         out.push(part);
     }
     out
-}
-
-#[cfg(feature = "gui")]
-impl crate::ui::LauncherApp {
-    /// Import a mod .zip archive into the launcher's mods folder, refresh
-    /// discovery, and show a toast describing the result.
-    pub fn import_mod_archive(&mut self, archive_path: &Path) -> Result<ImportedMod> {
-        let mods_dir = self.paths.mods_dir();
-        match import_zip_mod(archive_path, &mods_dir) {
-            Ok(imported) => {
-                self.refresh_fs_state();
-                self.show_toast(format!(
-                    "Imported mod '{}' ({} files).",
-                    imported.folder_name, imported.files
-                ));
-                Ok(imported)
-            }
-            Err(err) => {
-                self.show_toast(format!("Could not import archive: {err}"));
-                Err(err)
-            }
-        }
-    }
-
-    pub(crate) fn draw_mods_footer_actions(&mut self, ui: &mut egui::Ui, mods_dir: &Path) {
-        use crate::paths::open_folder;
-        use crate::ui::{flat_button, pick_mod_archive};
-        use egui::{Align, Layout, Vec2};
-
-        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                if flat_button(ui, "Open Mods Folder", Vec2::new(124.0, 26.0), true) {
-                    if let Err(e) = open_folder(mods_dir) {
-                        self.show_toast(format!("Could not open mods folder: {e}"));
-                    }
-                }
-                if flat_button(ui, "Import Archive...", Vec2::new(118.0, 26.0), true) {
-                    if let Some(path) = pick_mod_archive("Import Mod Archive (.zip)") {
-                        let _ = self.import_mod_archive(&path);
-                    }
-                }
-                if flat_button(ui, "Refresh", Vec2::new(72.0, 26.0), true) {
-                    self.refresh_fs_state();
-                }
-            });
-        });
-    }
 }
 
 #[cfg(test)]
@@ -783,95 +786,31 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
-    #[cfg(feature = "gui")]
     #[test]
-    fn ui_mods_shows_import_archive_button_and_discovers_imported_zip() {
-        use crate::paths::LauncherPaths;
-        use crate::ui::{LauncherApp, Page, WINDOW_HEIGHT, WINDOW_WIDTH};
-        use egui::{Pos2, Rect, Vec2};
-        use std::env::consts::EXE_SUFFIX;
-        use std::time::{Duration, Instant};
-
-        fn collect_texts(shape: &egui::epaint::Shape, out: &mut Vec<(String, Rect)>) {
-            match shape {
-                egui::epaint::Shape::Text(t) => {
-                    out.push((t.galley.text().to_owned(), t.visual_bounding_rect()));
-                }
-                egui::epaint::Shape::Vec(v) => {
-                    for s in v {
-                        collect_texts(s, out);
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        let dir = temp_root("ui-import");
-        let mut paths =
-            LauncherPaths::from_exe(&dir.join(format!("openbf-launcher{EXE_SUFFIX}")), None);
-        paths.checkout_root = Some(dir.clone());
-
-        let zip_path = dir.join("ZipMod.zip");
-        // Minimal valid ucfb container with a single tex_ chunk so discovery sees a legacy mod.
-        let mut ucfb = Vec::new();
-        let mut inner = Vec::new();
-        inner.extend_from_slice(b"NAME");
-        inner.extend_from_slice(&5u32.to_le_bytes());
-        inner.extend_from_slice(b"test\0\0\0\0");
-        let mut tex = Vec::new();
-        tex.extend_from_slice(b"tex_");
-        tex.extend_from_slice(&(inner.len() as u32).to_le_bytes());
-        tex.extend_from_slice(&inner);
-        ucfb.extend_from_slice(b"ucfb");
-        ucfb.extend_from_slice(&(tex.len() as u32).to_le_bytes());
-        ucfb.extend_from_slice(&tex);
+    fn controlled_import_reports_progress_and_cancel_leaves_nothing() {
+        let root = temp_root("control");
+        let mods = root.join("mods");
+        let zip_path = root.join("Big.zip");
+        let data = vec![7u8; 200_000];
         write_zip(
             &zip_path,
-            &[("ZipMod/data/_LVL_PC/SIDE/all.lvl", &ucfb, None)],
+            &[("Big/a.lvl", &data, None), ("Big/b.lvl", &data, None)],
         );
 
-        let mut app = LauncherApp::new(paths, || {});
-        app.page = Page::Mods;
-        let ctx = egui::Context::default();
-        LauncherApp::configure_style(&ctx);
-        let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(
-                Pos2::ZERO,
-                Vec2::new(WINDOW_WIDTH, WINDOW_HEIGHT),
-            )),
-            ..Default::default()
-        };
+        let control = ImportControl::default();
+        control.cancel();
+        let err = import_zip_mod_controlled(&zip_path, &mods, ArchiveLimits::default(), &control)
+            .unwrap_err();
+        assert!(format!("{err}").contains("cancelled"), "{err}");
+        assert!(list_entries(&mods).is_empty());
 
-        let imported = app.import_mod_archive(&zip_path).expect("import zip");
-        assert_eq!(imported.folder_name, "ZipMod");
-
-        // Wait for background scan to pick up the newly unpacked mod folder.
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut rendered = Vec::new();
-        while Instant::now() < deadline {
-            let out = ctx.run(input.clone(), |ctx| {
-                let _ = app.ui(ctx);
-            });
-            rendered.clear();
-            for clipped in &out.shapes {
-                collect_texts(&clipped.shape, &mut rendered);
-            }
-            if rendered.iter().any(|(t, _)| t == "ZipMod") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-
-        let import_btn = rendered
-            .iter()
-            .find(|(t, _)| t == "Import Archive...")
-            .expect("Import Archive... button rendered")
-            .1;
-        assert!(import_btn.center().y > WINDOW_HEIGHT - 80.0);
-        assert!(
-            rendered.iter().any(|(t, _)| t == "ZipMod"),
-            "imported ZIP mod must appear on Mods page"
-        );
-        let _ = fs::remove_dir_all(&dir);
+        let control = ImportControl::default();
+        let imported =
+            import_zip_mod_controlled(&zip_path, &mods, ArchiveLimits::default(), &control)
+                .unwrap();
+        assert_eq!(imported.bytes, 400_000);
+        assert_eq!(control.progress(), (400_000, 400_000));
+        assert_eq!(list_entries(&mods), vec!["Big".to_owned()]);
+        let _ = fs::remove_dir_all(&root);
     }
 }

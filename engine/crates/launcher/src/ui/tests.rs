@@ -607,3 +607,134 @@ fn one_update_banner_on_play_and_only_a_link_in_options() {
         .any(|t| t == "openbf v9.9.0 is installed - Restart to finish"));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A zip holding one small legacy mod folder named ZipMod.
+fn write_mod_zip(path: &std::path::Path) {
+    use std::io::Write;
+    let mut inner = Vec::new();
+    inner.extend_from_slice(b"NAME");
+    inner.extend_from_slice(&5u32.to_le_bytes());
+    inner.extend_from_slice(b"test\0\0\0\0");
+    let mut tex = b"tex_".to_vec();
+    tex.extend_from_slice(&(inner.len() as u32).to_le_bytes());
+    tex.extend_from_slice(&inner);
+    let mut ucfb = b"ucfb".to_vec();
+    ucfb.extend_from_slice(&(tex.len() as u32).to_le_bytes());
+    ucfb.extend_from_slice(&tex);
+    let mut w = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    w.start_file(
+        "ZipMod/data/_LVL_PC/SIDE/all.lvl",
+        zip::write::FileOptions::default(),
+    )
+    .unwrap();
+    w.write_all(&ucfb).unwrap();
+    w.finish().unwrap();
+}
+
+/// Draw frames until the archive import has reported its result.
+fn wait_for_import(app: &mut LauncherApp, ctx: &egui::Context) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while app.is_importing_mod_archive() {
+        assert!(Instant::now() < deadline, "import did not finish");
+        let _ = frame_texts(app, ctx);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn toast_text(app: &LauncherApp) -> String {
+    app.toast
+        .as_ref()
+        .map(|(t, _)| t.clone())
+        .unwrap_or_default()
+}
+
+#[test]
+fn zip_import_runs_off_the_ui_thread_while_frames_keep_drawing() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = std::env::temp_dir().join(format!("openbf_zip_thread_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+    paths.checkout_root = Some(dir.clone());
+    let zip_path = dir.join("ZipMod.zip");
+    write_mod_zip(&zip_path);
+    let mut app = LauncherApp::new(paths, || {});
+    app.page = Page::Mods;
+    let ctx = egui::Context::default();
+    LauncherApp::configure_style(&ctx);
+
+    // The worker waits on hold; were the import on this thread, the call
+    // below could never return.
+    let hold = Arc::new(AtomicBool::new(true));
+    app.spawn_archive_import(zip_path, Some(Arc::clone(&hold)));
+    assert!(app.is_importing_mod_archive());
+    for _ in 0..5 {
+        let texts = frame_texts(&mut app, &ctx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Importing ZipMod.zip: checking archive..."),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == "Cancel"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Import Archive..."), "{texts:?}");
+    }
+    assert!(!app.paths.mods_dir().join("ZipMod").exists());
+
+    hold.store(false, Ordering::SeqCst);
+    wait_for_import(&mut app, &ctx);
+    assert_eq!(toast_text(&app), "Imported mod 'ZipMod' (1 file).");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let texts = frame_texts(&mut app, &ctx);
+        if texts.iter().any(|t| t == "ZipMod") {
+            assert!(!texts.iter().any(|t| t.starts_with("Importing ")));
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "imported mod not listed: {texts:?}"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn zip_import_cancel_and_errors_reach_the_player() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = std::env::temp_dir().join(format!("openbf_zip_cancel_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+    let zip_path = dir.join("ZipMod.zip");
+    write_mod_zip(&zip_path);
+    let mut app = LauncherApp::new(paths, || {});
+    app.page = Page::Mods;
+    let ctx = egui::Context::default();
+    LauncherApp::configure_style(&ctx);
+
+    let hold = Arc::new(AtomicBool::new(true));
+    app.spawn_archive_import(zip_path, Some(Arc::clone(&hold)));
+    let _ = click_text(&mut app, &ctx, "Cancel");
+    assert!(frame_texts(&mut app, &ctx)
+        .iter()
+        .any(|t| t == "Cancelling..."));
+    hold.store(false, Ordering::SeqCst);
+    wait_for_import(&mut app, &ctx);
+    assert_eq!(toast_text(&app), "Import cancelled.");
+    let mods = app.paths.mods_dir();
+    let left: Vec<_> = std::fs::read_dir(&mods)
+        .map(|rd| rd.filter_map(Result::ok).map(|e| e.file_name()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+
+    let bad = dir.join("Bad.zip");
+    std::fs::write(&bad, b"not a zip").unwrap();
+    app.start_mod_archive_import(&bad);
+    wait_for_import(&mut app, &ctx);
+    let toast = toast_text(&app);
+    assert!(toast.starts_with("Could not import archive: "), "{toast}");
+    assert!(frame_texts(&mut app, &ctx).contains(&toast));
+    let _ = std::fs::remove_dir_all(&dir);
+}

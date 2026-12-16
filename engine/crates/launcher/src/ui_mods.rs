@@ -2,7 +2,7 @@
 //! legacy Battlefront II content mods with manual priority load order.
 //!
 //! Filesystem `openbf_data/mods/` is the sole source of truth. Import
-//! Archive (mod_archive.rs) only unpacks a .zip into it; no wizard.
+//! Archive (ui/mod_import.rs, mod_archive.rs) only unpacks a .zip into it.
 
 use crate::config::GraphicsApi;
 use crate::mods_worker::{DiscoveredModState, ModsEnv};
