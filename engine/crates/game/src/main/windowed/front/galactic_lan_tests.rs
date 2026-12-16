@@ -163,6 +163,17 @@ impl Lan {
         Self::press(&mut guest.session, &mut guest.ui, &guest.save_dir, edges)
     }
 
+    /// Skip, then End Turn on the summary it opened (if it did), on the host or guest `g`.
+    fn host_end_turn(&mut self) -> Option<GcCommandResult> {
+        self.host_press(game::kbm::MENU_SQUARE);
+        (self.hui.screen == GcScreen::TurnSummary).then(|| self.host_press(16))?
+    }
+
+    fn guest_end_turn(&mut self, g: usize) -> Option<GcCommandResult> {
+        self.guest_press(g, game::kbm::MENU_SQUARE);
+        (self.guests[g].ui.screen == GcScreen::TurnSummary).then(|| self.guest_press(g, 16))?
+    }
+
     /// The host applies one request, as `App::gc_lan_request` does.
     fn host_take(&mut self, machine: u8, req: GcRequest) {
         match req {
@@ -301,10 +312,10 @@ fn a_guest_commands_its_side_by_pad_alone_over_a_lossy_link() {
     assert!(lan.hui.can_act);
     assert!(!lan.guests[0].ui.can_act);
     assert_eq!(lan.guests[0].ui.waiting_for.as_deref(), Some("Host"));
-    assert_eq!(lan.guest_press(0, game::kbm::MENU_SQUARE), None);
+    assert_eq!(lan.guest_end_turn(0), None);
     let turn = lan.host.state.as_ref().unwrap().turn;
     assert_eq!(
-        lan.host_press(game::kbm::MENU_SQUARE),
+        lan.host_end_turn(),
         Some(GcCommandResult::Stay)
     );
     // The guest's side now: it commands, the host watches.
@@ -314,7 +325,7 @@ fn a_guest_commands_its_side_by_pad_alone_over_a_lossy_link() {
     assert!(!lan.hui.can_act);
     assert_eq!(lan.hui.waiting_for.as_deref(), Some("Guest"));
     assert_eq!(
-        lan.host_press(game::kbm::MENU_SQUARE),
+        lan.host_end_turn(),
         None,
         "a watcher ended a turn"
     );
@@ -325,7 +336,7 @@ fn a_guest_commands_its_side_by_pad_alone_over_a_lossy_link() {
         GcFocus::Seat(1)
     );
     let turn = lan.host.state.as_ref().unwrap().turn;
-    lan.guest_press(0, game::kbm::MENU_SQUARE);
+    lan.guest_end_turn(0);
     assert!(lan.run_until(5.0, |l| l.host.state.as_ref().unwrap().turn > turn));
     assert_eq!(lan.host.state.as_ref().unwrap().active_side, first);
     assert!(lan.run_until(10.0, Lan::synced));
@@ -408,7 +419,7 @@ fn co_op_sides_fight_the_ai_which_plays_on_the_host() {
     assert_eq!(state.sides[1].controller, SideController::Ai);
     assert!(lan.run_until(30.0, Lan::synced));
     let turn = lan.host.state.as_ref().unwrap().turn;
-    lan.host_press(game::kbm::MENU_SQUARE);
+    lan.host_end_turn();
     // The AI's turn ran on the host: side 0 again, or a battle it started.
     let state = lan.host.state.as_ref().unwrap();
     assert!(state.turn >= turn + 2 || state.pending.is_some());
@@ -429,7 +440,7 @@ fn on_a_two_player_guest_only_the_commander_seat_drives() {
     }
     lan.host_confirms();
     assert!(lan.run_until(30.0, Lan::synced));
-    lan.host_press(game::kbm::MENU_SQUARE);
+    lan.host_end_turn();
     assert!(lan.run_until(10.0, Lan::synced));
     let g = &lan.guests[0];
     assert!(g.ui.can_act);
@@ -597,7 +608,7 @@ fn a_two_player_guest_watches_a_remote_turn_with_no_local_action_focus() {
     assert!(gc_mouse_drives(&g.ui, Some(&g.session), 1));
     assert!(!gc_mouse_drives(&g.ui, Some(&g.session), 2));
     // The host acts all along.
-    lan.host_press(game::kbm::MENU_SQUARE);
+    lan.host_end_turn();
     assert!(lan.host.state.as_ref().unwrap().turn > turn);
     assert!(lan.run_until(10.0, Lan::synced));
     lan.guest_seats(0, &[]);
@@ -611,7 +622,7 @@ fn a_two_player_guest_watches_a_remote_turn_with_no_local_action_focus() {
 #[test]
 fn on_a_two_player_guest_only_the_commander_acts_while_a_view_menu_is_open() {
     let mut lan = two_player_guest("ann");
-    lan.host_press(game::kbm::MENU_SQUARE);
+    lan.host_end_turn();
     assert!(lan.run_until(10.0, Lan::synced));
     let g = &lan.guests[0];
     assert!(g.ui.can_act);
@@ -634,8 +645,10 @@ fn on_a_two_player_guest_only_the_commander_acts_while_a_view_menu_is_open() {
     assert!(gc_mouse_drives(&g.ui, Some(&g.session), 1));
     assert!(!gc_mouse_drives(&g.ui, Some(&g.session), 2));
     // Ann ends the turn with Ben's menu open.
+    lan.guest_seats(0, &[press(1, 0, |p| p.extra.end_turn = true)]);
+    assert_eq!(lan.guests[0].ui.screen, GcScreen::TurnSummary);
     assert_eq!(
-        lan.guest_seats(0, &[press(1, 0, |p| p.extra.end_turn = true)]),
+        lan.guest_seats(0, &[press(1, 0, |p| p.input.confirm = true)]),
         Some(GcCommandResult::Stay)
     );
     assert!(lan.run_until(5.0, |l| l.host.state.as_ref().unwrap().turn > turn));

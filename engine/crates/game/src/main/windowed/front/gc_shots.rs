@@ -315,6 +315,20 @@ fn gc_shared_renderer_shots() {
     m.galactic.galaxy_zoom_out = true;
     s.gc("13b_gc_galaxy_zoom0", &mut m, &session);
     m.galactic.galaxy_zoom_out = false;
+    // Skip on the map: the turn summary over the Zoom 0 galaxy (frame 10).
+    let skip = ui::shell_ps2::galactic::GcExtraInput {
+        end_turn: true,
+        ..Default::default()
+    };
+    m.step_galactic_with_extra(ui::menu::MenuInput::default(), false, skip);
+    assert_eq!(m.galactic.screen, GcScreen::TurnSummary);
+    s.gc("13c_gc_turn_summary", &mut m, &session);
+    let back = ui::menu::MenuInput {
+        back: true,
+        ..Default::default()
+    };
+    m.step_galactic_with_extra(back, false, Default::default());
+    assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
 
     // The body view on the selected fleet's body (its sites beside the globe).
     let fleet_body = m

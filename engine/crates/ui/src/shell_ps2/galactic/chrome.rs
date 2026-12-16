@@ -75,7 +75,7 @@ pub(crate) const PLAYER_STRIP: [f32; 4] = [80.0, STRIP_Y[0], 432.0, STRIP_Y[1]];
 
 /// The corner prompts' centre lines: 15 and 34 above the safe bottom
 /// (main.f40 pc 487-531).
-const PROMPT_Y: [f32; 2] = [SAFE_BOTTOM - 15.0, SAFE_BOTTOM - 34.0];
+pub(crate) const PROMPT_Y: [f32; 2] = [SAFE_BOTTOM - 15.0, SAFE_BOTTOM - 34.0];
 
 /// Flipped bottom bar textures used by the L1/R1 shoulder tabs
 /// (`ifs_freeform_main` main.f40 pc 288-291, 349-352).

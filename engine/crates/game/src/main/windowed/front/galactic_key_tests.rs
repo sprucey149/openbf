@@ -200,3 +200,29 @@ fn a_new_fleet_can_move_with_the_keyboard() {
     }
     panic!("no planet offered Move Fleet after the build");
 }
+
+#[test]
+fn skip_shows_the_summary_and_only_its_end_turn_ends_the_turn() {
+    let mut r = Rig::new("summary");
+    r.key(KeyCode::Enter);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+    let turn = |r: &Rig| r.session.state.as_ref().unwrap().turn;
+    let before = turn(&r);
+    // Space (the map's Skip) opens the summary; Backspace returns to the map.
+    assert_eq!(r.key(KeyCode::Space), None);
+    assert_eq!(r.screen(), GcScreen::TurnSummary);
+    assert_eq!(r.key(KeyCode::Backspace), None);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+    assert_eq!(turn(&r), before);
+    // Escape there pauses; Escape again returns to the summary.
+    r.key(KeyCode::Space);
+    r.key(KeyCode::Escape);
+    assert_eq!(r.screen(), GcScreen::GcPause);
+    r.key(KeyCode::Escape);
+    assert_eq!(r.screen(), GcScreen::TurnSummary);
+    assert_eq!(turn(&r), before);
+    // Enter is End Turn: the AI plays and the next turn comes back.
+    assert_eq!(r.key(KeyCode::Enter), Some(GcUiCommand::SkipTurn));
+    assert!(turn(&r) > before);
+    assert_ne!(r.screen(), GcScreen::TurnSummary);
+}

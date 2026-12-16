@@ -59,6 +59,10 @@ pub enum GcTarget {
         seat: u8,
         row: usize,
     },
+    /// A corner prompt a click presses: Accept, or Back.
+    Prompt {
+        accept: bool,
+    },
 }
 
 /// The pointer's press for the step code: menu edges, GC extras and Start.
@@ -174,6 +178,7 @@ pub fn gc_target_at(
                 .and_then(|(_, b)| gc.bodies.iter().position(|s| s.id == b.id))
                 .map(GcTarget::Body)
         }
+        GcPage::Summary => super::summary::summary_target_at(body, gc, &m.back, point, size),
         GcPage::Body { list, action, bar } => {
             let c = centre_units(point, size);
             if action.is_some() && inside(bar, c) {
@@ -383,6 +388,10 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
             p.input.confirm = click;
         }
         GcTarget::Delete => p.extra.delete = click,
+        GcTarget::Prompt { accept } => {
+            p.input.confirm = click && accept;
+            p.input.back = click && !accept;
+        }
         GcTarget::More { down } => {
             p.input.up = click && !down;
             p.input.down = click && down;

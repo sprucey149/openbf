@@ -239,6 +239,8 @@ pub(crate) enum GcPage {
     List(ListView),
     /// The galaxy overview: BF2 letterboxed GC chrome, markers and lanes (`draw`).
     Galaxy,
+    /// The turn summary over the Zoom 0 galaxy (`summary`).
+    Summary,
     /// The body view: PS2 `ifs_freeform_focus` chrome + optional multi-site list.
     Body {
         list: ListView,
@@ -313,6 +315,7 @@ pub(crate) fn gc_page(gc: &GcUiState, back: &str, select: &str) -> GcPage {
         GcScreen::CustomSetup => GcPage::Values(custom_setup(gc)),
         GcScreen::Sides => GcPage::Sides,
         GcScreen::GalaxyOverview => GcPage::Galaxy,
+        GcScreen::TurnSummary => GcPage::Summary,
         GcScreen::BodyView => body_view(gc, back, select),
         GcScreen::Purchase => GcPage::Purchase,
         GcScreen::CardPick => GcPage::CardPick,

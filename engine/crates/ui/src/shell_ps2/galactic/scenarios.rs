@@ -70,10 +70,12 @@ pub fn stock_scenarios() -> Vec<GcScenarioOption> {
 }
 
 impl GcUiState {
-    /// The default state with the stock scenarios titled by `text(key, fallback)`.
+    /// The default state with the stock scenarios titled by `text(key, fallback)`
+    /// and the turn summary texts looked up the same way.
     pub fn with_texts(text: &dyn Fn(&str, &str) -> String) -> Self {
         Self {
             scenarios: stock_scenarios_with(text),
+            summary_texts: super::summary::GcSummaryTexts::new(text),
             ..Self::default()
         }
     }

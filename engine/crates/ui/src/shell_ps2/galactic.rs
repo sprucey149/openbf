@@ -38,6 +38,8 @@ pub enum GcScreen {
     GcPause,
     /// List of `.gcs` saves with badges (scenario/era/turn/splitscreen/missing mods).
     Saves,
+    /// The turn summary before the turn ends (`ifs_freeform_summary`, [`summary`]).
+    TurnSummary,
 }
 
 /// Victory rule selectable in Custom Setup (§4.3).
@@ -551,6 +553,8 @@ pub struct GcUiState {
     /// The AI's turn plays out on the map (`ifs_freeform_ai`): Select
     /// hurries it, Start still pauses, nothing else acts.
     pub replaying: bool,
+    /// The turn summary's texts ([`summary::GcSummaryTexts`]).
+    pub summary_texts: GcSummaryTexts,
 }
 
 impl Default for GcUiState {
@@ -611,6 +615,7 @@ impl Default for GcUiState {
             focus_name: None,
             view_menus: Vec::new(),
             replaying: false,
+            summary_texts: GcSummaryTexts::default(),
         }
     }
 }
@@ -622,6 +627,7 @@ impl GcUiState {
         matches!(
             self.screen,
             GcScreen::GalaxyOverview
+                | GcScreen::TurnSummary
                 | GcScreen::BodyView
                 | GcScreen::Purchase
                 | GcScreen::CardPick
@@ -794,7 +800,10 @@ pub fn step_state(
     // Keyboard Enter also carries Start (kbm::menu_bits): Accept never pauses.
     // Escape pauses on the galaxy screens; Backspace stays Back.
     let pause = extra.pause
-        && matches!(gc.screen, GcScreen::GalaxyOverview | GcScreen::BodyView | GcScreen::GcPause);
+        && matches!(
+            gc.screen,
+            GcScreen::GalaxyOverview | GcScreen::TurnSummary | GcScreen::BodyView | GcScreen::GcPause
+        );
     let start = (start && !input.confirm) || pause;
     let input = MenuInput { back: input.back && !pause, ..input };
     match gc.screen {
@@ -809,6 +818,7 @@ pub fn step_state(
         GcScreen::CampaignEnd => step_campaign_end(input, start),
         GcScreen::GcPause => step_gc_pause(gc, input, start),
         GcScreen::Saves => step_saves(gc, input, extra),
+        GcScreen::TurnSummary => step_turn_summary(gc, input, start),
     }
 }
 
@@ -1068,8 +1078,9 @@ fn step_galaxy_overview(
             );
         }
     }
+    // Skip opens the turn summary; its Accept ends the turn.
     if extra.end_turn && gc.can_act {
-        return (Some(GcUiCommand::SkipTurn), false, Some(MenuSound::Accept));
+        return open_summary(gc);
     }
     if let Some(i) = extra.select_body.filter(|&i| i < gc.bodies.len()) {
         if i == gc.selected_body {
@@ -1311,73 +1322,6 @@ fn step_gc_pause(
     }
 }
 
-/// Open `seat`'s view-only menu (none twice), on Resume.
-pub fn open_view_menu(gc: &mut GcUiState, seat: u8, pane: u8, name: String) -> Option<MenuSound> {
-    if gc.view_menus.iter().any(|m| m.seat == seat) {
-        return None;
-    }
-    gc.view_menus.push(GcViewMenu {
-        seat,
-        pane,
-        name,
-        cursor: 0,
-    });
-    Some(MenuSound::Select)
-}
-
-/// One press on `seat`'s open view-only menu. B or Start closes it, Up / Down move among the
-/// rows that can be chosen, A on Resume closes it and on Leave Game asks to leave (the
-/// guest's Quit, `QuitToShell`).
-pub fn step_view_menu(
-    gc: &mut GcUiState,
-    seat: u8,
-    input: MenuInput,
-    start: bool,
-) -> (Option<GcUiCommand>, Option<MenuSound>) {
-    let rows = gc_view_menu_rows(gc);
-    let Some(i) = gc.view_menus.iter().position(|m| m.seat == seat) else {
-        return (None, None);
-    };
-    if input.back || (start && !input.confirm) {
-        gc.view_menus.remove(i);
-        return (None, Some(MenuSound::Exit));
-    }
-    let live: Vec<usize> = (0..rows.len()).filter(|&r| rows[r].1).collect();
-    let at = live.iter().position(|&r| r == gc.view_menus[i].cursor).unwrap_or(0);
-    if input.up || input.down {
-        let next = wrap_step(at, live.len(), if input.up { -1 } else { 1 });
-        gc.view_menus[i].cursor = live[next];
-        return (None, Some(MenuSound::Select));
-    }
-    if !input.confirm {
-        return (None, None);
-    }
-    pick_view_menu_row(gc, seat, live[at])
-}
-
-/// Choose `row` on `seat`'s view-only menu (pad A or a click); disabled rows do nothing.
-pub fn pick_view_menu_row(
-    gc: &mut GcUiState,
-    seat: u8,
-    row: usize,
-) -> (Option<GcUiCommand>, Option<MenuSound>) {
-    let rows = gc_view_menu_rows(gc);
-    let Some(i) = gc.view_menus.iter().position(|m| m.seat == seat) else {
-        return (None, None);
-    };
-    match rows.get(row) {
-        Some((GC_MENU_LEAVE, true)) => {
-            gc.view_menus.clear();
-            (Some(GcUiCommand::QuitToShell), Some(MenuSound::Accept))
-        }
-        Some((_, true)) => {
-            gc.view_menus.remove(i);
-            (None, Some(MenuSound::Accept))
-        }
-        _ => (None, None),
-    }
-}
-
 impl ShellMenus {
     /// Step `Page::GalacticConquest` using standard `MenuInput` + `start`.
     pub(super) fn step_galactic(&mut self, input: MenuInput, start: bool) -> Option<ShellCommand> {
@@ -1417,58 +1361,6 @@ impl ShellMenus {
 }
 
 impl ShellMenus {
-    /// Open `seat`'s view-only GC menu ([`open_view_menu`]).
-    pub fn open_galactic_view_menu(&mut self, seat: u8, pane: u8, name: String) {
-        if let Some(sound) = open_view_menu(&mut self.galactic, seat, pane, name) {
-            self.cues.play(sound);
-        }
-    }
-
-    /// One press on `seat`'s view-only GC menu ([`step_view_menu`]).
-    pub fn step_galactic_view_menu(
-        &mut self,
-        seat: u8,
-        input: MenuInput,
-        start: bool,
-    ) -> Option<ShellCommand> {
-        let (cmd, cue) = step_view_menu(&mut self.galactic, seat, input, start);
-        if let Some(sound) = cue {
-            self.cues.play(sound);
-        }
-        cmd.map(ShellCommand::Galactic)
-    }
-
-    /// A pointer on row `row` of `seat`'s view-only GC menu: hover moves its
-    /// cursor there (a live row only), a click chooses it
-    /// ([`pick_view_menu_row`]).
-    pub fn point_galactic_view_menu(
-        &mut self,
-        seat: u8,
-        row: usize,
-        click: bool,
-    ) -> Option<ShellCommand> {
-        let live = gc_view_menu_rows(&self.galactic)
-            .get(row)
-            .is_some_and(|r| r.1);
-        let menu = self
-            .galactic
-            .view_menus
-            .iter_mut()
-            .find(|m| m.seat == seat)?;
-        if !live {
-            return None;
-        }
-        menu.cursor = row;
-        if !click {
-            return None;
-        }
-        let (cmd, cue) = pick_view_menu_row(&mut self.galactic, seat, row);
-        if let Some(sound) = cue {
-            self.cues.play(sound);
-        }
-        cmd.map(ShellCommand::Galactic)
-    }
-
     /// Splitscreen `GcScreen::Sides`: one seat's own press ([`step_sides_for_seat`]).
     pub fn step_galactic_sides_for_seat(
         &mut self,
@@ -1498,7 +1390,9 @@ mod hit;
 mod saves;
 mod scenarios;
 mod shop;
+mod summary;
 mod view;
+mod view_menu;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
 pub use saves::{SaveAsk, SaveAskKind};
@@ -1507,11 +1401,16 @@ use saves::step_saves;
 pub use shop::{sort_units, UNIT_ORDER};
 use shop::{step_card_pick, step_purchase};
 pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
+pub use view_menu::{open_view_menu, pick_view_menu_row, step_view_menu};
+pub use summary::{summary_counts, summary_lines, GcSummaryCounts, GcSummaryTexts};
+use summary::{open_summary, step_turn_summary};
 
 #[cfg(test)]
 mod bodies_tests;
 #[cfg(test)]
 mod shop_tests;
+#[cfg(test)]
+mod summary_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

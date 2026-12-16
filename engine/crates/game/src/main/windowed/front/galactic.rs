@@ -4003,10 +4003,12 @@ pub(in super::super) mod tests {
         assert_eq!(press(&mut session, &mut ui, 0), None);
         assert_eq!(session.state.as_ref().unwrap().turn, turn);
 
-        assert_eq!(
-            press(&mut session, &mut ui, game::kbm::MENU_SQUARE),
-            Some(GcCommandResult::Stay)
-        );
+        // Square opens the turn summary: the turn has not ended yet.
+        assert_eq!(press(&mut session, &mut ui, game::kbm::MENU_SQUARE), None);
+        assert_eq!(ui.screen, GcScreen::TurnSummary);
+        assert_eq!(session.state.as_ref().unwrap().turn, turn);
+        // Its End Turn (Accept) ends it.
+        assert_eq!(press(&mut session, &mut ui, 16), Some(GcCommandResult::Stay));
         // The human side passed and the AI side took its turn: back to the
         // human, or the card pick for a battle the AI started.
         let state = session.state.as_ref().unwrap();
@@ -4095,6 +4097,13 @@ pub(in super::super) mod tests {
         seat_press(seat, |p| p.extra.end_turn = true)
     }
 
+    /// `seat` presses Skip, then End Turn on the summary it opened (if it did).
+    fn end_turn_step(s: &mut GcSession, m: &mut ShellMenus, dir: &Path, seat: u8) -> Option<GcUiCommand> {
+        split_step(s, m, dir, &[end_turn(seat)]);
+        let accept = seat_press(seat, |p| p.input.confirm = true);
+        (m.galactic.screen == GcScreen::TurnSummary).then(|| split_step(s, m, dir, &[accept]))?
+    }
+
     #[test]
     fn gc_split_coop_two_seats_only_the_commander_pad_drives_the_galaxy() {
         let (mut session, mut menus, save_dir) = split_campaign(&[(0, 0), (1, 0)], "coop2");
@@ -4119,7 +4128,7 @@ pub(in super::super) mod tests {
         assert_eq!(session.state.as_ref().unwrap().turn, turn);
         // P1 ends the turn.
         assert_eq!(
-            split_step(&mut session, &mut menus, &save_dir, &[end_turn(0)]),
+            end_turn_step(&mut session, &mut menus, &save_dir, 0),
             Some(GcUiCommand::SkipTurn)
         );
         assert!(session.state.as_ref().unwrap().turn > turn);
@@ -4138,13 +4147,13 @@ pub(in super::super) mod tests {
         // The other side's commander and the active side's second seat do nothing.
         for seat in [1, 2, 3] {
             assert_eq!(
-                split_step(&mut session, &mut menus, &save_dir, &[end_turn(seat)]),
+                end_turn_step(&mut session, &mut menus, &save_dir, seat),
                 None
             );
         }
         assert_eq!(session.state.as_ref().unwrap().turn, turn);
         // P1 ends side 0's turn: side 1 is active and P2 commands it.
-        split_step(&mut session, &mut menus, &save_dir, &[end_turn(0)]);
+        end_turn_step(&mut session, &mut menus, &save_dir, 0);
         let state = session.state.as_ref().unwrap();
         assert_eq!(state.active_side, 1);
         assert_eq!(menus.galactic.screen, GcScreen::GalaxyOverview);
@@ -4152,7 +4161,7 @@ pub(in super::super) mod tests {
         assert_eq!(menus.galactic.commander.as_deref(), Some("P2"));
         for seat in [0, 2, 3] {
             assert_eq!(
-                split_step(&mut session, &mut menus, &save_dir, &[end_turn(seat)]),
+                end_turn_step(&mut session, &mut menus, &save_dir, seat),
                 None
             );
         }
@@ -4406,7 +4415,9 @@ pub(in super::super) mod tests {
             split_step(&mut session, &mut menus, &save_dir, &[p]);
             // The commander still drives while the menus are open, in the same frame too.
             let turn = session.state.as_ref().unwrap().turn;
-            let frame = [seat_press(1, |p| p.input.down = true), end_turn(0)];
+            split_step(&mut session, &mut menus, &save_dir, &[end_turn(0)]);
+            let accept = seat_press(0, |p| p.input.confirm = true);
+            let frame = [seat_press(1, |p| p.input.down = true), accept];
             assert_eq!(
                 split_step(&mut session, &mut menus, &save_dir, &frame),
                 Some(GcUiCommand::SkipTurn)
@@ -4434,13 +4445,13 @@ pub(in super::super) mod tests {
         }
         assert_eq!(view_seats(&menus), [1, 2]);
         // P1 ends side 0's turn: P2 commands now and starts on the live screens.
-        split_step(&mut session, &mut menus, &save_dir, &[end_turn(0)]);
+        end_turn_step(&mut session, &mut menus, &save_dir, 0);
         split_step(&mut session, &mut menus, &save_dir, &[]);
         assert_eq!(gc_focus(&menus.galactic, Some(&session)), GcFocus::Seat(1));
         assert_eq!(view_seats(&menus), [2]);
         assert_eq!(menus.galactic.focus_name.as_deref(), Some("P2"));
         assert_eq!(
-            split_step(&mut session, &mut menus, &save_dir, &[end_turn(1)]),
+            end_turn_step(&mut session, &mut menus, &save_dir, 1),
             Some(GcUiCommand::SkipTurn)
         );
         // P1 lost focus: its Start opens its own menu; its Back there closes it.

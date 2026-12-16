@@ -124,6 +124,7 @@ impl Ctx<'_> {
             }
             GcPage::List(v) => self.list_page(&v, m.on_page, pulse, size),
             GcPage::Galaxy => self.galaxy_overview(gc, size),
+            GcPage::Summary => self.turn_summary_page(gc, size, &m.back),
             GcPage::Body { list, action, bar } => {
                 // Multi-site bodies (openbf BF1+BF2/mod extension) show beacons
                 // and a compact right-side site list; single-site bodies match
@@ -509,7 +510,7 @@ impl Ctx<'_> {
     /// world units at the planet; they are scaled here by the planet's
     /// projection (a 16-unit fleet icon is about 84 shell units across at
     /// Zoom 1 on a PS2 capture).
-    fn galaxy_markers(&mut self, gc: &GcUiState, size: [f32; 2]) {
+    pub(super) fn galaxy_markers(&mut self, gc: &GcUiState, size: [f32; 2]) {
         let o = &gc.overlay;
         let s = pixel_screen(size);
         let t = o.clock;
@@ -544,9 +545,15 @@ impl Ctx<'_> {
         // 20) and its flare (16 in the team colour at 128, 8 white); an
         // unowned one's small dot (3, alpha 192); the selected planet's
         // cursor, 4 + 14f across at alpha 224 (1 - f^2), f the second's part.
-        let selected = gc.current_body().map(|b| b.id.as_str());
+        // The summary draws no cursor or hover (`ifs_freeform_summary` Update).
+        let on_summary = gc.screen == GcScreen::TurnSummary;
+        let selected = gc
+            .current_body()
+            .filter(|_| !on_summary)
+            .map(|b| b.id.as_str());
         let hovered = gc
             .hover_body
+            .filter(|_| !on_summary)
             .and_then(|i| gc.bodies.get(i))
             .map(|b| b.id.as_str());
         let f = t.fract();

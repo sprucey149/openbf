@@ -68,6 +68,8 @@ pub(super) struct VoiceSeen {
     screen: Option<GcScreen>,
     tab: Option<GcPurchaseTab>,
     pick: Option<u8>,
+    /// The side whose turn it was.
+    active: u8,
     /// The pending battle and which sides' cards were announced.
     pending: Option<(PendingKey, [bool; 2])>,
     /// The last battle's attacker, for its result.
@@ -242,8 +244,13 @@ impl GcSession {
         let mut stop = false;
         if prev != Some(ui.screen) || tab != self.voice_seen.tab || pick != self.voice_seen.pick {
             match ui.screen {
-                // The body view is the fleet screen's own zoom: coming back is no new entry.
-                GcScreen::GalaxyOverview if prev != Some(GcScreen::BodyView) => {
+                // The body view is the fleet screen's own zoom: coming back is no new entry,
+                // nor is Back from the summary (the same turn).
+                GcScreen::GalaxyOverview
+                    if prev != Some(GcScreen::BodyView)
+                        && (prev, self.voice_seen.active)
+                            != (Some(GcScreen::TurnSummary), state.active_side) =>
+                {
                     if self.my_turn(state) {
                         out.push(line(&code(state.active_side), "fleet_select"));
                     }
@@ -282,6 +289,7 @@ impl GcSession {
         self.voice_seen.screen = Some(ui.screen);
         self.voice_seen.tab = tab;
         self.voice_seen.pick = pick;
+        self.voice_seen.active = state.active_side;
         self.voice.extend(out.into_iter().map(GcVoice::Say));
         if stop {
             self.voice.push(GcVoice::Stop);
@@ -516,6 +524,42 @@ mod tests {
         // The campaign's end stops the voice.
         ui.set_screen(GcScreen::CampaignEnd);
         assert_eq!(frame(&mut s, &mut ui, &dir, None).1, vec!["<stop>"]);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// Back from the turn summary is the same turn: the fleet line is not asked again.
+    #[test]
+    fn back_from_the_turn_summary_asks_no_fleet_line() {
+        let tmp = std::env::temp_dir().join(format!("openbf_gc_voice_sum_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let dir = saves_dir(&tmp, "Pilot");
+        let mut s = GcSession::new_with_def(
+            test_galaxy_def(),
+            test_installed_maps(),
+            BTreeSet::new(),
+            false,
+        );
+        let mut ui = GcUiState::default();
+        let start = GcUiCommand::StartScenario {
+            scenario_id: "cw_rep".into(),
+            difficulty: 2,
+        };
+        assert_eq!(
+            frame(&mut s, &mut ui, &dir, Some(start)).1,
+            vec!["mtg_rep_fleet_select"]
+        );
+        ui.set_screen(GcScreen::TurnSummary);
+        assert!(frame(&mut s, &mut ui, &dir, None).1.is_empty());
+        ui.set_screen(GcScreen::GalaxyOverview);
+        assert!(frame(&mut s, &mut ui, &dir, None).1.is_empty());
+        // Another way in still asks for it.
+        ui.set_screen(GcScreen::Purchase);
+        frame(&mut s, &mut ui, &dir, None);
+        ui.set_screen(GcScreen::GalaxyOverview);
+        assert_eq!(
+            frame(&mut s, &mut ui, &dir, None).1,
+            vec!["mtg_rep_fleet_select"]
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

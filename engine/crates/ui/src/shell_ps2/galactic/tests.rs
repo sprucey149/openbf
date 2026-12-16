@@ -315,7 +315,7 @@ pub(super) fn sample_end(human_won: bool) -> GcEndSummary {
 }
 
 #[test]
-fn square_on_the_galaxy_overview_ends_the_turn() {
+fn square_on_the_galaxy_overview_opens_the_turn_summary() {
     let mut m = menus();
     m.open_page(Page::GalacticConquest);
     m.galactic.bodies = sample_bodies();
@@ -326,10 +326,10 @@ fn square_on_the_galaxy_overview_ends_the_turn() {
     };
     assert_eq!(
         m.step_galactic_with_extra(MenuInput::default(), false, square),
-        Some(ShellCommand::Galactic(GcUiCommand::SkipTurn))
+        None
     );
-    // Still on the overview: the game answers with the next turn's state.
-    assert_eq!(m.galactic.screen, GcScreen::GalaxyOverview);
+    // The summary's End Turn ends it (summary_tests).
+    assert_eq!(m.galactic.screen, GcScreen::TurnSummary);
     // Elsewhere the same flag does not end the turn.
     m.galactic.set_screen(GcScreen::BodyView);
     assert_eq!(

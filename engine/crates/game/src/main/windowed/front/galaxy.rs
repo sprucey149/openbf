@@ -1362,9 +1362,8 @@ impl GalaxyView {
         )
     }
 
-    /// Project all era lanes, body markers, and (in BodyView) site beacons into the UI overlay.
-    /// `viewport` is the window's physical pixel size: the HUD pass draws and hit-tests the
-    /// overlay in physical pixels.
+    /// Project lanes, planets, fleets and (in BodyView) site beacons into the UI overlay in the
+    /// window's physical pixels. The summary keeps planets and fleets (`ifs_freeform_summary`).
     pub(super) fn build_ui_overlay(
         &self,
         state: &GcState,
@@ -1380,12 +1379,14 @@ impl GalaxyView {
             ..Default::default()
         };
         let selected_body_id = gc_ui.current_body().map(|b| b.id.as_str());
-        let selected_fleet_body = gc_ui.selected_fleet_body.as_deref();
+        let on_summary = gc_ui.screen == GcScreen::TurnSummary;
+        let selected_fleet_body = gc_ui.selected_fleet_body.as_deref().filter(|_| !on_summary);
         let focal = 0.5 * viewport[1] / (0.5 * self.camera.fov_y).tan();
 
-        if gc_ui.screen == GcScreen::GalaxyOverview {
+        if gc_ui.screen == GcScreen::GalaxyOverview || on_summary {
             let can_move_selected = gc_ui.current_body().is_some_and(|b| b.can_move_here);
-            for lane in self.project_lanes(state, viewport) {
+            let lanes = (!on_summary).then(|| self.project_lanes(state, viewport));
+            for lane in lanes.unwrap_or_default() {
                 let highlighted = selected_fleet_body
                     .is_some_and(|fb| fb == lane.a || fb == lane.b)
                     || selected_body_id.is_some_and(|sb| sb == lane.a || sb == lane.b);
@@ -1421,7 +1422,7 @@ impl GalaxyView {
                     held_by: pb.held_by,
                     has_own_fleet: pb.fleets[active],
                     has_enemy_fleet: pb.fleets[1 - active],
-                    can_move_here: summary.is_some_and(|b| b.can_move_here),
+                    can_move_here: !on_summary && summary.is_some_and(|b| b.can_move_here),
                     is_star: pb.kind == BodyKind::Star,
                 });
             }
@@ -1431,7 +1432,7 @@ impl GalaxyView {
                 let moving = selected_fleet_body.is_some() && b.can_move_here;
                 let building =
                     selected_fleet_body.is_none() && b.can_build_fleet && !b.has_own_fleet;
-                (moving || building).then_some(b.id.as_str())
+                (!on_summary && (moving || building)).then_some(b.id.as_str())
             });
             // Projected 3D fleet icon + stroke billboards (`DrawFleetIcons`, main.f28).
             overlay.fleets = fleet_markers(
@@ -1473,8 +1474,7 @@ impl GalaxyView {
     }
 
     pub(super) fn project_lanes(&self, state: &GcState, viewport: [f32; 2]) -> Vec<ProjectedLane> {
-        let positions = self.body_positions_map(state);
-        project_lanes_with_positions(&self.camera, state, &positions, viewport)
+        project_lanes_with_positions(&self.camera, state, &self.body_positions_map(state), viewport)
     }
 
     pub(super) fn pick_body_at(
