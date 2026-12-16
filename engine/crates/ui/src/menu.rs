@@ -723,7 +723,8 @@ fn graphics_quality_help(q: GraphicsQuality, left_out: &[&str]) -> String {
              walls and the ground, light floors and walls smoothly around \
              blaster bolts, explosions and lamps, and cast sun shadows much \
              farther out with softer edges. Water shows sharper reflections, \
-             a soft shoreline and deeper water fading into its colour. More \
+             a soft shoreline and deeper water fading into its colour. \
+             Light brighter than white glows with a soft halo. More \
              modern lighting and effects are coming."
         }
     };

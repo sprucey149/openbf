@@ -362,6 +362,7 @@ impl Renderer {
             msaa_refused: false,
             pixel_lights_refused: false,
             tonemap: None,
+            physical_bloom: None,
             hdr_refused: false,
             #[cfg(feature = "test-support")]
             last_hdr_world: None,

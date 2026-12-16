@@ -61,6 +61,7 @@ pub mod affine;
 pub mod bc;
 mod bindings;
 mod bloom;
+mod bloom_physical;
 mod bolt;
 mod camera;
 mod capture;
@@ -141,7 +142,7 @@ pub use lighting::{
     decode as srgb_decode, encode as srgb_encode, light_sum, CharacterLightRegion,
     CharacterLightVolume, DirLight, FarFade, Fog, Lighting, WaterDiffuse, WaterShading,
 };
-pub use look::{Aa, Look, Water};
+pub use look::{Aa, BloomStyle, Look, Water};
 pub use mesh::{
     MeshData, MeshHandle, SkinnedMeshData, SkinnedMeshHandle, SkinnedVertex, Vertex, MAX_JOINTS,
 };
@@ -499,6 +500,8 @@ pub struct Renderer {
     /// The tone map of the HDR world (`tonemap.rs`), made when a look first
     /// asks for HDR and the adapter can (`hdr.rs`).
     tonemap: Option<tonemap::TonemapState>,
+    /// The physical bloom's chain (`bloom_physical.rs`), made on its first frame.
+    physical_bloom: Option<bloom_physical::PhysicalBloom>,
     /// The adapter could not draw the HDR world; said once, not tried again.
     hdr_refused: bool,
     /// Tests only: the last HDR world target ([`Renderer::read_hdr_world`]).

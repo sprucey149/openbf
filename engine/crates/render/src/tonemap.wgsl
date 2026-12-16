@@ -9,7 +9,7 @@
 // The matrices come from tonemap.rs, which also holds the CPU twin.
 
 struct ToneParams {
-    // x = exposure; yzw unused.
+    // x = exposure; y = the physical bloom's scale (0: none); zw unused.
     e: vec4<f32>,
     inset: mat3x3<f32>,
     outset: mat3x3<f32>,
@@ -19,6 +19,9 @@ struct ToneParams {
 // identity is all zeros and adds exactly nothing.
 @group(1) @binding(1) var grade_lut: texture_3d<f32>;
 @group(1) @binding(2) var grade_sampler: sampler;
+// The physical bloom's half-size level (bloom_physical.rs), sampled with the
+// grade's linear sampler; one black texel when the frame has none.
+@group(2) @binding(0) var bloom_level: texture_2d<f32>;
 
 // False leaves the grade stage out (the bench's `no:grade`).
 override GRADE: bool = true;
@@ -54,6 +57,14 @@ fn agx(c: vec3<f32>) -> vec3<f32> {
     return clamp(tone.outset * pow(shown, vec3<f32>(2.2)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// The world with the physical bloom added (scene light, before AgX).
+fn bloomed(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    if tone.e.y > 0.0 {
+        return c + tone.e.y * textureSampleLevel(bloom_level, grade_sampler, uv, 0.0).rgb;
+    }
+    return c;
+}
+
 // The grade, then the frame's encoding.
 fn finish(lin: vec3<f32>) -> vec4<f32> {
     var out = lin;
@@ -70,7 +81,7 @@ fn finish(lin: vec3<f32>) -> vec4<f32> {
 
 @fragment
 fn fs_tonemap(in: VsOut) -> @location(0) vec4<f32> {
-    return finish(agx(world_at(in.uv).rgb));
+    return finish(agx(bloomed(world_at(in.uv).rgb, in.uv)));
 }
 
 // fs_fxaa on the tone-mapped frame, priced for the iGPU: the edge test reads
@@ -99,7 +110,7 @@ fn fs_tonemap_fxaa(in: VsOut) -> @location(0) vec4<f32> {
     let lo = min(mid, min(min(nw, ne), min(sw, se)));
     let hi = max(mid, max(max(nw, ne), max(sw, se)));
     if hi - lo < max(0.05, hi * 0.125) {
-        return finish(agx(center));
+        return finish(agx(bloomed(center, in.uv)));
     }
     var dir = vec2<f32>(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
     let reduce = max((nw + ne + sw + se) * 0.03125, 0.0078125);
@@ -110,7 +121,7 @@ fn fs_tonemap_fxaa(in: VsOut) -> @location(0) vec4<f32> {
     let l = tl(wide);
     // The wide blend crossed another edge: keep the near one.
     if l < lo || l > hi {
-        return finish(agx(near));
+        return finish(agx(bloomed(near, in.uv)));
     }
-    return finish(agx(wide));
+    return finish(agx(bloomed(wide, in.uv)));
 }

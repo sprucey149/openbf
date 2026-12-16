@@ -9,6 +9,7 @@ mod common;
 mod alpha_blend;
 mod anisotropy;
 mod bc_upload;
+mod bloom_physical;
 mod cascades;
 mod detail_map;
 mod downlevel;

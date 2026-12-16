@@ -104,7 +104,7 @@ fn frame_copy_into_plain_twin_keeps_display_bytes() {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn the_top_look_reports_what_this_adapter_draws() {
-    use render::{Aa, Camera, Look, Water};
+    use render::{Aa, BloomStyle, Camera, Look, Water};
     let mut r = crate::common::headless();
     let gl = r.adapter_info().backend == wgpu::Backend::Gl;
     let top = Look {
@@ -114,6 +114,7 @@ fn the_top_look_reports_what_this_adapter_draws() {
         soft_particles: true,
         water: Water::Enhanced,
         hdr: true,
+        bloom: BloomStyle::Physical(6),
         ..Look::default()
     };
     r.set_look(&top);

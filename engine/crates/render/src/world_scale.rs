@@ -238,7 +238,7 @@ impl WorldScale {
     }
 
     /// As [`WorldScale::upscale_into`], through the tone map's `pipeline`
-    /// and inputs (`tonemap.rs`).
+    /// and inputs (groups 1 on) (`tonemap.rs`).
     #[allow(clippy::too_many_arguments)]
     pub fn tonemap_into(
         &self,
@@ -248,18 +248,11 @@ impl WorldScale {
         rect: Option<[u32; 4]>,
         clear: bool,
         pipeline: &wgpu::RenderPipeline,
-        inputs: &wgpu::BindGroup,
+        inputs: &[&wgpu::BindGroup],
     ) {
         let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
         self.draw(
-            encoder,
-            target,
-            frame,
-            viewport,
-            rect,
-            clear,
-            pipeline,
-            Some(inputs),
+            encoder, target, frame, viewport, rect, clear, pipeline, inputs,
         );
     }
 
@@ -295,9 +288,7 @@ impl WorldScale {
     ) {
         let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
         let pipeline = if fxaa { &self.fxaa } else { &self.pipeline };
-        self.draw(
-            encoder, target, frame, viewport, rect, clear, pipeline, None,
-        );
+        self.draw(encoder, target, frame, viewport, rect, clear, pipeline, &[]);
     }
 
     /// Draw `target` into the `viewport` (x, y, width, height, fractional frame pixels) of a
@@ -317,7 +308,7 @@ impl WorldScale {
             None,
             true,
             &self.pipeline,
-            None,
+            &[],
         );
     }
 
@@ -331,7 +322,7 @@ impl WorldScale {
         scissor: Option<[u32; 4]>,
         clear: bool,
         pipeline: &wgpu::RenderPipeline,
-        extra: Option<&wgpu::BindGroup>,
+        extra: &[&wgpu::BindGroup],
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world upscale"),
@@ -360,8 +351,8 @@ impl WorldScale {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
-        if let Some(g) = extra {
-            pass.set_bind_group(1, g, &[]);
+        for (n, g) in extra.iter().enumerate() {
+            pass.set_bind_group(1 + n as u32, *g, &[]);
         }
         pass.draw(0..3, 0..1);
     }

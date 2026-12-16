@@ -27,6 +27,9 @@
 //! OpenGL refuses HDR anyway: wgpu 27's GL program cache ignores override
 //! constants, so the HDR pipelines would run the plain programs (`hdr.rs`).
 //!
+//! Physical bloom (High and Ultra, `bloom_physical.rs`) needs the HDR world:
+//! without it the map's authored bloom draws, as at Medium.
+//!
 //! Some fields are applied by the game where it builds the lists they change
 //! (terrain LOD and softness on the scene, the particle LOD bias in the
 //! effects, the world cap in the render scale); the renderer keeps them so one
@@ -91,6 +94,21 @@ pub struct Look {
     /// display clamps at white, tone mapped with AgX (`tonemap.rs`). Off
     /// where the adapter cannot render, blend or filter Rgba16Float.
     pub hdr: bool,
+    /// How the world blooms (`bloom.rs`, `bloom_physical.rs`). Physical
+    /// needs the HDR world; without it the authored bloom draws.
+    pub bloom: BloomStyle,
+}
+
+/// A look's bloom ([`Look::bloom`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BloomStyle {
+    /// The map's authored selective bloom of emissive draws (BF2's).
+    #[default]
+    Authored,
+    /// Everything above 1.0 in the HDR world, blurred down a mip chain and
+    /// added in the tone map, scaled by the map's authored bloom weight;
+    /// the chain's mip levels, 2 to 8 (the first at half size).
+    Physical(u8),
 }
 
 /// A look's water ([`Look::water`]).
@@ -151,6 +169,8 @@ impl Default for Look {
             water: Water::Classic,
             // HDR and the tone map are High's and Ultra's.
             hdr: false,
+            // The authored bloom: physical bloom is High's and Ultra's.
+            bloom: BloomStyle::Authored,
         }
     }
 }
@@ -160,8 +180,9 @@ impl Look {
     /// draw: a draw distance in 0.25..=4, a density in 0..=1, a cap in
     /// 0.25..=1, a finite bias, an anisotropy rounded down to a power of
     /// two in 1..=16, a sample count of 1 or 4 (4 from 4 up), 1 to 3 shadow
-    /// cascades and a PCF width of 1, 3 or 5 (rounded down to odd). A bad data
-    /// file never blanks the world.
+    /// cascades, a PCF width of 1, 3 or 5 (rounded down to odd), 2 to 8
+    /// physical bloom levels and the authored bloom without HDR. A bad data file never
+    /// blanks the world.
     pub fn clamped(self) -> Self {
         let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
         Self {
@@ -172,6 +193,11 @@ impl Look {
             world_cap: finite(self.world_cap, 1.0).clamp(0.25, 1.0),
             anisotropy: pow2_floor(self.anisotropy.clamp(1, 16)),
             shadow_cascades: self.shadow_cascades.clamp(1, 3),
+            // Physical bloom needs the HDR world.
+            bloom: match self.bloom {
+                BloomStyle::Physical(n) if self.hdr => BloomStyle::Physical(n.clamp(2, 8)),
+                _ => BloomStyle::Authored,
+            },
             shadow_pcf: match self.shadow_pcf {
                 0..=2 => 1,
                 3 | 4 => 3,
@@ -296,6 +322,7 @@ impl Renderer {
             pixel_lights: self.pixel_lights(),
             water: self.water(),
             hdr: self.hdr(),
+            bloom: self.bloom_style(),
             ..self.look
         }
     }

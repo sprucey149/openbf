@@ -72,6 +72,9 @@ pub struct FrameAb {
     /// The HDR world this frame (`hdr:on`, `hdr:off`), over the tier's
     /// look or the run's own. Applied by the bench like `tier`.
     pub hdr: Option<bool>,
+    /// The bloom this frame (`bloom:authored`, `bloom:physical[:<n>]`), over the
+    /// tier's look or the run's own. Applied by the bench like `tier`.
+    pub bloom: Option<crate::BloomStyle>,
 }
 
 /// The graphics tiers a `tier:` state can name (issue #198), lower case. The
@@ -81,7 +84,8 @@ pub const TIER_NAMES: [&str; 4] = ["low", "medium", "high", "ultra"];
 impl FrameAb {
     /// A state by name: `base`, `no:<section>`, `order:<order>`, `discard:on`,
     /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, `aniso:<n>`, `aa:<off|fxaa>`, `msaa:<1|4>`, `soft:<on|off>`, `px:<on|off>`, `csm:<1-3>`, `pcf:<1|3|5>`,
-    /// `water:<classic|enhanced>`, `hdr:<on|off>`, or several joined by `~`.
+    /// `water:<classic|enhanced>`, `hdr:<on|off>`, `bloom:<authored|physical|physical:<n>>`, or several
+    /// joined by `~`.
     ///
     /// `tier:<name>` (low, medium, high, ultra; any case) draws the frame in
     /// that graphics tier's look, with the tier's own values for the
@@ -188,6 +192,17 @@ impl FrameAb {
                     _ => return Err(format!("no HDR state {on:?}")),
                 });
             }
+            Some(("bloom", b)) => {
+                ab.bloom = Some(match b {
+                    "authored" => crate::BloomStyle::Authored,
+                    "physical" => crate::BloomStyle::Physical(6),
+                    // physical:<n> names the level count (Ultra draws 7).
+                    _ => match b.strip_prefix("physical:").map(str::parse::<u8>) {
+                        Some(Ok(n)) if (2..=8).contains(&n) => crate::BloomStyle::Physical(n),
+                        _ => return Err(format!("no bloom {b:?}")),
+                    },
+                });
+            }
             Some(("scale", fraction)) => {
                 let f = fraction
                     .parse::<f32>()
@@ -289,6 +304,13 @@ mod tests {
         assert!(h.skips("grade") && !h.skips("fxaa"));
         assert_eq!(FrameAb::parse("hdr:on").unwrap().hdr, Some(true));
         assert!(FrameAb::parse("hdr:yes").is_err());
+        let b = FrameAb::parse("tier:high~bloom:authored").unwrap();
+        assert_eq!(b.bloom, Some(crate::BloomStyle::Authored));
+        assert!(FrameAb::parse("bloom:off").is_err());
+        let p = FrameAb::parse("tier:ultra~bloom:physical:7").unwrap();
+        assert_eq!(p.bloom, Some(crate::BloomStyle::Physical(7)));
+        assert!(FrameAb::parse("bloom:physical:9").is_err());
+        assert!(FrameAb::parse("bloom:physical:x").is_err());
         let w = FrameAb::parse("tier:high~water:classic").unwrap();
         assert_eq!(
             (w.tier, w.water),

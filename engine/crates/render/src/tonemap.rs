@@ -16,6 +16,10 @@
 //! The grade is a 32^3 LUT of linear residuals over the display cube, so
 //! the identity grade (all there is until the Sci-fi grade is made) adds
 //! exactly zero and costs one fetch.
+//!
+//! At Physical bloom (`bloom_physical.rs`) the pass adds the chain's half-size
+//! level to the world before AgX, scaled by the params' second word; at 0
+//! it reads nothing and the output is as without bloom.
 
 use glam::{Mat3, Vec3};
 
@@ -129,11 +133,12 @@ pub fn exposure_for(sun: [f32; 3], ambient_sky: [f32; 3]) -> f32 {
     (0.5 * (lo + hi)).exp2()
 }
 
-/// The shader's `ToneParams`: exposure, then the two matrices as padded
+/// The shader's `ToneParams`: exposure and the physical bloom's scale, then the two matrices as padded
 /// columns.
-fn params_words(exposure: f32) -> [f32; 28] {
+fn params_words(exposure: f32, bloom: f32) -> [f32; 28] {
     let mut w = [0.0; 28];
     w[0] = exposure;
+    w[1] = bloom;
     for (n, m) in [inset(), outset()].iter().enumerate() {
         for c in 0..3 {
             let col = m.col(c);
@@ -180,6 +185,12 @@ pub(crate) struct TonemapState {
     group: wgpu::BindGroup,
     /// The exposure last written, and the light it came from.
     exposure: Option<([f32; 6], f32)>,
+    /// The exposure and the bloom scale in the params now.
+    words: [f32; 2],
+    /// Group 2's layout: the physical bloom's half-size level (`bloom_physical.rs`).
+    bloom_layout: wgpu::BindGroupLayout,
+    /// Group 2 without bloom: one black texel (the scale is 0 then).
+    no_bloom: wgpu::BindGroup,
 }
 
 impl TonemapState {
@@ -206,9 +217,13 @@ impl TonemapState {
                 crate::bindings::sampler_layout(2),
             ],
         });
+        let bloom_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("tone map bloom layout"),
+            entries: &[crate::bindings::texture_layout(0, true)],
+        });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("tone map"),
-            bind_group_layouts: &[world_layout, &layout],
+            bind_group_layouts: &[world_layout, &layout, &bloom_layout],
             push_constant_ranges: &[],
         });
         let shader = crate::made::shader_module(
@@ -302,12 +317,38 @@ impl TonemapState {
                 ],
             },
         );
+        let black = crate::resources::texture_2d(
+            device,
+            "tone map no bloom",
+            [1, 1],
+            HDR_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            &[],
+        );
+        queue.write_texture(
+            black.as_image_copy(),
+            &[0u8; 8],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: None,
+            },
+            black.size(),
+        );
+        let no_bloom = bloom_group(
+            device,
+            &bloom_layout,
+            &black.create_view(&Default::default()),
+        );
         let state = Self {
             pipelines,
             params,
             lut,
             group,
             exposure: None,
+            words: [0.0; 2],
+            bloom_layout,
+            no_bloom,
         };
         state.upload_grade(queue, None);
         state
@@ -353,12 +394,31 @@ impl TonemapState {
 
     /// Write a fixed exposure (tests).
     pub fn set_exposure(&mut self, queue: &wgpu::Queue, exposure: f32) {
+        self.words[0] = exposure;
         queue.write_buffer(
             &self.params,
             0,
-            bytemuck::cast_slice(&params_words(exposure)),
+            bytemuck::cast_slice(&params_words(exposure, self.words[1])),
         );
         self.exposure = None;
+    }
+
+    /// Write the physical bloom's scale when it changed (0: no bloom).
+    pub fn set_bloom_scale(&mut self, queue: &wgpu::Queue, scale: f32) {
+        if self.words[1] != scale {
+            self.words[1] = scale;
+            queue.write_buffer(&self.params, 4, bytemuck::bytes_of(&scale));
+        }
+    }
+
+    /// Group 2 over a bloom level (`bloom_physical.rs`).
+    pub fn bloom_group(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        bloom_group(device, &self.bloom_layout, view)
+    }
+
+    /// Group 2 when the frame has no physical bloom.
+    pub fn no_bloom(&self) -> &wgpu::BindGroup {
+        &self.no_bloom
     }
 
     pub fn pipeline(&self, fxaa: bool, grade: bool) -> &wgpu::RenderPipeline {
@@ -368,6 +428,21 @@ impl TonemapState {
     pub fn group(&self) -> &wgpu::BindGroup {
         &self.group
     }
+}
+
+fn bloom_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    view: &wgpu::TextureView,
+) -> wgpu::BindGroup {
+    crate::made::bind_group(
+        device,
+        &wgpu::BindGroupDescriptor {
+            label: Some("tone map bloom"),
+            layout,
+            entries: &[crate::bindings::texture_view(0, view)],
+        },
+    )
 }
 
 #[cfg(test)]

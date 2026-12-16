@@ -10,7 +10,8 @@
 //! underwater) draw in the HDR target too: each takes a twin pipeline for
 //! its format. Bloom, filter and sun flare work in display units: they encode
 //! the linear light first and drop their clamp at white. The bloom stays
-//! authored.
+//! authored there; at Physical (`bloom_physical.rs`) the authored chain is
+//! skipped and the tone map adds the physical bloom.
 //!
 //! The world passes that blend in display space at Medium (water, speckle,
 //! terrain layers, grass, bolts and leaf particles) have no display view of
@@ -175,7 +176,8 @@ impl Renderer {
     }
 
     /// Draw the frame's world target into the frame (`frame/submit.rs`):
-    /// tone mapped in an HDR frame, else upscaled, with FXAA when asked.
+    /// tone mapped in an HDR frame (with the physical bloom first when the
+    /// look asks, `bloom_physical.rs`), else upscaled, with FXAA when asked.
     /// Returns the GPU timer's label.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn present_world(
@@ -186,17 +188,27 @@ impl Renderer {
         rect: Option<[u32; 4]>,
         clear: bool,
         fxaa: bool,
-        grade: bool,
+        ab: crate::FrameAb,
+        timer: &mut Option<crate::gpu_timer::GpuTimer>,
     ) -> &'static str {
         #[cfg(feature = "test-support")]
         if self.world.key.hdr {
             self.last_hdr_world = Some(target.texture.clone());
         }
+        let bloom = match self.physical_bloom_now() && !ab.skips("bloom") {
+            true => self.physical_bloom_pass(encoder, &target.texture, timer),
+            false => None,
+        };
         let scale = &self.world_scale;
-        match self.tonemap.as_ref().filter(|_| self.world.key.hdr) {
+        match self.tonemap.as_mut().filter(|_| self.world.key.hdr) {
             Some(tone) => {
-                let pipeline = tone.pipeline(fxaa, grade);
-                scale.tonemap_into(encoder, target, frame, rect, clear, pipeline, tone.group());
+                tone.set_bloom_scale(&self.queue, bloom.as_ref().map_or(0.0, |b| b.1));
+                let pipeline = tone.pipeline(fxaa, !ab.skips("grade"));
+                let groups = [
+                    tone.group(),
+                    bloom.as_ref().map_or(tone.no_bloom(), |b| &b.0),
+                ];
+                scale.tonemap_into(encoder, target, frame, rect, clear, pipeline, &groups);
                 "tone map"
             }
             None => {
@@ -278,6 +290,7 @@ impl Renderer {
         );
         let tonemap = self.tonemap.as_mut().expect("made above");
         tonemap.set_exposure(&self.queue, exposure);
+        tonemap.set_bloom_scale(&self.queue, 0.0);
         let pipeline = tonemap.pipeline(false, grade).clone();
         let group = self.world_scale.group_for(&self.device, &source);
         let mut encoder = self.device.create_command_encoder(&Default::default());
@@ -299,6 +312,7 @@ impl Renderer {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, tonemap.group(), &[]);
+            pass.set_bind_group(2, tonemap.no_bloom(), &[]);
             pass.draw(0..3, 0..1);
         }
         self.queue.submit([encoder.finish()]);
@@ -307,7 +321,7 @@ impl Renderer {
 
     /// Tests only: a whole 2D texture's bytes, `bpp` a texel, rows unpadded.
     #[cfg(feature = "test-support")]
-    fn read_texture(&self, t: &wgpu::Texture, bpp: u32) -> Vec<u8> {
+    pub(crate) fn read_texture(&self, t: &wgpu::Texture, bpp: u32) -> Vec<u8> {
         let (w, h) = (t.width(), t.height());
         let row = w * bpp;
         let padded = row.div_ceil(256) * 256;

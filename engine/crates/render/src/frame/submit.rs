@@ -1795,8 +1795,8 @@ impl Renderer {
             mark(&mut timer, &mut pass, "overlays");
         }
         if let Some(t) = &world_target {
-            let (rect, grade) = (slot.map(|s| s.rect), !ab.skips("grade"));
-            let label = self.present_world(&mut encoder, t, &frame_view, rect, first, fxaa, grade);
+            let (rect, tm) = (slot.map(|s| s.rect), &mut timer);
+            let label = self.present_world(&mut encoder, t, &frame_view, rect, first, fxaa, ab, tm);
             draw_calls += 1;
             if let Some(t) = &mut timer {
                 t.mark(&mut encoder, label);

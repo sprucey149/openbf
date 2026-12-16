@@ -9,8 +9,9 @@
 //!   anisotropic filtering (8x, 16x), 4x MSAA under the FXAA, soft
 //!   particles, point lights per pixel and far sun shadow cascades (one at
 //!   High, two at Ultra) with a wider shadow filter. They draw the world in HDR,
-//!   tone mapped with AgX (`render::tonemap`). Their modern effects land one
-//!   by one; the menu says so.
+//!   tone mapped with AgX (`render::tonemap`), with physical bloom (six levels
+//!   at High, seven at Ultra). Their modern effects land one by one; the menu
+//!   says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
 //!   rows are overrides on top of the tier: choosing a tier sets them to its
 //!   values, and one changed after that shows the tier as Custom.
@@ -119,6 +120,7 @@ pub enum Step {
     ShadowPcf(u8),
     Water(render::Water),
     Hdr(bool),
+    Bloom(render::BloomStyle),
 }
 
 impl Step {
@@ -139,6 +141,7 @@ impl Step {
             Step::ShadowPcf(n) => look.shadow_pcf = n,
             Step::Water(w) => look.water = w,
             Step::Hdr(on) => look.hdr = on,
+            Step::Bloom(b) => look.bloom = b,
         }
     }
 }
@@ -235,6 +238,13 @@ pub const SHIPPED: &str = r#"
                 // the Sci-fi grade is made). OURS, PROVISIONAL, measure: tier:high
                 // against tier:high~hdr:off on the couch PC.
                 hdr: true,
+                // Physical bloom in place of the authored chain: everything above 1.0
+                // blooms, six levels from half size, scaled by the map's authored
+                // weight. Cheaper than the authored chain on BF2 maps (iGPU 1080p
+                // bf2_mus1: chain 0.73 ms against 2.04, frame 1.76 ms less), about
+                // 0.76 ms more on a BF1 map that authors none. OURS, PROVISIONAL,
+                // measure: tier:high against tier:high~bloom:authored on the couch PC.
+                bloom: Physical(6),
             ),
             // Its own extras first, the costliest first (MSAA), then Medium's
             // steps down to Low's look. Point lights per pixel go after HDR: about
@@ -251,6 +261,8 @@ pub const SHIPPED: &str = r#"
             // any later step, and 5 to 13 ms at 4x MSAA (the Rgba16Float terrain
             // layers most of it), while with the identity grade they change the
             // look little; about 0.1 to 0.3 ms on the RTX.
+            // Physical bloom goes with HDR (it needs it); no step of its own, since
+            // the authored chain it would fall back to costs more on BF2 maps.
             ladder: [
                 Msaa(1),
                 Hdr(false),
@@ -271,8 +283,8 @@ pub const SHIPPED: &str = r#"
         ),
         (
             tier: Ultra,
-            // High plus 16x anisotropic filtering and a third cascade with a
-            // wider PCF, so far. OURS, PROVISIONAL, measure: tier:ultra
+            // High plus 16x anisotropic filtering, a third cascade with a
+            // wider PCF and a seventh bloom level, so far. OURS, PROVISIONAL, measure: tier:ultra
             // against tier:high with OPENBF_FRAMEAB.
             look: (
                 anisotropy: 16,
@@ -285,6 +297,7 @@ pub const SHIPPED: &str = r#"
                 shadow_pcf: 5,
                 water: Enhanced,
                 hdr: true,
+                bloom: Physical(7),
             ),
             ladder: [
                 Msaa(1),
@@ -581,6 +594,7 @@ mod tests {
                 shadow_pcf: 1,
                 water: render::Water::Classic,
                 hdr: false,
+                bloom: render::BloomStyle::Authored,
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
@@ -641,9 +655,10 @@ mod tests {
                     shadow_pcf: t.base(tier).shadow_pcf,
                     water: render::Water::Enhanced,
                     hdr: true,
+                    bloom: t.base(tier).bloom,
                     ..Look::default()
                 },
-                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades, HDR"
+                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades, HDR, bloom"
             );
             let o = Overrides::of(tier);
             assert_eq!(o, Overrides::of(GraphicsTier::Medium), "{tier:?}");
@@ -882,8 +897,37 @@ mod tests {
             assert!(on.hdr, "{tier:?}");
             assert_eq!(on.msaa, 1, "{tier:?}");
             let off = t.look(tier, o, at);
-            assert_eq!(off, Look { hdr: false, ..on }, "{tier:?}: only HDR changes");
+            let bloom = render::BloomStyle::Authored;
+            let only = Look {
+                hdr: false,
+                bloom,
+                ..on
+            };
+            assert_eq!(off, only, "{tier:?}: only HDR and its bloom change");
         }
+    }
+
+    /// Physical bloom at High (6 levels) and Ultra (7); it goes with HDR,
+    /// the second step down, as the authored bloom.
+    #[test]
+    fn physical_bloom_on_high_and_ultra_goes_with_hdr() {
+        use render::BloomStyle::{Authored, Physical};
+        let t = TierTable::shipped();
+        let b: Vec<_> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).bloom)
+            .collect();
+        assert_eq!(b, [Authored, Authored, Physical(6), Physical(7)]);
+        for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
+            let look = |down| t.look(tier, Overrides::of(tier), down);
+            assert_eq!(look(1).bloom, t.base(tier).bloom, "{tier:?}");
+            assert!(!look(2).hdr);
+            assert_eq!(look(2).bloom, Authored, "{tier:?}: with HDR");
+        }
+        // A table step to the authored bloom (OPENBF_GRAPHICS_TIERS).
+        let mut l = t.base(GraphicsTier::High);
+        Step::Bloom(Authored).apply(&mut l);
+        assert_eq!(l.bloom, Authored);
     }
 
     #[test]

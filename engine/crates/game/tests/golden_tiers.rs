@@ -196,7 +196,9 @@ fn centre_luma(rgba: &[u8], w: u32, h: u32) -> f64 {
 
 /// The HDR exposure anchor (`render::tonemap::ANCHOR_GREY`): at each tier
 /// vantage the central half of High's frame must sit within 5% of Medium's
-/// mean luma. Prints Medium, High and High without HDR.
+/// mean luma. Prints Medium, High and High without HDR. Physical bloom adds
+/// light: bf2_spa1 sits at +4.56% with bloom STRENGTH 0.25, so raising it
+/// needs this bound looked at again.
 #[test]
 #[ignore = "requires a GPU adapter + baked assets_baked"]
 fn high_hdr_grey_matches_medium() {

@@ -3,7 +3,7 @@
 //! adapter cannot draw draws its lower setting (Renderer::current_look
 //! reports the same once the look is applied).
 
-use crate::{Aa, Look, Renderer, Water};
+use crate::{Aa, BloomStyle, Look, Renderer, Water};
 
 impl Renderer {
     /// The look this adapter would draw for asked: asked, with each feature
@@ -12,6 +12,7 @@ impl Renderer {
     pub fn drawable(&self, asked: &Look) -> Look {
         let asked = asked.clamped();
         let gl = self.adapter_info.backend == wgpu::Backend::Gl;
+        let hdr = asked.hdr && crate::hdr::gl_refusal(gl).is_none();
         let msaa_ok = self.view_formats_ok
             && !self.msaa_refused
             && (self.msaa.is_some() || self.supports(self.msaa_key()));
@@ -32,7 +33,13 @@ impl Renderer {
             },
             anisotropy: if self.aniso_ok { asked.anisotropy } else { 1 },
             // OpenGL: hdr.rs refuses it.
-            hdr: asked.hdr && crate::hdr::gl_refusal(gl).is_none(),
+            hdr,
+            // Physical bloom needs the HDR world (bloom_style).
+            bloom: if hdr {
+                asked.bloom
+            } else {
+                BloomStyle::Authored
+            },
             ..asked
         }
     }
@@ -71,6 +78,10 @@ impl Look {
         if self.hdr && !drawn.hdr {
             out.push("HDR");
         }
+        let physical = |l: &Look| matches!(l.bloom, BloomStyle::Physical(_));
+        if physical(self) && !physical(drawn) {
+            out.push("soft glow");
+        }
         if self.sun_shadows && !drawn.sun_shadows {
             out.push("sun shadows");
         }
@@ -107,6 +118,7 @@ mod tests {
             water: Water::Enhanced,
             anisotropy: 16,
             hdr: true,
+            bloom: BloomStyle::Physical(6),
             ..Look::default()
         };
         assert!(top.left_out(&top).is_empty());
@@ -117,6 +129,7 @@ mod tests {
             soft_particles: false,
             water: Water::Classic,
             hdr: false,
+            bloom: BloomStyle::Authored,
             ..top
         };
         assert_eq!(
@@ -125,6 +138,7 @@ mod tests {
                 "4x MSAA",
                 "FXAA",
                 "HDR",
+                "soft glow",
                 "sun shadows",
                 "Enhanced water",
                 "soft particles"

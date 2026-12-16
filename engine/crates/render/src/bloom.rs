@@ -105,6 +105,10 @@ pub(crate) struct BloomState {
     copyable: bool,
 }
 impl BloomState {
+    /// The map's bloom as authored (the physical bloom's weight).
+    pub fn authored(&self) -> Option<Bloom> {
+        self.authored
+    }
     /// The drawn bloom from the authored one and the look: half the blur
     /// passes, rounded up, when `half`; exactly the authored one otherwise.
     pub fn refresh(&mut self) {
@@ -216,6 +220,10 @@ impl Renderer {
         self.bloom.refresh();
     }
     pub(crate) fn prepare_bloom(&mut self, w: u32, h: u32) -> bool {
+        // Physical bloom (`bloom_physical.rs`) replaces the authored chain.
+        if self.physical_bloom_now() {
+            return false;
+        }
         let format = self.world.key.color;
         let made = crate::resources::display_copy_format(format, self.view_formats_ok);
         let b = &mut self.bloom;
