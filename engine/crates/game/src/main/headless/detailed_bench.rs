@@ -678,8 +678,9 @@ fn price_states(
     // with two pipelined runs, --graphics-tier low against medium.
     let base_look = drawn_look(r, gpu);
     let base_bias = frame.fx.tier_lod_bias;
-    // An `aniso:` or `aa:` state draws the tier's look, or the run's, at
-    // that anisotropy or edge smoothing.
+    // An `aniso:`, `aa:`, `msaa:`, `soft:`, `px:`, `csm:` or `pcf:` state draws the tier's
+    // look, or the run's, at that anisotropy, edge smoothing, sample count,
+    // or with soft particles or point lights per pixel on or off.
     let tier_looks: Vec<Option<render::Look>> = states
         .iter()
         .map(|s| {
@@ -693,6 +694,36 @@ fn price_states(
             if let Some(aa) = s.1.aa {
                 look = Some(render::Look {
                     aa,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(msaa) = s.1.msaa {
+                look = Some(render::Look {
+                    msaa,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(soft_particles) = s.1.soft_particles {
+                look = Some(render::Look {
+                    soft_particles,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(pixel_lights) = s.1.pixel_lights {
+                look = Some(render::Look {
+                    pixel_lights,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(shadow_cascades) = s.1.shadow_cascades {
+                look = Some(render::Look {
+                    shadow_cascades,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(shadow_pcf) = s.1.shadow_pcf {
+                look = Some(render::Look {
+                    shadow_pcf,
                     ..look.unwrap_or(base_look)
                 });
             }

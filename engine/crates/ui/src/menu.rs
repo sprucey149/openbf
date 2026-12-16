@@ -716,7 +716,11 @@ fn graphics_quality_help(q: GraphicsQuality) -> String {
         1 => "Medium: the standard look.",
         _ => {
             "High and Ultra are being built up: so far they keep distant textures \
-             sharper. Their modern lighting and effects are coming."
+             sharper, smooth edges with 4x MSAA, soften smoke where it meets \
+             walls and the ground, light floors and walls smoothly around \
+             blaster bolts, explosions and lamps, and cast sun shadows much \
+             farther out with softer edges. More modern lighting and \
+             effects are coming."
         }
     };
     match q.custom {

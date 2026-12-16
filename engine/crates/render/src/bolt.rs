@@ -175,6 +175,8 @@ pub(crate) struct BoltRun {
     pub solid: bool,
     pub cutout: bool,
     pub premultiplied: bool,
+    /// Drawn through the soft pipelines (`soft_particles.rs`).
+    pub soft: bool,
 }
 
 pub(crate) struct DisplayPipelines {
@@ -191,6 +193,9 @@ pub(crate) struct BoltFrame {
     pub vertices: Vec<GrassVertex>,
     pub runs: Vec<BoltRun>,
     pub blur_runs: Vec<(TextureHandle, std::ops::Range<u32>)>,
+    /// Mark the sprites built next as soft ([`BoltRun::soft`]); set by the
+    /// frame before each build.
+    pub soft: bool,
 }
 
 #[cfg(test)]

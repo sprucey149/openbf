@@ -146,7 +146,7 @@ struct Params {
 /// `(k, b)` with a stored depth `d` at clip `w = b / (d - k)`: a perspective
 /// projection's clip z is affine in its clip w (`z = k w + b`), read off two
 /// points on the view's centre line.
-fn depth_to_w(view_proj: Mat4) -> [f32; 2] {
+pub(crate) fn depth_to_w(view_proj: Mat4) -> [f32; 2] {
     let inv = view_proj.inverse();
     let [z1, w1, z2, w2] = [1.0f32, 0.5]
         .map(|d| {

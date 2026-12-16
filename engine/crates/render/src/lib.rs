@@ -84,26 +84,32 @@ mod lighting;
 mod look;
 pub mod made;
 mod mesh;
+mod msaa;
 pub mod normal_matrix;
 mod particle_blur;
 mod particles;
+mod pass_key;
+mod pixel_lights;
 mod pipelines;
 mod point_light;
 mod rand;
 mod resources;
 mod shadow;
+mod soft_particles;
+mod sun_cascades;
 mod sun_flare;
 mod sun_shadow;
 pub use shadow::ShadowMesh;
+mod reticle;
 mod sky;
 mod specular;
 mod stars;
 mod terrain_light;
 mod texture;
 mod underwater;
-mod reticle;
 mod visor;
 mod water_reflect;
+mod world_pipelines;
 mod world_scale;
 mod world_wgsl;
 
@@ -127,16 +133,18 @@ pub use frame_ab::{FrameAb, TIER_NAMES};
 pub use grass::{sprite_quad, sway, GrassClass, GrassPatch, GrassSprite, ViewAxes};
 pub use leaf::{LeafClass, LeafObject, LeafSprite};
 pub use light_beam::{Beam, Cross, TOP_ALPHA as BEAM_TOP_ALPHA};
-pub use look::{Aa, Look};
 pub use lighting::{
     decode as srgb_decode, encode as srgb_encode, light_sum, CharacterLightRegion,
     CharacterLightVolume, DirLight, FarFade, Fog, Lighting, WaterDiffuse, WaterShading,
 };
+pub use look::{Aa, Look};
 pub use mesh::{
     MeshData, MeshHandle, SkinnedMeshData, SkinnedMeshHandle, SkinnedVertex, Vertex, MAX_JOINTS,
 };
 pub use particles::{ParticleDraw, ParticleShape};
-pub use point_light::{LitSphere, PointLight, SpotCone, MAX_POINT_LIGHTS};
+pub use pass_key::{pass_supported, PassKey};
+pub use point_light::{point_sum, LitSphere, PointLight, SpotCone, MAX_POINT_LIGHTS};
+pub use reticle::{ReticlePass, WorldReticle};
 pub use sky::{
     mirror_squash, spin as sky_spin, Placement, SkyFlight, SkyMode, SkyShell, MIRROR_LIFT,
 };
@@ -147,7 +155,6 @@ pub use terrain_light::{
     LitPatch, TerrainLight, TerrainLights, LIGHTS_PER_PATCH, MAX_LIT_PATCHES, MAX_TERRAIN_LIGHTS,
 };
 pub use texture::{BumpDesc, DetailDesc, EnvDesc, SamplerMode, TextureDesc, TextureHandle, WrapV};
-pub use reticle::{ReticlePass, WorldReticle};
 pub use underwater::UnderwaterTint;
 pub use visor::{Visor, VisorEye, VisorPass};
 pub use world_wgsl::WORLD_WGSL;
@@ -270,21 +277,6 @@ struct Globals {
     eye_axes: [[f32; 4]; 4],
 }
 
-/// The world's depth-writing pipelines with the shader's `CULLS` off, for a draw
-/// that cannot discard this frame (`draw::may_discard`). A shader that may
-/// discard writes depth only after it has shaded, so the next draw loses the
-/// early reject its pixels would have had.
-struct NoDiscard {
-    opaque: wgpu::RenderPipeline,
-    mask: wgpu::RenderPipeline,
-    fade: wgpu::RenderPipeline,
-    fade_mask: wgpu::RenderPipeline,
-    terrain_layer: wgpu::RenderPipeline,
-    water: wgpu::RenderPipeline,
-    skinned: wgpu::RenderPipeline,
-    fade_skinned: wgpu::RenderPipeline,
-}
-
 enum Target {
     Window {
         surface: wgpu::Surface<'static>,
@@ -311,48 +303,14 @@ pub struct Renderer {
     depth_view: wgpu::TextureView,
     shadows: shadow::ShadowState,
     sun_shadow: Option<sun_shadow::SunShadow>,
-    pipeline: wgpu::RenderPipeline,
-    /// The opaque pipeline through `fs_mask`: the same depth state and the
-    /// same instanced sort, plus the shader's MASK test (`MASK_CUTOFF`).
-    mask_pipeline: wgpu::RenderPipeline,
-    /// Alpha-composited pass for materials the bake judged BLEND.
-    blend_pipeline: wgpu::RenderPipeline,
-    /// Unoccluded alpha-composited world overlays (`DrawLayer::Overlay`).
-    overlay_pipeline: wgpu::RenderPipeline,
-    additive_blend_pipeline: wgpu::RenderPipeline,
-    fade_additive_blend_pipeline: wgpu::RenderPipeline,
-    /// The WATER pass: alpha-composited with the depth WRITTEN and a
-    /// `LessEqual` test — the PS2's near main water record. Built once, used
-    /// only by the twelve maps that ship a `WATR`; see `finish_init`
-    /// (`pipelines.rs`).
-    water_pipeline: wgpu::RenderPipeline,
-    water_display_format: Option<wgpu::TextureFormat>,
-    /// The water's SPECKLE layer ([`DrawLayer::Speckle`]): additive, depth
-    /// tested `LessEqual`, no depth write — see `finish_init`.
-    speckle_pipeline: wgpu::RenderPipeline,
-    /// The `LOWR` sheet's pass ([`DrawLayer::FarSheet`]): the world pass's
-    /// state with `fs_far_sheet` — unlit, tested at the sheet's own AREF.
-    far_sheet_pipeline: wgpu::RenderPipeline,
-    /// The terrain layers' pass ([`DrawLayer::TerrainLayer`]): src-alpha
-    /// "over", `LessEqual`, no depth write, `fs_terrain_layer`.
-    terrain_layer_pipeline: wgpu::RenderPipeline,
-    /// The depth-writing passes again without `far_cull`'s discards.
-    no_discard: NoDiscard,
-    /// The five pipelines a map with a [`FarFade`] uses instead of
-    /// `pipeline` / `mask_pipeline` / `blend_pipeline` / `skinned_pipeline` /
-    /// `skinned_blend_pipeline`: the same state with the target BLENDED, so
-    /// the fade alpha the `_fade` fragment entry points write composites the
-    /// near scene over the sky already in the framebuffer. Nothing selects
-    /// them on a map without a fade, so every other map's picture is
-    /// bit-for-bit what it was.
-    fade_pipeline: wgpu::RenderPipeline,
-    fade_mask_pipeline: wgpu::RenderPipeline,
-    fade_blend_pipeline: wgpu::RenderPipeline,
-    fade_skinned_pipeline: wgpu::RenderPipeline,
-    fade_skinned_blend_pipeline: wgpu::RenderPipeline,
-    /// Sky pipelines indexed by depth, material lighting and SkyMode:
-    /// domes paint the background; object hulls keep their depth.
-    sky_pipelines: [[[wgpu::RenderPipeline; 2]; 2]; 2],
+    /// The world pass's pipelines for the key it draws with now
+    /// (`world_pipelines.rs`); built at start-up for the frame's key.
+    world: world_pipelines::WorldPipelines,
+    /// The shaders and layouts every key's set is built from.
+    world_shaders: world_pipelines::WorldShaders,
+    /// The sets for other keys, built on first use and kept
+    /// ([`Renderer::prepare_pass`]).
+    world_sets: std::collections::HashMap<PassKey, world_pipelines::WorldPipelines>,
     /// The map's sky shells, redrawn around the camera every frame.
     sky: Vec<SkyShell>,
     sky_seed: u32,
@@ -411,12 +369,8 @@ pub struct Renderer {
     white: GpuTexture,
     instance_buf: wgpu::Buffer,
     instance_capacity: usize,
-    // Skinned path: own pipelines (vs_skinned), meshes, per-draw palettes in a
-    // dynamic-offset uniform (PALETTE_STRIDE bytes per draw), own instance buffer.
-    skinned_pipeline: wgpu::RenderPipeline,
-    /// The skinned [`DrawLayer::Blend`] pass: `skinned_pipeline` composited,
-    /// with the depth write OFF — see `finish_init` (`pipelines.rs`).
-    skinned_blend_pipeline: wgpu::RenderPipeline,
+    // Skinned path: meshes, per-draw palettes in a dynamic-offset uniform
+    // (PALETTE_STRIDE bytes per draw), own instance buffer.
     skinned_meshes: Vec<GpuMesh>,
     palette_bgl: wgpu::BindGroupLayout,
     palette_buf: wgpu::Buffer,
@@ -424,45 +378,22 @@ pub struct Renderer {
     /// Skinned draws the palette/instance buffers can hold.
     palette_capacity: usize,
     skinned_instance_buf: wgpu::Buffer,
-    /// The specular second pass ([`DrawLayer::Spec`], `specular.rs`): its
-    /// additive pipeline, the layout of its group 3, the per-frame
-    /// `SpecParams` buffer, and the table's bind group — `None` until
-    /// [`Renderer::set_specular_table`] installs one, and while it is `None`
-    /// every `Spec` draw is skipped.
-    spec_pipeline: wgpu::RenderPipeline,
-    /// `spec_pipeline` through `vs_spec_skinned`: a soldier's or a side
-    /// model's second pass, skinned (queue SPEC2).
-    spec_skinned_pipeline: wgpu::RenderPipeline,
+    /// The specular pass's group-3 layout; its table's bind group is
+    /// `None` until [`Renderer::set_specular_table`] installs one.
     spec_bgl: wgpu::BindGroupLayout,
-    /// The grass patches (`grass.rs`, queue FOLGG): their pipeline (vs/fs
-    /// `grass.wgsl`, blended, no depth write) and the scene's classes and
-    /// patches, empty until [`Renderer::set_grass`].
-    grass_pipeline: wgpu::RenderPipeline,
+    /// The grass classes and patches, empty until [`Renderer::set_grass`].
     grass: grass::GrassState,
     leaves: leaf::LeafState,
     falling: falling::FallingState,
-    /// The laser bolts (`bolt.rs`, card FXB): the core's NORMAL and the
-    /// glow's ADDITIVE pipeline (vs `grass.wgsl`, fs `bolt.wgsl`, no depth
-    /// write) and this frame's bolts, set by [`Renderer::set_bolts`].
-    bolt_core_pipeline: wgpu::RenderPipeline,
-    atmosphere_pipeline: wgpu::RenderPipeline,
-    bolt_glow_pipeline: wgpu::RenderPipeline,
-    bolt_solid_pipeline: wgpu::RenderPipeline,
-    leaf_cutout_pipeline: wgpu::RenderPipeline,
-    particle_display: Option<bolt::DisplayPipelines>,
+    /// This frame's bolts ([`Renderer::set_bolts`]).
     bolts: bolt::BoltState,
-    /// The sky's star field (`stars.rs`, issue #16): vs `grass.wgsl`, fs
-    /// `fs_bolt_glow`, additive with no depth, in the sky pass; the
-    /// field set by [`Renderer::set_stars`].
-    star_pipeline: wgpu::RenderPipeline,
+    /// The sky's star field ([`Renderer::set_stars`]).
     stars: stars::StarState,
     /// This frame's particle effects (`particles.rs`, card FXP2), set by
     /// [`Renderer::set_particles`]; drawn with the bolts' pipelines.
     particles: particles::ParticleState,
-    /// BF2's terrain light pass (`terrain_light.rs`, card FXBL): additive
-    /// over the frame's copy, `LessEqual`, no depth write; its group-1
-    /// layout and this frame's lights ([`Renderer::set_terrain_lights`]).
-    terrain_light_pipeline: wgpu::RenderPipeline,
+    /// The terrain light pass's group-1 layout and this frame's lights
+    /// ([`Renderer::set_terrain_lights`]).
     terrain_light_bgl: wgpu::BindGroupLayout,
     terrain_lights: terrain_light::TerrainLightState,
     /// The DomeInfo frame filter (`filter.rs`, card BFLT): its pipeline,
@@ -474,6 +405,12 @@ pub struct Renderer {
     /// and its pipeline and buffers, made on first use (`energy_dome.rs`).
     energy_dome: Option<EnergyDome>,
     energy_dome_state: Option<energy_dome::State>,
+    /// Soft particles' pipelines and uniform, made when a look first asks
+    /// for them (`soft_particles.rs`); refused once where they cannot draw.
+    soft_state: Option<soft_particles::State>,
+    soft_refused: bool,
+    /// The globals layout, kept for the soft particle pipelines.
+    globals_bgl_soft: wgpu::BindGroupLayout,
     /// PC BF2's underwater tint (`underwater.rs`): its pipelines and this
     /// frame's level and colour ([`Renderer::set_underwater`]).
     underwater: underwater::UnderwaterState,
@@ -481,7 +418,6 @@ pub struct Renderer {
     /// The graphics tier's look ([`Renderer::set_look`], `look.rs`).
     look: look::Look,
     particle_blur: particle_blur::ParticleBlur,
-    heat_character_mask: wgpu::RenderPipeline,
     water_reflect: water_reflect::WaterReflectState,
     spec_buf: wgpu::Buffer,
     spec_bg: Option<wgpu::BindGroup>,
@@ -527,11 +463,21 @@ pub struct Renderer {
     /// Which GPU this renderer actually got. Reported by `--bench`, because a
     /// timing number without the adapter beside it means nothing.
     adapter_info: wgpu::AdapterInfo,
+    /// The adapter, asked which pass keys it can draw ([`Renderer::supports`]).
+    adapter: wgpu::Adapter,
     /// The adapter filters anisotropically ([`Renderer::anisotropy`]).
     aniso_ok: bool,
     /// The adapter allows texture view formats, which FXAA needs
     /// ([`Renderer::aa`]).
     view_formats_ok: bool,
+    /// MSAA's depth resolve and 4-sample targets, made when a look first
+    /// asks for 4 samples and the adapter can (`msaa.rs`).
+    msaa: Option<msaa::MsaaState>,
+    /// The adapter could not draw 4 samples; said once, not tried again.
+    msaa_refused: bool,
+    /// Point lights per pixel could not be built; said once, not tried
+    /// again (`pixel_lights.rs`).
+    pixel_lights_refused: bool,
     /// Held until every field above has dropped its share of the device, so
     /// this field stays last.
     _gpu_turn: device::GpuTurn,

@@ -17,6 +17,7 @@
 //! the finished 3D frame before the overlay;
 //! [`FrameStats`] is what it submitted. The draw-order tests live here.
 
+mod bloom_gather;
 mod output;
 mod submit;
 pub use output::{Frame, FrameTarget, ViewFov, ViewProjection};
@@ -173,7 +174,11 @@ impl Renderer {
         palette_slot: usize,
     ) {
         pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
-        pass.set_bind_group(2, &self.palette_bg, &[(palette_slot * PALETTE_STRIDE) as u32]);
+        pass.set_bind_group(
+            2,
+            &self.palette_bg,
+            &[(palette_slot * PALETTE_STRIDE) as u32],
+        );
         let inst = i as u32;
         draw_mesh(
             pass,
@@ -216,35 +221,56 @@ impl Renderer {
         runs: &[crate::bolt::BoltRun],
         display: bool,
     ) -> u32 {
+        self.draw_soft_runs(pass, runs, display, None)
+    }
+
+    /// The runs, the soft ones through `soft`'s pipelines when given
+    /// (`soft_particles.rs`); the pass must hold the depth read-only then,
+    /// so no solid run (which writes depth) may come with `soft`.
+    pub(crate) fn draw_soft_runs<'r>(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        runs: impl IntoIterator<Item = &'r crate::bolt::BoltRun>,
+        display: bool,
+        soft: Option<&crate::soft_particles::SoftDraw<'_>>,
+    ) -> u32 {
         let (Some((vbuf, _)), Some((ibuf, _))) = (&self.bolts.vertex_buf, &self.bolts.instance_buf)
         else {
             return 0;
         };
-        if runs.is_empty() {
+        let mut runs = runs.into_iter().peekable();
+        if runs.peek().is_none() {
             return 0;
         }
         pass.set_bind_group(0, &self.globals_bg, &[]);
         pass.set_vertex_buffer(0, vbuf.slice(..));
         pass.set_vertex_buffer(1, ibuf.slice(..));
-        let shown = self.particle_display.as_ref().filter(|_| display);
+        let shown = self.world.particle_display.as_ref().filter(|_| display);
+        if let Some(s) = soft {
+            pass.set_bind_group(2, &s.group, &[]);
+        }
         let mut bound = None;
         let mut calls = 0;
         for run in runs {
+            debug_assert!(soft.is_none() || !run.solid, "a solid run writes depth");
             let kind = (run.glow, run.solid, run.cutout, run.premultiplied);
-            if bound != Some(kind) {
-                pass.set_pipeline(match (shown, kind) {
+            let soft_pipe = soft
+                .filter(|_| run.soft)
+                .and_then(|s| s.pipeline(run.glow, run.solid, run.cutout, run.premultiplied));
+            if bound != Some((kind, soft_pipe.is_some())) {
+                pass.set_pipeline(soft_pipe.unwrap_or(match (shown, kind) {
                     (Some(d), (true, _, _, _)) => &d.glow,
                     (Some(d), (false, true, _, _)) => &d.solid,
                     (Some(d), (false, false, true, _)) => &d.cutout,
                     (Some(d), (false, false, false, true)) => &d.atmosphere,
                     (Some(d), (false, false, false, false)) => &d.core,
-                    (None, (true, _, _, _)) => &self.bolt_glow_pipeline,
-                    (None, (false, true, _, _)) => &self.bolt_solid_pipeline,
-                    (None, (false, false, true, _)) => &self.leaf_cutout_pipeline,
-                    (None, (false, false, false, true)) => &self.atmosphere_pipeline,
-                    (None, (false, false, false, false)) => &self.bolt_core_pipeline,
-                });
-                bound = Some(kind);
+                    (None, (true, _, _, _)) => &self.world.bolt_glow_pipeline,
+                    (None, (false, true, _, _)) => &self.world.bolt_solid_pipeline,
+                    (None, (false, false, true, _)) => &self.world.leaf_cutout_pipeline,
+                    (None, (false, false, false, true)) => &self.world.atmosphere_pipeline,
+                    (None, (false, false, false, false)) => &self.world.bolt_core_pipeline,
+                }));
+                bound = Some((kind, soft_pipe.is_some()));
             }
             pass.set_bind_group(1, self.tex_bg(run.texture), &[]);
             pass.draw(run.vertices.clone(), 0..1);

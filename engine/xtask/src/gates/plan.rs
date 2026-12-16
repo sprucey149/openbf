@@ -10,7 +10,15 @@ use std::process::Command;
 use std::sync::OnceLock;
 
 /// scripts/goldens.sh's groups.
-pub const GOLDEN_GROUPS: [&str; 6] = ["tat1", "hud", "shell", "spawn", "gallery", "walkabout"];
+pub const GOLDEN_GROUPS: [&str; 7] = [
+    "tat1",
+    "hud",
+    "shell",
+    "spawn",
+    "gallery",
+    "walkabout",
+    "tiers",
+];
 pub const ROUND_PINS: &str = "engine/artifacts/loop/round_goldens.toml";
 pub const CORE_SRC: &str = "engine/crates/core/src/";
 

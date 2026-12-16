@@ -31,6 +31,17 @@ pub(crate) struct WaterTargets {
 
 pub(crate) struct WaterReflectState {
     pub pipeline: wgpu::RenderPipeline,
+    /// The same surface pipeline at 4 samples, for MSAA (`msaa.rs`); built
+    /// when MSAA is turned on ([`WaterReflectState::prepare_msaa`]).
+    pipeline_ms: std::sync::OnceLock<wgpu::RenderPipeline>,
+    /// What the 4-sample twin is built from: layout, shader, fragment entry
+    /// point, colour format.
+    source: (
+        wgpu::PipelineLayout,
+        wgpu::ShaderModule,
+        &'static str,
+        wgpu::TextureFormat,
+    ),
     bgl: wgpu::BindGroupLayout,
     pub reflect_globals_buf: wgpu::Buffer,
     pub reflect_globals_bg: wgpu::BindGroup,
@@ -45,6 +56,24 @@ pub(crate) struct ReflectSetup {
     pub world_base: usize,
     pub order: Vec<usize>,
     pub globals: Globals,
+}
+
+/// The water surface pipeline's shape, whatever its key.
+fn surface_desc<'a>(
+    layout: &'a wgpu::PipelineLayout,
+    buffers: &'a [wgpu::VertexBufferLayout<'a>],
+    fs: &'a str,
+) -> PipelineDesc<'a> {
+    PipelineDesc {
+        label: "map water normal pipeline",
+        layout,
+        vs: "vs_main",
+        buffers,
+        fs,
+        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+        depth_write: true,
+        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+    }
 }
 
 impl WaterReflectState {
@@ -81,21 +110,13 @@ impl WaterReflectState {
                 ),
             },
         );
-        let pipeline = PipelineDesc {
-            label: "map water normal pipeline",
-            layout: &layout,
-            vs: "vs_main",
-            buffers: &[crate::Vertex::layout(), Instance::rigid_layout()],
-            fs: if use_display_fs {
-                "fs_water_normal_display"
-            } else {
-                "fs_water_normal"
-            },
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: true,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-        }
-        .build(device, &shader, display_target);
+        let fs = if use_display_fs {
+            "fs_water_normal_display"
+        } else {
+            "fs_water_normal"
+        };
+        let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
+        let pipeline = surface_desc(&layout, &vb, fs).build(device, &shader, display_target);
 
         let reflect_globals_buf = crate::resources::buffer(
             device,
@@ -128,11 +149,34 @@ impl WaterReflectState {
         );
         Self {
             pipeline,
+            pipeline_ms: std::sync::OnceLock::new(),
+            source: (layout, shader, fs, display_target),
             bgl,
             reflect_globals_buf,
             reflect_globals_bg,
             sampler,
             targets: Vec::new(),
+        }
+    }
+
+    /// Build the 4-sample surface pipeline ahead of the first MSAA frame.
+    pub fn prepare_msaa(&self, device: &wgpu::Device) {
+        self.pipeline_ms.get_or_init(|| {
+            let (layout, shader, fs, format) = &self.source;
+            let key = crate::PassKey::single(device, *format).with_samples(4);
+            let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
+            surface_desc(layout, &vb, fs).build_key(device, shader, key)
+        });
+    }
+
+    /// The surface pipeline for a pass of `samples` samples.
+    pub fn pipeline_for(&self, samples: u32) -> &wgpu::RenderPipeline {
+        match samples {
+            1 => &self.pipeline,
+            _ => self
+                .pipeline_ms
+                .get()
+                .expect("MSAA water pipeline prepared"),
         }
     }
 
@@ -410,7 +454,7 @@ impl Renderer {
                     Self::sky_mode(shell).index(),
                 );
                 if bound != Some(idx) {
-                    pass.set_pipeline(&self.sky_pipelines[idx.0][idx.1][idx.2]);
+                    pass.set_pipeline(&self.world.sky_pipelines[idx.0][idx.1][idx.2]);
                     bound = Some(idx);
                 }
                 pass.set_bind_group(1, self.tex_bg(shell.texture), &[]);
@@ -434,10 +478,10 @@ impl Renderer {
             }
             if bound_layer != Some(first.layer) {
                 pass.set_pipeline(match (first.layer, fade) {
-                    (DrawLayer::Mask, false) => &self.mask_pipeline,
-                    (DrawLayer::Mask, true) => &self.fade_mask_pipeline,
-                    (_, false) => &self.pipeline,
-                    (_, true) => &self.fade_pipeline,
+                    (DrawLayer::Mask, false) => &self.world.mask_pipeline,
+                    (DrawLayer::Mask, true) => &self.world.fade_mask_pipeline,
+                    (_, false) => &self.world.pipeline,
+                    (_, true) => &self.world.fade_pipeline,
                 });
                 bound_layer = Some(first.layer);
             }

@@ -284,9 +284,8 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let mut pass =
-            crate::frame::continue_pass(encoder, view, depth_view, "terrain light pass");
-        pass.set_pipeline(&self.terrain_light_pipeline);
+        let mut pass = crate::frame::continue_pass(encoder, view, depth_view, "terrain light pass");
+        pass.set_pipeline(&self.world.terrain_light_pipeline);
         pass.set_bind_group(0, &self.globals_bg, &[]);
         pass.set_bind_group(1, &d.bg, &[]);
         pass.set_vertex_buffer(1, self.instance_buf.slice(..));

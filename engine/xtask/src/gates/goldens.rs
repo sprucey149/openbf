@@ -117,13 +117,14 @@ pub fn golden_report(tree: &Path, moved: &[String], outdir: &Path) -> Result<Vec
 }
 
 /// scripts/goldens.sh's group -> its test binary.
-const GOLDEN_TESTS: [(&str, &str); 6] = [
+const GOLDEN_TESTS: [(&str, &str); 7] = [
     ("tat1", "golden_tat1"),
     ("hud", "golden_hud"),
     ("shell", "golden_shell"),
     ("spawn", "golden_spawn"),
     ("gallery", "golden_gallery"),
     ("walkabout", "walkabout_stats"),
+    ("tiers", "golden_tiers"),
 ];
 
 /// (wrong, note) after a golden run: which core modules the golden tests

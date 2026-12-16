@@ -476,3 +476,119 @@ fn a_droideka_bubble_inside_the_dome_stacks_on_it() {
         "the shell over the sky from inside: {top:?} on {sky:?}"
     );
 }
+
+/// 4x MSAA (issue #198): the shell draws after the resolve and samples the
+/// resolved depth for its soft contact with the ground. Away from geometry
+/// edges the frame matches 1 sample within one 8-bit step (a nearest-sample
+/// resolve failed this along the contact line, up to 23 steps). FXAA is off
+/// so only MSAA can move pixels. `OPENBF_DOME_CAPTURE=<dir>` keeps the frames.
+#[test]
+#[ignore = "requires a headless GPU adapter"]
+fn the_dome_at_msaa_4_matches_one_sample_away_from_edges() {
+    const BG: [f64; 4] = [0.05, 0.08, 0.04, 1.0];
+    let (w, h) = (320u32, 240u32);
+    let mut r = Renderer::new_headless(w, h).expect("headless GPU");
+    let quad = |r: &mut Renderer, p: [[f32; 3]; 4]| {
+        r.add_mesh(&render::MeshData {
+            positions: &p,
+            normals: &[[0.0, 1.0, 0.0]; 4],
+            uvs: &[[0.0; 2]; 4],
+            colors: None,
+            indices: &[0, 1, 2, 0, 2, 3, 0, 2, 1, 0, 3, 2],
+        })
+        .unwrap()
+    };
+    let ground = quad(
+        &mut r,
+        [
+            [-300.0, 0.0, -300.0],
+            [300.0, 0.0, -300.0],
+            [300.0, 0.0, 300.0],
+            [-300.0, 0.0, 300.0],
+        ],
+    );
+    // A slanted wall through the dome's side: diagonal edges for MSAA.
+    let wall = quad(
+        &mut r,
+        [
+            [-50.0, -5.0, 10.0],
+            [-20.0, -5.0, 10.0],
+            [-35.0, 40.0, 10.0],
+            [-60.0, 30.0, 10.0],
+        ],
+    );
+    let draws = [
+        render::DrawCmd::flat(ground, [0.4, 0.35, 0.3, 1.0], glam::Mat4::IDENTITY)
+            .with_light(render::LightPath::Unlit),
+        render::DrawCmd::flat(wall, [0.7, 0.7, 0.75, 1.0], glam::Mat4::IDENTITY)
+            .with_light(render::LightPath::Unlit),
+    ];
+    let cam = Camera {
+        position: Vec3::new(0.0, 10.0, 110.0),
+        ..Camera::default()
+    };
+    let shot = |r: &mut Renderer, msaa: u32, dome: bool| {
+        r.set_look(&render::Look {
+            aa: render::Aa::Off,
+            msaa,
+            ..render::Look::default()
+        });
+        r.set_energy_dome(dome.then(|| shell_at(900, true, &cam)).flatten());
+        r.set_particles(Vec::new());
+        r.render(&cam, &draws, BG).unwrap();
+        r.capture_rgba().unwrap().0
+    };
+    let plain = shot(&mut r, 1, false);
+    let one = shot(&mut r, 1, true);
+    let four = shot(&mut r, 4, true);
+    if r.msaa() != 4 {
+        eprintln!("SKIPPED: this adapter draws 1 sample");
+        return;
+    }
+    let plain_four = shot(&mut r, 4, false);
+    if let Some(dir) = std::env::var_os("OPENBF_DOME_CAPTURE") {
+        for (name, img) in [("plain", &plain), ("one", &one), ("four", &four)] {
+            let path = std::path::Path::new(&dir).join(format!("dome_msaa_{name}.png"));
+            image::save_buffer(path, img, w, h, image::ColorType::Rgba8).unwrap();
+        }
+    }
+    let at = |b: &[u8], x: u32, y: u32| {
+        let i = ((y * w + x) * 4) as usize;
+        [b[i], b[i + 1], b[i + 2]]
+    };
+    // Pixels 2 px or more from any geometry edge of the frame without dome.
+    let flat = |x: u32, y: u32| {
+        let c = at(&plain, x, y);
+        (y.saturating_sub(2)..=(y + 2).min(h - 1))
+            .all(|yy| (x.saturating_sub(2)..=(x + 2).min(w - 1)).all(|xx| at(&plain, xx, yy) == c))
+    };
+    let (mut n, mut worst, mut tinted) = (0, 0u8, 0);
+    for y in 0..h {
+        for x in 0..w {
+            if !flat(x, y) {
+                continue;
+            }
+            n += 1;
+            tinted += usize::from(at(&one, x, y) != at(&plain, x, y));
+            let (a, b) = (at(&one, x, y), at(&four, x, y));
+            let d = (0..3).map(|c| a[c].abs_diff(b[c])).max().unwrap();
+            worst = worst.max(d);
+            assert!(d <= 1, "({x}, {y}): {a:?} at 1 sample, {b:?} at 4");
+        }
+    }
+    let edges = plain
+        .iter()
+        .zip(&plain_four)
+        .filter(|(a, b)| a != b)
+        .count()
+        / 4;
+    eprintln!(
+        "dome at msaa 4: {n} pixels off the edges compared ({tinted} under the shell), \
+         worst step {worst}; {edges} edge pixels moved without the dome"
+    );
+    assert!(
+        tinted > 5000,
+        "the shell covers the compared area ({tinted})"
+    );
+    assert!(edges > 50, "MSAA smoothed the wall's edges ({edges})");
+}

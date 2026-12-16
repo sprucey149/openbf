@@ -450,7 +450,8 @@ pub(crate) fn build_into(
     // Stable: equal keys keep their order (spawn order within an effect).
     sort_far_first(&mut items);
     let runs_start = out.runs.len();
-    let push = |out: &mut BoltFrame, first, tex, additive, solid, cutout, premultiplied| {
+    let soft_on = out.soft;
+    let push = |out: &mut BoltFrame, first, tex, additive, solid, cutout, premultiplied, soft| {
         let end = out.vertices.len() as u32;
         if first == end {
             return;
@@ -463,6 +464,7 @@ pub(crate) fn build_into(
                     && r.solid == solid
                     && r.cutout == cutout
                     && r.premultiplied == premultiplied
+                    && r.soft == soft
                     && r.vertices.end == first =>
             {
                 r.vertices.end = end;
@@ -474,6 +476,7 @@ pub(crate) fn build_into(
                 solid,
                 cutout,
                 premultiplied,
+                soft,
             }),
         }
     };
@@ -483,7 +486,7 @@ pub(crate) fn build_into(
                 for (verts, tex, glow) in crate::bolt::bolt_vertices(b, camera) {
                     let first = out.vertices.len() as u32;
                     out.vertices.extend(verts);
-                    push(out, first, tex, glow, false, false, false);
+                    push(out, first, tex, glow, false, false, false, false);
                 }
             }
             Item::Particle(p) => {
@@ -521,11 +524,24 @@ pub(crate) fn build_into(
                                 ParticleShape::CutoutQuad { .. } | ParticleShape::CutoutMesh { .. }
                             ),
                         matches!(p.shape, ParticleShape::AtmosphereQuad { .. }),
+                        soft_on && soft_shape(&p.shape),
                     );
                 }
             }
         }
     }
+}
+
+/// Whether a shape softens near the scene at High (`soft_particles.rs`):
+/// camera-facing sprites only. Ribbons, meshes, beams and world-aligned
+/// quads, which may lie on a surface, keep their hard draw.
+fn soft_shape(shape: &ParticleShape) -> bool {
+    matches!(
+        shape,
+        ParticleShape::Sprite { .. }
+            | ParticleShape::Cloud { .. }
+            | ParticleShape::AtmosphereQuad { .. }
+    )
 }
 
 /// This frame's particles, set by [`Renderer::set_particles`].

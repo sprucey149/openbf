@@ -1,20 +1,19 @@
 //! The renderer's construction: `finish_init`, the shared tail of both
 //! constructors (`device.rs`), builds the bind group layouts, the globals
-//! buffer, the shader modules and every pipeline — opaque, mask, blend,
-//! water, the water's speckle, the five `_fade` twins, the two sky modes, the skinned opaque and
-//! blend passes, the additive specular pass, the grass, the bolts, BF2's
-//! terrain light pass — each a `PipelineDesc` with the
-//! fields its pass moves; then the depth target, the white texture and the
-//! first instance and palette buffers.
+//! buffer, the world pass's pipelines for the frame's key
+//! (`world_pipelines.rs`), the passes after it, then the depth target, the
+//! white texture and the first instance and palette buffers. Here too:
+//! `PipelineDesc`, the one pipeline shape they all share.
 
 use crate::bindings;
 use crate::device::create_depth_texture;
 use crate::frame::{create_instance_buffer, create_palette_buffer};
 use crate::mesh::Instance;
+use crate::pass_key::PassKey;
 use crate::texture::GpuTexture;
 use crate::{
-    FrameStats, Globals, Lighting, RenderError, Renderer, SamplerMode, SkinnedVertex, Target,
-    TextureDesc, Vertex, WrapV, PALETTE_STRIDE,
+    FrameStats, Globals, Lighting, RenderError, Renderer, SamplerMode, Target, TextureDesc, Vertex,
+    WrapV, PALETTE_STRIDE,
 };
 use std::sync::Arc;
 
@@ -26,9 +25,10 @@ impl Renderer {
         target: Target,
         format: wgpu::TextureFormat,
         adapter_info: wgpu::AdapterInfo,
-        caps: crate::device::AdapterCaps,
+        adapter: wgpu::Adapter,
         gpu_turn: crate::device::GpuTurn,
     ) -> Result<Self, RenderError> {
+        let caps = crate::device::AdapterCaps::of(&adapter);
         // Bind group layouts: group 0 = globals uniform, group 1 = texture+sampler.
         // Shape from an earlier wgpu project's pipeline_m.rs `BindGroupLayouts`.
         let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -41,8 +41,14 @@ impl Renderer {
                     None,
                 ),
                 // BF2's local lights (`point_light.rs`): the view's table,
-                // read by the world and skinned vertex shaders.
-                bindings::uniform_layout(1, wgpu::ShaderStages::VERTEX, false, None),
+                // read by the world and skinned vertex shaders, and by the
+                // fragment shaders at High (`pixel_lights.rs`).
+                bindings::uniform_layout(
+                    1,
+                    wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    false,
+                    None,
+                ),
             ],
         });
         let texture_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -102,130 +108,36 @@ impl Renderer {
                 ],
             },
         );
-
-        // `WORLD_WGSL` (`world_wgsl.rs`) is the world's module; the pipelines
-        // below pick entry points out of it. The grass, the bolts and the
-        // terrain light pass each build their own from it plus their file.
-        // Attribution and the shape they share: [`PipelineDesc`].
-        let shader = crate::made::shader_module(
+        // The world pass's pipelines (`world_pipelines.rs`): their shaders
+        // and layouts once, then the set for the frame's key. Attribution
+        // and the shape they share: [`PipelineDesc`].
+        let spec_bgl = crate::specular::spec_bind_group_layout(&device);
+        let terrain_light_bgl = crate::terrain_light::terrain_light_bind_group_layout(&device);
+        let world_shaders = crate::world_pipelines::WorldShaders::new(
             &device,
-            wgpu::ShaderModuleDescriptor {
-                label: Some("map shader"),
-                source: wgpu::ShaderSource::Wgsl(crate::world_wgsl::WORLD_WGSL.into()),
-            },
+            &globals_bgl,
+            &texture_bgl,
+            &palette_bgl,
+            &spec_bgl,
+            &terrain_light_bgl,
         );
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("map pipeline layout"),
-            bind_group_layouts: &[&globals_bgl, &texture_bgl],
-            push_constant_ranges: &[],
-        });
-        // Every pipeline below is [`PipelineDesc::world`] with one or two fields
-        // moved; see [`PipelineDesc`] for the shape they share and why sharing
-        // it is safe.
-        let vb = [Vertex::layout(), Instance::rigid_layout()];
-        let pipeline = PipelineDesc::world("map pipeline", &pipeline_layout, &vb)
-            .build(&device, &shader, format);
-
-        // Mask pipeline: the opaque pipeline exactly, through `fs_mask` — the
-        // alpha test (`MASK_CUTOFF`) is the ONLY difference, so masked draws keep depth
-        // writes, keep the instanced (mesh, texture) sort and need no
-        // ordering. The disc's cutouts: leaves, bamboo, banners, grates.
-        let mask_pipeline = PipelineDesc {
-            fs: "fs_mask",
-            ..PipelineDesc::world("map mask pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-
-        // Blend pipeline: the opaque pipeline with standard src-alpha
-        // compositing and depth WRITES OFF (a transparent surface must not
-        // occlude what is behind it), depth TEST still on so it is hidden by
-        // solid geometry in front. `render_frame` sorts these draws far to near.
-        let blend_pipeline = PipelineDesc {
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            ..PipelineDesc::world("map blend pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-        let overlay_pipeline = PipelineDesc {
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            ..PipelineDesc::world("map overlay pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-        let additive = wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::Zero,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-        };
-        let additive_blend_pipeline = PipelineDesc {
-            blend: Some(additive),
-            depth_write: false,
-            ..PipelineDesc::world("map additive blend pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-        let fade_additive_blend_pipeline = PipelineDesc {
-            fs: "fs_blend_fade",
-            blend: Some(additive),
-            depth_write: false,
-            ..PipelineDesc::world("map fade additive blend pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-
-        // Water pipeline: the blend pipeline with the depth write BACK ON and
-        // its own fragment entry point. The PS2's near main water layer is
-        // ALPHA 0x44 over a depth-tested, depth-WRITTEN target (TEST 0x50000,
-        // `analysis/re-water.md` §1 [V]) — a translucent surface that still
-        // occludes, which neither the opaque nor the blend pipeline spells.
-        //
-        // Depth compare is `LessEqual`, not `Less`, and that is the ocean's
-        // doing: an `OceanEnable` map draws its foam layer as a SECOND draw of
-        // the same surface at the same height, and the RE has both records
-        // depth-tested (§3 cit. 5, base 0x69c3c0 / foam 0x69c3e0) — so a
-        // fragment at exactly the stored depth must pass, or the foam could
-        // never appear. The water is the only pass that draws one surface
-        // twice, and it is the only pipeline that relaxes the test.
-        //
-        // There is no `_fade` twin: this target is ALREADY blended, so
-        // `fs_water` can fold the far fade into alpha unconditionally
-        // (`far_fade` returns exactly 1.0 on a map with no fade, and 1.0
-        // src-alpha blending over an opaque frame is a paint).
         let display_format = match &target {
             Target::Window { config, .. } => config.view_formats.first().copied(),
             Target::Headless { .. } => Some(crate::device::HEADLESS_FORMAT.remove_srgb_suffix()),
         };
         let display_target = display_format.unwrap_or(format);
-        let display_fs = |linear: &'static str, display: &'static str| {
-            if display_format.is_some() {
-                display
-            } else {
-                linear
-            }
-        };
-        let water_fs = display_fs("fs_water", "fs_water_display");
-        let water_pipeline = PipelineDesc {
-            fs: water_fs,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            ..PipelineDesc::world("map water pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, display_target);
-
-        // Speckle pipeline: the water's additive second layer (queue W3) —
-        // the PS2's record 0x69c3b0, ALPHA 0x48 = `Cs·As + Cd`, TEST 0x51001,
-        // depth-tested with NO depth write (`analysis/re-water.md` §1 [V]).
-        // `fs_speckle` writes `Cs·As` premultiplied, so the colour blend is
-        // (One, One); the destination's alpha is kept. `LessEqual` for the
-        // water's reason: the layer lies on the depth the water just wrote.
-        // It carries its fade in its own entry point, as the water does, so
-        // there is no `_fade` twin. The specular pass shares the blend.
+        let world = crate::world_pipelines::WorldPipelines::build(
+            &device,
+            &world_shaders,
+            PassKey::single(&device, format),
+            display_format,
+        );
+        let (shader, pipeline_layout) = (&world_shaders.shader, &world_shaders.pipeline_layout);
+        let vb = [Vertex::layout(), Instance::rigid_layout()];
+        let grass_vb = [
+            crate::grass::GrassVertex::layout(),
+            crate::grass::GrassInstance::layout(),
+        ];
         let additive = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,
@@ -238,419 +150,8 @@ impl Renderer {
                 operation: wgpu::BlendOperation::Add,
             },
         };
-        let speckle_pipeline = PipelineDesc {
-            vs: "vs_speckle",
-            fs: display_fs("fs_speckle", "fs_speckle_display"),
-            blend: Some(additive),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            ..PipelineDesc::world("map speckle pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, display_target);
-
-        // The `LOWR` far sheet (queue CLN5): the world pass's opaque state —
-        // depth tested and written, no blend — with its own entry point,
-        // `fs_far_sheet` (unlit, alpha-tested at AREF 0x10, fogged).
-        let far_sheet_pipeline = PipelineDesc {
-            fs: "fs_far_sheet",
-            ..PipelineDesc::world("map far sheet pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-
-        // The terrain LAYERS (card TALPH): GS ALPHA 0x44 = src-alpha "over"
-        // (`analysis/re-terrain-layers.md` §2.1), each layer drawn on the
-        // triangles of the base terrain under it — hence `LessEqual`, the
-        // water's reason — and writing no depth (the base already has).
-        // `fs_terrain_layer` folds the far fade into alpha itself, so there
-        // is no `_fade` twin.
-        let terrain_fs = display_fs("fs_terrain_layer", "fs_terrain_layer_display");
-        let terrain_layer_pipeline = PipelineDesc {
-            fs: terrain_fs,
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            ..PipelineDesc::world("map terrain layer pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, display_target);
-
-        // The FADE pipelines — the world pass on a map that authors
-        // `FarSceneRange(0)` (`render::FarFade`, `game::viewer::far_fade_from`).
-        // Each is the twin of an opaque, blend or skinned pipeline (the two
-        // skinned twins are built below, beside their bases) with the colour
-        // target BLENDED — the blend bases already are, so their twins move
-        // only the entry point — and the fragment entry point moved to the
-        // `_fade` variant that writes the depth fade into alpha:
-        //
-        //   * `fade_pipeline` and `fade_mask_pipeline` keep depth WRITES ON.
-        //     The geometry is opaque geometry — it still occludes what is
-        //     behind it — and inside b it writes alpha 1, where src-alpha
-        //     blending is exactly a paint. Only the b..c band composites.
-        //   * `fade_blend_pipeline` is the blend pipeline with the fade folded
-        //     into the material's own alpha (depth writes stay OFF).
-        //
-        // They are built here rather than lazily so a map switch never
-        // compiles a pipeline mid-frame; the cost is one pipeline build each
-        // at renderer construction (the item 6 report measured the first
-        // four; the skinned blend twin came with queue SKA).
-        let fade_pipeline = PipelineDesc {
-            fs: "fs_fade",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            ..PipelineDesc::world("map fade pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-        let fade_mask_pipeline = PipelineDesc {
-            fs: "fs_mask_fade",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            ..PipelineDesc::world("map fade mask pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-        let fade_blend_pipeline = PipelineDesc {
-            fs: "fs_blend_fade",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            ..PipelineDesc::world("map fade blend pipeline", &pipeline_layout, &vb)
-        }
-        .build(&device, &shader, format);
-
-        // Sky materials: OPAQUE and BLEND.
-        //
-        // The MODE is the shell's own material's, not the pass's: the ELF
-        // draws every model — sky shells included — with the GS state its
-        // MTRL word asks for (`analysis/re-sky-dome-placement.md` §5 [V],
-        // `FUN_0058ed70` 723411–723480). Under the SKY draw flag 0x20, which
-        // the sky tick always passes, bit 0x04 OR bit 0x02 takes the
-        // translucent path (GS ALPHA 0x44, no Z write) and a word with
-        // neither is drawn OPAQUE — there is no alpha-TEST state on the sky
-        // path at all (LEAD CORRECTION 2, session 12). See [`SkyMode`].
-        //
-        // There is no fogged variant: both ELFs set the sky draw flag 0x20
-        // and both fog gates exclude it (`analysis/re-fog.md` §2.4 [V]), so
-        // the sky is never fogged and one fragment entry point serves both
-        // modes. See [`SkyShell`] for the port deviation this replaced.
-        //
-        // Domes use no depth test or write,
-        // so the shells paint the background first and every other draw lands
-        // on top of them wherever the ~20 m dome mesh physically sits. The
-        // ELF Z-writes an opaque shell at its far-scene range (RE §6 [H]) but
-        // draws the sky first (task priority −9999, §1 [V]), so painting
-        // first with depth off is the same picture for everything after.
-        let sky_pipeline = |depth, lit, blend: Option<wgpu::BlendState>| {
-            PipelineDesc {
-                fs: if lit { "fs_sky_lit" } else { "fs_sky" },
-                blend,
-                depth_write: depth && blend.is_none(),
-                depth_compare: Some(if depth {
-                    wgpu::CompareFunction::GreaterEqual
-                } else {
-                    wgpu::CompareFunction::Always
-                }),
-                ..PipelineDesc::world("sky pipeline", &pipeline_layout, &vb)
-            }
-            .build(&device, &shader, format)
-        };
-        // Indexed by depth, material lighting and SkyMode::index().
-        let sky_pipelines = [false, true].map(|depth| {
-            [false, true].map(|lit| {
-                [None, Some(wgpu::BlendState::ALPHA_BLENDING)]
-                    .map(|blend| sky_pipeline(depth, lit, blend))
-            })
-        });
-
-        // Skinned pipelines: the world's OPAQUE and BLEND passes exactly —
-        // same fragment entry points, same state — through `vs_skinned`, with
-        // the joints/weights vertex layout and the palette bind group at 2.
-        //
-        // No skinned pipeline alpha-TESTS, because the disc never tests a side
-        // model: it draws each segment with the GS state its own `MTRL` word
-        // asks for — the same word, the same state as a rigid draw — and no
-        // soldier segment on either disc has the cutout bit 0x02
-        // (`analysis/re-side-alpha.md` §0–§4, `[O]`). An unflagged segment is
-        // OPAQUE with its sheet's alpha ignored (`TEST 0x50000`), and the one
-        // 0x04 segment per game (`all_inf_wookie`'s fur) is BLENDED:
-        // `ALPHA 0x44` by the sheet's alpha, `TEST 0x51001` — Z-tested, no Z
-        // write — which is `blend_pipeline`'s state. Until queue SKA every
-        // skinned draw was tested at the port's own 0.5, which deleted most of
-        // the wookie's fur.
-        let skinned_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("skinned pipeline layout"),
-            bind_group_layouts: &[&globals_bgl, &texture_bgl, &palette_bgl],
-            push_constant_ranges: &[],
-        });
-        let skinned_vb = [SkinnedVertex::layout(), Instance::layout()];
-        let skinned = |label, fs, blend, depth_write| {
-            PipelineDesc {
-                vs: "vs_skinned",
-                fs,
-                blend,
-                depth_write,
-                ..PipelineDesc::world(label, &skinned_layout, &skinned_vb)
-            }
-            .build(&device, &shader, format)
-        };
-        let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
-        let skinned_pipeline = skinned("skinned pipeline", "fs_main", None, true);
-        let skinned_blend_pipeline = skinned("skinned blend pipeline", "fs_main", alpha, false);
-        // The fade twins, as the world's: a soldier fades with the ground he
-        // stands on instead of hanging unfaded in the sky at the far end of
-        // the band.
-        let fade_skinned_pipeline = skinned("skinned fade pipeline", "fs_fade", alpha, true);
-        let fade_skinned_blend_pipeline =
-            skinned("skinned fade blend pipeline", "fs_blend_fade", alpha, false);
 
         let world_scale = crate::world_scale::WorldScale::new(&device, format);
-        // The same depth-writing passes without `far_cull`'s discards.
-        let no_cull: &[(&str, f64)] = &[("CULLS", 0.0)];
-        let clean = |desc: PipelineDesc<'_>| desc.build_with(&device, &shader, format, no_cull);
-        let no_discard = crate::NoDiscard {
-            opaque: clean(PipelineDesc::world(
-                "map pipeline, no discard",
-                &pipeline_layout,
-                &vb,
-            )),
-            mask: clean(PipelineDesc {
-                fs: "fs_mask",
-                ..PipelineDesc::world("map mask pipeline, no discard", &pipeline_layout, &vb)
-            }),
-            fade: clean(PipelineDesc {
-                fs: "fs_fade",
-                blend: alpha,
-                ..PipelineDesc::world("map fade pipeline, no discard", &pipeline_layout, &vb)
-            }),
-            fade_mask: clean(PipelineDesc {
-                fs: "fs_mask_fade",
-                blend: alpha,
-                ..PipelineDesc::world("map fade mask pipeline, no discard", &pipeline_layout, &vb)
-            }),
-            terrain_layer: PipelineDesc {
-                fs: terrain_fs,
-                blend: alpha,
-                depth_write: false,
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                ..PipelineDesc::world(
-                    "map terrain layer pipeline, no discard",
-                    &pipeline_layout,
-                    &vb,
-                )
-            }
-            .build_with(&device, &shader, display_target, no_cull),
-            water: PipelineDesc {
-                fs: water_fs,
-                blend: alpha,
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                ..PipelineDesc::world("map water pipeline, no discard", &pipeline_layout, &vb)
-            }
-            .build_with(&device, &shader, display_target, no_cull),
-            skinned: clean(PipelineDesc {
-                vs: "vs_skinned",
-                ..PipelineDesc::world("skinned pipeline, no discard", &skinned_layout, &skinned_vb)
-            }),
-            fade_skinned: clean(PipelineDesc {
-                vs: "vs_skinned",
-                fs: "fs_fade",
-                blend: alpha,
-                ..PipelineDesc::world(
-                    "skinned fade pipeline, no discard",
-                    &skinned_layout,
-                    &skinned_vb,
-                )
-            }),
-        };
-
-        // The SPECULAR pass (`specular.rs`): additive — One, One on colour,
-        // the destination alpha kept — depth-tested `LessEqual` on its base
-        // draw's own depth with no depth write
-        // (`analysis/re-specular-pass.md` §2, §7, `[O]`). Its layout is the
-        // skinned one plus the table at group 3, which the skinned twin
-        // (`vs_spec_skinned`, a side model's pass, queue SPEC2) shares; the
-        // world pass binds the palette at offset 0 and never reads it. No
-        // `_fade` twin: `fs_spec` folds the fade in.
-        let spec_bgl = crate::specular::spec_bind_group_layout(&device);
-        let spec_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("specular pipeline layout"),
-            bind_group_layouts: &[&globals_bgl, &texture_bgl, &palette_bgl, &spec_bgl],
-            push_constant_ranges: &[],
-        });
-        let spec = |label, vs, vb| {
-            PipelineDesc {
-                vs,
-                fs: "fs_spec",
-                blend: Some(additive),
-                depth_write: false,
-                depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                ..PipelineDesc::world(label, &spec_layout, vb)
-            }
-            .build(&device, &shader, format)
-        };
-        let spec_pipeline = spec("specular pipeline", "vs_spec", &vb[..]);
-        let spec_skinned_pipeline = spec(
-            "skinned specular pipeline",
-            "vs_spec_skinned",
-            &skinned_vb[..],
-        );
-        // Grass pipeline (queue FOLGG, `grass.rs`): the world shader with
-        // `grass.wgsl` appended, its own vertex and instance layouts, source-
-        // over compositing with the depth test on and the depth write OFF —
-        // the sprites and the patches arrive far to near. PROVISIONAL: the
-        // PS2's GS state for them is not read (re-foliage §7 [H]).
-        let grass_shader = crate::made::shader_module(
-            &device,
-            wgpu::ShaderModuleDescriptor {
-                label: Some("grass shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    crate::world_wgsl::world_wgsl!("grass.wgsl").into(),
-                ),
-            },
-        );
-        let grass_vb = [
-            crate::grass::GrassVertex::layout(),
-            crate::grass::GrassInstance::layout(),
-        ];
-        let grass_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: display_fs("fs_grass", "fs_grass_display"),
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            ..PipelineDesc::world("grass pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &grass_shader, display_target);
-        // The laser bolts (card FXB, `bolt.rs`): `vs_grass` over world-space
-        // ribbons; GS TEST 0x51001 = depth tested, no depth write
-        // (re-bolt §3.3). The core is ALPHA 0x44 (source-over), the glow 0x48
-        // (`fs_bolt_glow` writes Cs·As for the shared additive blend).
-        let bolt_shader = crate::made::shader_module(
-            &device,
-            wgpu::ShaderModuleDescriptor {
-                label: Some("bolt shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    crate::world_wgsl::world_wgsl!("grass.wgsl", "bolt.wgsl").into(),
-                ),
-            },
-        );
-        let bolt_core_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: "fs_bolt_core",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            ..PipelineDesc::world("bolt core pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &bolt_shader, format);
-        let atmosphere_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: "fs_atmosphere",
-            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            depth_write: false,
-            ..PipelineDesc::world("atmosphere pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &bolt_shader, format);
-        // The star field (`stars.rs`): the bolt glow's ADDITIVE shader
-        // (the draw's GS ALPHA is 0x48, `analysis/re-stars.md` §3) over the
-        // sky pass's state — no depth test or write.
-        let star_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: "fs_bolt_glow",
-            blend: Some(additive),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::Always),
-            ..PipelineDesc::world("star pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &bolt_shader, format);
-        let bolt_glow_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: "fs_bolt_glow",
-            blend: Some(additive),
-            depth_write: false,
-            ..PipelineDesc::world("bolt glow pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &bolt_shader, format);
-        let bolt_solid_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: "fs_bolt_solid",
-            ..PipelineDesc::world("bolt solid pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &bolt_shader, format);
-        let leaf_cutout_pipeline = PipelineDesc {
-            vs: "vs_grass",
-            fs: "fs_leaf_particle",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            ..PipelineDesc::world("leaf cutout pipeline", &pipeline_layout, &grass_vb)
-        }
-        .build(&device, &bolt_shader, format);
-        let particle_display = display_format.map(|display| {
-            let twin = |label: &str, fs: &str, blend: Option<wgpu::BlendState>, depth_write| {
-                PipelineDesc {
-                    vs: "vs_grass",
-                    fs,
-                    blend,
-                    depth_write,
-                    ..PipelineDesc::world(label, &pipeline_layout, &grass_vb)
-                }
-                .build(&device, &bolt_shader, display)
-            };
-            crate::bolt::DisplayPipelines {
-                atmosphere: twin(
-                    "atmosphere display pipeline",
-                    "fs_bolt_glow_display",
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    false,
-                ),
-                core: twin(
-                    "bolt core display pipeline",
-                    "fs_bolt_core_display",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    false,
-                ),
-                glow: twin(
-                    "bolt glow display pipeline",
-                    "fs_bolt_glow_display",
-                    Some(additive),
-                    false,
-                ),
-                solid: twin(
-                    "bolt solid display pipeline",
-                    "fs_bolt_solid_display",
-                    None,
-                    true,
-                ),
-                cutout: twin(
-                    "leaf cutout display pipeline",
-                    "fs_leaf_particle_display",
-                    Some(wgpu::BlendState::ALPHA_BLENDING),
-                    false,
-                ),
-                format: display,
-            }
-        });
-        // BF2's terrain light pass (card FXBL, `terrain_light.rs`): the
-        // world vertex layout through `vs_terrain_light`, GS ALPHA 0x148 and
-        // TEST 0x53001 = an add, depth tested on the terrain's own depth, no
-        // depth write (`analysis/re-bolt.md` §5.3). `fs_terrain_light` writes
-        // the linear difference of a gamma-space add, so the blend is the
-        // shared additive one.
-        let terrain_light_bgl = crate::terrain_light::terrain_light_bind_group_layout(&device);
-        let terrain_light_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("terrain light pipeline layout"),
-            bind_group_layouts: &[&globals_bgl, &terrain_light_bgl],
-            push_constant_ranges: &[],
-        });
-        let terrain_light_shader = crate::made::shader_module(
-            &device,
-            wgpu::ShaderModuleDescriptor {
-                label: Some("terrain light shader"),
-                source: wgpu::ShaderSource::Wgsl(
-                    crate::world_wgsl::world_wgsl!("terrain_light.wgsl").into(),
-                ),
-            },
-        );
-        let terrain_light_pipeline = PipelineDesc {
-            vs: "vs_terrain_light",
-            fs: "fs_terrain_light",
-            blend: Some(additive),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-            ..PipelineDesc::world("terrain light pipeline", &terrain_light_layout, &vb)
-        }
-        .build(&device, &terrain_light_shader, format);
         let spec_buf = crate::resources::buffer(
             &device,
             "specular params",
@@ -679,27 +180,13 @@ impl Renderer {
         let underwater = crate::underwater::UnderwaterState::new(&device, format);
         let particle_blur =
             crate::particle_blur::ParticleBlur::new(&device, format, &globals_bgl, &texture_bgl);
-        let heat_character_mask = PipelineDesc {
-            vs: "vs_skinned",
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::Equal),
-            ..PipelineDesc::world("heat character mask", &skinned_layout, &skinned_vb)
-        }
-        .build_with_stencil(
-            &device,
-            &shader,
-            format.remove_srgb_suffix(),
-            &[],
-            wgpu::ColorWrites::empty(),
-            crate::particle_blur::character_stencil(wgpu::StencilOperation::Replace),
-        );
         let gather_world = |fs, blend| {
             crate::bloom::gather(
                 &device,
-                &shader,
+                shader,
                 PipelineDesc {
                     blend,
-                    ..PipelineDesc::world("bloom surface", &pipeline_layout, &vb)
+                    ..PipelineDesc::world("bloom surface", pipeline_layout, &vb)
                 },
                 fs,
             )
@@ -708,11 +195,11 @@ impl Renderer {
             sky: [None, Some(wgpu::BlendState::ALPHA_BLENDING)].map(|blend| {
                 crate::bloom::gather(
                     &device,
-                    &shader,
+                    shader,
                     PipelineDesc {
                         vs: "vs_sky_bloom",
                         blend,
-                        ..PipelineDesc::world("bloom sky", &pipeline_layout, &vb)
+                        ..PipelineDesc::world("bloom sky", pipeline_layout, &vb)
                     },
                     "fs_sky_bloom",
                 )
@@ -722,11 +209,11 @@ impl Renderer {
             blend: gather_world("fs_bloom", Some(additive)),
             particle: crate::bloom::gather(
                 &device,
-                &bolt_shader,
+                &world_shaders.bolt_shader,
                 PipelineDesc {
                     vs: "vs_grass",
                     blend: Some(additive),
-                    ..PipelineDesc::world("bloom particle", &pipeline_layout, &grass_vb)
+                    ..PipelineDesc::world("bloom particle", pipeline_layout, &grass_vb)
                 },
                 "fs_bloom_particle",
             ),
@@ -791,7 +278,6 @@ impl Renderer {
             capture_flat: false,
             flat_frame: None,
             depth_view,
-            pipeline,
             globals_buf,
             globals_bg,
             points_buf,
@@ -805,23 +291,9 @@ impl Renderer {
             white,
             instance_buf,
             instance_capacity,
-            mask_pipeline,
-            blend_pipeline,
-            overlay_pipeline,
-            additive_blend_pipeline,
-            fade_additive_blend_pipeline,
-            water_pipeline,
-            water_display_format: display_format,
-            speckle_pipeline,
-            far_sheet_pipeline,
-            terrain_layer_pipeline,
-            no_discard,
-            fade_pipeline,
-            fade_mask_pipeline,
-            fade_blend_pipeline,
-            fade_skinned_pipeline,
-            fade_skinned_blend_pipeline,
-            sky_pipelines,
+            world,
+            world_shaders,
+            world_sets: Default::default(),
             sky: Vec::new(),
             sky_seed: 0,
             frame_stats: FrameStats::default(),
@@ -836,32 +308,19 @@ impl Renderer {
             world_scale_now: 1.0,
             far_range: 0.0,
             world_scale,
-            skinned_pipeline,
-            skinned_blend_pipeline,
             skinned_meshes: Vec::new(),
             palette_bgl,
             palette_buf,
             palette_bg,
             palette_capacity,
             skinned_instance_buf,
-            spec_pipeline,
-            spec_skinned_pipeline,
             spec_bgl,
-            grass_pipeline,
             grass: Default::default(),
             leaves: Default::default(),
             falling: Default::default(),
-            bolt_core_pipeline,
-            atmosphere_pipeline,
-            bolt_glow_pipeline,
-            bolt_solid_pipeline,
-            leaf_cutout_pipeline,
-            particle_display,
             bolts: Default::default(),
-            star_pipeline,
             stars: Default::default(),
             particles: Default::default(),
-            terrain_light_pipeline,
             terrain_light_bgl,
             terrain_lights: crate::terrain_light::TerrainLightState {
                 copyable,
@@ -872,11 +331,13 @@ impl Renderer {
             sun_flare: None,
             energy_dome: None,
             energy_dome_state: None,
+            soft_state: None,
+            soft_refused: false,
+            globals_bgl_soft: globals_bgl.clone(),
             underwater,
             bloom,
             look: Default::default(),
             particle_blur,
-            heat_character_mask,
             water_reflect,
             spec_buf,
             spec_bg: None,
@@ -890,8 +351,12 @@ impl Renderer {
             atmosphere_time: None,
             lightning: None,
             adapter_info,
+            adapter,
             aniso_ok: caps.aniso,
             view_formats_ok: caps.view_formats,
+            msaa: None,
+            msaa_refused: false,
+            pixel_lights_refused: false,
             _gpu_turn: gpu_turn,
         })
     }
@@ -920,7 +385,7 @@ pub(crate) const FRAME_WRITES: wgpu::ColorWrites = wgpu::ColorWrites::COLOR;
 /// of those fields; the rest (one color target at the target format with
 /// [`FRAME_WRITES`], a `TriangleList` with **no culling** because baked map
 /// geometry has mixed winding, optional `Depth24PlusStencil8` with default stencil
-/// and bias, no multisampling) is identical on purpose and is written
+/// and bias, the sample count of its [`PassKey`]) is identical on purpose and is written
 /// once here. A new pass is [`PipelineDesc::world`] plus the fields it moves.
 ///
 /// Base shape adapted from an earlier wgpu project's `pipeline_m.rs` `MeshPipeline::new`, plus the
@@ -946,7 +411,7 @@ impl<'a> PipelineDesc<'a> {
     /// writes ON. An opaque draw composites nothing, so the order its draws
     /// arrive in is free; every other pipeline starts from this one and moves
     /// the entry point, the blend or the depth state.
-    fn world(
+    pub(crate) fn world(
         label: &'a str,
         layout: &'a wgpu::PipelineLayout,
         buffers: &'a [wgpu::VertexBufferLayout<'a>],
@@ -963,27 +428,38 @@ impl<'a> PipelineDesc<'a> {
         }
     }
 
+    /// This pipeline into `format`, one sample, over the device's depth.
     pub(crate) fn build(
         &self,
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         format: wgpu::TextureFormat,
     ) -> wgpu::RenderPipeline {
-        self.build_with(device, shader, format, &[])
+        self.build_key(device, shader, PassKey::single(device, format))
     }
 
-    /// This pipeline with the fragment stage's override `constants`.
-    fn build_with(
+    /// This pipeline for a world pass of `key`.
+    pub(crate) fn build_key(
         &self,
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
-        format: wgpu::TextureFormat,
+        key: PassKey,
+    ) -> wgpu::RenderPipeline {
+        self.build_key_with(device, shader, key, &[])
+    }
+
+    /// This pipeline with the fragment stage's override `constants`.
+    pub(crate) fn build_key_with(
+        &self,
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        key: PassKey,
         constants: &[(&str, f64)],
     ) -> wgpu::RenderPipeline {
-        self.build_with_stencil(
+        self.build_key_with_stencil(
             device,
             shader,
-            format,
+            key,
             constants,
             FRAME_WRITES,
             wgpu::StencilState::default(),
@@ -999,6 +475,25 @@ impl<'a> PipelineDesc<'a> {
         write_mask: wgpu::ColorWrites,
         stencil: wgpu::StencilState,
     ) -> wgpu::RenderPipeline {
+        let key = PassKey::single(device, format);
+        self.build_key_with_stencil(device, shader, key, constants, write_mask, stencil)
+    }
+
+    /// The one descriptor every pipeline here is built from.
+    pub(crate) fn build_key_with_stencil(
+        &self,
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        key: PassKey,
+        constants: &[(&str, f64)],
+        write_mask: wgpu::ColorWrites,
+        stencil: wgpu::StencilState,
+    ) -> wgpu::RenderPipeline {
+        // A pixel-light key takes the lit entry points' `_px` twins.
+        let (vs, fs) = match key.pixel_lights {
+            true => crate::pixel_lights::entries(self.vs, self.fs),
+            false => (self.vs, self.fs),
+        };
         crate::made::render_pipeline(
             device,
             &wgpu::RenderPipelineDescriptor {
@@ -1006,15 +501,15 @@ impl<'a> PipelineDesc<'a> {
                 layout: Some(self.layout),
                 vertex: wgpu::VertexState {
                     module: shader,
-                    entry_point: Some(self.vs),
+                    entry_point: Some(vs),
                     buffers: self.buffers,
                     compilation_options: Default::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: shader,
-                    entry_point: Some(self.fs),
+                    entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format,
+                        format: key.color,
                         blend: self.blend,
                         write_mask,
                     })],
@@ -1032,13 +527,13 @@ impl<'a> PipelineDesc<'a> {
                 depth_stencil: self
                     .depth_compare
                     .map(|depth_compare| wgpu::DepthStencilState {
-                        format: crate::device::depth_format(device.features()),
+                        format: key.depth,
                         depth_write_enabled: self.depth_write,
                         depth_compare,
                         stencil,
                         bias: wgpu::DepthBiasState::default(),
                     }),
-                multisample: wgpu::MultisampleState::default(),
+                multisample: key.multisample(),
                 multiview: None,
                 cache: None,
             },

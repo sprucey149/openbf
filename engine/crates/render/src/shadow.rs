@@ -139,57 +139,34 @@ fn on_grid(v: Vec3) -> Vec3 {
     ((v + BOX) * scale).trunc() / scale - BOX
 }
 
-pub(crate) struct ShadowState {
-    vertices: Vec<[f32; 3]>,
-    pub(crate) scratch: crate::character_shadow::Scratch,
-    buffer: wgpu::Buffer,
-    capacity: usize,
-    uniform: wgpu::Buffer,
-    bind: wgpu::BindGroup,
+/// The two shadow pipelines for a colour target of one sample count.
+struct ShadowPipes {
     volume: wgpu::RenderPipeline,
     shade: wgpu::RenderPipeline,
+}
+
+/// What a set of [`ShadowPipes`] is built from.
+struct ShadowBuild<'a> {
+    device: &'a wgpu::Device,
+    shader: &'a wgpu::ShaderModule,
+    layout: &'a wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
     display_format: wgpu::TextureFormat,
     unclipped_depth: bool,
 }
-impl ShadowState {
-    pub fn new(
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        display: Option<wgpu::TextureFormat>,
-    ) -> Self {
-        let display_format = display.unwrap_or(format);
-        let unclipped_depth = device
-            .features()
-            .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shadow volume"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shadow.wgsl").into()),
-        });
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow camera"),
-            entries: &[crate::bindings::uniform_layout(
-                0,
-                wgpu::ShaderStages::VERTEX,
-                false,
-                None,
-            )],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shadow layout"),
-            bind_group_layouts: &[&bgl],
-            push_constant_ranges: &[],
-        });
-        let uniform = crate::resources::buffer(
+
+impl ShadowBuild<'_> {
+    /// The volume (z-fail stencil) and darkening pipelines at `samples`
+    /// samples; the stencil counts per sample under MSAA.
+    fn pipes(&self, samples: u32) -> ShadowPipes {
+        let Self {
             device,
-            "shadow camera",
-            64,
-            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        );
-        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow camera"),
-            layout: &bgl,
-            entries: &[crate::bindings::entire_buffer(0, &uniform)],
-        });
+            shader,
+            layout,
+            format,
+            display_format,
+            unclipped_depth,
+        } = *self;
         let face = |op| wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Always,
             fail_op: wgpu::StencilOperation::Keep,
@@ -213,9 +190,9 @@ impl ShadowState {
                 } else {
                     "shadow z-fail"
                 }),
-                layout: Some(&layout),
+                layout: Some(layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(if shade {
                         "vs_full"
                     } else if depth_only {
@@ -274,9 +251,12 @@ impl ShadowState {
                     },
                     bias: Default::default(),
                 }),
-                multisample: Default::default(),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
                 fragment: (!depth_only).then(|| wgpu::FragmentState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(if !shade {
                         "fs_volume"
                     } else if display_format.is_srgb() {
@@ -291,6 +271,77 @@ impl ShadowState {
                 cache: None,
             })
         };
+        ShadowPipes {
+            volume: make(false),
+            shade: make(true),
+        }
+    }
+}
+
+pub(crate) struct ShadowState {
+    vertices: Vec<[f32; 3]>,
+    pub(crate) scratch: crate::character_shadow::Scratch,
+    buffer: wgpu::Buffer,
+    capacity: usize,
+    uniform: wgpu::Buffer,
+    bind: wgpu::BindGroup,
+    pipes: ShadowPipes,
+    /// The 4-sample pipelines of MSAA, built on first use.
+    pipes_ms: std::sync::OnceLock<ShadowPipes>,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    format: wgpu::TextureFormat,
+    display_format: wgpu::TextureFormat,
+    unclipped_depth: bool,
+}
+impl ShadowState {
+    pub fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        display: Option<wgpu::TextureFormat>,
+    ) -> Self {
+        let display_format = display.unwrap_or(format);
+        let unclipped_depth = device
+            .features()
+            .contains(wgpu::Features::DEPTH_CLIP_CONTROL);
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow volume"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shadow.wgsl").into()),
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow camera"),
+            entries: &[crate::bindings::uniform_layout(
+                0,
+                wgpu::ShaderStages::VERTEX,
+                false,
+                None,
+            )],
+        });
+        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow layout"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let uniform = crate::resources::buffer(
+            device,
+            "shadow camera",
+            64,
+            wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        );
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow camera"),
+            layout: &bgl,
+            entries: &[crate::bindings::entire_buffer(0, &uniform)],
+        });
+        let pipes = ShadowBuild {
+            device,
+            shader: &shader,
+            layout: &layout,
+            format,
+            display_format,
+            unclipped_depth,
+        }
+        .pipes(1);
         Self {
             vertices: Vec::new(),
             scratch: crate::character_shadow::Scratch::default(),
@@ -303,12 +354,40 @@ impl ShadowState {
             capacity: 1,
             uniform,
             bind,
-            volume: make(false),
-            shade: make(true),
+            pipes,
+            pipes_ms: std::sync::OnceLock::new(),
+            shader,
+            layout,
+            format,
             display_format,
             unclipped_depth,
         }
     }
+
+    /// The pipelines for a target of `samples` samples (`msaa.rs`); the
+    /// 4-sample set is built on first use.
+    fn pipes(&self, device: &wgpu::Device, samples: u32) -> &ShadowPipes {
+        if samples == 1 {
+            return &self.pipes;
+        }
+        self.pipes_ms.get_or_init(|| {
+            ShadowBuild {
+                device,
+                shader: &self.shader,
+                layout: &self.layout,
+                format: self.format,
+                display_format: self.display_format,
+                unclipped_depth: self.unclipped_depth,
+            }
+            .pipes(samples)
+        })
+    }
+
+    /// Build the 4-sample pipelines ahead of the first MSAA frame.
+    pub(crate) fn prepare_msaa(&self, device: &wgpu::Device) {
+        self.pipes(device, 4);
+    }
+
     pub fn clear(&mut self) {
         self.vertices.clear();
     }
@@ -415,11 +494,16 @@ impl ShadowState {
         });
         pass.set_bind_group(0, &self.bind, &[]);
         pass.set_stencil_reference(0);
+        // The 4-sample set was built when MSAA was turned on (prepare_msaa).
+        let pipes = match depth.texture().sample_count() {
+            1 => &self.pipes,
+            _ => self.pipes_ms.get().expect("MSAA shadow pipelines prepared"),
+        };
         if shade {
-            pass.set_pipeline(&self.shade);
+            pass.set_pipeline(&pipes.shade);
             pass.draw(0..3, 0..1);
         } else {
-            pass.set_pipeline(&self.volume);
+            pass.set_pipeline(&pipes.volume);
             pass.set_vertex_buffer(0, self.buffer.slice(..));
             pass.draw(0..self.vertices.len() as u32, 0..1);
         }

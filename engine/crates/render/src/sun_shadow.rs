@@ -4,16 +4,16 @@
 use crate::bindings;
 use crate::frame::draw_mesh;
 use crate::mesh::Instance;
-use crate::{DrawCmd, DrawLayer, Renderer, Vertex};
+use crate::{DrawCmd, DrawLayer, PassKey, Renderer, Vertex};
 use glam::{Mat4, Vec3};
 
 // OURS: fit nearby battle geometry with ~1.6 cm texels and fade before the
 // edge of coverage. measure: fixed-camera BF1 PC shadow distance and luma.
-const HALF_SPAN: f32 = 32.0;
-const LIGHT_DEPTH: f32 = 192.0;
-const FADE_START: f32 = 24.0;
-const FADE_END: f32 = 31.0;
-const RECEIVER_BIAS: f32 = 0.055;
+pub(crate) const HALF_SPAN: f32 = 32.0;
+pub(crate) const LIGHT_DEPTH: f32 = 192.0;
+pub(crate) const FADE_START: f32 = 24.0;
+pub(crate) const FADE_END: f32 = 31.0;
+pub(crate) const RECEIVER_BIAS: f32 = 0.055;
 // OURS: nearby lit and shadowed floor patches in the supplied PC screenshot
 // had median display luma of about 185 and 125. measure: a locked-camera pair.
 const SHADOW_TRANSMITTANCE: f32 = 0.68;
@@ -32,13 +32,13 @@ pub(crate) fn cell_map(cell: [u32; 4], window: (u32, u32)) -> bool {
 }
 
 /// One depth map the casters draw into, and its edge in texels.
-struct ShadowMap {
-    size: u32,
-    depth: wgpu::TextureView,
+pub(crate) struct ShadowMap {
+    pub(crate) size: u32,
+    pub(crate) depth: wgpu::TextureView,
 }
 
 impl ShadowMap {
-    fn new(device: &wgpu::Device, label: &str, size: u32) -> Self {
+    pub(crate) fn new(device: &wgpu::Device, label: &str, size: u32) -> Self {
         let depth = crate::resources::texture_2d(
             device,
             label,
@@ -70,6 +70,99 @@ struct ShadowView {
     params: [f32; 4],
 }
 
+/// A caster's instance: its matrix, colour and light path.
+pub(crate) fn caster_instance(d: &DrawCmd) -> Instance {
+    Instance {
+        model: d.model.to_cols_array_2d(),
+        color: d.color,
+        light: d.light as u32,
+        ..bytemuck::Zeroable::zeroed()
+    }
+}
+
+/// The casters' view uniform for a far map (`sun_cascades.rs`): they read
+/// only the clip and the time.
+pub(crate) fn caster_view_bytes(light_clip: Mat4, eye: Vec3, time: f32) -> Vec<u8> {
+    let view = ShadowView {
+        light_clip: light_clip.to_cols_array_2d(),
+        world_from_clip: Mat4::IDENTITY.to_cols_array_2d(),
+        eye_and_time: eye.extend(time).to_array(),
+        params: [0.0; 4],
+    };
+    bytemuck::bytes_of(&view).to_vec()
+}
+
+/// The composite's three pipelines for one colour key: plain, and the two
+/// stencil halves used when character volumes are drawn.
+pub(crate) struct Receivers {
+    composite: wgpu::RenderPipeline,
+    outside_volume: wgpu::RenderPipeline,
+    inside_volume: wgpu::RenderPipeline,
+}
+
+impl Receivers {
+    fn build(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        key: PassKey,
+    ) -> Self {
+        Self::build_named(device, shader, layout, key, "sun shadow composite", "fs_composite")
+    }
+
+    /// The three with `fs` for the plain and outside-volume pipelines (the
+    /// cascades, `sun_cascades.rs`); inside a volume stays `fs_stencil`.
+    pub(crate) fn build_named(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        key: PassKey,
+        label: &'static str,
+        fs: &'static str,
+    ) -> Self {
+        let composite_desc = crate::pipelines::PipelineDesc {
+            label,
+            layout,
+            vs: "vs_composite",
+            buffers: &[],
+            fs,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            depth_write: false,
+            depth_compare: None,
+        };
+        let composite = composite_desc.build_key(device, shader, key);
+        let stencil_pipeline = |compare, fs| {
+            let face = wgpu::StencilFaceState {
+                compare,
+                ..Default::default()
+            };
+            crate::pipelines::PipelineDesc {
+                fs,
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                ..composite_desc
+            }
+            .build_key_with_stencil(
+                device,
+                shader,
+                key,
+                &[],
+                wgpu::ColorWrites::COLOR,
+                wgpu::StencilState {
+                    front: face,
+                    back: face,
+                    read_mask: 255,
+                    write_mask: 0,
+                },
+            )
+        };
+        Self {
+            composite,
+            outside_volume: stencil_pipeline(wgpu::CompareFunction::Equal, fs),
+            inside_volume: stencil_pipeline(wgpu::CompareFunction::NotEqual, "fs_stencil"),
+        }
+    }
+}
+
 pub(crate) struct SunShadow {
     full: ShadowMap,
     /// The split cells' map ([`cell_map`]), made on the first such view.
@@ -78,12 +171,18 @@ pub(crate) struct SunShadow {
     camera: wgpu::BindGroup,
     rigid: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
-    composite: wgpu::RenderPipeline,
-    outside_volume: wgpu::RenderPipeline,
-    inside_volume: wgpu::RenderPipeline,
+    /// The receiver pipelines into a one-sample frame, and into the 4-sample
+    /// world target of MSAA (built on first use, [`SunShadow::receivers`]).
+    receivers: Receivers,
+    receivers_ms: std::sync::OnceLock<Receivers>,
+    shader: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
     composite_layout: wgpu::BindGroupLayout,
     compare: wgpu::Sampler,
     display_format: wgpu::TextureFormat,
+    camera_layout: wgpu::BindGroupLayout,
+    /// High's and Ultra's far maps and composite (`sun_cascades.rs`).
+    pub(crate) cascades: crate::sun_cascades::CascadeState,
 }
 
 impl SunShadow {
@@ -196,45 +295,10 @@ impl SunShadow {
             mag_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let display_format = r.water_display_format.unwrap_or(r.format);
+        let display_format = r.world.display.unwrap_or(r.format);
         let layout = caster_layout(&[&composite_layout]);
-        let composite_desc = crate::pipelines::PipelineDesc {
-            label: "sun shadow composite",
-            layout: &layout,
-            vs: "vs_composite",
-            buffers: &[],
-            fs: "fs_composite",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            depth_compare: None,
-        };
-        let composite = composite_desc.build(device, &shader, display_format);
-        let stencil_pipeline = |compare, fs| {
-            let face = wgpu::StencilFaceState {
-                compare,
-                ..Default::default()
-            };
-            crate::pipelines::PipelineDesc {
-                fs,
-                depth_compare: Some(wgpu::CompareFunction::Always),
-                ..composite_desc
-            }
-            .build_with_stencil(
-                device,
-                &shader,
-                display_format,
-                &[],
-                wgpu::ColorWrites::COLOR,
-                wgpu::StencilState {
-                    front: face,
-                    back: face,
-                    read_mask: 255,
-                    write_mask: 0,
-                },
-            )
-        };
-        let outside_volume = stencil_pipeline(wgpu::CompareFunction::Equal, "fs_composite");
-        let inside_volume = stencil_pipeline(wgpu::CompareFunction::NotEqual, "fs_stencil");
+        let one = PassKey::single(device, display_format);
+        let receivers = Receivers::build(device, &shader, &layout, one);
         Self {
             full,
             cell: std::sync::OnceLock::new(),
@@ -242,16 +306,51 @@ impl SunShadow {
             camera,
             rigid,
             mask,
-            composite,
-            outside_volume,
-            inside_volume,
+            receivers,
+            receivers_ms: std::sync::OnceLock::new(),
+            shader,
+            layout,
             composite_layout,
             compare,
             display_format,
+            camera_layout,
+            cascades: Default::default(),
         }
     }
 
-    fn map_size(&self, cell: bool) -> u32 {
+    pub(crate) fn view_bytes(&self) -> u64 {
+        std::mem::size_of::<ShadowView>() as u64
+    }
+
+    pub(crate) fn camera_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.camera_layout
+    }
+
+    pub(crate) fn display_format(&self) -> wgpu::TextureFormat {
+        self.display_format
+    }
+
+    pub(crate) fn uniform(&self) -> &wgpu::Buffer {
+        &self.uniform
+    }
+
+    pub(crate) fn compare(&self) -> &wgpu::Sampler {
+        &self.compare
+    }
+
+    /// The receiver pipelines for a colour target of `samples` samples
+    /// (`msaa.rs`); the 4-sample set is built on first use.
+    pub(crate) fn receivers(&self, device: &wgpu::Device, samples: u32) -> &Receivers {
+        if samples == 1 {
+            return &self.receivers;
+        }
+        self.receivers_ms.get_or_init(|| {
+            let key = PassKey::single(device, self.display_format).with_samples(samples);
+            Receivers::build(device, &self.shader, &self.layout, key)
+        })
+    }
+
+    pub(crate) fn map_size(&self, cell: bool) -> u32 {
         if cell {
             CELL_SIZE.min(self.full.size)
         } else {
@@ -272,26 +371,14 @@ impl SunShadow {
     /// The light's clip for a view at `eye`, snapped to the texels of the map it draws:
     /// the split cells' map when `cell` ([`cell_map`]), else the full one.
     pub fn light_clip(&self, eye: Vec3, direction: Vec3, cell: bool) -> Mat4 {
-        let up = if direction.y.abs() > 0.95 {
-            Vec3::Z
-        } else {
-            Vec3::Y
-        };
-        let rotation = Mat4::look_to_rh(Vec3::ZERO, direction, up);
-        let texels_per_metre = self.map_size(cell) as f32 / (2.0 * HALF_SPAN);
-        let mut anchor = rotation.transform_point3(eye);
-        anchor.x = (anchor.x * texels_per_metre).round() / texels_per_metre;
-        anchor.y = (anchor.y * texels_per_metre).round() / texels_per_metre;
-        let view = Mat4::from_translation(-anchor - Vec3::Z * (LIGHT_DEPTH * 0.75)) * rotation;
-        let projection = Mat4::orthographic_rh(
-            -HALF_SPAN,
+        crate::sun_cascades::light_clip(
+            eye,
+            direction,
+            self.map_size(cell),
             HALF_SPAN,
-            -HALF_SPAN,
-            HALF_SPAN,
-            0.0,
             LIGHT_DEPTH,
-        );
-        projection * view
+            LIGHT_DEPTH * 0.75,
+        )
     }
 
     pub fn prepare(&self, r: &Renderer, light_clip: Mat4, view_proj: Mat4, eye: Vec3, time: f32) {
@@ -319,10 +406,27 @@ impl SunShadow {
         first_instance: usize,
         cell: bool,
     ) -> u32 {
+        let map = &self.map(&r.device, cell).depth;
+        self.draw_into(r, encoder, map, &self.camera, draws, casters, first_instance)
+    }
+
+    /// Draw `casters` (sorted by [`caster_key`], their instances from
+    /// `first_instance`) into `map`, seen through `camera`'s light clip.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn draw_into(
+        &self,
+        r: &Renderer,
+        encoder: &mut wgpu::CommandEncoder,
+        map: &wgpu::TextureView,
+        camera: &wgpu::BindGroup,
+        draws: &[DrawCmd],
+        casters: &[usize],
+        first_instance: usize,
+    ) -> u32 {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("sun shadow depth"),
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &self.map(&r.device, cell).depth,
+                view: map,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Clear(1.0),
                     store: wgpu::StoreOp::Store,
@@ -332,7 +436,7 @@ impl SunShadow {
             ..Default::default()
         });
         let mut draw_calls = 0;
-        pass.set_bind_group(0, &self.camera, &[]);
+        pass.set_bind_group(0, camera, &[]);
         pass.set_vertex_buffer(1, r.instance_buf.slice(..));
         let key = |i: usize| caster_key(&draws[i]);
         let mut first = 0;
@@ -364,25 +468,34 @@ impl SunShadow {
         encoder: &mut wgpu::CommandEncoder,
         frame: &wgpu::Texture,
         depth_view: &wgpu::TextureView,
+        sampled_depth: &wgpu::TextureView,
         cell: bool,
     ) -> u32 {
         let stencil = !r.shadows.is_empty();
-        let scene_depth = depth_view
+        let samples = frame.sample_count();
+        let kit = self.cascades.kit();
+        let receivers = match kit {
+            Some(k) => k.receivers(&r.device, self, samples),
+            None => self.receivers(&r.device, samples),
+        };
+        let scene_depth = sampled_depth
             .texture()
             .create_view(&wgpu::TextureViewDescriptor {
                 aspect: wgpu::TextureAspect::DepthOnly,
                 ..Default::default()
             });
-        let group = r.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        let near = &self.map(&r.device, cell).depth;
+        let cascaded = self.cascades.group(&r.device, self, &scene_depth, near);
+        let group = cascaded.unwrap_or_else(|| r.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sun shadow receiver"),
             layout: &self.composite_layout,
             entries: &[
                 bindings::entire_buffer(0, &self.uniform),
                 bindings::texture_view(1, &scene_depth),
-                bindings::texture_view(2, &self.map(&r.device, cell).depth),
+                bindings::texture_view(2, near),
                 bindings::sampler(3, &self.compare),
             ],
-        });
+        }));
         let display = frame.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.display_format),
             ..Default::default()
@@ -412,11 +525,11 @@ impl SunShadow {
         pass.set_bind_group(0, &group, &[]);
         if stencil {
             pass.set_stencil_reference(0);
-            pass.set_pipeline(&self.outside_volume);
+            pass.set_pipeline(&receivers.outside_volume);
             pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.inside_volume);
+            pass.set_pipeline(&receivers.inside_volume);
         } else {
-            pass.set_pipeline(&self.composite);
+            pass.set_pipeline(&receivers.composite);
         }
         pass.draw(0..3, 0..1);
         if stencil {
@@ -432,6 +545,12 @@ impl Renderer {
     pub fn set_sun_shadows(&mut self, enabled: bool) {
         if self.sun_shadow.is_some() != enabled {
             self.sun_shadow = enabled.then(|| SunShadow::new(self));
+            // Under MSAA, build the 4-sample receivers now, not mid-frame.
+            if let (Some(s), true) = (&self.sun_shadow, self.msaa.is_some()) {
+                s.receivers(&self.device, 4);
+            }
+            // And the cascade kit, when the look already asks for it.
+            self.prepare_cascades();
         }
     }
 

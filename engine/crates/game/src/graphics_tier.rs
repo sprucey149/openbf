@@ -6,8 +6,10 @@
 //!   renderer as it drew before tiers plus 4x anisotropic filtering and FXAA.
 //! - Low is the original look, cheaper (the table's comments), without FXAA.
 //! - High and Ultra are being built up: so far they are Medium with more
-//!   anisotropic filtering (8x, 16x). Their modern effects land one by one;
-//!   the menu says so.
+//!   anisotropic filtering (8x, 16x), 4x MSAA under the FXAA, soft
+//!   particles, point lights per pixel and far sun shadow cascades (one at
+//!   High, two at Ultra) with a wider shadow filter. Their modern effects land one
+//!   by one; the menu says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
 //!   rows are overrides on top of the tier: choosing a tier sets them to its
 //!   values, and one changed after that shows the tier as Custom.
@@ -108,6 +110,11 @@ pub enum Step {
     ParticleLodBias(f32),
     Anisotropy(u8),
     Aa(render::Aa),
+    Msaa(u32),
+    SoftParticles(bool),
+    PixelLights(bool),
+    ShadowCascades(u8),
+    ShadowPcf(u8),
 }
 
 impl Step {
@@ -121,6 +128,11 @@ impl Step {
             Step::ParticleLodBias(v) => look.particle_lod_bias = v,
             Step::Anisotropy(v) => look.anisotropy = v,
             Step::Aa(v) => look.aa = v,
+            Step::Msaa(v) => look.msaa = v,
+            Step::SoftParticles(on) => look.soft_particles = on,
+            Step::PixelLights(on) => look.pixel_lights = on,
+            Step::ShadowCascades(n) => look.shadow_cascades = n,
+            Step::ShadowPcf(n) => look.shadow_pcf = n,
         }
     }
 }
@@ -193,12 +205,37 @@ pub const SHIPPED: &str = r#"
         ),
         (
             tier: High,
-            // Medium plus 8x anisotropic filtering, so far. OURS, PROVISIONAL,
-            // measure: tier:high against tier:medium with OPENBF_FRAMEAB.
-            look: (anisotropy: 8),
-            // Its own extras first, then Medium's steps down to Low's look.
+            // Medium plus 8x anisotropic filtering, 4x MSAA (FXAA stays on
+            // over it), soft particles, point lights per pixel and a far sun
+            // shadow cascade, so far.
+            // OURS, PROVISIONAL, measure: tier:high against tier:medium,
+            // tier:high~msaa:1, tier:high~soft:off and tier:high~px:off with
+            // OPENBF_FRAMEAB on the couch PC.
+            look: (
+                anisotropy: 8,
+                msaa: 4,
+                soft_particles: true,
+                pixel_lights: true,
+                // The near map and one far cascade to 120 m, PCF 3x3. OURS,
+                // PROVISIONAL, measure: tier:high against tier:high~csm:1 and
+                // tier:high~pcf:1 on the couch PC, kas2 XL 1 and 4 views.
+                shadow_cascades: 2,
+                shadow_pcf: 3,
+            ),
+            // Its own extras first, the costliest first (MSAA), then Medium's
+            // steps down to Low's look. Point lights per pixel go next: about
+            // 1 ms at 1080p on the Intel iGPU in a lamp-lit Utapau hall (1.8 ms
+            // when it clocks down), as much as FXAA there. Soft particles go after
+            // FXAA: they cost only where sprites cover the screen. Then PCF 3
+            // (about 1.3 ms on the iGPU) and then the far cascade (about 0.75
+            // ms) go after point lights (issue #198 card: cost).
             ladder: [
+                Msaa(1),
+                PixelLights(false),
+                ShadowPcf(1),
+                ShadowCascades(1),
                 Aa(Off),
+                SoftParticles(false),
                 Anisotropy(4),
                 SunShadows(false),
                 HalfBloom(true),
@@ -210,11 +247,28 @@ pub const SHIPPED: &str = r#"
         ),
         (
             tier: Ultra,
-            // High plus 16x anisotropic filtering, so far. OURS, PROVISIONAL,
-            // measure: tier:ultra against tier:high with OPENBF_FRAMEAB.
-            look: (anisotropy: 16),
+            // High plus 16x anisotropic filtering and a third cascade with a
+            // wider PCF, so far. OURS, PROVISIONAL, measure: tier:ultra
+            // against tier:high with OPENBF_FRAMEAB.
+            look: (
+                anisotropy: 16,
+                msaa: 4,
+                soft_particles: true,
+                pixel_lights: true,
+                // Two far cascades to 250 m, PCF 5x5. OURS, PROVISIONAL,
+                // measure: tier:ultra against tier:ultra~csm:2 at 1440p.
+                shadow_cascades: 3,
+                shadow_pcf: 5,
+            ),
             ladder: [
+                Msaa(1),
+                PixelLights(false),
+                ShadowCascades(2),
+                ShadowPcf(3),
+                ShadowPcf(1),
+                ShadowCascades(1),
                 Aa(Off),
+                SoftParticles(false),
                 Anisotropy(8),
                 Anisotropy(4),
                 SunShadows(false),
@@ -492,6 +546,11 @@ mod tests {
                 world_cap: 0.75,
                 anisotropy: 4,
                 aa: render::Aa::Off,
+                msaa: 1,
+                soft_particles: false,
+                pixel_lights: false,
+                shadow_cascades: 1,
+                shadow_pcf: 1,
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
@@ -545,9 +604,14 @@ mod tests {
                 t.base(tier),
                 Look {
                     anisotropy: t.base(tier).anisotropy,
+                    msaa: 4,
+                    soft_particles: true,
+                    pixel_lights: true,
+                    shadow_cascades: t.base(tier).shadow_cascades,
+                    shadow_pcf: t.base(tier).shadow_pcf,
                     ..Look::default()
                 },
-                "{tier:?} is Medium but for the anisotropy so far"
+                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades"
             );
             let o = Overrides::of(tier);
             assert_eq!(o, Overrides::of(GraphicsTier::Medium), "{tier:?}");
@@ -563,12 +627,17 @@ mod tests {
             );
         }
         let high = |down| t.look(GraphicsTier::High, Overrides::of(GraphicsTier::High), down);
-        assert_eq!(high(1).aa, render::Aa::Off, "High drops FXAA first");
+        assert_eq!(high(1).msaa, 1, "High drops MSAA first");
+        assert!(!high(2).pixel_lights, "then point lights per pixel");
+        assert_eq!(high(3).shadow_pcf, 1, "then the shadow filter");
+        assert_eq!(high(4).shadow_cascades, 1, "then the far cascade");
+        assert_eq!(high(5).aa, render::Aa::Off, "then FXAA");
+        assert!(!high(6).soft_particles, "then soft particles");
         let medium_one = t.look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 1);
         assert_eq!(
-            high(2),
+            high(7),
             medium_one,
-            "High two steps down is Medium one down"
+            "High seven steps down is Medium one down"
         );
         let ultra = |down| {
             t.look(
@@ -577,9 +646,37 @@ mod tests {
                 down,
             )
         };
-        let a: Vec<_> = (0..4).map(|d| (ultra(d).aa, ultra(d).anisotropy)).collect();
+        let a: Vec<_> = (0..11)
+            .map(|d| {
+                let l = ultra(d);
+                let shadows = (l.shadow_cascades, l.shadow_pcf);
+                (
+                    l.msaa,
+                    l.aa,
+                    l.soft_particles,
+                    l.pixel_lights,
+                    shadows,
+                    l.anisotropy,
+                )
+            })
+            .collect();
         use render::Aa::{Fxaa, Off};
-        assert_eq!(a, [(Fxaa, 16), (Off, 16), (Off, 8), (Off, 4)]);
+        assert_eq!(
+            a,
+            [
+                (4, Fxaa, true, true, (3, 5), 16),
+                (1, Fxaa, true, true, (3, 5), 16),
+                (1, Fxaa, true, false, (3, 5), 16),
+                (1, Fxaa, true, false, (2, 5), 16),
+                (1, Fxaa, true, false, (2, 3), 16),
+                (1, Fxaa, true, false, (2, 1), 16),
+                (1, Fxaa, true, false, (1, 1), 16),
+                (1, Off, true, false, (1, 1), 16),
+                (1, Off, false, false, (1, 1), 16),
+                (1, Off, false, false, (1, 1), 8),
+                (1, Off, false, false, (1, 1), 4)
+            ]
+        );
     }
 
     /// FXAA from Medium up, never on Low (2026-12-15); the governor drops
@@ -598,7 +695,98 @@ mod tests {
             GraphicsTier::High,
             GraphicsTier::Ultra,
         ] {
-            assert_eq!(t.look(tier, Overrides::of(tier), 1).aa, Off, "{tier:?}");
+            // High and Ultra drop MSAA, point lights per pixel and their
+            // cascade and filter steps before.
+            let down = match tier {
+                GraphicsTier::Medium => 1,
+                GraphicsTier::High => 5,
+                _ => 7,
+            };
+            assert_eq!(
+                t.look(tier, Overrides::of(tier), down - 1).aa,
+                Fxaa,
+                "{tier:?}"
+            );
+            assert_eq!(t.look(tier, Overrides::of(tier), down).aa, Off, "{tier:?}");
+        }
+    }
+
+    #[test]
+    fn msaa_on_high_and_ultra_only() {
+        let t = TierTable::shipped();
+        let m: Vec<u32> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).msaa)
+            .collect();
+        assert_eq!(m, [1, 1, 4, 4], "Low and Medium stay one sample");
+        for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
+            let one_down = t.look(tier, Overrides::of(tier), 1);
+            assert_eq!(one_down.msaa, 1, "{tier:?}");
+            assert_eq!(one_down.aa, render::Aa::Fxaa, "{tier:?} keeps FXAA");
+        }
+    }
+
+    /// Soft particles on High and Ultra only, dropped after FXAA (which goes
+    /// after MSAA and point lights per pixel).
+    #[test]
+    fn soft_particles_on_high_and_ultra_only() {
+        let t = TierTable::shipped();
+        let s: Vec<bool> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).soft_particles)
+            .collect();
+        assert_eq!(s, [false, false, true, true]);
+        for (tier, at) in [(GraphicsTier::High, 6), (GraphicsTier::Ultra, 8)] {
+            let o = Overrides::of(tier);
+            assert!(t.look(tier, o, at - 1).soft_particles, "{tier:?}");
+            assert!(!t.look(tier, o, at).soft_particles, "{tier:?}");
+        }
+    }
+
+    /// Point lights per pixel on High and Ultra only, dropped right after
+    /// MSAA.
+    #[test]
+    fn pixel_lights_on_high_and_ultra_only() {
+        let t = TierTable::shipped();
+        let s: Vec<bool> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).pixel_lights)
+            .collect();
+        assert_eq!(s, [false, false, true, true]);
+        for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
+            let o = Overrides::of(tier);
+            assert!(t.look(tier, o, 1).pixel_lights, "{tier:?}");
+            assert!(!t.look(tier, o, 2).pixel_lights, "{tier:?}");
+        }
+    }
+
+    /// Sun shadow cascades: the near map alone below High, 2 at High and 3
+    /// at Ultra. The ladders drop Ultra's third cascade, then the PCF width,
+    /// then the far cascade: PCF 3 costs more than the far cascade on the iGPU.
+    #[test]
+    fn cascades_on_high_and_ultra_only() {
+        let t = TierTable::shipped();
+        let c: Vec<(u8, u8)> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| (t.base(tier).shadow_cascades, t.base(tier).shadow_pcf))
+            .collect();
+        assert_eq!(c, [(1, 1), (1, 1), (2, 3), (3, 5)]);
+        let want: [&[(u8, u8)]; 4] = [
+            &[(1, 1)],
+            &[(1, 1)],
+            &[(2, 3), (2, 1), (1, 1)],
+            &[(3, 5), (2, 5), (2, 3), (2, 1), (1, 1)],
+        ];
+        for (tier, want) in GraphicsTier::ALL.into_iter().zip(want) {
+            let o = Overrides::of(tier);
+            let mut walk: Vec<(u8, u8)> = (0..=t.steps(tier))
+                .map(|d| {
+                    let l = t.look(tier, o, d);
+                    (l.shadow_cascades, l.shadow_pcf)
+                })
+                .collect();
+            walk.dedup();
+            assert_eq!(walk, want, "{tier:?}");
         }
     }
 

@@ -668,7 +668,7 @@ fn look_low_half_filter_differs_and_medium_is_exact_after() {
 }
 
 /// Issue #198: High draws its own row (8x anisotropic filtering over
-/// Medium's 4x), so it differs from Medium on a map's ground, and Medium
+/// Medium's 4x, and 4x MSAA), so it differs from Medium on a map's ground, and Medium
 /// after High is byte-exact.
 #[test]
 #[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
@@ -751,4 +751,118 @@ fn look_fxaa_off_differs_and_medium_is_exact_after() {
     );
     assert!(moved > 0, "FXAA off draws differently");
     assert!(medium == back, "Medium is exact after FXAA off");
+}
+
+/// Issue #198: High draws the world with 4x MSAA. Its first governor step
+/// drops it to 1 sample, which draws differently on the map's edges; and
+/// Medium after High is byte-exact (no 4-sample pass is left behind).
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
+fn look_high_msaa_differs_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_kas2")).unwrap();
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let camera = render::Camera {
+        position: Vec3::new(-29.95, 3.23, -46.41),
+        yaw: -0.287f32.to_radians(),
+        pitch: 3.727f32.to_radians(),
+        ..Default::default()
+    };
+    let mut frame = |r: &mut Renderer, tier: GraphicsTier, down: usize| {
+        let look = table().look(tier, Overrides::of(tier), down);
+        gpu.apply_look(r, &look);
+        r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+            .unwrap();
+        (r.capture_rgba().unwrap().0, r.msaa())
+    };
+    let (medium, _) = frame(&mut r, GraphicsTier::Medium, 0);
+    let (high, samples) = frame(&mut r, GraphicsTier::High, 0);
+    let (high_one, one) = frame(&mut r, GraphicsTier::High, 1);
+    let (back, _) = frame(&mut r, GraphicsTier::Medium, 0);
+    assert_eq!(one, 1, "High's first step is 1 sample");
+    let moved = high
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(high_one.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "High at {samples} samples against 1: {moved} of {} pixels differ",
+        high.len() / 4
+    );
+    if samples == 4 {
+        assert!(moved > 0, "MSAA draws differently");
+    } else {
+        eprintln!("this adapter draws 1 sample: the MSAA half is not checked");
+    }
+    assert!(medium == back, "Medium is exact after High");
+}
+
+/// Issue #198: High sums point lights per pixel. Aimed at Utapau's still
+/// lights in turn (lamps and command posts; Kashyyyk has none), High with
+/// them per pixel draws differently from High with them per vertex on at
+/// least one, and Medium after High is byte-exact.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Utapau bake"]
+fn look_high_pixel_lights_differ_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_uta1")).unwrap();
+    let lights = crate::point_light::still_lights(&scene);
+    assert!(!lights.is_empty(), "uta1 has still lights");
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let high = table().look(GraphicsTier::High, Overrides::of(GraphicsTier::High), 0);
+    let medium = table().look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 0);
+    assert!(high.pixel_lights && !medium.pixel_lights);
+    let mut best = (0usize, 0usize);
+    for (i, l) in lights.iter().enumerate().take(16) {
+        // 3 m back along +x and 2 m up, looking at the light.
+        let eye = l.pos + Vec3::new(3.0, 2.0, 0.0);
+        let to = l.pos - eye;
+        let camera = render::Camera {
+            position: eye,
+            yaw: (-to.x).atan2(-to.z),
+            pitch: (to.y / to.length()).asin(),
+            ..Default::default()
+        };
+        let mut frame = |r: &mut Renderer, look: &render::Look| {
+            gpu.apply_look(r, look);
+            r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let before = frame(&mut r, &medium);
+        let px = frame(&mut r, &high);
+        let vertex = frame(
+            &mut r,
+            &render::Look {
+                pixel_lights: false,
+                ..high
+            },
+        );
+        let back = frame(&mut r, &medium);
+        assert!(before == back, "light {i}: Medium is exact after High");
+        let moved = px
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(vertex.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        if moved > best.1 {
+            best = (i, moved);
+        }
+    }
+    eprintln!(
+        "High per pixel against per vertex: most moved {} of {} pixels (light {} of {})",
+        best.1,
+        640 * 480,
+        best.0,
+        lights.len()
+    );
+    assert!(best.1 > 0, "point lights per pixel draw differently");
 }

@@ -6,7 +6,8 @@
 #   scripts/goldens.sh [--check] hud shell   # only these groups (cargo xtask gates picks them from engine/goldens/deps.toml)
 #
 # Groups: tat1 (overview capture + golden_tat1), hud, shell, spawn, gallery (32 maps, 52 units, load screens),
-# walkabout (walkabout_stats.ron). A new golden test joins here AND in engine/goldens/deps.toml.
+# walkabout (walkabout_stats.ron), tiers (Low, High and Ultra at three vantages, issue #198). A new golden test joins
+# here AND in engine/goldens/deps.toml.
 #
 # LOOK AT THE IMAGES before committing a regeneration — that is the whole
 # point of them. `git diff --stat engine/goldens` lists what moved.
@@ -17,7 +18,7 @@ cd "$ROOT/engine"
 CHECK=0
 if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
 GROUPS_WANTED=("$@")
-[ ${#GROUPS_WANTED[@]} -eq 0 ] && GROUPS_WANTED=(tat1 hud shell spawn gallery walkabout)
+[ ${#GROUPS_WANTED[@]} -eq 0 ] && GROUPS_WANTED=(tat1 hud shell spawn gallery walkabout tiers)
 
 # The goldens are the STRICT-FAITHFUL referee: tier 1 is the PS2 disc's own
 # texture, tier 2 the PC-install override item 11 bakes beside it. The tests
@@ -37,7 +38,8 @@ for g in "${GROUPS_WANTED[@]}"; do
     spawn)     GPU_TESTS+=(--test golden_spawn) ;;
     gallery)   GPU_TESTS+=(--test golden_gallery) ;;
     walkabout) GPU_TESTS+=(--test walkabout_stats) ;;
-    *) echo "goldens.sh: unknown group '$g' (tat1 hud shell spawn gallery walkabout)" >&2; exit 2 ;;
+    tiers)     GPU_TESTS+=(--test golden_tiers) ;;
+    *) echo "goldens.sh: unknown group '$g' (tat1 hud shell spawn gallery walkabout tiers)" >&2; exit 2 ;;
   esac
 done
 
@@ -55,7 +57,7 @@ fi
 UPDATE_GOLDENS=1 cargo test -q -p game "${GPU_TESTS[@]}" -- --ignored --test-threads=1
 
 echo
-echo "== changed goldens =="
+echo "== changed goldens (tracked files only; the PNGs are local, not in git) =="
 git -C "$ROOT" diff --stat -- engine/goldens || true
 echo
-echo "Review the PNGs (engine/goldens/{maps,units}/) before committing."
+echo "Review the PNGs (engine/goldens/: maps, units, tiers and the single frames) before committing."

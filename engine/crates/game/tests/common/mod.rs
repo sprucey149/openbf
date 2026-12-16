@@ -123,6 +123,59 @@ pub fn compare_golden(golden: &Path, rgba: &[u8], w: u32, h: u32) -> Option<Stri
     })
 }
 
+/// Compare `rgba` with the PNG at `golden` exactly in R, G and B; `None`
+/// when every pixel matches. For goldens written and checked on one adapter
+/// (the tiers group): two runs there draw the same bytes, so any change at
+/// all, however small, is reported. Alpha is not compared, as in
+/// [`compare_golden`].
+pub fn compare_golden_exact(golden: &Path, rgba: &[u8], w: u32, h: u32) -> Option<String> {
+    let img = match image::open(golden) {
+        Ok(i) => i.to_rgba8(),
+        Err(e) => {
+            return Some(format!(
+                "{}: {e} (regenerate with scripts/goldens.sh)",
+                golden.display()
+            ))
+        }
+    };
+    if (img.width(), img.height()) != (w, h) || img.as_raw().len() != rgba.len() {
+        return Some(format!(
+            "{}: golden is {}x{}, render is {w}x{h} ({} bytes)",
+            golden.display(),
+            img.width(),
+            img.height(),
+            rgba.len()
+        ));
+    }
+    let (mut px_moved, mut worst, mut sum_abs) = (0u64, 0u8, 0u64);
+    for (a, b) in rgba
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(img.as_raw().as_chunks::<4>().0)
+    {
+        let mut moved = false;
+        for c in 0..3 {
+            let d = a[c].abs_diff(b[c]);
+            sum_abs += u64::from(d);
+            worst = worst.max(d);
+            moved |= d != 0;
+        }
+        px_moved += u64::from(moved);
+    }
+    let mean = sum_abs as f64 / (f64::from(w) * f64::from(h) * 3.0);
+    println!(
+        "golden diff {} (exact): {px_moved} pixels moved, worst {worst}, mean abs {mean:.4}",
+        golden.display()
+    );
+    (px_moved > 0).then(|| {
+        format!(
+            "{}: {px_moved} pixels moved (exact compare), worst channel {worst}, mean abs {mean:.4}",
+            golden.display()
+        )
+    })
+}
+
 /// The stems of every committed golden PNG directly under `dir`, sorted.
 ///
 /// A test that owns a whole family of goldens uses this to prove it actually

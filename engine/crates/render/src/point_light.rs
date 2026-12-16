@@ -2,7 +2,8 @@
 //! §5–§7, [O]): the frame's light list ([`Renderer::set_point_lights`]), the
 //! per-view filing, and the per-draw gather that picks each lit draw's ≤ 4
 //! lights ([`gather`]). The term itself is the vertex shader's
-//! (`point_sum` in `shader_base.wgsl`).
+//! (`point_sum` in `shader_base.wgsl`), or per pixel at High and Ultra
+//! (`pixel_lights.rs`); [`point_sum`] here is its CPU twin.
 //!
 //! - **Filing** (B2 `FUN_00597918`): a light is in the view's list when its
 //!   range + 10 m sphere meets the frustum. The port keeps at most
@@ -124,6 +125,26 @@ pub(crate) fn file(
     }
     out.sort_by_key(|l| l.is_static);
     out
+}
+
+/// The point-light term at one point (the CPU twin of the shader's
+/// `point_sum`), in GS units: for each light, C * ((1 + N.L)/2)^2 *
+/// (1 - min(1, d^2/r^2))^2, L the unit vector to the light, N `normal`
+/// normalized. At most the first four lights count, as a draw takes four.
+pub fn point_sum(p: Vec3, normal: Vec3, lights: &[PointLight]) -> [f32; 3] {
+    let n = normal.normalize_or_zero();
+    let mut sum = [0.0f32; 3];
+    for l in lights.iter().take(4) {
+        let to = l.pos - p;
+        let d2 = to.length_squared();
+        let fall = 1.0 - (d2 / (l.range * l.range)).min(1.0);
+        let s = 0.5 + 0.5 * to.dot(n) / d2.max(1e-12).sqrt();
+        let w = s * s * fall * fall;
+        for (c, k) in sum.iter_mut().zip(l.color) {
+            *c += k * w;
+        }
+    }
+    sum
 }
 
 /// The light's score for a model `d2` (squared) metres from it, the light
@@ -270,6 +291,21 @@ mod tests {
             ..up
         };
         assert_eq!(gather(&[down], AT_ORIGIN, Vec3::ZERO, false), [1, 0, 0, 0]);
+    }
+
+    /// The law: head on at d it is C (1 - d^2/r^2)^2; from behind 0; past
+    /// the range 0.
+    #[test]
+    fn the_point_sum_follows_the_vu_law() {
+        let l = omni(0.0, 0.5, 4.0);
+        let up = Vec3::Y;
+        let at = |y: f32, n: Vec3| point_sum(Vec3::new(0.0, y, 0.0), n, &[l])[0];
+        assert!((at(-1.0, up) - 0.5 * (1.0 - 1.0 / 16.0f32).powi(2)).abs() < 1e-6);
+        assert_eq!(at(-1.0, -up), 0.0);
+        assert_eq!(at(-4.0, up), 0.0);
+        // Side on: ((1 + 0)/2)^2 = 1/4 of head on.
+        let side = point_sum(Vec3::new(1.0, 0.0, 0.0), up, &[l])[0];
+        assert!((side - 0.25 * at(-1.0, up)).abs() < 1e-6);
     }
 
     /// The filing drops what the view does not hold and puts the non-Static

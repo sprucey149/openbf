@@ -14,6 +14,12 @@
 //! FXAA needs wgpu::DownlevelFlags::VIEW_FORMATS, which OpenGL never has;
 //! there it is left out the same way.
 //!
+//! 4x MSAA (High and Ultra) needs both world formats at 4 samples
+//! (`Renderer::supports`), a resolvable colour format, texture view formats
+//! and a 4-sample pipeline set that builds cleanly. Where any is missing
+//! (OpenGL, some drivers) the world draws 1 sample, with FXAA where it
+//! can, and the renderer says why once (`msaa.rs`, `Renderer::msaa`).
+//!
 //! Some fields are applied by the game where it builds the lists they change
 //! (terrain LOD and softness on the scene, the particle LOD bias in the
 //! effects, the world cap in the render scale); the renderer keeps them so one
@@ -57,6 +63,21 @@ pub struct Look {
     pub anisotropy: u8,
     /// Edge smoothing of the world (the HUD never takes it).
     pub aa: Aa,
+    /// Samples per pixel of the world's geometry: 1, or 4 for MSAA
+    /// (`msaa.rs`). FXAA, when on, still runs over the resolved frame.
+    pub msaa: u32,
+    /// Sprites fade out near the opaque surface they cross instead of
+    /// cutting a hard line (`soft_particles.rs`). Off on OpenGL.
+    pub soft_particles: bool,
+    /// BF2's point lights summed per pixel on the draws that take them,
+    /// not per vertex (`pixel_lights.rs`).
+    pub pixel_lights: bool,
+    /// Sun shadow cascades, 1 to 3 (`sun_cascades.rs`): 1 is the near map
+    /// alone; 2 adds a far map to 120 m, 3 two far maps to 250 m.
+    pub shadow_cascades: u8,
+    /// The sun shadow's PCF filter width in texels: 1 (one filtered
+    /// compare, Medium's), 3 (2x2 compares) or 5 (4x4 compares).
+    pub shadow_pcf: u8,
 }
 
 /// A look's edge smoothing ([`Look::aa`]).
@@ -91,6 +112,15 @@ impl Default for Look {
             // OURS, PROVISIONAL, measure: Medium's FXAA cost on the couch PC
             // (780M) with OPENBF_FRAMEAB=tier:medium,tier:medium~aa:off.
             aa: Aa::Fxaa,
+            // Medium draws one sample: MSAA is High's and Ultra's.
+            msaa: 1,
+            // Soft particles are High's and Ultra's.
+            soft_particles: false,
+            // Point lights per pixel are High's and Ultra's.
+            pixel_lights: false,
+            // The near map alone, one filtered tap: cascades are High's and Ultra's.
+            shadow_cascades: 1,
+            shadow_pcf: 1,
         }
     }
 }
@@ -99,15 +129,24 @@ impl Look {
     /// The same look with out-of-range numbers held to what the renderer can
     /// draw: a draw distance in 0.25..=4, a density in 0..=1, a cap in
     /// 0.25..=1, a finite bias, an anisotropy rounded down to a power of
-    /// two in 1..=16. A bad data file never blanks the world.
+    /// two in 1..=16, a sample count of 1 or 4 (4 from 4 up), 1 to 3 shadow
+    /// cascades and a PCF width of 1, 3 or 5 (rounded down to odd). A bad data
+    /// file never blanks the world.
     pub fn clamped(self) -> Self {
         let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
         Self {
+            msaa: if self.msaa >= 4 { 4 } else { 1 },
             draw_distance: finite(self.draw_distance, 1.0).clamp(0.25, 4.0),
             foliage_density: finite(self.foliage_density, 1.0).clamp(0.0, 1.0),
             particle_lod_bias: finite(self.particle_lod_bias, 0.0).clamp(-4.0, 4.0),
             world_cap: finite(self.world_cap, 1.0).clamp(0.25, 1.0),
             anisotropy: pow2_floor(self.anisotropy.clamp(1, 16)),
+            shadow_cascades: self.shadow_cascades.clamp(1, 3),
+            shadow_pcf: match self.shadow_pcf {
+                0..=2 => 1,
+                3 | 4 => 3,
+                _ => 5,
+            },
             ..self
         }
     }
@@ -154,8 +193,10 @@ impl Renderer {
     /// shadow map when it turns on or off, the bloom chain when its passes
     /// change, the frame filter's targets when its size changes, the
     /// texture samplers and bind groups when the anisotropy changes (the
-    /// uploaded pixels stay). Softness here gates the strength the game
-    /// last gave [`Renderer::set_softness`]; the game's scene passes it on.
+    /// uploaded pixels stay). Turning MSAA on the first time builds its
+    /// 4-sample pipelines (`msaa.rs`), once per session; its targets go once it
+    /// has been off a while. Softness here gates the strength the game last gave
+    /// [`Renderer::set_softness`]; the game's scene passes it on.
     pub fn set_look(&mut self, look: &Look) {
         let look = look.clamped();
         self.set_sun_shadows(look.sun_shadows);
@@ -172,6 +213,9 @@ impl Renderer {
         if self.anisotropy() != was {
             self.rebuild_texture_samplers();
         }
+        self.prepare_msaa();
+        self.prepare_pixel_lights();
+        self.prepare_cascades();
     }
 
     /// The anisotropy textures are sampled at: the look's, or 1 where the
@@ -215,6 +259,9 @@ impl Renderer {
             sun_shadows: self.sun_shadow.is_some(),
             softness: self.softness.is_on(),
             aa: self.aa(),
+            msaa: self.msaa(),
+            soft_particles: self.soft_particles(),
+            pixel_lights: self.pixel_lights(),
             ..self.look
         }
     }
@@ -303,6 +350,29 @@ mod tests {
                 l.world_cap
             ),
             (1.0, 1.0, 0.0, 0.25)
+        );
+    }
+
+    #[test]
+    fn clamped_holds_cascades_and_pcf() {
+        let c = |shadow_cascades, shadow_pcf| {
+            let l = Look {
+                shadow_cascades,
+                shadow_pcf,
+                ..Look::default()
+            }
+            .clamped();
+            (l.shadow_cascades, l.shadow_pcf)
+        };
+        assert_eq!(c(0, 0), (1, 1));
+        assert_eq!(c(2, 2), (2, 1));
+        assert_eq!(c(3, 4), (3, 3));
+        assert_eq!(c(9, 200), (3, 5));
+        let d = Look::default();
+        assert_eq!(
+            (d.shadow_cascades, d.shadow_pcf),
+            (1, 1),
+            "Medium: the near map, one tap"
         );
     }
 
