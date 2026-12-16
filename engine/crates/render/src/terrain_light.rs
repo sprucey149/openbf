@@ -230,7 +230,10 @@ impl Renderer {
         }
         let buf = t.params_buf.as_ref().expect("made above");
         self.queue.write_buffer(buf, 0, bytes);
-        if crate::resources::touch_cached(&mut t.dests, |d| (d.w, d.h) == (w, h)) {
+        let format = self.world.key.color;
+        if crate::resources::touch_cached(&mut t.dests, |d| {
+            (d.w, d.h, d.tex.format()) == (w, h, format)
+        }) {
             return;
         }
         let Some((ov, os)) = &t.omniproj else {
@@ -240,7 +243,7 @@ impl Renderer {
             &self.device,
             "terrain light destination",
             [w, h],
-            self.format,
+            format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             &[],
         );

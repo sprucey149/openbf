@@ -90,6 +90,11 @@ struct Globals {
 // discards, so the GPU can write its depth before shading.
 override CULLS: bool = true;
 
+// The High tiers' HDR world (#198, `render::hdr`): true only in the pipelines
+// of an Rgba16Float key. Light above display white is then kept for the tone
+// map; false leaves every clamp below as it was.
+override HDR: bool = false;
+
 @group(0) @binding(0) var<uniform> globals: Globals;
 // BF2's local lights (`render::point_light`, card BPNT): the view's table.
 // Record 0 is "no light"; an instance names up to four records.

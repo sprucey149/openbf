@@ -20,6 +20,11 @@
 //! (OpenGL, some drivers) the world draws 1 sample, with FXAA where it
 //! can, and the renderer says why once (`msaa.rs`, `Renderer::msaa`).
 //!
+//! The HDR world (High and Ultra, `hdr.rs`, `tonemap.rs`) needs Rgba16Float
+//! to render, blend and filter, and its pipelines to build cleanly. Where it
+//! cannot, the world draws as Medium does, and the renderer says why once.
+//! The Mesa GL adapter probed so far accepts Rgba16Float for all three.
+//!
 //! Some fields are applied by the game where it builds the lists they change
 //! (terrain LOD and softness on the scene, the particle LOD bias in the
 //! effects, the world cap in the render scale); the renderer keeps them so one
@@ -80,6 +85,10 @@ pub struct Look {
     pub shadow_pcf: u8,
     /// How the map's water draws (`water_enhanced.rs`).
     pub water: Water,
+    /// The world in HDR (`hdr.rs`): an Rgba16Float world target without the
+    /// display clamps at white, tone mapped with AgX (`tonemap.rs`). Off
+    /// where the adapter cannot render, blend or filter Rgba16Float.
+    pub hdr: bool,
 }
 
 /// A look's water ([`Look::water`]).
@@ -138,6 +147,8 @@ impl Default for Look {
             shadow_pcf: 1,
             // Enhanced water is High's and Ultra's.
             water: Water::Classic,
+            // HDR and the tone map are High's and Ultra's.
+            hdr: false,
         }
     }
 }
@@ -234,6 +245,7 @@ impl Renderer {
         self.prepare_pixel_lights();
         self.prepare_cascades();
         self.prepare_water();
+        self.prepare_hdr();
     }
 
     /// The anisotropy textures are sampled at: the look's, or 1 where the
@@ -281,6 +293,7 @@ impl Renderer {
             soft_particles: self.soft_particles(),
             pixel_lights: self.pixel_lights(),
             water: self.water(),
+            hdr: self.hdr(),
             ..self.look
         }
     }

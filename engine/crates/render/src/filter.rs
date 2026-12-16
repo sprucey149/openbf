@@ -110,7 +110,15 @@ pub(crate) struct FilterState {
     /// Draw from a half-size low-pass ([`FilterState::set_half`]).
     half: bool,
     half_pipelines: Option<HalfPipelines>,
+    /// The HDR world's twins (`hdr.rs`): full size, then half size.
+    hdr_pipelines: Option<(HdrPipelines, HalfPipelines)>,
     shader: wgpu::ShaderModule,
+}
+
+/// The full-size passes with the shader's `HDR` constant on.
+struct HdrPipelines {
+    rows: wgpu::RenderPipeline,
+    out: wgpu::RenderPipeline,
 }
 
 impl FilterState {
@@ -187,6 +195,7 @@ impl FilterState {
             warned: false,
             half: false,
             half_pipelines: None,
+            hdr_pipelines: None,
             shader,
         }
     }
@@ -210,6 +219,47 @@ impl FilterState {
     /// Whether the pass has a strength set (the softness pass).
     pub(crate) fn is_on(&self) -> bool {
         self.softness > 0.0
+    }
+
+    /// Build the HDR twins once (`hdr.rs`). The half columns read the half
+    /// rows' display units, so they are the plain pipeline.
+    fn hdr_pipelines(&mut self, device: &wgpu::Device) {
+        if self.hdr_pipelines.is_some() {
+            return;
+        }
+        let (shader, rows_bgl, bgl) = (&self.shader, &self.rows_bgl, &self.bgl);
+        let on = [("HDR", 1.0)];
+        let hdr = crate::tonemap::HDR_FORMAT;
+        let build = |label, layout, fs, format| {
+            build_pipeline_with(device, shader, label, layout, fs, format, &on)
+        };
+        let full = HdrPipelines {
+            rows: build(
+                "frame filter rows hdr",
+                rows_bgl,
+                "fs_filter_rows",
+                ROWS_FORMAT,
+            ),
+            out: build("frame filter hdr", bgl, "fs_filter", hdr),
+        };
+        let half = HalfPipelines {
+            rows: build(
+                "frame filter half rows hdr",
+                rows_bgl,
+                "fs_filter_half_rows",
+                ROWS_FORMAT,
+            ),
+            cols: build_pipeline(
+                device,
+                shader,
+                "frame filter half columns",
+                rows_bgl,
+                "fs_filter_half_cols",
+                ROWS_FORMAT,
+            ),
+            out: build("frame filter half hdr", bgl, "fs_filter_half", hdr),
+        };
+        self.hdr_pipelines = Some((full, half));
     }
 
     fn half_pipelines(
@@ -250,6 +300,19 @@ fn build_pipeline(
     fs: &str,
     format: wgpu::TextureFormat,
 ) -> wgpu::RenderPipeline {
+    build_pipeline_with(device, shader, label, bgl, fs, format, &[])
+}
+
+/// [`build_pipeline`] with the shader's override `constants`.
+fn build_pipeline_with(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    bgl: &wgpu::BindGroupLayout,
+    fs: &str,
+    format: wgpu::TextureFormat,
+    constants: &[(&str, f64)],
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
         bind_group_layouts: &[bgl],
@@ -265,7 +328,14 @@ fn build_pipeline(
         depth_write: false,
         depth_compare: None,
     }
-    .build(device, shader, format)
+    .build_with_stencil(
+        device,
+        shader,
+        format,
+        constants,
+        crate::pipelines::FRAME_WRITES,
+        wgpu::StencilState::default(),
+    )
 }
 
 impl Renderer {
@@ -309,7 +379,7 @@ impl Renderer {
         Self::prepare_filter_state(
             &self.device,
             &self.queue,
-            self.format,
+            self.world.key.color,
             &mut self.filter,
             w,
             h,
@@ -320,7 +390,7 @@ impl Renderer {
         Self::prepare_filter_state(
             &self.device,
             &self.queue,
-            self.format,
+            self.world.key.color,
             &mut self.softness,
             w,
             h,
@@ -350,7 +420,12 @@ impl Renderer {
         if half {
             f.half_pipelines(device, format);
         }
-        if crate::resources::touch_cached(&mut f.dests, |d| (d.w, d.h, d.half) == (w, h, half)) {
+        if format == crate::tonemap::HDR_FORMAT {
+            f.hdr_pipelines(device);
+        }
+        if crate::resources::touch_cached(&mut f.dests, |d| {
+            (d.w, d.h, d.half, d.copy.format()) == (w, h, half, format)
+        }) {
             return;
         }
         // The copy carries a view without the sRGB suffix: `textureLoad`
@@ -362,7 +437,7 @@ impl Renderer {
             [w, h],
             format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[display],
+            &[display][..usize::from(format.is_srgb())],
         );
         let frame_view = copy.create_view(&wgpu::TextureViewDescriptor::default());
         let disp_view = copy.create_view(&wgpu::TextureViewDescriptor {
@@ -468,8 +543,16 @@ impl Renderer {
         let Some(d) = f.dests.last() else {
             return 0;
         };
+        let hdr = match (
+            d.copy.format() == crate::tonemap::HDR_FORMAT,
+            &f.hdr_pipelines,
+        ) {
+            (true, Some(p)) => Some(p),
+            (true, None) => return 0,
+            _ => None,
+        };
         let (mid_pipes, last, labels): (Vec<&wgpu::RenderPipeline>, _, &[&str]) = if d.half {
-            let Some(hp) = f.half_pipelines.as_ref() else {
+            let Some(hp) = hdr.map(|p| &p.1).or(f.half_pipelines.as_ref()) else {
                 return 0;
             };
             (
@@ -481,11 +564,11 @@ impl Renderer {
                 ],
             )
         } else {
-            (
-                vec![&f.rows_pipeline],
-                &f.pipeline,
-                &["frame filter rows pass"],
-            )
+            let (rows, out) = match hdr {
+                Some((p, _)) => (&p.rows, &p.out),
+                None => (&f.rows_pipeline, &f.pipeline),
+            };
+            (vec![rows], out, &["frame filter rows pass"])
         };
         encoder.copy_texture_to_texture(
             src.as_image_copy(),

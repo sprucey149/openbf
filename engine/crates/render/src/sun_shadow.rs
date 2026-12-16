@@ -182,6 +182,8 @@ pub(crate) struct SunShadow {
     /// world target of MSAA (built on first use, [`SunShadow::receivers`]).
     receivers: Receivers,
     receivers_ms: std::sync::OnceLock<Receivers>,
+    /// Into the HDR world (`hdr.rs`) at 1 and 4 samples, built on first use.
+    receivers_hdr: [std::sync::OnceLock<Receivers>; 2],
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     composite_layout: wgpu::BindGroupLayout,
@@ -315,6 +317,7 @@ impl SunShadow {
             mask,
             receivers,
             receivers_ms: std::sync::OnceLock::new(),
+            receivers_hdr: Default::default(),
             shader,
             layout,
             composite_layout,
@@ -389,7 +392,9 @@ impl SunShadow {
     }
 
     pub fn prepare(&self, r: &Renderer, light_clip: Mat4, view_proj: Mat4, eye: Vec3, time: f32) {
-        let opacity = if self.display_format.is_srgb() {
+        // The HDR world blends in linear light, as an sRGB target does.
+        let linear = r.world.key.color == crate::tonemap::HDR_FORMAT;
+        let opacity = if self.display_format.is_srgb() || linear {
             1.0 - SHADOW_TRANSMITTANCE.powf(2.2)
         } else {
             1.0 - SHADOW_TRANSMITTANCE
@@ -489,9 +494,16 @@ impl SunShadow {
         let stencil = !r.shadows.is_empty();
         let samples = frame.sample_count();
         let kit = self.cascades.kit();
-        let receivers = match kit {
-            Some(k) => k.receivers(&r.device, self, samples),
-            None => self.receivers(&r.device, samples),
+        // The HDR world has no display view and blends in linear light.
+        let hdr = frame.format() == crate::tonemap::HDR_FORMAT;
+        let receivers = match (kit, hdr) {
+            (Some(k), false) => k.receivers(&r.device, self, samples),
+            (None, false) => self.receivers(&r.device, samples),
+            (Some(k), true) => k.receivers_hdr(&r.device, samples),
+            (None, true) => self.receivers_hdr[usize::from(samples > 1)].get_or_init(|| {
+                let key = PassKey::single(&r.device, frame.format()).with_samples(samples);
+                Receivers::build(&r.device, &self.shader, &self.layout, key)
+            }),
         };
         let scene_depth = sampled_depth
             .texture()
@@ -514,7 +526,11 @@ impl SunShadow {
             })
         });
         let display = frame.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.display_format),
+            format: Some(if hdr {
+                frame.format()
+            } else {
+                self.display_format
+            }),
             ..Default::default()
         });
         if stencil {

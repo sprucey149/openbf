@@ -20,9 +20,12 @@ pub(crate) fn character_stencil(pass_op: wgpu::StencilOperation) -> wgpu::Stenci
 }
 
 pub(crate) struct ParticleBlur {
-    pipeline: wgpu::RenderPipeline,
-    over_character: wgpu::RenderPipeline,
-    downsample: wgpu::RenderPipeline,
+    pipes: BlurPipes,
+    /// The HDR world's twins (`hdr.rs`), built on its first blur.
+    hdr_pipes: Option<BlurPipes>,
+    /// This frame draws into the HDR target ([`ParticleBlur::prepare`]).
+    hdr: bool,
+    source: BlurSource,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     scenes: Vec<BlurScene>,
@@ -33,6 +36,70 @@ struct BlurScene {
     reduced: wgpu::TextureView,
     copy_group: wgpu::BindGroup,
     reduced_group: wgpu::BindGroup,
+}
+
+/// The blur's three pipelines for one target format.
+#[derive(Clone)]
+struct BlurPipes {
+    pipeline: wgpu::RenderPipeline,
+    over_character: wgpu::RenderPipeline,
+    downsample: wgpu::RenderPipeline,
+}
+
+/// What [`BlurPipes`] are built from.
+struct BlurSource {
+    shader: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
+    downsample_shader: wgpu::ShaderModule,
+    downsample_layout: wgpu::PipelineLayout,
+}
+
+impl BlurSource {
+    /// The pipelines drawing into `format`'s display view (the format
+    /// itself for the HDR target, which has none).
+    fn pipes(&self, device: &wgpu::Device, format: wgpu::TextureFormat) -> BlurPipes {
+        let composite = PipelineDesc {
+            label: "particle blur",
+            layout: &self.pipeline_layout,
+            vs: "vs_particle_blur",
+            buffers: &[GrassVertex::layout()],
+            fs: "fs_particle_blur",
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+            depth_write: false,
+            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+        };
+        let display_format = format.remove_srgb_suffix();
+        let pipeline = composite.build(device, &self.shader, display_format);
+        let over_character = PipelineDesc {
+            label: "particle blur over character",
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            ..composite
+        }
+        .build_with_stencil(
+            device,
+            &self.shader,
+            display_format,
+            &[],
+            wgpu::ColorWrites::COLOR,
+            character_stencil(wgpu::StencilOperation::Keep),
+        );
+        let downsample = PipelineDesc {
+            label: "particle blur downsample",
+            layout: &self.downsample_layout,
+            vs: "vs_upscale",
+            buffers: &[],
+            fs: "fs_upscale",
+            blend: None,
+            depth_write: false,
+            depth_compare: None,
+        }
+        .build(device, &self.downsample_shader, display_format);
+        BlurPipes {
+            pipeline,
+            over_character,
+            downsample,
+        }
+    }
 }
 
 impl ParticleBlur {
@@ -63,31 +130,6 @@ impl ParticleBlur {
                 ),
             },
         );
-        let composite = PipelineDesc {
-            label: "particle blur",
-            layout: &pipeline_layout,
-            vs: "vs_particle_blur",
-            buffers: &[GrassVertex::layout()],
-            fs: "fs_particle_blur",
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-        };
-        let display_format = format.remove_srgb_suffix();
-        let pipeline = composite.build(device, &shader, display_format);
-        let over_character = PipelineDesc {
-            label: "particle blur over character",
-            depth_compare: Some(wgpu::CompareFunction::Less),
-            ..composite
-        }
-        .build_with_stencil(
-            device,
-            &shader,
-            display_format,
-            &[],
-            wgpu::ColorWrites::COLOR,
-            character_stencil(wgpu::StencilOperation::Keep),
-        );
         let downsample_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("particle blur downsample layout"),
             bind_group_layouts: &[&layout],
@@ -100,17 +142,13 @@ impl ParticleBlur {
                 source: wgpu::ShaderSource::Wgsl(include_str!("world_scale.wgsl").into()),
             },
         );
-        let downsample = PipelineDesc {
-            label: "particle blur downsample",
-            layout: &downsample_layout,
-            vs: "vs_upscale",
-            buffers: &[],
-            fs: "fs_upscale",
-            blend: None,
-            depth_write: false,
-            depth_compare: None,
-        }
-        .build(device, &downsample_shader, format.remove_srgb_suffix());
+        let source = BlurSource {
+            shader,
+            pipeline_layout,
+            downsample_shader,
+            downsample_layout,
+        };
+        let pipes = source.pipes(device, format);
         let sampler = made::sampler(
             device,
             &wgpu::SamplerDescriptor {
@@ -121,18 +159,31 @@ impl ParticleBlur {
             },
         );
         Self {
-            pipeline,
-            over_character,
-            downsample,
+            pipes,
+            hdr_pipes: None,
+            hdr: false,
+            source,
             layout,
             sampler,
             scenes: Vec::new(),
         }
     }
 
+    /// The pipelines for this frame's target.
+    fn now(&self) -> &BlurPipes {
+        match (&self.hdr_pipes, self.hdr) {
+            (Some(p), true) => p,
+            _ => &self.pipes,
+        }
+    }
+
     pub fn prepare(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) {
+        self.hdr = format == crate::tonemap::HDR_FORMAT;
+        if self.hdr && self.hdr_pipes.is_none() {
+            self.hdr_pipes = Some(self.source.pipes(device, format));
+        }
         if crate::resources::touch_cached(&mut self.scenes, |scene| {
-            [scene.copy.width(), scene.copy.height()] == size
+            [scene.copy.width(), scene.copy.height()] == size && scene.copy.format() == format
         }) {
             return;
         }
@@ -143,7 +194,7 @@ impl ParticleBlur {
             size,
             format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[display_format],
+            &[display_format][..usize::from(format.is_srgb())],
         );
         let view = copy.create_view(&wgpu::TextureViewDescriptor {
             format: Some(display_format),
@@ -214,7 +265,7 @@ impl ParticleBlur {
                 })],
                 ..Default::default()
             });
-            pass.set_pipeline(&self.downsample);
+            pass.set_pipeline(&self.now().downsample);
             pass.set_bind_group(0, &scene.copy_group, &[]);
             pass.draw(0..3, 0..1);
         }
@@ -245,10 +296,11 @@ impl ParticleBlur {
     }
 
     pub fn bind_composite(&self, pass: &mut wgpu::RenderPass<'_>, over_character: bool) {
+        let p = self.now();
         pass.set_pipeline(if over_character {
-            &self.over_character
+            &p.over_character
         } else {
-            &self.pipeline
+            &p.pipeline
         });
         let scene = self.scenes.last().expect("prepared particle blur");
         pass.set_bind_group(2, &scene.reduced_group, &[]);

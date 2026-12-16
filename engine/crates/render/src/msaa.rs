@@ -137,7 +137,11 @@ impl MsaaState {
         display: Option<wgpu::TextureFormat>,
         size: [u32; 2],
     ) -> MsaaTarget {
-        if let Some(t) = self.targets.iter().find(|t| t.size == size) {
+        if let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| t.size == size && t.texture.format() == format)
+        {
             return t.clone();
         }
         let extent = wgpu::Extent3d {

@@ -9,7 +9,7 @@ use crate::DrawOrder;
 
 /// The sections of a frame that can be left out, named as the GPU timer names
 /// them (`frame::run_section`).
-const SECTIONS: [&str; 15] = [
+const SECTIONS: [&str; 16] = [
     "sky",
     "terrain",
     "terrain layers",
@@ -25,6 +25,8 @@ const SECTIONS: [&str; 15] = [
     "bloom",
     "filter",
     "fxaa",
+    // The tone map's grade LUT (`tonemap.rs`); the pass itself stays.
+    "grade",
 ];
 
 /// How the next frame differs from the game's own. The default is the game's.
@@ -67,6 +69,9 @@ pub struct FrameAb {
     /// The water this frame (`water:classic`, `water:enhanced`), over the
     /// tier's look or the run's own. Applied by the bench like `tier`.
     pub water: Option<crate::Water>,
+    /// The HDR world this frame (`hdr:on`, `hdr:off`), over the tier's
+    /// look or the run's own. Applied by the bench like `tier`.
+    pub hdr: Option<bool>,
 }
 
 /// The graphics tiers a `tier:` state can name (issue #198), lower case. The
@@ -76,7 +81,7 @@ pub const TIER_NAMES: [&str; 4] = ["low", "medium", "high", "ultra"];
 impl FrameAb {
     /// A state by name: `base`, `no:<section>`, `order:<order>`, `discard:on`,
     /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, `aniso:<n>`, `aa:<off|fxaa>`, `msaa:<1|4>`, `soft:<on|off>`, `px:<on|off>`, `csm:<1-3>`, `pcf:<1|3|5>`,
-    /// `water:<classic|enhanced>`, or several joined by `~`.
+    /// `water:<classic|enhanced>`, `hdr:<on|off>`, or several joined by `~`.
     ///
     /// `tier:<name>` (low, medium, high, ultra; any case) draws the frame in
     /// that graphics tier's look, with the tier's own values for the
@@ -176,6 +181,13 @@ impl FrameAb {
                     _ => return Err(format!("no water look {w:?}")),
                 });
             }
+            Some(("hdr", on)) => {
+                ab.hdr = Some(match on {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err(format!("no HDR state {on:?}")),
+                });
+            }
             Some(("scale", fraction)) => {
                 let f = fraction
                     .parse::<f32>()
@@ -272,6 +284,11 @@ mod tests {
         assert_eq!((c.shadow_cascades, c.shadow_pcf), (Some(1), Some(1)));
         assert!(FrameAb::parse("csm:4").is_err());
         assert!(FrameAb::parse("pcf:2").is_err());
+        let h = FrameAb::parse("tier:high~hdr:off~no:grade").unwrap();
+        assert_eq!(h.hdr, Some(false));
+        assert!(h.skips("grade") && !h.skips("fxaa"));
+        assert_eq!(FrameAb::parse("hdr:on").unwrap().hdr, Some(true));
+        assert!(FrameAb::parse("hdr:yes").is_err());
         let w = FrameAb::parse("tier:high~water:classic").unwrap();
         assert_eq!(
             (w.tier, w.water),

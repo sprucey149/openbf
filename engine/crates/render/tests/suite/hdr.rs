@@ -1,0 +1,217 @@
+//! Headless GPU tests of High's HDR world and its tone map (`render::tonemap`,
+//! issue #198): the GPU pass matches its CPU twin, the identity grade is a
+//! no-op, an emissive texel keeps its value above white in the HDR target,
+//! and Medium after High is byte-exact. Ignored by default: needs a real
+//! adapter (`scripts/gpu_tests.sh`).
+
+use crate::common::{capture_pixel, headless, upload_tex, view_quad, N};
+use glam::{Mat4, Vec3};
+use render::{Camera, DrawCmd, LightPath, Lighting, Look, Renderer};
+
+const BACK: [f64; 4] = [0.02, 0.03, 0.05, 1.0];
+
+/// HDR inputs from 0 to 16 in grey and in colours.
+fn ramp() -> Vec<[f32; 3]> {
+    let mut v = Vec::new();
+    for i in 0..=64 {
+        let x = 16.0 * (i as f32 / 64.0).powi(3);
+        v.push([x; 3]);
+        v.push([x, x * 0.5, x * 0.1]);
+        v.push([x * 0.05, x * 0.7, x]);
+        v.push([x * 0.3, x, x * 0.2]);
+    }
+    v
+}
+
+fn set_hdr(r: &mut Renderer, on: bool) {
+    r.set_look(&Look {
+        hdr: on,
+        ..r.current_look()
+    });
+}
+
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn tonemap_twin() {
+    let mut r = headless();
+    let texels = ramp();
+    let mut worst = 0;
+    for exposure in [0.5_f32, 1.0, 2.3] {
+        let gpu = r.tonemap_row(&texels, exposure, true);
+        for (t, g) in texels.iter().zip(&gpu) {
+            let c = render::tonemap::frame_byte(*t, exposure);
+            for k in 0..3 {
+                let d = (i32::from(g[k]) - i32::from(c[k])).abs();
+                worst = worst.max(d);
+                assert!(d <= 1, "{t:?} at {exposure}: gpu {g:?} cpu {c:?}");
+            }
+        }
+    }
+    println!(
+        "tonemap_twin: worst step {worst} over {} texels",
+        texels.len()
+    );
+}
+
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn identity_grade_is_a_no_op() {
+    let mut r = headless();
+    let texels = ramp();
+    assert_eq!(
+        r.tonemap_row(&texels, 1.0, true),
+        r.tonemap_row(&texels, 1.0, false),
+        "row"
+    );
+    // A whole frame with and without the grade stage.
+    let (_, d) = lit_scene(&mut r);
+    set_hdr(&mut r, true);
+    assert!(r.hdr(), "HDR refused on this adapter");
+    let frame = |r: &mut Renderer| {
+        r.render(&Camera::default(), &[d], BACK).expect("frame");
+        r.capture_rgba().expect("capture").0
+    };
+    let graded = frame(&mut r);
+    r.frame_ab = render::FrameAb::parse("no:grade").unwrap();
+    let plain = frame(&mut r);
+    assert_eq!(graded, plain, "frame");
+}
+
+/// A sunlit textured quad, with a white texel lit above white.
+fn lit_scene(r: &mut Renderer) -> (render::MeshHandle, DrawCmd) {
+    r.lighting = Lighting {
+        sun_dir: Vec3::new(0.0, 0.0, -1.0),
+        sun_color: [0.9, 0.85, 0.8],
+        ..Lighting::default()
+    };
+    let tex = upload_tex(r, 2, 2, &[255, 200, 120, 255].repeat(4), "lit");
+    let quad = view_quad(r, -3.0);
+    (quad, DrawCmd::textured(quad, tex, Mat4::IDENTITY))
+}
+
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn hdr_unclamped() {
+    let mut r = headless();
+    let tex = upload_tex(&mut r, 1, 1, &[255, 255, 255, 255], "white");
+    let quad = view_quad(&mut r, -3.0);
+    let d = DrawCmd::textured(quad, tex, Mat4::IDENTITY).with_light(LightPath::Unscaled);
+    set_hdr(&mut r, true);
+    assert!(r.hdr(), "HDR refused on this adapter");
+    r.render(&Camera::default(), &[d], BACK).expect("frame");
+    let (px, w, h) = r.read_hdr_world().expect("an HDR world target");
+    let c = px[((h / 2) * w + w / 2) as usize];
+    println!("hdr_unclamped: centre {c:?}");
+    assert!(c[0] > 1.0 && c[1] > 1.0 && c[2] > 1.0, "clamped: {c:?}");
+    // Medium writes the same texel at display white.
+    set_hdr(&mut r, false);
+    r.render(&Camera::default(), &[d], BACK).expect("frame");
+    assert_eq!(capture_pixel(&mut r, N / 2, N / 2)[..3], [255; 3]);
+}
+
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn medium_after_high_is_exact() {
+    let mut r = headless();
+    let (_, d) = lit_scene(&mut r);
+    let frame = |r: &mut Renderer| {
+        r.render(&Camera::default(), &[d], BACK).expect("frame");
+        r.capture_rgba().expect("capture").0
+    };
+    let before = frame(&mut r);
+    println!(
+        "pc water at Medium: {:?}",
+        crate::common::pixel(&before, N, N / 2, N * 3 / 4)
+    );
+    set_hdr(&mut r, true);
+    assert!(r.hdr(), "HDR refused on this adapter");
+    let high = frame(&mut r);
+    set_hdr(&mut r, false);
+    let after = frame(&mut r);
+    assert_ne!(before, high, "HDR changed nothing");
+    assert_eq!(before, after, "Medium after High");
+}
+
+/// A horizontal quad at height `y` from z = -20 to `z_near`, or an upright
+/// one at z = -6 when `y` is None.
+fn plane(r: &mut Renderer, y: Option<f32>) -> render::MeshHandle {
+    let positions = match y {
+        Some(y) => [
+            [-20.0, y, -20.0],
+            [20.0, y, -20.0],
+            [20.0, y, -1.0],
+            [-20.0, y, -1.0],
+        ],
+        None => [
+            [-12.0, 0.1, -6.0],
+            [12.0, 0.1, -6.0],
+            [12.0, 8.0, -6.0],
+            [-12.0, 8.0, -6.0],
+        ],
+    };
+    let up = y.is_some();
+    r.add_mesh(&render::MeshData {
+        positions: &positions,
+        normals: &[if up { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }; 4],
+        uvs: &[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+        colors: None,
+        indices: if up {
+            &[0, 2, 1, 0, 3, 2]
+        } else {
+            &[0, 1, 2, 0, 2, 3]
+        },
+    })
+    .expect("mesh upload")
+}
+
+/// The PC water path (scene copy and planar reflection) in the HDR target:
+/// it still mixes the refracted floor with the reflected tower, and Medium
+/// after High draws the same bytes (its targets are kept per format).
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn pc_water_draws_in_hdr_and_medium_after_is_exact() {
+    let mut r = headless();
+    r.lighting = Lighting {
+        sun_color: [0.0; 3],
+        ambient_sky: [1.0; 3],
+        ambient_ground: [1.0; 3],
+        ..Lighting::default()
+    };
+    r.lighting.water.specular = [1.0; 4];
+    r.lighting.water.speckle_axis = Vec3::new(0.25, 0.85, 0.0);
+    let cam = Camera {
+        position: Vec3::new(0.0, 2.0, 0.0),
+        pitch: -0.35,
+        ..Camera::default()
+    };
+    let normal = upload_tex(&mut r, 1, 1, &[128, 128, 255, 255], "normal flat");
+    let water = plane(&mut r, Some(0.0));
+    let floor = plane(&mut r, Some(-2.0));
+    let tower = plane(&mut r, None);
+    let draws = [
+        DrawCmd::flat(floor, [1.0; 4], Mat4::IDENTITY),
+        DrawCmd::flat(tower, [1.0, 0.0, 0.0, 1.0], Mat4::IDENTITY),
+        DrawCmd::water(water, normal, [0.0, 1.0, 0.0, 1.0], Mat4::IDENTITY)
+            .with_light(LightPath::WaterNormal),
+    ];
+    let frame = |r: &mut Renderer| {
+        r.render(&cam, &draws, [0.0; 4]).expect("frame");
+        r.capture_rgba().expect("capture").0
+    };
+    let before = frame(&mut r);
+    println!(
+        "pc water at Medium: {:?}",
+        crate::common::pixel(&before, N, N / 2, N * 3 / 4)
+    );
+    set_hdr(&mut r, true);
+    assert!(r.hdr(), "HDR refused on this adapter");
+    let high = frame(&mut r);
+    let px = crate::common::pixel(&high, N, N / 2, N * 3 / 4);
+    println!("pc water in HDR: {px:?}");
+    assert!(
+        px[0] > 60 && px[1] > 60 && px[2] < 30,
+        "reflected red and refracted green, got {px:?}"
+    );
+    set_hdr(&mut r, false);
+    assert_eq!(before, frame(&mut r), "Medium after High");
+}

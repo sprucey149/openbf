@@ -178,3 +178,67 @@ fn every_tier_vantage_matches_its_golden() {
 fn stem(vantage: &str, tier: GraphicsTier) -> String {
     format!("{vantage}_{}", tier.name().to_ascii_lowercase())
 }
+
+/// Mean display luma (Rec. 709 weights on the 8-bit values) of the central
+/// half of an RGBA frame `w` wide and `h` high.
+fn centre_luma(rgba: &[u8], w: u32, h: u32) -> f64 {
+    let (mut sum, mut n) = (0.0, 0.0);
+    for y in h / 4..h * 3 / 4 {
+        for x in w / 4..w * 3 / 4 {
+            let i = ((y * w + x) * 4) as usize;
+            let c = |k: usize| f64::from(rgba[i + k]) / 255.0;
+            sum += 0.2126 * c(0) + 0.7152 * c(1) + 0.0722 * c(2);
+            n += 1.0;
+        }
+    }
+    sum / n
+}
+
+/// The HDR exposure anchor (`render::tonemap::ANCHOR_GREY`): at each tier
+/// vantage the central half of High's frame must sit within 5% of Medium's
+/// mean luma. Prints Medium, High and High without HDR.
+#[test]
+#[ignore = "requires a GPU adapter + baked assets_baked"]
+fn high_hdr_grey_matches_medium() {
+    force_ps2_tier();
+    let assets = game::assets::baked_root();
+    let (w, h) = game::gallery::MAP_PANEL;
+    let mut worst: f64 = 0.0;
+    for v in vantages() {
+        let scene = game::assets::load_scene(&assets.join(v.map))
+            .unwrap_or_else(|e| panic!("{}: load: {e:#} (bake the map first)", v.map));
+        let camera = v
+            .camera
+            .unwrap_or_else(|| game::gallery::vantage_camera(&scene));
+        let mut r = render::Renderer::new_headless(w, h).expect("renderer");
+        let mut gpu = game::viewer::upload_scene(&mut r, &scene).expect("upload");
+        let mut luma = |look: render::Look| {
+            gpu.apply_look(&mut r, &look);
+            r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                .expect("render");
+            let hdr = r.hdr();
+            (
+                centre_luma(&r.capture_rgba().expect("capture").0, w, h),
+                hdr,
+            )
+        };
+        let look = |t: GraphicsTier| table().look(t, Overrides::of(t), 0);
+        let (medium, _) = luma(look(GraphicsTier::Medium));
+        let (high, hdr) = luma(look(GraphicsTier::High));
+        let (plain, _) = luma(render::Look {
+            hdr: false,
+            ..look(GraphicsTier::High)
+        });
+        let off = (high / medium - 1.0) * 100.0;
+        println!(
+            "{}: medium {medium:.4} high {high:.4} ({off:+.2}%) high~hdr:off {plain:.4} hdr {hdr} exposure {:.3}",
+            v.name,
+            r.hdr_exposure()
+        );
+        assert!(hdr, "{}: HDR refused on this adapter", v.name);
+        if off.abs() > worst {
+            worst = off.abs();
+        }
+    }
+    assert!(worst <= 5.0, "High strays {worst:.2}% from Medium");
+}

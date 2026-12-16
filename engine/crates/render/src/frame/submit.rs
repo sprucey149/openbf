@@ -141,7 +141,7 @@ impl Renderer {
     /// One view: into `external` when given, else the renderer's own target, or the `slot`
     /// rectangle of the window when given (a split view, [`Renderer::render_view`]).
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_scene(
+    pub(crate) fn draw_scene(
         &mut self,
         camera: &Camera,
         projection: ViewProjection,
@@ -202,6 +202,8 @@ impl Renderer {
         }
 
         let ab = self.frame_ab;
+        // The world target's format: Rgba16Float in an HDR frame (`hdr.rs`).
+        let world_format = self.world.key.color;
         let (frame_width, frame_height) = size;
         // The world's own size (`world_scale`); the projection keeps the frame's shape.
         let (width, height) = crate::world_scale::scaled(
@@ -868,7 +870,7 @@ impl Renderer {
         let particle_blur = !bolts.blur_runs.is_empty() && !ab.skips("bolts+particles");
         if particle_blur {
             self.particle_blur
-                .prepare(&self.device, self.format, [width, height]);
+                .prepare(&self.device, world_format, [width, height]);
         }
         let filter = self.filter_wanted();
         if filter {
@@ -881,7 +883,7 @@ impl Renderer {
         let full = self.water() == crate::Water::Enhanced;
         let water_targets = reflect_setup.as_ref().map(|_| {
             self.water_reflect
-                .prepare_targets(&self.device, self.format, [width, height], full)
+                .prepare_targets(&self.device, world_format, [width, height], full)
         });
         let has_water = (0..draws.len()).any(|i| keep[i] && draws[i].layer == DrawLayer::Water);
         let mut water_hi = self.water_hi_frame(
@@ -988,8 +990,11 @@ impl Renderer {
             .then(|| self.world_sets.remove(&map_key))
             .flatten();
         let msaa_on = map_set.as_ref().is_some_and(|s| s.key.samples > 1);
+        // The HDR world always draws in its own target, tone mapped at the end.
+        let hdr = self.world.key.hdr;
         let world_target = ((width, height) != (frame_width, frame_height)
             || fxaa
+            || hdr
             || msaa_on
             || slot.is_some()
             || ((particle_blur || reflect_setup.is_some())
@@ -998,16 +1003,16 @@ impl Renderer {
                     .contains(wgpu::TextureUsages::COPY_SRC)))
         .then(|| {
             self.world_scale
-                .target(&self.device, self.format, [width, height])
+                .target(&self.device, world_format, [width, height])
         });
         // [ours] A split view's bloom composite writes a second world target rather than
         // copying the frame first (`bloom.rs`); the passes after it draw there.
         let bloom_on = bloom && !ab.skips("bloom");
         let bloom_out = match (&world_target, slot) {
             (Some(t), Some(_)) if bloom_on => {
-                let out = self.world_scale.bloom_out(&self.device, self.format, t);
+                let out = self.world_scale.bloom_out(&self.device, world_format, t);
                 self.bloom
-                    .prepare_direct(&self.device, self.format, &t.texture);
+                    .prepare_direct(&self.device, world_format, &t.texture);
                 Some(out)
             }
             _ => None,
@@ -1053,7 +1058,7 @@ impl Renderer {
                 true => self.msaa.as_mut().map(|s| {
                     s.target(
                         &self.device,
-                        self.format,
+                        world_format,
                         self.world.display,
                         [width, height],
                     )
@@ -1434,7 +1439,8 @@ impl Renderer {
                         pass.set_bind_group(3, group, &[]);
                     } else if is_water_normal {
                         if let Some(wt) = &water_targets {
-                            pass.set_pipeline(self.water_reflect.pipeline_for(samples));
+                            let water = self.water_reflect.pipeline_for(&self.device, samples, hdr);
+                            pass.set_pipeline(water);
                             pass.set_bind_group(2, &self.palette_bg, &[0]);
                             pass.set_bind_group(3, &wt.bg, &[]);
                         }
@@ -1649,7 +1655,7 @@ impl Renderer {
             || display_view_allowed(self.format, self.display_view_format()))
         .then(|| {
             frame_texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.format.remove_srgb_suffix()),
+                format: Some(world_format.remove_srgb_suffix()),
                 ..Default::default()
             })
         });
@@ -1727,7 +1733,7 @@ impl Renderer {
                 &o.texture,
                 o.view.clone(),
                 Some(o.texture.create_view(&wgpu::TextureViewDescriptor {
-                    format: Some(self.format.remove_srgb_suffix()),
+                    format: Some(world_format.remove_srgb_suffix()),
                     ..Default::default()
                 })),
                 Some(o),
@@ -1797,17 +1803,11 @@ impl Renderer {
             mark(&mut timer, &mut pass, "overlays");
         }
         if let Some(t) = &world_target {
-            self.world_scale.upscale_into(
-                &mut encoder,
-                t,
-                &frame_view,
-                slot.map(|s| s.rect),
-                first,
-                fxaa,
-            );
+            let (rect, grade) = (slot.map(|s| s.rect), !ab.skips("grade"));
+            let label = self.present_world(&mut encoder, t, &frame_view, rect, first, fxaa, grade);
             draw_calls += 1;
             if let Some(t) = &mut timer {
-                t.mark(&mut encoder, if fxaa { "fxaa" } else { "upscale" });
+                t.mark(&mut encoder, label);
             }
         }
         self.frame_stats = FrameStats {

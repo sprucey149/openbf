@@ -21,6 +21,9 @@ pub struct PassKey {
     /// Point lights per pixel (`pixel_lights.rs`): the lit world draws take
     /// their `_px` entry points. False for every key but High and Ultra.
     pub pixel_lights: bool,
+    /// The HDR world (`hdr.rs`): its pipelines take the world shader's
+    /// `HDR` constant. True only for the High tiers' Rgba16Float keys.
+    pub hdr: bool,
 }
 
 impl PassKey {
@@ -31,6 +34,7 @@ impl PassKey {
             depth: crate::device::depth_format(device.features()),
             samples: 1,
             pixel_lights: false,
+            hdr: false,
         }
     }
 
@@ -42,6 +46,11 @@ impl PassKey {
     /// This key with another sample count.
     pub fn with_samples(self, samples: u32) -> Self {
         Self { samples, ..self }
+    }
+
+    /// This key with the world shader's HDR constant on or off.
+    pub fn with_hdr(self, hdr: bool) -> Self {
+        Self { hdr, ..self }
     }
 
     /// This key with point lights per pixel or per vertex.
@@ -207,6 +216,7 @@ mod tests {
             depth: wgpu::TextureFormat::Depth32FloatStencil8,
             samples: 1,
             pixel_lights: false,
+            hdr: false,
         };
         assert_eq!(key.multisample(), wgpu::MultisampleState::default());
         assert_eq!(key.with_samples(4).multisample().count, 4);

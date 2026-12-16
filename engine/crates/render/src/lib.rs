@@ -77,6 +77,7 @@ mod frame_ab;
 mod frustum;
 mod gpu_timer;
 mod grass;
+mod hdr;
 pub mod hud;
 mod leaf;
 mod light_beam;
@@ -106,6 +107,7 @@ mod specular;
 mod stars;
 mod terrain_light;
 mod texture;
+pub mod tonemap;
 mod underwater;
 mod visor;
 mod water_enhanced;
@@ -486,6 +488,14 @@ pub struct Renderer {
     /// Point lights per pixel could not be built; said once, not tried
     /// again (`pixel_lights.rs`).
     pixel_lights_refused: bool,
+    /// The tone map of the HDR world (`tonemap.rs`), made when a look first
+    /// asks for HDR and the adapter can (`hdr.rs`).
+    tonemap: Option<tonemap::TonemapState>,
+    /// The adapter could not draw the HDR world; said once, not tried again.
+    hdr_refused: bool,
+    /// Tests only: the last HDR world target ([`Renderer::read_hdr_world`]).
+    #[cfg(feature = "test-support")]
+    last_hdr_world: Option<wgpu::Texture>,
     /// Held until every field above has dropped its share of the device, so
     /// this field stays last.
     _gpu_turn: device::GpuTurn,

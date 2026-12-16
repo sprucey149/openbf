@@ -8,7 +8,8 @@
 //! - High and Ultra are being built up: so far they are Medium with more
 //!   anisotropic filtering (8x, 16x), 4x MSAA under the FXAA, soft
 //!   particles, point lights per pixel and far sun shadow cascades (one at
-//!   High, two at Ultra) with a wider shadow filter. Their modern effects land one
+//!   High, two at Ultra) with a wider shadow filter. They draw the world in HDR,
+//!   tone mapped with AgX (`render::tonemap`). Their modern effects land one
 //!   by one; the menu says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
 //!   rows are overrides on top of the tier: choosing a tier sets them to its
@@ -88,8 +89,9 @@ pub enum ColourStyle {
 
 impl ColourStyle {
     /// The style a tier takes when the player chose none: Sci-fi at High and
-    /// Ultra (D2), the original colours below. Nothing draws a grade yet
-    /// (the HDR packet does); until then every tier shows the original colours.
+    /// Ultra (D2), the original colours below. The HDR tone map carries
+    /// a grade LUT, but it holds the identity until the Sci-fi grade is made,
+    /// so every tier shows the original colours.
     pub fn for_tier(choice: Option<ColourStyle>, tier: GraphicsTier) -> ColourStyle {
         choice.unwrap_or(match tier {
             GraphicsTier::Low | GraphicsTier::Medium => ColourStyle::Original,
@@ -116,6 +118,7 @@ pub enum Step {
     ShadowCascades(u8),
     ShadowPcf(u8),
     Water(render::Water),
+    Hdr(bool),
 }
 
 impl Step {
@@ -135,6 +138,7 @@ impl Step {
             Step::ShadowCascades(n) => look.shadow_cascades = n,
             Step::ShadowPcf(n) => look.shadow_pcf = n,
             Step::Water(w) => look.water = w,
+            Step::Hdr(on) => look.hdr = on,
         }
     }
 }
@@ -227,9 +231,13 @@ pub const SHIPPED: &str = r#"
                 // absorption. OURS, PROVISIONAL, measure: tier:high against
                 // tier:high~water:classic on the couch PC, bf2_nab2 Xbox bake.
                 water: Enhanced,
+                // The world in HDR, tone mapped with AgX (the Original colours until
+                // the Sci-fi grade is made). OURS, PROVISIONAL, measure: tier:high
+                // against tier:high~hdr:off on the couch PC.
+                hdr: true,
             ),
             // Its own extras first, the costliest first (MSAA), then Medium's
-            // steps down to Low's look. Point lights per pixel go next: about
+            // steps down to Low's look. Point lights per pixel go after HDR: about
             // 1 ms at 1080p on the Intel iGPU in a lamp-lit Utapau hall (1.8 ms
             // when it clocks down), as much as FXAA there. Soft particles go after
             // FXAA: they cost only where sprites cover the screen. Then PCF 3
@@ -238,8 +246,14 @@ pub const SHIPPED: &str = r#"
             // to 1.6 ms on the iGPU at 1 sample on a water map (the full-size
             // reflection is most of it), nothing on a map without water
             // (issue #198 card: cost).
+            // HDR and the tone map go straight after MSAA: on the iGPU at 1080p
+            // they cost about 2 ms at 1 sample (the tone map 1.6 of it), more than
+            // any later step, and 5 to 13 ms at 4x MSAA (the Rgba16Float terrain
+            // layers most of it), while with the identity grade they change the
+            // look little; about 0.1 to 0.3 ms on the RTX.
             ladder: [
                 Msaa(1),
+                Hdr(false),
                 PixelLights(false),
                 ShadowPcf(1),
                 ShadowCascades(1),
@@ -270,9 +284,11 @@ pub const SHIPPED: &str = r#"
                 shadow_cascades: 3,
                 shadow_pcf: 5,
                 water: Enhanced,
+                hdr: true,
             ),
             ladder: [
                 Msaa(1),
+                Hdr(false),
                 PixelLights(false),
                 ShadowCascades(2),
                 ShadowPcf(3),
@@ -564,6 +580,7 @@ mod tests {
                 shadow_cascades: 1,
                 shadow_pcf: 1,
                 water: render::Water::Classic,
+                hdr: false,
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
@@ -623,9 +640,10 @@ mod tests {
                     shadow_cascades: t.base(tier).shadow_cascades,
                     shadow_pcf: t.base(tier).shadow_pcf,
                     water: render::Water::Enhanced,
+                    hdr: true,
                     ..Look::default()
                 },
-                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades"
+                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades, HDR"
             );
             let o = Overrides::of(tier);
             assert_eq!(o, Overrides::of(GraphicsTier::Medium), "{tier:?}");
@@ -642,18 +660,20 @@ mod tests {
         }
         let high = |down| t.look(GraphicsTier::High, Overrides::of(GraphicsTier::High), down);
         assert_eq!(high(1).msaa, 1, "High drops MSAA first");
-        assert!(!high(2).pixel_lights, "then point lights per pixel");
-        assert_eq!(high(3).shadow_pcf, 1, "then the shadow filter");
-        assert_eq!(high(4).shadow_cascades, 1, "then the far cascade");
-        assert_eq!(high(4).water, render::Water::Enhanced);
-        assert_eq!(high(5).water, render::Water::Classic, "then Enhanced water");
-        assert_eq!(high(6).aa, render::Aa::Off, "then FXAA");
-        assert!(!high(7).soft_particles, "then soft particles");
+        assert!(high(1).hdr);
+        assert!(!high(2).hdr, "then HDR");
+        assert!(!high(3).pixel_lights, "then point lights per pixel");
+        assert_eq!(high(4).shadow_pcf, 1, "then the shadow filter");
+        assert_eq!(high(5).shadow_cascades, 1, "then the far cascade");
+        assert_eq!(high(5).water, render::Water::Enhanced);
+        assert_eq!(high(6).water, render::Water::Classic, "then Enhanced water");
+        assert_eq!(high(7).aa, render::Aa::Off, "then FXAA");
+        assert!(!high(8).soft_particles, "then soft particles");
         let medium_one = t.look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 1);
         assert_eq!(
-            high(8),
+            high(9),
             medium_one,
-            "High eight steps down is Medium one down"
+            "High nine steps down is Medium one down"
         );
         let ultra = |down| {
             t.look(
@@ -662,7 +682,7 @@ mod tests {
                 down,
             )
         };
-        let a: Vec<_> = (0..12)
+        let a: Vec<_> = (0..13)
             .map(|d| {
                 let l = ultra(d);
                 let shadows = (l.shadow_cascades, l.shadow_pcf);
@@ -674,6 +694,7 @@ mod tests {
                     l.pixel_lights,
                     shadows,
                     l.anisotropy,
+                    l.hdr,
                 )
             })
             .collect();
@@ -681,18 +702,19 @@ mod tests {
         assert_eq!(
             a,
             [
-                (4, true, Fxaa, true, true, (3, 5), 16),
-                (1, true, Fxaa, true, true, (3, 5), 16),
-                (1, true, Fxaa, true, false, (3, 5), 16),
-                (1, true, Fxaa, true, false, (2, 5), 16),
-                (1, true, Fxaa, true, false, (2, 3), 16),
-                (1, true, Fxaa, true, false, (2, 1), 16),
-                (1, true, Fxaa, true, false, (1, 1), 16),
-                (1, false, Fxaa, true, false, (1, 1), 16),
-                (1, false, Off, true, false, (1, 1), 16),
-                (1, false, Off, false, false, (1, 1), 16),
-                (1, false, Off, false, false, (1, 1), 8),
-                (1, false, Off, false, false, (1, 1), 4)
+                (4, true, Fxaa, true, true, (3, 5), 16, true),
+                (1, true, Fxaa, true, true, (3, 5), 16, true),
+                (1, true, Fxaa, true, true, (3, 5), 16, false),
+                (1, true, Fxaa, true, false, (3, 5), 16, false),
+                (1, true, Fxaa, true, false, (2, 5), 16, false),
+                (1, true, Fxaa, true, false, (2, 3), 16, false),
+                (1, true, Fxaa, true, false, (2, 1), 16, false),
+                (1, true, Fxaa, true, false, (1, 1), 16, false),
+                (1, false, Fxaa, true, false, (1, 1), 16, false),
+                (1, false, Off, true, false, (1, 1), 16, false),
+                (1, false, Off, false, false, (1, 1), 16, false),
+                (1, false, Off, false, false, (1, 1), 8, false),
+                (1, false, Off, false, false, (1, 1), 4, false)
             ]
         );
     }
@@ -713,12 +735,12 @@ mod tests {
             GraphicsTier::High,
             GraphicsTier::Ultra,
         ] {
-            // High and Ultra drop MSAA, point lights per pixel and their
+            // High and Ultra drop MSAA, HDR, point lights per pixel and their
             // cascade and filter steps before.
             let down = match tier {
                 GraphicsTier::Medium => 1,
-                GraphicsTier::High => 6,
-                _ => 8,
+                GraphicsTier::High => 7,
+                _ => 9,
             };
             assert_eq!(
                 t.look(tier, Overrides::of(tier), down - 1).aa,
@@ -745,7 +767,7 @@ mod tests {
     }
 
     /// Soft particles on High and Ultra only, dropped after FXAA (which goes
-    /// after MSAA, point lights per pixel, the shadow steps and the water).
+    /// after MSAA, HDR, point lights per pixel, the shadow steps and the water).
     #[test]
     fn soft_particles_on_high_and_ultra_only() {
         let t = TierTable::shipped();
@@ -754,7 +776,7 @@ mod tests {
             .map(|&tier| t.base(tier).soft_particles)
             .collect();
         assert_eq!(s, [false, false, true, true]);
-        for (tier, at) in [(GraphicsTier::High, 7), (GraphicsTier::Ultra, 9)] {
+        for (tier, at) in [(GraphicsTier::High, 8), (GraphicsTier::Ultra, 10)] {
             let o = Overrides::of(tier);
             assert!(t.look(tier, o, at - 1).soft_particles, "{tier:?}");
             assert!(!t.look(tier, o, at).soft_particles, "{tier:?}");
@@ -772,7 +794,7 @@ mod tests {
             .map(|&tier| t.base(tier).water)
             .collect();
         assert_eq!(w, [Classic, Classic, Enhanced, Enhanced]);
-        for (tier, at) in [(GraphicsTier::High, 5), (GraphicsTier::Ultra, 7)] {
+        for (tier, at) in [(GraphicsTier::High, 6), (GraphicsTier::Ultra, 8)] {
             let o = Overrides::of(tier);
             let before = t.look(tier, o, at - 1);
             let after = t.look(tier, o, at);
@@ -790,7 +812,7 @@ mod tests {
     }
 
     /// Point lights per pixel on High and Ultra only, dropped right after
-    /// MSAA.
+    /// MSAA and HDR.
     #[test]
     fn pixel_lights_on_high_and_ultra_only() {
         let t = TierTable::shipped();
@@ -801,8 +823,8 @@ mod tests {
         assert_eq!(s, [false, false, true, true]);
         for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
             let o = Overrides::of(tier);
-            assert!(t.look(tier, o, 1).pixel_lights, "{tier:?}");
-            assert!(!t.look(tier, o, 2).pixel_lights, "{tier:?}");
+            assert!(t.look(tier, o, 2).pixel_lights, "{tier:?}");
+            assert!(!t.look(tier, o, 3).pixel_lights, "{tier:?}");
         }
     }
 
@@ -833,6 +855,34 @@ mod tests {
                 .collect();
             walk.dedup();
             assert_eq!(walk, want, "{tier:?}");
+        }
+    }
+
+    /// HDR on High and Ultra only; their ladders turn it off second, straight
+    /// after MSAA: it costs more than any later step.
+    #[test]
+    fn hdr_on_high_and_ultra_off_after_msaa() {
+        let t = TierTable::shipped();
+        let h: Vec<bool> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).hdr)
+            .collect();
+        assert_eq!(h, [false, false, true, true]);
+        for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
+            let o = Overrides::of(tier);
+            let at = t
+                .drawn_entry(tier)
+                .ladder
+                .iter()
+                .position(|s| *s == Step::Hdr(false))
+                .expect("an HDR step")
+                + 1;
+            assert_eq!(at, 2, "{tier:?}: straight after MSAA");
+            let on = t.look(tier, o, at - 1);
+            assert!(on.hdr, "{tier:?}");
+            assert_eq!(on.msaa, 1, "{tier:?}");
+            let off = t.look(tier, o, at);
+            assert_eq!(off, Look { hdr: false, ..on }, "{tier:?}: only HDR changes");
         }
     }
 

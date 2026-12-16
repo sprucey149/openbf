@@ -41,6 +41,8 @@ pub(crate) struct WaterReflectState {
     /// The same surface pipeline at 4 samples, for MSAA (`msaa.rs`); built
     /// when MSAA is turned on ([`WaterReflectState::prepare_msaa`]).
     pipeline_ms: std::sync::OnceLock<wgpu::RenderPipeline>,
+    /// Into the HDR world (`hdr.rs`) at 1 and 4 samples, built on first use.
+    pipeline_hdr: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
     /// What the 4-sample twin is built from: layout, shader, fragment entry
     /// point, colour format.
     source: (
@@ -159,6 +161,7 @@ impl WaterReflectState {
         Self {
             pipeline,
             pipeline_ms: std::sync::OnceLock::new(),
+            pipeline_hdr: Default::default(),
             source: (layout, shader, fs, display_target),
             bgl,
             reflect_globals_buf,
@@ -179,8 +182,24 @@ impl WaterReflectState {
         });
     }
 
-    /// The surface pipeline for a pass of `samples` samples.
-    pub fn pipeline_for(&self, samples: u32) -> &wgpu::RenderPipeline {
+    /// The surface pipeline for a pass of `samples` samples, into the HDR
+    /// world when `hdr` (its linear entry point, the shader's `HDR` on).
+    pub fn pipeline_for(
+        &self,
+        device: &wgpu::Device,
+        samples: u32,
+        hdr: bool,
+    ) -> &wgpu::RenderPipeline {
+        if hdr {
+            return self.pipeline_hdr[usize::from(samples > 1)].get_or_init(|| {
+                let (layout, shader, _, _) = &self.source;
+                let key = crate::PassKey::single(device, crate::tonemap::HDR_FORMAT)
+                    .with_samples(samples)
+                    .with_hdr(true);
+                let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
+                surface_desc(layout, &vb, "fs_water_normal").build_key(device, shader, key)
+            });
+        }
         match samples {
             1 => &self.pipeline,
             _ => self
@@ -223,11 +242,9 @@ impl WaterReflectState {
     ) -> WaterTargets {
         let [rw, rh] = Self::reflect_size(size, full);
         self.last_reflect_size = Some([rw, rh]);
-        if let Some(t) = self
-            .targets
-            .iter()
-            .find(|t| t.size == size && t.reflect_size == [rw, rh])
-        {
+        if let Some(t) = self.targets.iter().find(|t| {
+            t.size == size && t.reflect_size == [rw, rh] && t.scene_tex.format() == format
+        }) {
             return t.clone();
         }
         if self.targets.len() >= 4 {

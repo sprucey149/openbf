@@ -199,9 +199,26 @@ pub(crate) struct Kit {
     far_camera: [wgpu::BindGroup; 2],
     receivers: Receivers,
     receivers_ms: std::sync::OnceLock<Receivers>,
+    /// Into the HDR world (`hdr.rs`) at 1 and 4 samples, built on first use.
+    receivers_hdr: [std::sync::OnceLock<Receivers>; 2],
 }
 
 impl Kit {
+    /// The receivers into the HDR world at `samples`.
+    pub(crate) fn receivers_hdr(&self, device: &wgpu::Device, samples: u32) -> &Receivers {
+        self.receivers_hdr[usize::from(samples > 1)].get_or_init(|| {
+            let key = PassKey::single(device, crate::tonemap::HDR_FORMAT).with_samples(samples);
+            Receivers::build_named(
+                device,
+                &self.shader,
+                &self.layout,
+                key,
+                "sun cascade composite",
+                "fs_cascades",
+            )
+        })
+    }
+
     fn new(device: &wgpu::Device, s: &SunShadow) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sun shadow cascades"),
@@ -285,6 +302,7 @@ impl Kit {
             far_camera,
             receivers,
             receivers_ms: std::sync::OnceLock::new(),
+            receivers_hdr: Default::default(),
         }
     }
 

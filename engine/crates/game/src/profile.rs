@@ -200,8 +200,8 @@ pub struct Settings {
     #[serde(default)]
     pub graphics_tier: crate::graphics_tier::GraphicsTier,
     /// The colour style (D2); `None` is the tier's own
-    /// (`graphics_tier::ColourStyle::for_tier`). No row yet: the grade
-    /// arrives with High's HDR packet.
+    /// (`graphics_tier::ColourStyle::for_tier`). No row yet: the HDR world is in, but its
+    /// grade LUT holds the identity until the Sci-fi grade is made.
     #[serde(default)]
     pub colour_style: Option<crate::graphics_tier::ColourStyle>,
     /// Automatic quality (LAN §8b.2, `game::quality_governor`): the world's

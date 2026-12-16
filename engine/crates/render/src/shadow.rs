@@ -153,6 +153,9 @@ struct ShadowBuild<'a> {
     format: wgpu::TextureFormat,
     display_format: wgpu::TextureFormat,
     unclipped_depth: bool,
+    /// The target blends in linear light (the HDR world): the darkening
+    /// takes the linear fallback's opacity.
+    linear: bool,
 }
 
 impl ShadowBuild<'_> {
@@ -166,6 +169,7 @@ impl ShadowBuild<'_> {
             format,
             display_format,
             unclipped_depth,
+            linear,
         } = *self;
         let face = |op| wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Always,
@@ -259,7 +263,7 @@ impl ShadowBuild<'_> {
                     module: shader,
                     entry_point: Some(if !shade {
                         "fs_volume"
-                    } else if display_format.is_srgb() {
+                    } else if linear || display_format.is_srgb() {
                         "fs_linear_fallback"
                     } else {
                         "fs_black"
@@ -288,6 +292,10 @@ pub(crate) struct ShadowState {
     pipes: ShadowPipes,
     /// The 4-sample pipelines of MSAA, built on first use.
     pipes_ms: std::sync::OnceLock<ShadowPipes>,
+    /// The HDR world's pipelines (`hdr.rs`) at 1 and 4 samples, built on
+    /// first use.
+    pipes_hdr: [std::sync::OnceLock<ShadowPipes>; 2],
+    device: wgpu::Device,
     shader: wgpu::ShaderModule,
     layout: wgpu::PipelineLayout,
     format: wgpu::TextureFormat,
@@ -340,6 +348,7 @@ impl ShadowState {
             format,
             display_format,
             unclipped_depth,
+            linear: false,
         }
         .pipes(1);
         Self {
@@ -356,6 +365,8 @@ impl ShadowState {
             bind,
             pipes,
             pipes_ms: std::sync::OnceLock::new(),
+            pipes_hdr: Default::default(),
+            device: device.clone(),
             shader,
             layout,
             format,
@@ -378,6 +389,7 @@ impl ShadowState {
                 format: self.format,
                 display_format: self.display_format,
                 unclipped_depth: self.unclipped_depth,
+                linear: false,
             }
             .pipes(samples)
         })
@@ -432,10 +444,14 @@ impl ShadowState {
         if self.vertices.is_empty() {
             return 0;
         }
-        let display = texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.display_format),
-            ..Default::default()
-        });
+        // The HDR world has no display view; it darkens in linear light.
+        let display = match texture.format() == crate::tonemap::HDR_FORMAT {
+            true => view.clone(),
+            false => texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(self.display_format),
+                ..Default::default()
+            }),
+        };
         self.draw_phase(encoder, view, depth, false);
         self.draw_phase(encoder, &display, depth, true);
         2
@@ -495,8 +511,25 @@ impl ShadowState {
         pass.set_bind_group(0, &self.bind, &[]);
         pass.set_stencil_reference(0);
         // The 4-sample set was built when MSAA was turned on (prepare_msaa).
-        let pipes = match depth.texture().sample_count() {
-            1 => &self.pipes,
+        let samples = depth.texture().sample_count();
+        let pipes = match (
+            view.texture().format() == crate::tonemap::HDR_FORMAT,
+            samples,
+        ) {
+            (true, _) => self.pipes_hdr[usize::from(samples > 1)].get_or_init(|| {
+                let hdr = crate::tonemap::HDR_FORMAT;
+                ShadowBuild {
+                    device: &self.device,
+                    shader: &self.shader,
+                    layout: &self.layout,
+                    format: hdr,
+                    display_format: hdr,
+                    unclipped_depth: self.unclipped_depth,
+                    linear: true,
+                }
+                .pipes(samples)
+            }),
+            (false, 1) => &self.pipes,
             _ => self.pipes_ms.get().expect("MSAA shadow pipelines prepared"),
         };
         if shade {

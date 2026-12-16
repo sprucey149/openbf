@@ -15,6 +15,7 @@ mod frame_filter;
 mod fxaa;
 mod gpu_smoke;
 mod gpu_turns;
+mod hdr;
 mod light_path;
 mod lod_switch;
 mod msaa;

@@ -109,7 +109,11 @@ impl WorldScale {
         format: wgpu::TextureFormat,
         size: [u32; 2],
     ) -> WorldTarget {
-        if let Some(t) = self.targets.iter().find(|t| t.size == size) {
+        if let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| t.size == size && t.texture.format() == format)
+        {
             return t.clone();
         }
         let target = self.make_target(device, format, size);
@@ -127,7 +131,11 @@ impl WorldScale {
         format: wgpu::TextureFormat,
         world: &WorldTarget,
     ) -> WorldTarget {
-        if let Some(t) = self.outs.iter().find(|t| t.size == world.size) {
+        if let Some(t) = self
+            .outs
+            .iter()
+            .find(|t| t.size == world.size && t.texture.format() == format)
+        {
             return t.clone();
         }
         let target = self.target_with_depth(device, format, world.size, world.depth.clone());
@@ -152,6 +160,7 @@ impl WorldScale {
         size: [u32; 2],
         depth: wgpu::TextureView,
     ) -> WorldTarget {
+        let views = [format.remove_srgb_suffix()];
         let texture = crate::resources::texture_2d(
             device,
             "world target",
@@ -160,26 +169,11 @@ impl WorldScale {
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[format.remove_srgb_suffix()],
+            // The HDR target (Rgba16Float) has no sRGB twin to list.
+            &views[..usize::from(format.is_srgb())],
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = crate::made::bind_group(
-            device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("world upscale"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            },
-        );
+        let bind_group = self.group_for_view(device, &view);
         WorldTarget {
             size,
             texture,
@@ -187,6 +181,58 @@ impl WorldScale {
             depth,
             bind_group,
         }
+    }
+
+    /// The world target's group layout (texture, linear sampler): group 0 of
+    /// the upscale and of the tone map.
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    fn group_for_view(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        crate::made::bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("world upscale"),
+                layout: &self.layout,
+                entries: &[
+                    crate::bindings::texture_view(0, view),
+                    crate::bindings::sampler(1, &self.sampler),
+                ],
+            },
+        )
+    }
+
+    /// Group 0 over any texture (tests of the tone map).
+    #[cfg(feature = "test-support")]
+    pub fn group_for(&self, device: &wgpu::Device, texture: &wgpu::Texture) -> wgpu::BindGroup {
+        self.group_for_view(device, &texture.create_view(&Default::default()))
+    }
+
+    /// As [`WorldScale::upscale_into`], through the tone map's `pipeline`
+    /// and inputs (`tonemap.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tonemap_into(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &WorldTarget,
+        frame: &wgpu::TextureView,
+        rect: Option<[u32; 4]>,
+        clear: bool,
+        pipeline: &wgpu::RenderPipeline,
+        inputs: &wgpu::BindGroup,
+    ) {
+        let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
+        self.draw(
+            encoder,
+            target,
+            frame,
+            viewport,
+            rect,
+            clear,
+            pipeline,
+            Some(inputs),
+        );
     }
 
     /// Forget the targets: the window changed, and the sizes with it.
@@ -221,7 +267,9 @@ impl WorldScale {
     ) {
         let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
         let pipeline = if fxaa { &self.fxaa } else { &self.pipeline };
-        self.draw(encoder, target, frame, viewport, rect, clear, pipeline);
+        self.draw(
+            encoder, target, frame, viewport, rect, clear, pipeline, None,
+        );
     }
 
     /// Draw `target` into the `viewport` (x, y, width, height, fractional frame pixels) of a
@@ -233,7 +281,16 @@ impl WorldScale {
         frame: &wgpu::TextureView,
         viewport: Option<[f32; 4]>,
     ) {
-        self.draw(encoder, target, frame, viewport, None, true, &self.pipeline);
+        self.draw(
+            encoder,
+            target,
+            frame,
+            viewport,
+            None,
+            true,
+            &self.pipeline,
+            None,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -246,6 +303,7 @@ impl WorldScale {
         scissor: Option<[u32; 4]>,
         clear: bool,
         pipeline: &wgpu::RenderPipeline,
+        extra: Option<&wgpu::BindGroup>,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world upscale"),
@@ -274,6 +332,9 @@ impl WorldScale {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
+        if let Some(g) = extra {
+            pass.set_bind_group(1, g, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 }

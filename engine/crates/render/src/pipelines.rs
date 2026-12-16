@@ -360,6 +360,10 @@ impl Renderer {
             msaa: None,
             msaa_refused: false,
             pixel_lights_refused: false,
+            tonemap: None,
+            hdr_refused: false,
+            #[cfg(feature = "test-support")]
+            last_hdr_world: None,
             _gpu_turn: gpu_turn,
         })
     }
@@ -496,6 +500,14 @@ impl<'a> PipelineDesc<'a> {
         let (vs, fs) = match key.pixel_lights {
             true => crate::pixel_lights::entries(self.vs, self.fs),
             false => (self.vs, self.fs),
+        };
+        // An HDR key's pipelines keep light above white (`hdr.rs`).
+        let with_hdr: Vec<(&str, f64)>;
+        let constants = if key.hdr {
+            with_hdr = constants.iter().copied().chain([("HDR", 1.0)]).collect();
+            &with_hdr[..]
+        } else {
+            constants
         };
         crate::made::render_pipeline(
             device,

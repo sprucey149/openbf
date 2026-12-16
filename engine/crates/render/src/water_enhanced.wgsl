@@ -148,7 +148,7 @@ fn water_normal_color_hi(in: VsOut) -> vec4<f32> {
     let dims = max(vec2<f32>(textureDimensions(t_water_scene)), vec2<f32>(1.0));
     let screen_uv = clamp(in.clip_pos.xy / dims, vec2<f32>(0.0), vec2<f32>(1.0));
 
-    let scene_g = textureSample(t_water_scene, s_water_rt, screen_uv).rgb;
+    let scene_g = water_rt_display(textureSample(t_water_scene, s_water_rt, screen_uv).rgb);
     let fog_g = linear_to_srgb(globals.water_fog_color);
     let refracted_g = mix(fog_g, scene_g * in.color.rgb, behind.y);
 
@@ -162,7 +162,7 @@ fn water_normal_color_hi(in: VsOut) -> vec4<f32> {
         vec2<f32>(0.001),
         vec2<f32>(0.999),
     );
-    let refl_g = textureSample(t_water_reflect, s_water_rt, reflect_uv).rgb;
+    let refl_g = water_rt_display(textureSample(t_water_reflect, s_water_rt, reflect_uv).rgb);
     let l = normalize(-globals.sun_dir);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 8.0) * linear_to_srgb(globals.sun_color) * 0.35;

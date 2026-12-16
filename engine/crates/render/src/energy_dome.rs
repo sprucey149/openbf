@@ -203,6 +203,10 @@ fn params(d: &EnergyDome, view_proj: Mat4, eye: Vec3) -> Params {
 
 pub(crate) struct State {
     pipeline: wgpu::RenderPipeline,
+    /// The shell into the HDR world (`hdr.rs`), built on first use, and
+    /// what it is built from.
+    hdr: std::sync::OnceLock<wgpu::RenderPipeline>,
+    source: (wgpu::PipelineLayout, wgpu::ShaderModule),
     layout: wgpu::BindGroupLayout,
     params: wgpu::Buffer,
     /// The uploaded mesh and its vertex and index buffers.
@@ -239,22 +243,7 @@ impl State {
                 source: wgpu::ShaderSource::Wgsl(include_str!("energy_dome.wgsl").into()),
             },
         );
-        let vertex = wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<EnergyDomeVertex>() as u64,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2],
-        };
-        let pipeline = crate::pipelines::PipelineDesc {
-            label: "energy dome pipeline",
-            layout: &pipeline_layout,
-            vs: "vs_main",
-            fs: "fs_main",
-            buffers: &[vertex],
-            blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-            depth_write: false,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-        }
-        .build(device, &shader, format);
+        let pipeline = shell_pipeline(device, &pipeline_layout, &shader, format);
         let params = crate::resources::buffer(
             device,
             "energy dome params",
@@ -263,6 +252,8 @@ impl State {
         );
         Self {
             pipeline,
+            hdr: std::sync::OnceLock::new(),
+            source: (pipeline_layout, shader),
             layout,
             params,
             mesh: None,
@@ -374,13 +365,46 @@ impl Renderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(&state.pipeline);
+        pass.set_pipeline(
+            match view.texture().format() == crate::tonemap::HDR_FORMAT {
+                true => state.hdr.get_or_init(|| {
+                    let (layout, shader) = &state.source;
+                    shell_pipeline(&self.device, layout, shader, crate::tonemap::HDR_FORMAT)
+                }),
+                false => &state.pipeline,
+            },
+        );
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, vb.slice(..));
         pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint16);
         pass.draw_indexed(0..dome.mesh.indices.len() as u32, 0, 0..1);
         1
     }
+}
+
+/// The shell's pipeline into a target of `format`.
+fn shell_pipeline(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let vertex = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<EnergyDomeVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x2],
+    };
+    crate::pipelines::PipelineDesc {
+        label: "energy dome pipeline",
+        layout,
+        vs: "vs_main",
+        fs: "fs_main",
+        buffers: &[vertex],
+        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        depth_write: false,
+        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+    }
+    .build(device, shader, format)
 }
 
 #[cfg(test)]

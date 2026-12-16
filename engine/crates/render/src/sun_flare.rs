@@ -30,6 +30,10 @@ pub(crate) struct State {
     pipeline: wgpu::RenderPipeline,
     gather: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
+    /// The flare into the HDR world (`hdr.rs`), built on first use, and what
+    /// it is built from.
+    hdr: std::sync::OnceLock<wgpu::RenderPipeline>,
+    source: (wgpu::PipelineLayout, wgpu::ShaderModule),
     params: wgpu::Buffer,
     vertices: wgpu::Buffer,
 }
@@ -104,10 +108,44 @@ impl State {
             config,
             pipeline,
             gather,
+            hdr: std::sync::OnceLock::new(),
+            source: (pipeline_layout.clone(), shader.clone()),
             layout,
             params,
             vertices,
         }
+    }
+}
+
+impl State {
+    /// `fs_main` into the HDR world, with the shader's `HDR` constant on.
+    fn hdr_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        crate::pipelines::PipelineDesc {
+            label: "sun flare hdr pipeline",
+            layout: &self.source.0,
+            vs: "vs_main",
+            fs: "fs_main",
+            buffers: &[geometry::Vertex::layout()],
+            blend: Some(wgpu::BlendState {
+                color: add,
+                alpha: add,
+            }),
+            depth_write: false,
+            depth_compare: None,
+        }
+        .build_with_stencil(
+            device,
+            &self.source.1,
+            crate::tonemap::HDR_FORMAT,
+            &[("HDR", 1.0)],
+            crate::pipelines::FRAME_WRITES,
+            wgpu::StencilState::default(),
+        )
     }
 }
 
@@ -231,10 +269,11 @@ impl Renderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(if gather {
-            &state.gather
-        } else {
-            &state.pipeline
+        let into_hdr = view.texture().format() == crate::tonemap::HDR_FORMAT;
+        pass.set_pipeline(match (gather, into_hdr) {
+            (true, _) => &state.gather,
+            (false, true) => state.hdr.get_or_init(|| state.hdr_pipeline(&self.device)),
+            (false, false) => &state.pipeline,
         });
         pass.set_bind_group(0, &group, &[]);
         pass.set_vertex_buffer(0, state.vertices.slice(..));

@@ -112,8 +112,8 @@ pub(crate) struct State {
         bool,
         wgpu::RenderPipeline,
     )>,
-    /// Normal-mapped pipelines by sample count.
-    normal: Vec<(u32, wgpu::RenderPipeline)>,
+    /// Normal-mapped pipelines by sample count and target format.
+    normal: Vec<((u32, wgpu::TextureFormat), wgpu::RenderPipeline)>,
     targets: Vec<DepthTarget>,
 }
 
@@ -293,7 +293,7 @@ impl State {
         samples: u32,
         (format, display): (wgpu::TextureFormat, bool),
     ) -> wgpu::RenderPipeline {
-        if let Some(p) = self.normal.iter().find(|p| p.0 == samples) {
+        if let Some(p) = self.normal.iter().find(|p| p.0 == (samples, format)) {
             return p.1.clone();
         }
         let vb = [
@@ -304,7 +304,10 @@ impl State {
             true => "fs_water_normal_hi_display",
             false => "fs_water_normal_hi",
         };
-        let key = PassKey::single(device, format).with_samples(samples);
+        // Into the HDR world the shader keeps light above white (`hdr.rs`).
+        let key = PassKey::single(device, format)
+            .with_samples(samples)
+            .with_hdr(format == crate::tonemap::HDR_FORMAT);
         let pipe = PipelineDesc {
             label: "map water normal hi pipeline",
             layout: &self.normal_layout,
@@ -316,7 +319,7 @@ impl State {
             depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
         }
         .build_key(device, &self.shader, key);
-        self.normal.push((samples, pipe.clone()));
+        self.normal.push(((samples, format), pipe.clone()));
         pipe
     }
 
@@ -467,7 +470,10 @@ impl Renderer {
         }
         let key = self.map_key();
         let display = self.world.display;
-        let surface = self.water_reflect.surface_target();
+        let surface = match self.world.key.hdr {
+            true => (crate::tonemap::HDR_FORMAT, false),
+            false => self.water_reflect.surface_target(),
+        };
         let mut state = self.water_hi.take().unwrap_or_else(|| State::new(self));
         let both = [1, key.samples];
         let flat = [false, true].map(|culls| {

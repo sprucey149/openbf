@@ -89,6 +89,10 @@ fn fs_terrain_light(in: VsTlOut) -> @location(0) vec4<f32> {
         add += t.rgb * c * (t.a * 0.25);
     }
     let dst = textureLoad(t_dest, vec2<i32>(in.clip_pos.xy), 0).rgb;
+    if HDR {
+        let h = linear_to_srgb(max(dst, vec3<f32>(0.0))) + add;
+        return vec4<f32>(srgb_to_linear(h) - dst, 0.0);
+    }
     let g = min(linear_to_srgb(dst) + add, vec3<f32>(1.0));
     return vec4<f32>(srgb_to_linear(g) - dst, 0.0);
 }

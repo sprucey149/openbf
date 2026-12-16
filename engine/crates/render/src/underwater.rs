@@ -30,6 +30,10 @@ pub(crate) struct UnderwaterState {
     pub tint: Option<UnderwaterTint>,
     display: wgpu::RenderPipeline,
     linear: wgpu::RenderPipeline,
+    /// The linear pipeline into the HDR world (`hdr.rs`), built on first use,
+    /// and what it is built from.
+    hdr: std::sync::OnceLock<wgpu::RenderPipeline>,
+    source: (wgpu::PipelineLayout, wgpu::ShaderModule),
     params: wgpu::Buffer,
     group: wgpu::BindGroup,
 }
@@ -103,6 +107,8 @@ impl UnderwaterState {
             tint: None,
             display,
             linear,
+            hdr: std::sync::OnceLock::new(),
+            source: (pipeline_layout.clone(), shader.clone()),
             params,
             group,
         }
@@ -129,6 +135,9 @@ impl Renderer {
         let Some(tint) = self.underwater.tint else {
             return 0;
         };
+        // The HDR world has no display view: its tint is linearised.
+        let into_hdr = view.texture().format() == crate::tonemap::HDR_FORMAT;
+        let display = display && !into_hdr;
         let words = params(view_proj.inverse(), tint, size, !display);
         self.queue
             .write_buffer(&self.underwater.params, 0, bytemuck::cast_slice(&words));
@@ -147,10 +156,24 @@ impl Renderer {
             timestamp_writes: None,
             occlusion_query_set: None,
         });
-        pass.set_pipeline(if display {
-            &self.underwater.display
-        } else {
-            &self.underwater.linear
+        let u = &self.underwater;
+        pass.set_pipeline(match (display, into_hdr) {
+            (true, _) => &u.display,
+            (false, true) => u.hdr.get_or_init(|| {
+                let (layout, shader) = &u.source;
+                crate::pipelines::PipelineDesc {
+                    label: "underwater hdr pipeline",
+                    layout,
+                    vs: "vs_underwater",
+                    buffers: &[],
+                    fs: "fs_underwater",
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    depth_write: false,
+                    depth_compare: None,
+                }
+                .build(&self.device, shader, crate::tonemap::HDR_FORMAT)
+            }),
+            (false, false) => &u.linear,
         });
         pass.set_bind_group(0, &self.underwater.group, &[]);
         pass.draw(0..3, 0..1);

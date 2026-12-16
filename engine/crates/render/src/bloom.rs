@@ -95,6 +95,10 @@ pub(crate) struct BloomState {
     extract: wgpu::RenderPipeline,
     blur: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
+    /// The composite into the HDR world (`hdr.rs`), built on its first bloom.
+    composite_hdr: Option<wgpu::RenderPipeline>,
+    /// What the HDR composite is built from.
+    hdr_source: (wgpu::PipelineLayout, wgpu::ShaderModule),
     bgl: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     dests: Vec<Dest>,
@@ -167,6 +171,8 @@ impl BloomState {
             extract: pipeline("fs_extract", FORMAT, wgpu::ColorWrites::ALL),
             blur: pipeline("fs_blur", FORMAT, wgpu::ColorWrites::ALL),
             composite: pipeline("fs_composite", format, crate::pipelines::FRAME_WRITES),
+            composite_hdr: None,
+            hdr_source: (layout.clone(), shader.clone()),
             bgl,
             sampler: crate::made::sampler(
                 device,
@@ -210,16 +216,22 @@ impl Renderer {
         self.bloom.refresh();
     }
     pub(crate) fn prepare_bloom(&mut self, w: u32, h: u32) -> bool {
+        let format = self.world.key.color;
         let b = &mut self.bloom;
         let Some(settings) = b.settings.filter(|_| b.copyable) else {
             return false;
         };
+        if format == crate::tonemap::HDR_FORMAT && b.composite_hdr.is_none() {
+            let (layout, shader) = &b.hdr_source;
+            b.composite_hdr = Some(composite_hdr(&self.device, layout, shader));
+        }
         if crate::resources::touch_cached(&mut b.dests, |d| {
-            d.size == [w, h] && d.settings == settings
+            d.size == [w, h] && d.settings == settings && d.copy.format() == format
         }) {
             return true;
         }
-        b.dests.retain(|d| d.size != [w, h]);
+        b.dests
+            .retain(|d| d.size != [w, h] || d.copy.format() != format);
         let texture = |label, size, format, usage, views: &[wgpu::TextureFormat]| {
             crate::resources::texture_2d(&self.device, label, size, format, usage, views)
         };
@@ -230,13 +242,13 @@ impl Renderer {
         let ping = [0, 1].map(|_| {
             texture("bloom ping", small, FORMAT, usage, &[]).create_view(&Default::default())
         });
-        let display = self.format.remove_srgb_suffix();
+        let display = format.remove_srgb_suffix();
         let copy = texture(
             "bloom frame",
             [w, h],
-            self.format,
+            format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[display],
+            &[display][..usize::from(format.is_srgb())],
         );
         let view = copy.create_view(&wgpu::TextureViewDescriptor {
             format: Some(display),
@@ -358,7 +370,14 @@ impl Renderer {
         mark(encoder, "bloom blur");
         // The composite clears its target either way: black with alpha 1, the alpha every
         // frame pixel keeps (`FRAME_WRITES`).
-        fullscreen(encoder, composite_target, &b.composite, composite_bg, false);
+        let composite = match (
+            d.copy.format() == crate::tonemap::HDR_FORMAT,
+            &b.composite_hdr,
+        ) {
+            (true, Some(p)) => p,
+            _ => &b.composite,
+        };
+        fullscreen(encoder, composite_target, composite, composite_bg, false);
         mark(encoder, "bloom composite");
         2 + d.blur_bg.len() as u32
     }
@@ -395,6 +414,33 @@ fn inputs(
         },
     )
 }
+/// The composite into the HDR world: `fs_composite` with the shader's `HDR`
+/// constant on.
+fn composite_hdr(
+    device: &wgpu::Device,
+    layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    PipelineDesc {
+        label: "fs_composite hdr",
+        layout,
+        vs: "vs_bloom",
+        buffers: &[],
+        fs: "fs_composite",
+        blend: None,
+        depth_write: false,
+        depth_compare: None,
+    }
+    .build_with_stencil(
+        device,
+        shader,
+        crate::tonemap::HDR_FORMAT,
+        &[("HDR", 1.0)],
+        crate::pipelines::FRAME_WRITES,
+        wgpu::StencilState::default(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
