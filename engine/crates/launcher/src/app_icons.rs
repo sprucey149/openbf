@@ -168,8 +168,12 @@ pub fn helmet_sizes(rgba: &[u8]) -> Vec<(u32, Vec<u8>)> {
 pub fn write_branding(master: &Path, dir: &Path) -> anyhow::Result<()> {
     use anyhow::Context;
     let bytes = std::fs::read(master).with_context(|| master.display().to_string())?;
-    let (rgba, size) = decode_square_rgba(&bytes).context("the rendered icon is not a square PNG")?;
-    anyhow::ensure!(size == HELMET_SIZE, "the rendered icon is {size} px, not {HELMET_SIZE}");
+    let (rgba, size) =
+        decode_square_rgba(&bytes).context("the rendered icon is not a square PNG")?;
+    anyhow::ensure!(
+        size == HELMET_SIZE,
+        "the rendered icon is {size} px, not {HELMET_SIZE}"
+    );
     let sizes = helmet_sizes(&rgba);
     let png_of = |want: u32| {
         sizes
@@ -182,8 +186,10 @@ pub fn write_branding(master: &Path, dir: &Path) -> anyhow::Result<()> {
         let rel = format!("linux/hicolor/{s}x{s}/apps/openbf.png");
         files.push((dir.join(rel), encode_png(img, *s)));
     }
-    let ico_entries: Vec<(u32, Vec<u8>)> =
-        sizes.iter().map(|(s, img)| (*s, encode_png(img, *s))).collect();
+    let ico_entries: Vec<(u32, Vec<u8>)> = sizes
+        .iter()
+        .map(|(s, img)| (*s, encode_png(img, *s)))
+        .collect();
     files.push((dir.join("windows").join(HELMET_ICO), ico(&ico_entries)));
     let icns_entries: Vec<(&[u8; 4], Vec<u8>)> = crate::icon_art::ICNS_TYPES
         .iter()

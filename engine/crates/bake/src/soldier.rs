@@ -44,12 +44,12 @@ mod lod;
 mod output;
 mod render_clips;
 mod sheets;
+pub(crate) use output::Wearers;
 pub(crate) use output::{bake_flags, merge_prior};
 pub use output::{
     bake_soldier, bake_soldier_anims, bake_textures_flagged, bake_weapon, bake_weapon_with,
     set_lender, texture_flags, weapon_flags, weapon_nodes, BakedWeapon, SideBakeCache,
 };
-pub(crate) use output::Wearers;
 pub(crate) use sheets::{in_parallel, LvlSheets, Plan, Request};
 
 pub struct BakedSoldier {
@@ -569,9 +569,8 @@ pub(crate) fn human_rig<'a>(
     rigs: impl IntoIterator<Item = &'a mungefs::anim::Rig>,
 ) -> Option<&'a mungefs::anim::Rig> {
     let bone_root = crc32_lower("bone_root");
-    rigs.into_iter().find(|r| {
-        r.name.to_ascii_lowercase().starts_with("human") && r.joint(bone_root).is_some()
-    })
+    rigs.into_iter()
+        .find(|r| r.name.to_ascii_lowercase().starts_with("human") && r.joint(bone_root).is_some())
 }
 
 /// Re-parent every model bone the pose `rig` knows under the bone its rig

@@ -764,11 +764,8 @@ impl ActiveDisplayExtension for Vr {
         pad: PadState,
     ) -> PadState {
         if let Some((frame, stick)) = self.frame.as_ref().and_then(|frame| {
-            (frame.stereo
-                && self.focused
-                && pad.tracked_combat.is_some()
-                && self.is_infantry(sim))
-            .then_some((frame, frame.input.movement?))
+            (frame.stereo && self.focused && pad.tracked_combat.is_some() && self.is_infantry(sim))
+                .then_some((frame, frame.input.movement?))
         }) {
             self.rig.sprint_pad(sim, frame.head, stick, latch, pad)
         } else {
@@ -1001,7 +998,8 @@ mod tests {
         assert!(!stereo_other.back);
         assert!(!stereo_other.east);
 
-        let flat_reload = menu_buttons_for_frame(false, buttons::RELOAD | buttons::SWITCH_WEAPON, true);
+        let flat_reload =
+            menu_buttons_for_frame(false, buttons::RELOAD | buttons::SWITCH_WEAPON, true);
         assert!(flat_reload.confirm);
         assert!(flat_reload.back);
         assert!(flat_reload.east);

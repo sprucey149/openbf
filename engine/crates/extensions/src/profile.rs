@@ -433,7 +433,9 @@ fn versioned_install_root(dir: &Path, is_macos: bool) -> Option<PathBuf> {
     let ver_dir = if dir.file_name().is_some_and(|n| n == "bin") {
         let p = dir.parent()?;
         if is_macos && p.file_name().is_some_and(|n| n == "Resources") {
-            let contents = p.parent().filter(|c| c.file_name().is_some_and(|n| n == "Contents"))?;
+            let contents = p
+                .parent()
+                .filter(|c| c.file_name().is_some_and(|n| n == "Contents"))?;
             let app = contents
                 .parent()
                 .filter(|a| a.extension().is_some_and(|e| e == "app"))?;
@@ -804,9 +806,8 @@ mod tests {
 
         // Versioned macOS `.app` bundle inside `versions/<v>/OpenBF.app/` must resolve
         // `<root>/openbf_data`, never `versions/<v>/openbf_data` (S3).
-        let mac_ver_exe = PathBuf::from(
-            "/Applications/OpenBF/versions/v0.2.0/OpenBF.app/Contents/MacOS/OpenBF",
-        );
+        let mac_ver_exe =
+            PathBuf::from("/Applications/OpenBF/versions/v0.2.0/OpenBF.app/Contents/MacOS/OpenBF");
         assert_eq!(
             resolve_data_dir_for_os(&mac_ver_exe, None, None, true),
             PathBuf::from("/Applications/OpenBF/openbf_data")
@@ -819,11 +820,19 @@ mod tests {
             PathBuf::from("/opt/versions/OpenBF/x/openbf_data")
         );
         assert_eq!(
-            resolve_data_dir(Path::new("/opt/versions/OpenBF/openbf-launcher"), None, None),
+            resolve_data_dir(
+                Path::new("/opt/versions/OpenBF/openbf-launcher"),
+                None,
+                None
+            ),
             PathBuf::from("/opt/versions/OpenBF/openbf_data")
         );
         assert_eq!(
-            resolve_data_dir(Path::new("/opt/versions/v1.2.0/openbf-launcher"), None, None),
+            resolve_data_dir(
+                Path::new("/opt/versions/v1.2.0/openbf-launcher"),
+                None,
+                None
+            ),
             PathBuf::from("/opt/openbf_data")
         );
 

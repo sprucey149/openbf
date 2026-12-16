@@ -148,10 +148,7 @@ pub(super) fn infantry<'a>(view: &'a SimView<'a>) -> Option<&'a Unit> {
         u.alive
             && u.mount.is_none()
             && u.droideka.is_none()
-            && view
-                .sim
-                .spawn_stage
-                .get(usize::from(view.local_slot))
+            && view.sim.spawn_stage.get(usize::from(view.local_slot))
                 != Some(&core::sim::SpawnStage::Alive)
             && view.sim.controlled_droid(view.player).is_none()
             && view.sim.controlled_guided(view.player).is_none()
@@ -580,7 +577,11 @@ pub(crate) mod tests {
         let mut sim = Sim::empty(seed);
         sim.heightfield = hf;
         let spawn = match &sim.heightfield {
-            Some(h) => Vec3::new(spawn.x, spawn.y.fmax(h.height_at(spawn.x, spawn.z)), spawn.z),
+            Some(h) => Vec3::new(
+                spawn.x,
+                spawn.y.fmax(h.height_at(spawn.x, spawn.z)),
+                spawn.z,
+            ),
             None => spawn,
         };
         let player = sim

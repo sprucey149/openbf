@@ -934,7 +934,10 @@ impl CampaignRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the per-tick inputs the runtime reads")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the per-tick inputs the runtime reads"
+    )]
     pub fn step(
         &mut self,
         sim: &mut Sim,

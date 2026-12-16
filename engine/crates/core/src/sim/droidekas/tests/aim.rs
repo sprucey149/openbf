@@ -329,7 +329,9 @@ fn a_droidekas_head_point_is_on_its_highest_sphere_above_its_body_point() {
         let spheres = u.droideka_spheres();
         assert!(head.y > body.y, "{body} {head}");
         assert!(
-            spheres.iter().any(|sp| sp.center.distance(head) < sp.radius),
+            spheres
+                .iter()
+                .any(|sp| sp.center.distance(head) < sp.radius),
             "{head} {spheres:?}"
         );
         // Fold to a ball and check that form too.

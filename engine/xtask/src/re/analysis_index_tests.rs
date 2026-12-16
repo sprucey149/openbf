@@ -11,7 +11,11 @@ fn check_matches_the_written_index_without_editing_it() {
     let t = tempfile::tempdir().unwrap();
     let root = t.path();
     std::fs::create_dir_all(root.join("analysis")).unwrap();
-    std::fs::write(root.join("analysis/re-fixture.md"), "# Fixture\n\nSummary.\n").unwrap();
+    std::fs::write(
+        root.join("analysis/re-fixture.md"),
+        "# Fixture\n\nSummary.\n",
+    )
+    .unwrap();
     let r = root.to_string_lossy().into_owned();
     assert_eq!(run(args(&["--root", &r])).unwrap(), 0);
     let path = root.join("analysis/INDEX.md");
@@ -34,7 +38,11 @@ fn other_notes_never_show_private_text() {
         "\n# Shown heading\n",
     )
     .unwrap();
-    std::fs::write(an.join("all-private.md"), "\n").unwrap();
+    std::fs::write(
+        an.join("all-private.md"),
+        "\n",
+    )
+    .unwrap();
     let (index, _) = build_index(&an).unwrap();
     assert!(index.contains("[public-note.md](public-note.md)"));
     assert!(index.contains("Public title"));

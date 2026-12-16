@@ -74,10 +74,7 @@ impl CampaignRuntime {
     /// True when the script enabled CTF flag HUD rules via
     /// `SetFlagGameplayType("1flag" | "2flag")`.
     pub fn flag_ctf_hud(&self) -> bool {
-        matches!(
-            self.w.flag_gameplay.as_deref(),
-            Some("1flag" | "2flag")
-        )
+        matches!(self.w.flag_gameplay.as_deref(), Some("1flag" | "2flag"))
     }
 
     pub fn command_posts_hidden(&self) -> bool {

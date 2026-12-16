@@ -419,11 +419,7 @@ impl UpdateWorker {
                 progress_wake();
             };
             let next = match install::download_and_apply(
-                &paths,
-                &release,
-                &cancel,
-                &promoting,
-                &on_status,
+                &paths, &release, &cancel, &promoting, &on_status,
             ) {
                 Ok(UpdateOutcome::Updated(tag)) => {
                     if !release.whats_new.is_empty() {
@@ -656,10 +652,14 @@ mod tests {
 
         // Missing release-manifest.json must fail (anti-replay B2).
         let json_no_manifest = json.replace("release-manifest.json", "other.json");
-        assert!(
-            parse_release_json(&json_no_manifest, cur, "openbf-linux-x64.tar.gz", false, None)
-                .is_err()
-        );
+        assert!(parse_release_json(
+            &json_no_manifest,
+            cur,
+            "openbf-linux-x64.tar.gz",
+            false,
+            None
+        )
+        .is_err());
     }
 
     #[test]

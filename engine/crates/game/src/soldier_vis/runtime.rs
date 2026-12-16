@@ -602,8 +602,7 @@ impl SoldierVisuals {
                 .iter()
                 .enumerate()
                 .filter(|(k, (_, _, layer, _))| {
-                    *layer == render::DrawLayer::Opaque
-                        && !cloths.iter().any(|c| c.raw.part == *k)
+                    *layer == render::DrawLayer::Opaque && !cloths.iter().any(|c| c.raw.part == *k)
                 })
                 .map(|(_, (h, ..))| *h)
                 .collect();
@@ -612,8 +611,7 @@ impl SoldierVisuals {
                     r.set_skinned_shadow_proxy(high_handle, low_opaque.get(i).copied());
                 }
                 for (k, (h, _, layer, _)) in meshes.iter().enumerate() {
-                    if *layer == render::DrawLayer::Opaque
-                        && cloths.iter().any(|c| c.raw.part == k)
+                    if *layer == render::DrawLayer::Opaque && cloths.iter().any(|c| c.raw.part == k)
                     {
                         r.set_skinned_shadow_proxy(*h, None);
                     }
@@ -964,9 +962,7 @@ impl SoldierVisuals {
         view: bool,
     ) -> Option<(&SoldierAsset, Mat4, std::sync::Arc<[Mat4]>)> {
         let u = walk.sim.units.get(i)?;
-        if u.droideka.is_some()
-            || (view && self.lod_view.choice(i) == super::lod::Choice::Hidden)
-        {
+        if u.droideka.is_some() || (view && self.lod_view.choice(i) == super::lod::Choice::Hidden) {
             return None;
         }
         let at = self.asset_index(u.team, u.spec.class)?;
@@ -1103,7 +1099,9 @@ impl SoldierVisuals {
             }
             tris.extend(
                 m.indices[start as usize..(start + count) as usize]
-                    .as_chunks::<3>().0.iter()
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|t| [t[0], t[1], t[2]].map(|i| skinned[i as usize])),
             );
         }
@@ -1387,11 +1385,7 @@ impl SoldierVisuals {
     /// active (`shot_tick.is_some()` on foot).
     pub fn flash_fire_points(&self, walk: &WalkSim) -> Vec<Option<Vec3>> {
         self.fire_points_where(walk, |i, u| {
-            u.mount.is_none()
-                && self
-                    .units
-                    .get(i)
-                    .is_some_and(|v| v.shot_tick.is_some())
+            u.mount.is_none() && self.units.get(i).is_some_and(|v| v.shot_tick.is_some())
         })
     }
 

@@ -140,7 +140,11 @@ fn resolve_ffmpeg_bin(
             dir.join("openbf_data").join("tools").join(&name),
         ]
     });
-    if let Some(found) = explicit.into_iter().chain(bundled.filter(|c| c.is_file())).next() {
+    if let Some(found) = explicit
+        .into_iter()
+        .chain(bundled.filter(|c| c.is_file()))
+        .next()
+    {
         if runs(&found) {
             return found;
         }
@@ -162,7 +166,12 @@ pub fn encode_mono(pcm: &[i16], rate: u32, quality: u32, serial: u32) -> Result<
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("spawn {} (is ffmpeg installed or bundled?)", ffmpeg.display()))?;
+        .with_context(|| {
+            format!(
+                "spawn {} (is ffmpeg installed or bundled?)",
+                ffmpeg.display()
+            )
+        })?;
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
     // s16 LE is the sample's own layout on every target this builds for, but
     // spell it out rather than transmute: the encode must not depend on it.

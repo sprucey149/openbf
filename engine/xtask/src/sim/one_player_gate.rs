@@ -166,10 +166,7 @@ fn compact_text(v: &Value) -> String {
         .unwrap_or_else(|_| format!("{v:?}"))
 }
 
-pub fn check_against(
-    got: &BTreeMap<String, Value>,
-    want: &BTreeMap<String, Value>,
-) -> Vec<String> {
+pub fn check_against(got: &BTreeMap<String, Value>, want: &BTreeMap<String, Value>) -> Vec<String> {
     let mut bad = Vec::new();
     for (k, w) in want {
         let Some(g) = got.get(k) else {

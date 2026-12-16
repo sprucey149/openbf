@@ -257,7 +257,9 @@ pub(super) fn convert_addon_sides(
             }
         };
         let hud = hud.unwrap_or_else(|e| {
-            warnings.push(format!("The addon's {stem}.lvl HUD could not be read ({e})."));
+            warnings.push(format!(
+                "The addon's {stem}.lvl HUD could not be read ({e})."
+            ));
             Vec::new()
         });
         let combos = combos.unwrap_or_else(|e| {
@@ -1124,7 +1126,11 @@ mod tests {
         };
         let own = side(vec![def("jedi", "soldier", &[])]);
         let other = side(vec![
-            def("lord", "jedi", &[("GeometryName", "body"), ("WeaponName", "blade")]),
+            def(
+                "lord",
+                "jedi",
+                &[("GeometryName", "body"), ("WeaponName", "blade")],
+            ),
             def("blade", "melee", &[]),
             def("trooper", "soldier", &[("GeometryName", "armour")]),
         ]);
@@ -1152,7 +1158,10 @@ mod tests {
             ..ComboSet::default()
         };
         add_combos(&mut set, &under);
-        assert_eq!(set.loads, BTreeMap::from([(1, vec![10]), (2, vec![20, 10])]));
+        assert_eq!(
+            set.loads,
+            BTreeMap::from([(1, vec![10]), (2, vec![20, 10])])
+        );
         assert_eq!(set.combos, vec![combo(10), combo(20)]);
     }
 

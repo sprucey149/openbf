@@ -613,43 +613,43 @@ pub fn placed_certificate_typed(
     let scale = gpu.stretch_upper.unwrap_or(1.0);
     let guard = gpu.reference_error_m.unwrap_or(0.0) + gpu.source_error_m.unwrap_or(0.0);
     let budget = (tolerance - guard) / scale;
-    let (forward, reverse) =
-        if gpu.method.as_deref() == Some("identical_position_and_pose_inputs") {
-            let exact = to_value(&ExactSurfacePass {
-                status: "pass".to_string(),
-                complete: true,
-                method: "identical_indexed_surface".to_string(),
-                maximum_observed_m: 0.0,
-            });
-            (exact.clone(), exact)
-        } else if budget <= 0.0 {
-            return Ok(PlacedCert::BudgetFail(PlacedBudgetFail {
-                status: "unmeasured".to_string(),
-                complete: false,
-                method: "placed_object_bidirectional_hausdorff".to_string(),
-                world_gpu_bounds: gpu,
-                reason: "world GPU draw envelopes consume the added-gap budget".to_string(),
-            }));
-        } else {
-            let enough = |val: &Value| -> bool {
-                let upper = val
-                    .get("certified_upper_m")
-                    .or_else(|| val.get("maximum_observed_m"))
-                    .and_then(Value::as_f64);
-                val.get("status").and_then(Value::as_str) == Some("pass")
-                    && upper.is_some_and(|u| u <= budget)
-            };
-            if enough(forward_in) && enough(reverse_in) {
-                (forward_in.clone(), reverse_in.clone())
-            } else {
-                let r = load_surface_union(a)?;
-                let s = load_surface_union(b)?;
-                (
-                    to_value(&art_certificate_typed(&r, &*s, budget, max_cells)?),
-                    to_value(&art_certificate_typed(&s, &*r, budget, max_cells)?),
-                )
-            }
+    let (forward, reverse) = if gpu.method.as_deref() == Some("identical_position_and_pose_inputs")
+    {
+        let exact = to_value(&ExactSurfacePass {
+            status: "pass".to_string(),
+            complete: true,
+            method: "identical_indexed_surface".to_string(),
+            maximum_observed_m: 0.0,
+        });
+        (exact.clone(), exact)
+    } else if budget <= 0.0 {
+        return Ok(PlacedCert::BudgetFail(PlacedBudgetFail {
+            status: "unmeasured".to_string(),
+            complete: false,
+            method: "placed_object_bidirectional_hausdorff".to_string(),
+            world_gpu_bounds: gpu,
+            reason: "world GPU draw envelopes consume the added-gap budget".to_string(),
+        }));
+    } else {
+        let enough = |val: &Value| -> bool {
+            let upper = val
+                .get("certified_upper_m")
+                .or_else(|| val.get("maximum_observed_m"))
+                .and_then(Value::as_f64);
+            val.get("status").and_then(Value::as_str) == Some("pass")
+                && upper.is_some_and(|u| u <= budget)
         };
+        if enough(forward_in) && enough(reverse_in) {
+            (forward_in.clone(), reverse_in.clone())
+        } else {
+            let r = load_surface_union(a)?;
+            let s = load_surface_union(b)?;
+            (
+                to_value(&art_certificate_typed(&r, &*s, budget, max_cells)?),
+                to_value(&art_certificate_typed(&s, &*r, budget, max_cells)?),
+            )
+        }
+    };
     let passed = forward.get("status").and_then(Value::as_str) == Some("pass")
         && reverse.get("status").and_then(Value::as_str) == Some("pass");
     Ok(PlacedCert::Measured(PlacedMeasured {

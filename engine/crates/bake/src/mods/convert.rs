@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use extensions::mods::catalog::{SourceGame, SourcePlatform};
 use extensions::mods::{
     ModCacheMeta, ModMapSummary, ModMissionSummary, MOD_CACHE_SCHEMA_VERSION, MOD_CONVERTER_ID,
 };
-use extensions::mods::catalog::{SourceGame, SourcePlatform};
 use mungefs::addon::{read_core_locl, stock_world_rel, AddonWorldLoad};
 
 use super::addon_sides::{convert_addon_sides, LevelSides};
@@ -223,17 +223,21 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         // A mission on one of the game's own maps takes that world from the
         // player's PC copy, under the addon's layers.
         let stock_scratch = staging.join(STOCK_SCRATCH);
-        let (map_lvl, world_loads) =
-            match stock_worlds(original_lvl, &g.world_loads, opts.env, &stock_scratch) {
-                Ok(found) => found,
-                Err(e) => {
-                    warnings.push(format!(
+        let (map_lvl, world_loads) = match stock_worlds(
+            original_lvl,
+            &g.world_loads,
+            opts.env,
+            &stock_scratch,
+        ) {
+            Ok(found) => found,
+            Err(e) => {
+                warnings.push(format!(
                         "Map `{}` plays on one of the game's own maps, which needs the PC copy of Battlefront II set in the launcher ({e:#}); not converted.",
                         g.display_name
                     ));
-                    continue;
-                }
-            };
+                continue;
+            }
+        };
 
         let map_out = staging.join("assets").join(&g.map_key);
         let job = MapJob {
@@ -261,7 +265,11 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         let key = reuse.key(&settings);
         let step = format!("map:{}", job.map_key);
         let kept = reuse.take(&step, key.as_ref());
-        let verb = if kept.is_some() { "Keeping unchanged" } else { "Converting" };
+        let verb = if kept.is_some() {
+            "Keeping unchanged"
+        } else {
+            "Converting"
+        };
         progress(
             opts.emit_progress,
             base_pct,
@@ -278,7 +286,13 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                         warnings: found,
                         ..Default::default()
                     };
-                    reuse.record(&step, key, &staging, format!("assets/{}", g.map_key), &report);
+                    reuse.record(
+                        &step,
+                        key,
+                        &staging,
+                        format!("assets/{}", g.map_key),
+                        &report,
+                    );
                     warnings.extend(report.warnings);
                 }
                 Err(e) => {
@@ -313,7 +327,9 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                     let key = pm.mission.script_name.to_ascii_lowercase();
                     match mission_scripts
                         .get(&key)
-                        .ok_or_else(|| anyhow::anyhow!("script chunk `{}` missing", pm.mission.script_name))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("script chunk `{}` missing", pm.mission.script_name)
+                        })
                         .and_then(|body| Ok(mungefs::lua50::ir::translate_bytes(body)?))
                     {
                         Ok(def) => {
@@ -362,10 +378,8 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                         Err(e) => {
                             supported = false;
                             reason = Some(format!("Script translation failed: {e}"));
-                            warnings.push(format!(
-                                "Mission `{}` skipped: {e}",
-                                pm.mission.script_name
-                            ));
+                            warnings
+                                .push(format!("Mission `{}` skipped: {e}", pm.mission.script_name));
                         }
                     }
                 }
@@ -378,7 +392,8 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                         Err(e) => {
                             supported = false;
                             reason = Some(e.to_string());
-                            warnings.push(format!("Mission `{}` skipped: {e}", pm.mission.script_name));
+                            warnings
+                                .push(format!("Mission `{}` skipped: {e}", pm.mission.script_name));
                         }
                     }
                 }
@@ -478,7 +493,11 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         .collect();
     let key = reuse.key(&units_settings(&levels, &script_names));
     if let Some(report) = reuse.take("units", key.as_ref()) {
-        progress(opts.emit_progress, 81, "Keeping the maps' unchanged units...");
+        progress(
+            opts.emit_progress,
+            81,
+            "Keeping the maps' unchanged units...",
+        );
         warnings.extend(report.warnings);
     } else {
         let report = Replaced {
@@ -501,18 +520,35 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
     // Stock replacements: every active resource operation, translated onto
     // the stock bake's own outputs (`super::replace`).
     let replaced = if discovered.active_ops().next().is_some() {
-        let (pct_start, pct_end) = if groups.is_empty() { (10u8, 95u8) } else { (82u8, 95u8) };
+        let (pct_start, pct_end) = if groups.is_empty() {
+            (10u8, 95u8)
+        } else {
+            (82u8, 95u8)
+        };
         let key = reuse.key(&ron::to_string(&discovered.resource_ops)?);
         let kept = reuse.take("replacements", key.as_ref());
-        let verb = if kept.is_some() { "Keeping unchanged" } else { "Converting" };
-        progress(opts.emit_progress, pct_start, &format!("{verb} stock replacements..."));
+        let verb = if kept.is_some() {
+            "Keeping unchanged"
+        } else {
+            "Converting"
+        };
+        progress(
+            opts.emit_progress,
+            pct_start,
+            &format!("{verb} stock replacements..."),
+        );
         match kept {
             Some(report) => report,
             None => {
                 let abs: BTreeMap<String, PathBuf> = insp
                     .stock_override_lvls
                     .iter()
-                    .map(|o| (o.rel_path.to_ascii_lowercase().replace('\\', "/"), o.abs_path.clone()))
+                    .map(|o| {
+                        (
+                            o.rel_path.to_ascii_lowercase().replace('\\', "/"),
+                            o.abs_path.clone(),
+                        )
+                    })
                     .collect();
                 let report = super::replace::convert_replacements(
                     &discovered.resource_ops,
@@ -567,13 +603,21 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                     continue;
                 }
                 let Some(surf) = tex.best() else { continue };
-                let Some(face) = surf.faces.first() else { continue };
-                let Some(mip0) = face.mips.first() else { continue };
+                let Some(face) = surf.faces.first() else {
+                    continue;
+                };
+                let Some(mip0) = face.mips.first() else {
+                    continue;
+                };
                 if mip0.rgba.len() != (surf.width * surf.height * 4) as usize {
                     continue;
                 }
                 let _ = std::fs::create_dir_all(&icons_dir);
-                let ktx = crate::ktx2w::write_rgba8(surf.width, surf.height, std::slice::from_ref(&mip0.rgba));
+                let ktx = crate::ktx2w::write_rgba8(
+                    surf.width,
+                    surf.height,
+                    std::slice::from_ref(&mip0.rgba),
+                );
                 if std::fs::write(icons_dir.join(format!("{name}.ktx2")), ktx).is_ok() {
                     has_shell_icons = true;
                 }
@@ -808,7 +852,9 @@ mod tests {
             assert!(cache.join("missions").join(ron).is_file(), "missing {ron}");
         }
         assert_eq!(
-            report.meta.validate(&cache, &before, &report.meta.replacement_key),
+            report
+                .meta
+                .validate(&cache, &before, &report.meta.replacement_key),
             extensions::mods::ModCacheStatus::Ready
         );
 

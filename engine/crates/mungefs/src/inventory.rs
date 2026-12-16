@@ -63,7 +63,10 @@ fn tag_label(tag: &[u8; 4]) -> String {
 }
 
 fn first_str(payload: &[u8]) -> Option<String> {
-    let end = payload.iter().position(|&b| b == 0).unwrap_or(payload.len());
+    let end = payload
+        .iter()
+        .position(|&b| b == 0)
+        .unwrap_or(payload.len());
     let s = std::str::from_utf8(&payload[..end]).ok()?;
     (!s.is_empty()).then(|| s.to_ascii_lowercase())
 }
@@ -176,7 +179,9 @@ fn class_props(c: &Chunk<'_>) -> (Vec<(u32, u64)>, Option<String>) {
 
 fn visit(buf: &[u8], base: usize, facts: &mut LvlFacts, votes: &mut Votes, depth: u32) {
     if depth > 8 {
-        facts.error.get_or_insert_with(|| "sublevels nest too deep".into());
+        facts
+            .error
+            .get_or_insert_with(|| "sublevels nest too deep".into());
         return;
     }
     let parent = Chunk {
@@ -333,12 +338,20 @@ mod tests {
                 build_chunk(b"INFO", &[0; 72]),
                 build_chunk(
                     b"segm",
-                    &[build_chunk(b"VBUF", &[0; 12]), build_chunk(b"VDAT", &[0; 4])].concat(),
+                    &[
+                        build_chunk(b"VBUF", &[0; 12]),
+                        build_chunk(b"VDAT", &[0; 4]),
+                    ]
+                    .concat(),
                 ),
             ],
         );
         let tex = named(b"tex_", "IMP_Trooper", &[build_chunk(b"FMT_", &[])]);
-        let cls = class("imp_inf_rifleman", "imp_inf_default", &[(7, "a"), (9, "b"), (7, "c")]);
+        let cls = class(
+            "imp_inf_rifleman",
+            "imp_inf_default",
+            &[(7, "a"), (9, "b"), (7, "c")],
+        );
         let sub_hash = crate::fnv1a_lowercase("imp_inf_rifleman");
         let sub = build_chunk(&sub_hash.to_le_bytes(), &[modl, tex].concat());
         let lvl = build_chunk(b"lvl_", &sub);
@@ -356,11 +369,21 @@ mod tests {
         assert_eq!(c.base.as_deref(), Some("imp_inf_default"));
         assert_eq!(c.props.len(), 2);
 
-        let cls2 = class("imp_inf_rifleman", "imp_inf_default", &[(7, "c"), (9, "b"), (7, "a")]);
+        let cls2 = class(
+            "imp_inf_rifleman",
+            "imp_inf_default",
+            &[(7, "c"), (9, "b"), (7, "a")],
+        );
         let f2 = scan_bytes(&ucfb(&[cls2]));
         let c2 = &f2.resources[0];
-        assert_eq!(c2.props.iter().find(|p| p.0 == 9), c.props.iter().find(|p| p.0 == 9));
-        assert_ne!(c2.props.iter().find(|p| p.0 == 7), c.props.iter().find(|p| p.0 == 7));
+        assert_eq!(
+            c2.props.iter().find(|p| p.0 == 9),
+            c.props.iter().find(|p| p.0 == 9)
+        );
+        assert_ne!(
+            c2.props.iter().find(|p| p.0 == 7),
+            c.props.iter().find(|p| p.0 == 7)
+        );
     }
 
     #[test]

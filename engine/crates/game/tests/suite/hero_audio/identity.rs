@@ -157,7 +157,12 @@ fn actual_same_tick_hero_spawn_and_death_preserve_event_message_and_real_spawn_v
         Vec::new(),
         Vec::new(),
     );
-    commander.calls(&walk.sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
+    commander.calls(
+        &walk.sim,
+        walk.rosters(),
+        &[(walk.local_slot, walk.player)],
+        &walk.vehicle_sounds,
+    );
     let expected = walk.teams[0].class(1).cries.hero.spawned.as_ref().unwrap();
     let mut lib = library(&root);
     // The spawn line is said at the hero, through the bank's gates.

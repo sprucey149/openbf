@@ -260,7 +260,10 @@ fn common_nan_uv_and_strict_metadata_guards() {
         .and_then(Value::as_arr)
         .unwrap();
     assert_eq!(notes.len(), 1);
-    assert_eq!(notes[0].get("nonfinite_uv_rows").and_then(Value::as_i64), Some(1));
+    assert_eq!(
+        notes[0].get("nonfinite_uv_rows").and_then(Value::as_i64),
+        Some(1)
+    );
     assert_eq!(notes[0].get("world_instance_ids"), Some(&jv("[]")));
 
     let err = model_descriptor_typed(&bad_path, &mut t.b)
@@ -292,10 +295,13 @@ fn common_nan_uv_and_strict_metadata_guards() {
         &[0, 1, 2],
         None,
     );
-    edit_glb(&grid, |doc| {
-        doc["meshes"][0]["extras"] =
-            serde_json::json!({"render_grid_offset": -1, "render_grid_size": 2})
-    });
+    edit_glb(
+        &grid,
+        |doc| {
+            doc["meshes"][0]["extras"] =
+                serde_json::json!({"render_grid_offset": -1, "render_grid_size": 2})
+        },
+    );
     fs::write(common.join("textures/noicon.ktx2"), ktx_default()).unwrap();
     val_set(&mut t.b.doc, "textures", jv("[]"));
     let err = t.try_check().unwrap_err().to_string();

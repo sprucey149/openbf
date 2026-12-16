@@ -582,7 +582,9 @@ mod tests {
                                 )
                                 .unwrap();
                                 let changed = pixels
-                                    .as_chunks::<4>().0.iter()
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
                                     .zip(background.as_chunks::<4>().0)
                                     .filter(|(a, b)| a[..3] != b[..3])
                                     .count();

@@ -36,8 +36,8 @@
 //! `lag_comp` keeps the hit-volume history and compensates a LAN player's shots. Public types are
 //! re-exported here; shared test fixtures stay in this facade.
 
-pub mod adaptive;
 mod abilities;
+pub mod adaptive;
 mod animated_props;
 mod awards;
 mod axis_clamp;
@@ -117,8 +117,8 @@ mod water;
 mod weak_lock;
 
 pub use awards::{
-    medal_level, medal_threshold, MedalCounts, DEFAULT_REPAIR_SCALE, ENDURANCE, ENDURANCE_MEDAL,
-    SlotKeep, MEDAL_THRESHOLDS, TECHNICIAN_MEDAL, WEAPON_MEDALS,
+    medal_level, medal_threshold, MedalCounts, SlotKeep, DEFAULT_REPAIR_SCALE, ENDURANCE,
+    ENDURANCE_MEDAL, MEDAL_THRESHOLDS, TECHNICIAN_MEDAL, WEAPON_MEDALS,
 };
 pub use beam::{Beam, SeatBeam};
 pub use blast::{soldier_blast_sphere, BLAST_GATHER_MAX};
@@ -137,7 +137,6 @@ pub use damage_regions::{DamageRegion, TimedDeathRegion};
 pub use droid_death::PUSHED_DEAD_HEALTH;
 pub use droidekas::{capsule_of as droideka_capsule, FLOOR_SNAP as DROIDEKA_FLOOR_SNAP};
 pub use embed::{Embed, EMBED_NAMES, EMBED_OVERLAP, EMBED_UNDER};
-pub use rescue::{Rescue, RESCUE_EVERY, RESCUE_PATIENCE};
 pub use fall_credit::{ForcedMove, FORCED_GRACE, FORCED_MAX};
 pub use fambaa::{dome_entry, Dome, Fambaa, FambaaRole, FambaaShield, DOME_HALF, SHIELD_MAX};
 pub use flyers::FlightLimits;
@@ -157,6 +156,7 @@ pub use pickups::{
     DropTable, ItemClass, Pickup, BODY_AHEAD, BODY_RADIUS, DROP_HEIGHT, DROP_SIDE_SPEED,
     ITEM_GRAVITY, ITEM_POOL_DEFAULT, LIFE_END, MAX_DROPS, TAKE_AGE,
 };
+pub use rescue::{Rescue, RESCUE_EVERY, RESCUE_PATIENCE};
 pub use round::scale_reinforcements;
 pub(crate) use round_rules::RoundRules;
 pub use seats::{ENTER_REACH, EXIT_RING};

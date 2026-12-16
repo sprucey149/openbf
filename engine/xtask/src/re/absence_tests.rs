@@ -11,7 +11,12 @@ fn ctx(dir: &std::path::Path) -> CheckCtx {
     )
     .unwrap();
     fs::write(dir.join("blob.bin"), b"\0\0needle\0\0needle").unwrap();
-    let both = |f: &str| -> HashMap<String, String> { [("b1", f), ("b2", f)].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect() };
+    let both = |f: &str| -> HashMap<String, String> {
+        [("b1", f), ("b2", f)]
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
     CheckCtx {
         root: dir.to_path_buf(),
         loop_dir: dir.join("loop"),
@@ -25,7 +30,17 @@ fn search(c: &CheckCtx, terms: &[&str], srcs: &[&str], elf: bool) -> serde_json:
     let mut cache = CorpusCache::new();
     let terms: Vec<String> = terms.iter().map(|s| s.to_string()).collect();
     let srcs: Vec<String> = srcs.iter().map(|s| s.to_string()).collect();
-    check::search(c, &mut cache, &terms, &srcs, elf, true, false, &mut Vec::new()).unwrap()
+    check::search(
+        c,
+        &mut cache,
+        &terms,
+        &srcs,
+        elf,
+        true,
+        false,
+        &mut Vec::new(),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -44,7 +59,12 @@ fn receipt_contents_and_file() {
     assert_eq!(r["sources"][0]["bytes"], 16);
     assert!(r["timestamp"].as_str().is_some_and(|s| !s.is_empty()));
     let rec = search(&c, &["needle"], &[], true);
-    let hits: Vec<i64> = rec["sources"].as_array().unwrap().iter().map(|s| s["hits"].as_i64().unwrap()).collect();
+    let hits: Vec<i64> = rec["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["hits"].as_i64().unwrap())
+        .collect();
     assert_eq!(hits, [2, 2]);
 }
 
@@ -80,7 +100,14 @@ fn only_added_lines_are_checked() {
         let o = std::process::Command::new("git")
             .arg("-C")
             .arg(t.path())
-            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(a)
             .output()
             .unwrap();
@@ -90,7 +117,8 @@ fn only_added_lines_are_checked() {
     g(&["add", "r.md"]);
     g(&["commit", "-q", "-m", "i"]);
     fs::write(&doc, "old: no class authors it.\nnew: absent everywhere.\n").unwrap();
-    let (bad, rep) = check::check_absence(&c, &doc.to_string_lossy(), Some("HEAD"), Some(t.path())).unwrap();
+    let (bad, rep) =
+        check::check_absence(&c, &doc.to_string_lossy(), Some("HEAD"), Some(t.path())).unwrap();
     assert_eq!(bad, 1, "{rep:?}");
     // The committed claim on line 1 is not re-checked.
     assert!(rep[0].contains(":2:"), "{rep:?}");

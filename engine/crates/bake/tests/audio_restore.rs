@@ -35,7 +35,13 @@ impl Fixture {
     }
 
     fn bake(&self, command: &str, source: &Path, out: &Path, restore: bool, donor: bool) -> Output {
-        self.bake_with(command, source, out, restore.then_some("restore-negate"), donor)
+        self.bake_with(
+            command,
+            source,
+            out,
+            restore.then_some("restore-negate"),
+            donor,
+        )
     }
 
     fn bake_with(
@@ -346,7 +352,9 @@ fn exit_after_valid_response_fails_finish() {
     let mut restore = AudioRestore::new(Some(worker(&fixture.0, "plus7-exit23")), "effects");
     restore.apply(22050, &mut [10, 20]).unwrap();
     let error = restore.finish().unwrap_err();
-    assert!(error.to_string().contains("audio restoration worker failed"));
+    assert!(error
+        .to_string()
+        .contains("audio restoration worker failed"));
     assert!(restore.worker_pid().is_none());
 }
 

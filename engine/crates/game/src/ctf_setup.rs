@@ -535,8 +535,14 @@ mod tests {
 
     #[test]
     fn one_flag_offense_defaults_to_the_original_hundred() {
-        assert_eq!(ctf_offense(None, false, GROUND_ONE_FLAG_OFFENSE), [100.0, 100.0]);
-        assert_eq!(ctf_offense(Some((60, 100)), true, GROUND_ONE_FLAG_OFFENSE), [100.0, 60.0]);
+        assert_eq!(
+            ctf_offense(None, false, GROUND_ONE_FLAG_OFFENSE),
+            [100.0, 100.0]
+        );
+        assert_eq!(
+            ctf_offense(Some((60, 100)), true, GROUND_ONE_FLAG_OFFENSE),
+            [100.0, 60.0]
+        );
     }
 
     fn flag_instance(name: &str, team: &str, at: [f32; 3]) -> manifest::ManifestInstance {

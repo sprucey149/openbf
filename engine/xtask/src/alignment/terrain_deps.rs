@@ -740,10 +740,7 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
             let uvs_val = if let Some(uv_idx) = attrs.get("TEXCOORD_0").and_then(Value::as_i64) {
                 glb.accessor_values(uv_idx as usize)?
             } else {
-                vec![
-                    Value::Arr(vec![Value::Float(0.0), Value::Float(0.0)]);
-                    positions_val.len()
-                ]
+                vec![Value::Arr(vec![Value::Float(0.0), Value::Float(0.0)]); positions_val.len()]
             };
             if uvs_val.len() != positions_val.len()
                 || uvs_val

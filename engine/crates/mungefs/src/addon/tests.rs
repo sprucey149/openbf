@@ -70,17 +70,32 @@ fn a_bare_side_and_fpm_folder_is_a_replacement_candidate_set() {
     fs::create_dir_all(inner.join("side")).unwrap();
     fs::create_dir_all(inner.join("fpm/imp")).unwrap();
     fs::write(inner.join("Readme.txt"), "copy side and fpm into _lvl_pc").unwrap();
-    fs::write(inner.join("side/imp.lvl"), [b'u', b'c', b'f', b'b', 0, 0, 0, 0]).unwrap();
-    fs::write(inner.join("fpm/imp/impoff.lvl"), [b'u', b'c', b'f', b'b', 0, 0, 0, 0]).unwrap();
+    fs::write(
+        inner.join("side/imp.lvl"),
+        [b'u', b'c', b'f', b'b', 0, 0, 0, 0],
+    )
+    .unwrap();
+    fs::write(
+        inner.join("fpm/imp/impoff.lvl"),
+        [b'u', b'c', b'f', b'b', 0, 0, 0, 0],
+    )
+    .unwrap();
     let res = inspect_addon_dir(&dir);
     assert!(res.content_root.is_none());
     assert_eq!(res.kind, AddonKind::LegacyAssetPack);
     assert!(res.compatibility != AddonCompatibility::Invalid(String::new()));
-    let mut rels: Vec<&str> = res.stock_override_lvls.iter().map(|o| o.rel_path.as_str()).collect();
+    let mut rels: Vec<&str> = res
+        .stock_override_lvls
+        .iter()
+        .map(|o| o.rel_path.as_str())
+        .collect();
     rels.sort();
     assert_eq!(
         rels,
-        ["Some Sides 1.0/fpm/imp/impoff.lvl", "Some Sides 1.0/side/imp.lvl"]
+        [
+            "Some Sides 1.0/fpm/imp/impoff.lvl",
+            "Some Sides 1.0/side/imp.lvl"
+        ]
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -291,23 +306,23 @@ fn discovers_custom_eras_overrides_and_custom_team_names() {
         ("custom_vong_icon", None),                  // 14
     ];
     let addme_insns = vec![
-        op_abx(5, 0, 0),            // R0 = sp_missionselect_listbox_contents
-        op_abc(10, 1, 0, 0),        // R1 = {} (entry)
-        op_abc(9, 1, K + 1, K + 2), // R1.mapluafile = "TST%s_%s"
-        op_abc(9, 1, K + 3, K + 4), // R1.era_g = 1
-        op_abc(9, 1, K + 5, K + 4), // R1.mode_con_g = 1
-        op_abc(9, 1, K + 6, K + 4), // R1.era_y = 1
-        op_abc(9, 1, K + 7, K + 4), // R1.mode_con_y = 1
-        op_abc(9, 1, K + 8, K + 4), // R1.era_k = 1
-        op_abc(9, 1, K + 9, K + 4), // R1.mode_con_k = 1
-        op_abc(10, 2, 0, 0),        // R2 = {} (change)
-        op_abc(10, 3, 0, 0),        // R3 = {} (change.era_y)
+        op_abx(5, 0, 0),              // R0 = sp_missionselect_listbox_contents
+        op_abc(10, 1, 0, 0),          // R1 = {} (entry)
+        op_abc(9, 1, K + 1, K + 2),   // R1.mapluafile = "TST%s_%s"
+        op_abc(9, 1, K + 3, K + 4),   // R1.era_g = 1
+        op_abc(9, 1, K + 5, K + 4),   // R1.mode_con_g = 1
+        op_abc(9, 1, K + 6, K + 4),   // R1.era_y = 1
+        op_abc(9, 1, K + 7, K + 4),   // R1.mode_con_y = 1
+        op_abc(9, 1, K + 8, K + 4),   // R1.era_k = 1
+        op_abc(9, 1, K + 9, K + 4),   // R1.mode_con_k = 1
+        op_abc(10, 2, 0, 0),          // R2 = {} (change)
+        op_abc(10, 3, 0, 0),          // R3 = {} (change.era_y)
         op_abc(9, 3, K + 11, K + 12), // R3.name = "Vong War"
         op_abc(9, 3, K + 13, K + 14), // R3.icon2 = "custom_vong_icon"
-        op_abc(9, 2, K + 6, 3),     // R2.era_y = R3
-        op_abc(9, 1, K + 10, 2),    // R1.change = R2
-        op_abc(9, 0, K + 4, 1),     // R0[1] = R1
-        op_abc(27, 0, 1, 0),        // RETURN
+        op_abc(9, 2, K + 6, 3),       // R2.era_y = R3
+        op_abc(9, 1, K + 10, 2),      // R1.change = R2
+        op_abc(9, 0, K + 4, 1),       // R0[1] = R1
+        op_abc(27, 0, 1, 0),          // RETURN
     ];
     let addme_bytes = lua_ucfb(&[("addme", lua50_chunk(&addme_consts, &addme_insns))]);
 
@@ -334,11 +349,11 @@ fn discovers_custom_eras_overrides_and_custom_team_names() {
         let mut insns = Vec::new();
         if custom_teams {
             insns.push(op_abc(2, 0, 1, 0)); // R0 = true
-            insns.push(op_abx(7, 0, 7));    // SupportsCustomEraTeams = true
-            insns.push(op_abx(1, 0, 9));    // R0 = "New Republic"
-            insns.push(op_abx(7, 0, 8));    // CustomEraTeam1 = R0
-            insns.push(op_abx(1, 0, 11));   // R0 = "Yuuzhan Vong"
-            insns.push(op_abx(7, 0, 10));   // CustomEraTeam2 = R0
+            insns.push(op_abx(7, 0, 7)); // SupportsCustomEraTeams = true
+            insns.push(op_abx(1, 0, 9)); // R0 = "New Republic"
+            insns.push(op_abx(7, 0, 8)); // CustomEraTeam1 = R0
+            insns.push(op_abx(1, 0, 11)); // R0 = "Yuuzhan Vong"
+            insns.push(op_abx(7, 0, 10)); // CustomEraTeam2 = R0
         }
         // ReadDataFile("dc:TST\\tst.lvl")
         insns.push(op_abx(5, 0, 0));
@@ -368,10 +383,20 @@ fn discovers_custom_eras_overrides_and_custom_team_names() {
     fs::create_dir_all(dir.join("data/_LVL_PC/TST")).unwrap();
     fs::write(dir.join("addme.script"), &addme_bytes).unwrap();
     fs::write(dir.join("data/_LVL_PC/mission.lvl"), &mission_lvl).unwrap();
-    fs::write(dir.join("data/_LVL_PC/TST/tst.lvl"), b"ucfb\x00\x00\x00\x00").unwrap();
+    fs::write(
+        dir.join("data/_LVL_PC/TST/tst.lvl"),
+        b"ucfb\x00\x00\x00\x00",
+    )
+    .unwrap();
 
     let insp = inspect_addon_dir(&dir);
-    assert_eq!(insp.missions.len(), 3, "errors={:?} warnings={:?}", insp.errors, insp.warnings);
+    assert_eq!(
+        insp.missions.len(),
+        3,
+        "errors={:?} warnings={:?}",
+        insp.errors,
+        insp.warnings
+    );
     let by_name = |n: &str| insp.missions.iter().find(|m| m.script_name == n).unwrap();
     assert_eq!(by_name("tstg_con").era, "gcw");
     assert_eq!(by_name("tsty_con").era, "y");
@@ -464,7 +489,11 @@ fn game_folder_resolves_non_dc_custom_side_lvls_for_addon_missions() {
     fs::create_dir_all(dir.join("GameData/DATA/_LVL_PC/SIDE")).unwrap();
     fs::write(addon.join("addme.script"), &addme_bytes).unwrap();
     fs::write(addon.join("data/_LVL_PC/mission.lvl"), &mission_lvl).unwrap();
-    fs::write(addon.join("data/_LVL_PC/TST/tst.lvl"), b"ucfb\x00\x00\x00\x00").unwrap();
+    fs::write(
+        addon.join("data/_LVL_PC/TST/tst.lvl"),
+        b"ucfb\x00\x00\x00\x00",
+    )
+    .unwrap();
     fs::write(
         dir.join("GameData/DATA/_LVL_PC/SIDE/rvs.lvl"),
         b"ucfb\x00\x00\x00\x00",
@@ -524,7 +553,11 @@ fn inspect_stock_map_mod(name: &str, scripts: &[(&str, Vec<u8>)]) -> AddonInspec
     fs::write(dir.join("addme.script"), lua_ucfb(&[])).unwrap();
     fs::write(dir.join("data/_LVL_PC/mission.lvl"), lua_ucfb(scripts)).unwrap();
     for lvl in ["sky.lvl", "obj.lvl"] {
-        fs::write(dir.join("data/_LVL_PC/TST").join(lvl), b"ucfb\x00\x00\x00\x00").unwrap();
+        fs::write(
+            dir.join("data/_LVL_PC/TST").join(lvl),
+            b"ucfb\x00\x00\x00\x00",
+        )
+        .unwrap();
     }
     // A string table and a sound bank: no part of a world.
     for (lvl, tag) in [("text.lvl", b"Locl"), ("bank.lvl", b"snd_")] {
@@ -643,7 +676,10 @@ fn modes_added_to_a_stock_entry_join_that_maps_menu_row() {
         Some("x")
     );
     assert_eq!(
-        parsed.stock_row_scripts.get("cor1x_con").map(String::as_str),
+        parsed
+            .stock_row_scripts
+            .get("cor1x_con")
+            .map(String::as_str),
         Some("cor1")
     );
     // The stock entries it left alone add nothing.

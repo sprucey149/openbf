@@ -197,15 +197,17 @@ fn use_def(p: &Proto, code: &[Dec], base: usize, pc: usize) -> (Vec<usize>, Vec<
     }
 }
 
-#[allow(clippy::type_complexity, reason = "three per-instruction tables returned together")]
+#[allow(
+    clippy::type_complexity,
+    reason = "three per-instruction tables returned together"
+)]
 fn liveness(
     p: &Proto,
     code: &[Dec],
     base: usize,
 ) -> (Vec<BTreeSet<usize>>, Vec<BTreeSet<usize>>, Vec<Vec<usize>>) {
     let n = code.len();
-    let mut ud: Vec<(Vec<usize>, Vec<usize>)> =
-        (0..n).map(|i| use_def(p, code, base, i)).collect();
+    let mut ud: Vec<(Vec<usize>, Vec<usize>)> = (0..n).map(|i| use_def(p, code, base, i)).collect();
     let mut skip = BTreeSet::new();
     for i in 0..n {
         if code[i].op == Op50::Closure {
@@ -464,7 +466,11 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
             )));
         }
         let base = unit.base;
-        let code: Vec<Dec> = p.code.iter().map(|&ins| dec(ins)).collect::<Result<_, _>>()?;
+        let code: Vec<Dec> = p
+            .code
+            .iter()
+            .map(|&ins| dec(ins))
+            .collect::<Result<_, _>>()?;
         let n = code.len();
         let (live_in, live_out, succ) = liveness(p, &code, base);
         let ipdom = post_dominators(&succ, n);
@@ -507,11 +513,9 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
     }
 
     fn k(&self, x: usize) -> Result<Expr, IrError> {
-        let c = self
-            .p
-            .constants
-            .get(x)
-            .ok_or_else(|| IrError::Unsupported(format!("{}: constant {x} out of range", self.name)))?;
+        let c = self.p.constants.get(x).ok_or_else(|| {
+            IrError::Unsupported(format!("{}: constant {x} out of range", self.name))
+        })?;
         const_expr(c)
     }
 
@@ -543,7 +547,12 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
         }
     }
 
-    fn materialize(&self, st: &mut RegState, out: &mut Vec<Stmt>, regs: &[usize]) -> Result<(), IrError> {
+    fn materialize(
+        &self,
+        st: &mut RegState,
+        out: &mut Vec<Stmt>,
+        regs: &[usize],
+    ) -> Result<(), IrError> {
         let mut sorted: Vec<usize> = regs.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
@@ -663,9 +672,9 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
             let regs: Vec<usize> = live
                 .iter()
                 .copied()
-                .filter(|r| {
-                    matches!(st.get(r), Some(RegVal::Expr(e)) if *e != Expr::Local(*r as u16))
-                })
+                .filter(
+                    |r| matches!(st.get(r), Some(RegVal::Expr(e)) if *e != Expr::Local(*r as u16)),
+                )
                 .collect();
             self.materialize(st, out, &regs)?;
         }
@@ -782,7 +791,13 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
                 Op50::GetTable => {
                     let t = self.take_table(&mut st, &mut out, pc, d.b)?;
                     let k = self.rk(&st, d.c)?;
-                    self.set_reg(&mut st, &mut out, pc, d.a, Expr::Index(Box::new(t), Box::new(k)))?;
+                    self.set_reg(
+                        &mut st,
+                        &mut out,
+                        pc,
+                        d.a,
+                        Expr::Index(Box::new(t), Box::new(k)),
+                    )?;
                 }
                 Op50::SetGlobal => {
                     let g = self.k_str(d.bx)?;
@@ -973,7 +988,10 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
                     let mut caps = Vec::with_capacity(nups);
                     for j in 1..=nups {
                         let q = *self.code.get(pc + j).ok_or_else(|| {
-                            IrError::Unsupported(format!("{} pc {pc}: truncated closure", self.name))
+                            IrError::Unsupported(format!(
+                                "{} pc {pc}: truncated closure",
+                                self.name
+                            ))
                         })?;
                         match q.op {
                             Op50::Move => {
@@ -992,7 +1010,9 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
                             }
                         }
                     }
-                    let fid = self.unit.add_proto(child, format!("{}.{}", self.name, d.bx));
+                    let fid = self
+                        .unit
+                        .add_proto(child, format!("{}.{}", self.name, d.bx));
                     self.set_reg(&mut st, &mut out, pc, d.a, Expr::Closure(fid, caps))?;
                     pc += 1 + nups;
                     continue;
@@ -1071,8 +1091,7 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
                         (None, Some(et)) => et,
                         (Some(ef), None) => ef,
                         (Some(ef), Some(et)) => {
-                            let merged =
-                                self.join_state(&mut arm_f, &ef, &mut arm_t, &et, join)?;
+                            let merged = self.join_state(&mut arm_f, &ef, &mut arm_t, &et, join)?;
                             // Update the last If with any join SetLocals appended.
                             if let Some(Stmt::If(_, f_ref, t_ref)) = out.last_mut() {
                                 *f_ref = arm_f;
@@ -1108,9 +1127,8 @@ impl<'a, 'u> FnTranslator<'a, 'u> {
                             if let Some(&last_back) =
                                 backs.iter().filter(|&&b| b >= target && b < stop).max()
                             {
-                                pc = self.emit_while(
-                                    pc, target, last_back, &mut st, &mut out, depth,
-                                )?;
+                                pc = self
+                                    .emit_while(pc, target, last_back, &mut st, &mut out, depth)?;
                                 continue;
                             }
                         }
@@ -1444,15 +1462,17 @@ mod tests {
 
     #[test]
     fn installed_mod_mission_scripts_translate_when_present() {
-        let mods_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../dist/openbf_data/mods");
+        let mods_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../dist/openbf_data/mods");
         if !mods_dir.is_dir() {
             return;
         }
         let mut total = 0usize;
         let mut failed = Vec::new();
         fn walk(dir: &std::path::Path, total: &mut usize, failed: &mut Vec<String>) {
-            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            let Ok(rd) = std::fs::read_dir(dir) else {
+                return;
+            };
             for entry in rd.flatten() {
                 let p = entry.path();
                 if p.is_dir() {
@@ -1462,8 +1482,12 @@ mod tests {
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| n.eq_ignore_ascii_case("mission.lvl"))
                 {
-                    let Ok(bytes) = std::fs::read(&p) else { continue };
-                    let Ok(scripts) = crate::lua50::extract_scripts(&bytes) else { continue };
+                    let Ok(bytes) = std::fs::read(&p) else {
+                        continue;
+                    };
+                    let Ok(scripts) = crate::lua50::extract_scripts(&bytes) else {
+                        continue;
+                    };
                     for sc in scripts {
                         *total += 1;
                         if let Err(e) = translate_bytes(&sc.body) {

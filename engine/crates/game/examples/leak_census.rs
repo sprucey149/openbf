@@ -1282,7 +1282,10 @@ fn run_one(
     // A crossing not yet judged a leak or a clip: its class, tick, end,
     // body, the face's point and its normal toward the start's side, and
     // the axis height.
-    #[allow(clippy::type_complexity, reason = "a one-off settle tuple read in one loop")]
+    #[allow(
+        clippy::type_complexity,
+        reason = "a one-off settle tuple read in one loop"
+    )]
     let mut pending: Option<(Class, u32, Vec3, Option<usize>, Vec3, Vec3, f32)> = None;
     let mut why = String::new();
     let verbose = std::env::var("LEAK_VERBOSE").is_ok_and(|v| !v.is_empty() && v != "0");

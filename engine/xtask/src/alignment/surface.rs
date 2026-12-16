@@ -893,12 +893,7 @@ pub fn triangle_patch_val(tri: Tri3, identity: Vec<Value>) -> Patch {
     }
 }
 
-pub fn param_patch(
-    kind: ParamKind,
-    limits: [f64; 4],
-    depth: usize,
-    identity: Vec<Value>,
-) -> Patch {
+pub fn param_patch(kind: ParamKind, limits: [f64; 4], depth: usize, identity: Vec<Value>) -> Patch {
     let centre = kind.point((limits[0] + limits[1]) / 2.0, (limits[2] + limits[3]) / 2.0);
     let radius = kind.radius(limits);
     Patch {

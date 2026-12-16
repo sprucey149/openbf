@@ -120,7 +120,8 @@ pub fn undeclared(rows: &[Row], dec: &Declares, moved_goldens: &[String]) -> Vec
                     let extra: Vec<&str> = moved_goldens
                         .iter()
                         .filter(|m| {
-                            !dec.goldens.contains(*m) && !(m.as_str() == derived && !dec.goldens.is_empty())
+                            !dec.goldens.contains(*m)
+                                && !(m.as_str() == derived && !dec.goldens.is_empty())
                         })
                         .map(String::as_str)
                         .collect();

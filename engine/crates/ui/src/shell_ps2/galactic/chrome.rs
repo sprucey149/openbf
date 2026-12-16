@@ -212,7 +212,12 @@ impl Ctx<'_> {
         let full_w = (size[0] / px.scale[0]).max(512.0);
         let black = color([0.0, 0.0, 0.0], 1.0);
         self.fill(usize::MAX, &px, [0.0, 0.0, full_w, LETTERBOX_TOP], black);
-        self.fill(usize::MAX, &px, [0.0, LETTERBOX_BOTTOM, full_w, 448.0], black);
+        self.fill(
+            usize::MAX,
+            &px,
+            [0.0, LETTERBOX_BOTTOM, full_w, 448.0],
+            black,
+        );
 
         let centre = screen_at(size, Anchor::Centre);
         let left = screen_at(size, Anchor::Left);

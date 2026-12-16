@@ -100,7 +100,12 @@ fn acquired(c: &mut Commander, walk: &WalkSim, unit: UnitHandle, n: usize) -> Ve
             unit,
             call: Call::Acquired,
         }];
-        c.calls(&sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
+        c.calls(
+            &sim,
+            walk.rosters(),
+            &[(walk.local_slot, walk.player)],
+            &walk.vehicle_sounds,
+        );
         out.extend(
             std::mem::take(&mut c.calls_asked)
                 .into_iter()

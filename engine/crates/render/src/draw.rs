@@ -492,12 +492,7 @@ impl DrawCmd {
 
     /// As [`DrawCmd::textured`], drawn unoccluded over the finished 3D scene
     /// (`DrawLayer::Overlay`, [`LightPath::Unlit`]).
-    pub fn overlay(
-        mesh: MeshHandle,
-        texture: TextureHandle,
-        color: [f32; 4],
-        model: Mat4,
-    ) -> Self {
+    pub fn overlay(mesh: MeshHandle, texture: TextureHandle, color: [f32; 4], model: Mat4) -> Self {
         Self {
             color,
             layer: DrawLayer::Overlay,

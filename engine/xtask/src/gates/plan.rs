@@ -59,7 +59,10 @@ pub fn can_move_golden(f: &str, d: &Tv) -> bool {
     if starts_any(f, &d.str_list("always")) {
         return true;
     }
-    if d.str_list("skip_suffix").iter().any(|x| f.ends_with(x.as_str())) {
+    if d.str_list("skip_suffix")
+        .iter()
+        .any(|x| f.ends_with(x.as_str()))
+    {
         return false;
     }
     let mut skip = d.str_list("skip");
@@ -72,10 +75,16 @@ pub fn can_move_leak(f: &str, d: &Tv) -> bool {
     if starts_any(f, &d.str_list("always")) {
         return true;
     }
-    if d.str_list("skip_suffix").iter().any(|x| f.ends_with(x.as_str())) {
+    if d.str_list("skip_suffix")
+        .iter()
+        .any(|x| f.ends_with(x.as_str()))
+    {
         return false;
     }
-    if d.str_list("skip_contains").iter().any(|x| f.contains(x.as_str())) {
+    if d.str_list("skip_contains")
+        .iter()
+        .any(|x| f.contains(x.as_str()))
+    {
         return false;
     }
     // Another example program is another binary: only the census's own files count.
@@ -115,17 +124,30 @@ pub fn full_due(tree: &Path, every: i64, mark: &Path) -> bool {
     }
     let (rc, n) = git(
         tree,
-        &["rev-list", "--count", &format!("{sha}..HEAD"), "--", "engine/crates"],
+        &[
+            "rev-list",
+            "--count",
+            &format!("{sha}..HEAD"),
+            "--",
+            "engine/crates",
+        ],
     );
     if rc != 0 {
         return true;
     }
-    let n: i64 = if n.is_empty() { 0 } else { n.parse().unwrap_or(i64::MAX) };
+    let n: i64 = if n.is_empty() {
+        0
+    } else {
+        n.parse().unwrap_or(i64::MAX)
+    };
     n >= every
 }
 
 fn full_every(d: &Tv) -> i64 {
-    d.get("full_every").and_then(Tv::as_f64).map(|f| f as i64).unwrap_or(10)
+    d.get("full_every")
+        .and_then(Tv::as_f64)
+        .map(|f| f as i64)
+        .unwrap_or(10)
 }
 
 fn deps_file(tree: &Path, repo: &Path, name: &str) -> std::path::PathBuf {
@@ -151,7 +173,12 @@ pub fn plan_goldens(
 ) -> (Vec<String>, String) {
     let d = match toml::load(&deps_file(tree, repo, "deps.toml")) {
         Ok(d) => d,
-        Err(_) => return (all_goldens(), "deps.toml unreadable \u{2014} all groups".into()),
+        Err(_) => {
+            return (
+                all_goldens(),
+                "deps.toml unreadable \u{2014} all groups".into(),
+            )
+        }
     };
     if force_all {
         return (all_goldens(), "--golden-groups all".into());
@@ -231,10 +258,16 @@ pub fn plan_leak(tree: &Path, repo: &Path, base: &str, mark: &Path) -> (bool, St
     if live > 0 {
         return (
             true,
-            format!("{live} of {} changed file(s) can move the census", files.len()),
+            format!(
+                "{live} of {} changed file(s) can move the census",
+                files.len()
+            ),
         );
     }
-    (false, format!("{} changed file(s), none can move the census", files.len()))
+    (
+        false,
+        format!("{} changed file(s), none can move the census", files.len()),
+    )
 }
 
 pub fn touches_bake(files: &[String]) -> bool {
@@ -257,7 +290,10 @@ pub fn auto_groups_for(files: &[String]) -> Vec<String> {
     let mut g: Vec<String> = ["ci", "gpu", "map", "protect"].map(String::from).to_vec();
     if files.iter().any(|f| sim.is_match(f)) {
         g.extend(["sim", "rounds", "sweep", "arena", "leak"].map(String::from));
-    } else if files.iter().any(|f| f == ROUND_PINS || f == "engine/xtask/src/sim/round_goldens.rs") {
+    } else if files
+        .iter()
+        .any(|f| f == ROUND_PINS || f == "engine/xtask/src/sim/round_goldens.rs")
+    {
         g.push("rounds".into());
     }
     let bake = touches_bake(files);
@@ -540,11 +576,17 @@ pub fn adapter_check(devs: Option<&[String]>, want_env: Option<&str>) -> (bool, 
     let want = want_env.filter(|w| !w.is_empty()).unwrap_or(GOLDEN_ADAPTER);
     let wq = crate::util::quote_repr(want);
     let Some(devs) = devs else {
-        return (true, format!("adapter not checked: vulkaninfo cannot tell (want {wq})"));
+        return (
+            true,
+            format!("adapter not checked: vulkaninfo cannot tell (want {wq})"),
+        );
     };
     let lw = want.to_lowercase();
     if let Some(hit) = devs.iter().find(|d| d.to_lowercase().contains(&lw)) {
-        return (true, format!("adapter {} present", crate::util::quote_repr(hit)));
+        return (
+            true,
+            format!("adapter {} present", crate::util::quote_repr(hit)),
+        );
     }
     (
         false,

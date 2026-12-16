@@ -448,7 +448,12 @@ pub fn target_in(
 
 /// The row under the pointer, for hover focus: the row a click there
 /// would pick (none over a class tab).
-pub fn hover_row(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) -> Option<usize> {
+pub fn hover_row(
+    m: &MenuModel,
+    anim: &Animation,
+    point: [f32; 2],
+    size: [f32; 2],
+) -> Option<usize> {
     match target(m, anim, point, size)? {
         Target::Row(row) | Target::Step { row, .. } => Some(row),
         Target::ClassTab(_) => None,

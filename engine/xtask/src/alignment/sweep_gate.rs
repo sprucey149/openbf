@@ -420,9 +420,7 @@ pub fn gate_problems(
             ),
             (
                 "reference drawing",
-                side.get("reference")
-                    .and_then(Value::as_arr)
-                    .unwrap_or(&[]),
+                side.get("reference").and_then(Value::as_arr).unwrap_or(&[]),
             ),
             (
                 "source drawing",
@@ -701,7 +699,10 @@ pub fn run_sweep(args: Vec<String>) -> Result<i32> {
     }
     fs::write(
         &out_path,
-        format!("{}\n", json::to_string(&report, Style::indent(1).allow_nan())?),
+        format!(
+            "{}\n",
+            json::to_string(&report, Style::indent(1).allow_nan())?
+        ),
     )?;
     Ok(i32::from(gate_failed))
 }

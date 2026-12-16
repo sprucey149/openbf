@@ -693,7 +693,6 @@ impl Commander {
         }
     }
 
-
     /// Lay the voice slots out as a `source_game` battle's script does
     /// ([`battle_slots`]); a campaign script's own replace them
     /// ([`Commander::route_streams`]).
@@ -2583,7 +2582,12 @@ mod destroyable_info_tests {
         gen.set(all, all, PostEvent::Info, "all_alldefend_shieldgenerator");
         gen.set(imp, all, PostEvent::Info, "imp_impdestroy_shieldgenerator");
         gen.set(all, all, PostEvent::Lost, "all_alllost_shieldgenerator");
-        gen.set(imp, all, PostEvent::Lost, "imp_impdestroyed_shieldgenerator");
+        gen.set(
+            imp,
+            all,
+            PostEvent::Lost,
+            "imp_impdestroyed_shieldgenerator",
+        );
         let posts = vec![PostLines::default(), gen.clone(), gen];
         let mut c = Commander::new(
             BattleLines::default(),
@@ -2663,7 +2667,10 @@ mod destroyable_info_tests {
         );
         c.queue.step(core::TICK_DT, |_| Some(1.0));
         for t in 3..=200 * SEC {
-            assert!(c.observe_posts(&down, &OWNERS, t).is_empty(), "silent while down");
+            assert!(
+                c.observe_posts(&down, &OWNERS, t).is_empty(),
+                "silent while down"
+            );
             c.queue.step(core::TICK_DT, |_| Some(1.0));
         }
         // Rebuilt: Info again (its 90 s are long over).

@@ -345,7 +345,12 @@ fn profile_picker_renders_native_menu_pages() {
             .unwrap();
             let (rgba, w, h) = r.capture_rgba().unwrap();
             assert!(
-                rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 120).count() > 700,
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] > 120)
+                    .count()
+                    > 700,
                 "{label} was blank"
             );
             if let Some(dir) = &out {

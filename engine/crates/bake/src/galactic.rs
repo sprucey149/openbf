@@ -477,7 +477,12 @@ pub(crate) fn call_with_this(
 }
 
 /// Call `this.<field>(this)`.
-pub(crate) fn call_field(env: &mut EvalEnv, script: &str, this: usize, field: &str) -> Result<(), String> {
+pub(crate) fn call_field(
+    env: &mut EvalEnv,
+    script: &str,
+    this: usize,
+    field: &str,
+) -> Result<(), String> {
     let f = table(env, &LuaVal::Table(this))
         .and_then(|t| t.get_str(field).cloned())
         .ok_or_else(|| format!("{script}: no {field} function"))?;
@@ -546,7 +551,10 @@ pub(crate) fn strings(env: &EvalEnv, v: &LuaVal, what: &str) -> Result<Vec<Strin
 }
 
 /// A `{name = value}` table, keys as strings.
-pub(crate) fn by_name<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(&'a str, &'a LuaVal)>, String> {
+pub(crate) fn by_name<'a>(
+    t: &'a LuaTable,
+    what: &str,
+) -> Result<Vec<(&'a str, &'a LuaVal)>, String> {
     t.entries
         .iter()
         .map(|(k, v)| match k {

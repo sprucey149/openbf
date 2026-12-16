@@ -1812,7 +1812,10 @@ fn ground_one_flag_every_friend_escorts_and_holders_walk_on() {
     };
     let sim = run(false);
     let s = steps(&sim);
-    assert!(s.len() >= 6 && s.iter().all(|m| *m == Some(CtfStep::Escort)), "{s:?}");
+    assert!(
+        s.len() >= 6 && s.iter().all(|m| *m == Some(CtfStep::Escort)),
+        "{s:?}"
+    );
     let sim = run(true);
     let s = steps(&sim);
     let escorts = s.iter().filter(|m| **m == Some(CtfStep::Escort)).count();
@@ -1835,10 +1838,16 @@ fn ground_one_flag_every_friend_escorts_and_holders_walk_on() {
                 && sim.ai_goals.ctf_of(sim.handle(i)).map(|m| m.step) == Some(CtfStep::Hold)
         })
         .expect("a holder");
-    assert!(ctf_keeps_walking(&sim, sim.handle(holder)), "far from his region");
+    assert!(
+        ctf_keeps_walking(&sim, sim.handle(holder)),
+        "far from his region"
+    );
     sim.unit_mut(sim.handle(holder)).unwrap().soldier.pos =
         region + Vec3::new(ONE_FLAG_HOLD_WALK - 1.0, 0.0, 0.0);
-    assert!(!ctf_keeps_walking(&sim, sim.handle(holder)), "at his region");
+    assert!(
+        !ctf_keeps_walking(&sim, sim.handle(holder)),
+        "at his region"
+    );
 }
 
 #[test]

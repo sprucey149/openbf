@@ -116,12 +116,11 @@ fn camera_mesh(path: &Path) -> Result<(Aabb, String, bool)> {
             .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            let pos_i = part
-                .get("attributes")
-                .and_then(|a| a.get("POSITION"))
-                .and_then(Value::as_i64)
-                .ok_or_else(|| anyhow::anyhow!("missing POSITION"))?
-                as usize;
+            let pos_i =
+                part.get("attributes")
+                    .and_then(|a| a.get("POSITION"))
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("missing POSITION"))? as usize;
             let pc = accessors[pos_i]
                 .get("count")
                 .and_then(Value::as_i64)
@@ -622,7 +621,10 @@ pub fn scene_certificates_typed(
         let a_opt = a_states.get(state).unwrap_or(&a_states["model"]);
         let b_opt = b_states.get(state).unwrap_or(&b_states["model"]);
         if a_opt.iter().any(|p| p.is_none()) || b_opt.iter().any(|p| p.is_none()) {
-            results.insert(state.clone(), unmeasured_state("missing render-state model"));
+            results.insert(
+                state.clone(),
+                unmeasured_state("missing render-state model"),
+            );
             continue;
         }
         let a_paths: Vec<PathBuf> = a_opt.iter().map(|p| p.clone().unwrap()).collect();

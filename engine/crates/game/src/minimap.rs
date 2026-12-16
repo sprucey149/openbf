@@ -1624,7 +1624,10 @@ mod tests {
         let mut w = WalkSim::new(7, Vec3::ZERO, None);
         // Distant non-firing enemy behind the viewer (well outside NEAR=15m and FAR=60m).
         w.sim
-            .spawn(&core::unit::UnitSpec::trooper(1, Vec3::new(0.0, 0.0, 200.0)))
+            .spawn(&core::unit::UnitSpec::trooper(
+                1,
+                Vec3::new(0.0, 0.0, 200.0),
+            ))
             .unwrap();
         let soldier_icon = ClassIcon {
             texture: Some("troop_icon".into()),

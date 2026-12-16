@@ -483,7 +483,8 @@ impl LauncherApp {
                             .wrap(),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if flat_button(ui, "Retry", Vec2::new(56.0, 22.0), !self.clearing_cache) {
+                            if flat_button(ui, "Retry", Vec2::new(56.0, 22.0), !self.clearing_cache)
+                            {
                                 self.mods_worker.retry_conversion(
                                     self.paths.bake_bin(),
                                     self.mods_env(),
@@ -740,7 +741,8 @@ impl LauncherApp {
                         &mut expanded,
                         &manifest.name,
                         Some(&manifest.version),
-                        (manifest.origin == ExtensionOrigin::Bundled).then(|| manifest.origin.label()),
+                        (manifest.origin == ExtensionOrigin::Bundled)
+                            .then(|| manifest.origin.label()),
                     );
 
                     action = draw_card_right_controls(

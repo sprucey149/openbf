@@ -800,7 +800,9 @@ mod tests {
         let view_a = capture_target(&r, &target_a);
         let view_b = capture_target(&r, &target_b);
         let has_green_leaf = |rgba: &[u8]| {
-            rgba.as_chunks::<4>().0.iter()
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| i16::from(p[1]) - i16::from(p[0]) > 40)
         };
         assert!(

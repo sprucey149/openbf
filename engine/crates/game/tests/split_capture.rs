@@ -65,10 +65,7 @@ fn battle(map: Option<ui::hud_map::MapModel>) -> HudModel {
             ),
         ]
         .into_iter()
-        .map(|(text, color)| ui::hud::HudMessage {
-            text,
-            color,
-        })
+        .map(|(text, color)| ui::hud::HudMessage { text, color })
         .collect(),
         stats: Some(ui::hud::HudStats::default()),
         map,

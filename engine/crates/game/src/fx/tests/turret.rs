@@ -75,7 +75,9 @@ fn portable_damage_effects_follow_health_bands_repair_and_death() {
         renderer.render(&camera, &[], clear).unwrap();
         let (rgba, w, h) = renderer.capture_rgba().unwrap();
         assert!(
-            rgba.as_chunks::<4>().0.iter()
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
                 .zip(blank.as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count()

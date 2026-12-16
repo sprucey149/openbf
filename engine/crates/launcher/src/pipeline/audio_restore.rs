@@ -57,14 +57,18 @@ fn profile_for(kind: &str) -> Result<Profile> {
 
 fn decode_s16le(bytes: &[u8]) -> Vec<f64> {
     bytes
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|c| i16::from_le_bytes([c[0], c[1]]) as f64)
         .collect()
 }
 
 fn decode_f32le(bytes: &[u8]) -> Vec<f64> {
     bytes
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f64)
         .collect()
 }
@@ -253,7 +257,9 @@ fn music_edge(
 ) -> Vec<u8> {
     let mut out = Vec::with_capacity(original_pcm.len());
     for (i, (oc, rc)) in original_pcm
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .zip(restored_pcm.as_chunks::<2>().0)
         .enumerate()
     {
@@ -475,12 +481,7 @@ fn filter_music_rust(pcm: &[u8], rate: u32, profile: Profile) -> Vec<u8> {
     out
 }
 
-fn restore_music(
-    pcm: &[u8],
-    rate: u32,
-    frames: usize,
-    profile: Profile,
-) -> Result<Vec<u8>> {
+fn restore_music(pcm: &[u8], rate: u32, frames: usize, profile: Profile) -> Result<Vec<u8>> {
     let result = filter_music_rust(pcm, rate, profile);
     let edge = 1usize.max(((rate as usize) / 120).min(frames / 4));
     let size = edge * 2 * profile.channels;
@@ -746,7 +747,9 @@ mod tests {
             };
             let rust_out = filter_music_rust(&pcm, rate, profile);
             let (max_diff, rms_db) = diff_stats_s16(&rust_out, &ref_out);
-            eprintln!("synthetic music {rate} Hz: max_sample_diff={max_diff}, rms_diff={rms_db:.2} dB");
+            eprintln!(
+                "synthetic music {rate} Hz: max_sample_diff={max_diff}, rms_diff={rms_db:.2} dB"
+            );
             assert!(
                 rms_db < -60.0,
                 "synthetic music {rate} Hz rms_diff {rms_db:.2} dB >= -60 dB (max_diff={max_diff})"
@@ -788,9 +791,7 @@ mod tests {
             let packed = u64::from_be_bytes(raw[18..26].try_into().unwrap());
             let rate = ((packed >> 44) & 0xF_FFFF) as u32;
             let dec = Command::new("ffmpeg")
-                .args([
-                    "-nostdin", "-hide_banner", "-loglevel", "error", "-i",
-                ])
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
                 .arg(path)
                 .args(["-f", "s16le", "-ac", "2", "pipe:1"])
                 .output()

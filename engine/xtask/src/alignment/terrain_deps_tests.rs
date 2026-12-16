@@ -96,7 +96,10 @@ impl Deps {
             reference.unwrap_or(&self.manifest),
             source.unwrap_or(&self.manifest),
         );
-        assert_eq!(dependency_problems_val(&to_value(&receipt)), Vec::<String>::new());
+        assert_eq!(
+            dependency_problems_val(&to_value(&receipt)),
+            Vec::<String>::new()
+        );
         receipt
     }
 
@@ -209,7 +212,11 @@ fn far_sheet_alpha_coverage_and_nonuniform_identity() {
     assert_eq!(d.status(None, None), "pass");
 
     let d2 = Deps::new();
-    fs::write(d2.r("textures/far_tex.ktx2"), ktx([0, 255, 0, 255], 128, 24)).unwrap();
+    fs::write(
+        d2.r("textures/far_tex.ktx2"),
+        ktx([0, 255, 0, 255], 128, 24),
+    )
+    .unwrap();
     fs::write(
         d2.src("textures/far_tex.ktx2"),
         ktx([0, 255, 0, 255], 128, 240),
@@ -217,7 +224,10 @@ fn far_sheet_alpha_coverage_and_nonuniform_identity() {
     .unwrap();
     assert_eq!(d2.status(None, None), "pass");
 
-    for path in [d2.r("textures/far_tex.ktx2"), d2.src("textures/far_tex.ktx2")] {
+    for path in [
+        d2.r("textures/far_tex.ktx2"),
+        d2.src("textures/far_tex.ktx2"),
+    ] {
         fs::write(path, ktx([0, 255, 0, 255], 128, 64)).unwrap();
     }
     fs::write(d2.src("far.glb"), glb("ignored", 0.25, 0.0, None, false)).unwrap();

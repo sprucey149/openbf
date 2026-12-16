@@ -641,7 +641,11 @@ fn level_layer(mod_id: &str, cache_dir: &Path, map_key: &str) -> Option<OverlayL
         mount_name: "assets_baked".into(),
         rule: OverlayRule::Overrides {
             entries,
-            scope: Some(format!("{}{}", pak::LEVEL_SCOPE, map_key.to_ascii_lowercase())),
+            scope: Some(format!(
+                "{}{}",
+                pak::LEVEL_SCOPE,
+                map_key.to_ascii_lowercase()
+            )),
         },
     })
 }
@@ -847,7 +851,11 @@ pub fn mount_enabled_mods(
         let override_assets = cache_dir.join("overrides").join("assets");
         let mut by_game: BTreeMap<&str, BTreeMap<String, Option<PathBuf>>> = BTreeMap::new();
         for out in &meta.replacement_outputs {
-            let norm = out.path.replace('\\', "/").trim_start_matches('/').to_owned();
+            let norm = out
+                .path
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_owned();
             let lower = norm.to_ascii_lowercase();
             let target = if out.removed {
                 None
@@ -898,9 +906,7 @@ pub fn mount_enabled_mods(
         if let Ok(text) = std::fs::read_to_string(&places) {
             match ron::from_str(&text) {
                 Ok(places) => report.hud_icon_places.push(places),
-                Err(e) => report
-                    .warnings
-                    .push(format!("{}: {e}", places.display())),
+                Err(e) => report.warnings.push(format!("{}: {e}", places.display())),
             }
         }
 
@@ -1355,7 +1361,11 @@ mod tests {
         std::fs::create_dir_all(assets.join("side_bf2/soldiers")).unwrap();
         std::fs::create_dir_all(&missions).unwrap();
         std::fs::write(assets.join("side_bf2/soldiers/imp.glb"), "stock_glb").unwrap();
-        std::fs::write(assets.join("side_bf2/soldiers/imp.cloth.ron"), "stock_cloth").unwrap();
+        std::fs::write(
+            assets.join("side_bf2/soldiers/imp.cloth.ron"),
+            "stock_cloth",
+        )
+        .unwrap();
 
         let mod_dir = mods_dir(&data).join("SideMod");
         std::fs::create_dir_all(&mod_dir).unwrap();
@@ -1427,7 +1437,9 @@ mod tests {
             pak::read_to_string(assets.join("side_bf2/soldiers/imp.glb")).unwrap(),
             "mod_glb"
         );
-        assert!(!pak::is_file(assets.join("side_bf2/soldiers/imp.cloth.ron")));
+        assert!(!pak::is_file(
+            assets.join("side_bf2/soldiers/imp.cloth.ron")
+        ));
 
         // Disabling restores stock immediately.
         mount_enabled_mods(&data, &assets, &missions, true);

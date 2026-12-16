@@ -132,8 +132,8 @@ fn every_actual_hero_sound_has_decodable_content_or_an_exact_original_cut() {
             assert!(take.frames() > 0 && take.frequency > 0);
             // A restoring bake streams its lossless take instead of the ADPCM.
             if take.is_restored() {
-                let signal = audio::restored_has_signal(take)
-                    .unwrap_or_else(|e| panic!("{name}: {e}"));
+                let signal =
+                    audio::restored_has_signal(take).unwrap_or_else(|e| panic!("{name}: {e}"));
                 assert!(signal, "{name}: silent music take {}", take.path.display());
                 println!(
                     "hero_music_take {}",
@@ -404,7 +404,12 @@ fn actual_hero_events_queue_authored_spawn_and_defeat_without_inventing_an_offer
         unit: walk.player,
         class: 0,
     }];
-    commander.calls(&walk.sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
+    commander.calls(
+        &walk.sim,
+        walk.rosters(),
+        &[(walk.local_slot, walk.player)],
+        &walk.vehicle_sounds,
+    );
     assert!(commander
         .queue
         .step(0.0, |_| panic!("no authored offer voice"))
@@ -424,7 +429,12 @@ fn actual_hero_events_queue_authored_spawn_and_defeat_without_inventing_an_offer
             walk.sim.units[walk.player.index as usize].alive = false;
         }
         walk.sim.events = vec![event];
-        commander.calls(&walk.sim, walk.rosters(), &[(walk.local_slot, walk.player)], &walk.vehicle_sounds);
+        commander.calls(
+            &walk.sim,
+            walk.rosters(),
+            &[(walk.local_slot, walk.player)],
+            &walk.vehicle_sounds,
+        );
         // Said at the hero (the hero manager's position), not as a 2-D
         // commander line: positional, through the bank's gates.
         let at = walk.sim.units[walk.player.index as usize].soldier.pos;

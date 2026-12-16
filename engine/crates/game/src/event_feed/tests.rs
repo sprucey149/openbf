@@ -1852,7 +1852,10 @@ fn flag_message_keys_follow_the_objective_scripts() {
     use crate::event_feed::flag_message_key as key;
     assert_eq!(key(true, 0, 1, 0, "taken"), "game.flag.friend.taken");
     assert_eq!(key(true, 0, 1, 1, "taken"), "game.flag.enemy.taken");
-    assert_eq!(key(false, 0, 1, 1, "captured"), "game.oneflag.friend.captured");
+    assert_eq!(
+        key(false, 0, 1, 1, "captured"),
+        "game.oneflag.friend.captured"
+    );
     assert_eq!(key(false, 0, 1, 0, "dropped"), "game.oneflag.enemy.dropped");
 }
 

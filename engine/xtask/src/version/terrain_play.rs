@@ -339,7 +339,11 @@ pub fn glb_bounds(path: &Path) -> Result<Option<([f64; 3], [f64; 3])>> {
     let mut lows: Vec<[f64; 3]> = Vec::new();
     let mut highs: Vec<[f64; 3]> = Vec::new();
     for mesh in doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
-        for prim in mesh.get("primitives").and_then(Value::as_arr).unwrap_or(&[]) {
+        for prim in mesh
+            .get("primitives")
+            .and_then(Value::as_arr)
+            .unwrap_or(&[])
+        {
             let Some(pos_idx) = prim
                 .get("attributes")
                 .and_then(|a| a.get("POSITION"))
@@ -613,17 +617,14 @@ fn features(manifest: &Value) -> Result<Features> {
         }
         if let Some(insts) = world.get("instances").and_then(Value::as_arr) {
             for inst in insts {
-                let is_cp = inst
-                    .get("props")
-                    .and_then(Value::as_arr)
-                    .is_some_and(|ps| {
-                        ps.iter().any(|pair| {
-                            pair.as_arr()
-                                .and_then(|s| s.first())
-                                .and_then(Value::as_f64)
-                                .is_some_and(|k| (k as u64) == u64::from(CAPTURE_REGION))
-                        })
-                    });
+                let is_cp = inst.get("props").and_then(Value::as_arr).is_some_and(|ps| {
+                    ps.iter().any(|pair| {
+                        pair.as_arr()
+                            .and_then(|s| s.first())
+                            .and_then(Value::as_f64)
+                            .is_some_and(|k| (k as u64) == u64::from(CAPTURE_REGION))
+                    })
+                });
                 if is_cp {
                     let name = inst
                         .get("name")
@@ -642,10 +643,7 @@ fn features(manifest: &Value) -> Result<Features> {
     let mut boundary = Vec::new();
     if let Some(paths) = manifest.get("paths").and_then(Value::as_arr) {
         for path in paths {
-            let name = path
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
+            let name = path.get("name").and_then(Value::as_str).unwrap_or_default();
             let lower = name.to_ascii_lowercase();
             let path_nodes = path.get("nodes").and_then(Value::as_arr);
             if let Some(ns) = path_nodes {
@@ -919,7 +917,10 @@ pub fn analyse(
         in_play_exposed: magnitudes(&in_play),
         in_play_under_object: magnitudes(&in_play_covered),
         instrument: instrument(&grid, &nodes, &posts, &hubs, a_masks, &boundary),
-        map: manifest.get("map").and_then(Value::as_str).map(str::to_owned),
+        map: manifest
+            .get("map")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
         outside_boundary: magnitudes(&outside),
         painted_patches,
         placed_collision_boxes: cover.boxes as i64,
@@ -1109,9 +1110,8 @@ fn instrument(
             }
         }
     }
-    let median = |v: &[f64]| -> Option<f64> {
-        (!v.is_empty()).then(|| round_half_even(v[v.len() / 2], 3))
-    };
+    let median =
+        |v: &[f64]| -> Option<f64> { (!v.is_empty()).then(|| round_half_even(v[v.len() / 2], 3)) };
     let hubs_inside = (!boundary.is_empty()).then(|| {
         hubs.iter()
             .filter(|&&(x, z, _, _)| boundary.iter().any(|p| in_polygon(p, x, z)))

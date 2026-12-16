@@ -265,9 +265,30 @@ pub struct SourceLvl {
 /// disabled set, or one of several alternatives. A file below one is never
 /// applied without an explicit choice.
 const ASIDE_WORDS: &[&str] = &[
-    "backup", "backups", "bak", "old", "orig", "original", "originals", "copy", "copia",
-    "kopie", "copie", "unused", "disabled", "alt", "alts", "alternate", "alternative",
-    "alternatives", "optional", "options", "variant", "variants", "vanilla", "stock",
+    "backup",
+    "backups",
+    "bak",
+    "old",
+    "orig",
+    "original",
+    "originals",
+    "copy",
+    "copia",
+    "kopie",
+    "copie",
+    "unused",
+    "disabled",
+    "alt",
+    "alts",
+    "alternate",
+    "alternative",
+    "alternatives",
+    "optional",
+    "options",
+    "variant",
+    "variants",
+    "vanilla",
+    "stock",
 ];
 
 /// Folder names that are containers of the original game's own layout. A path
@@ -508,7 +529,10 @@ pub fn resolve_replacements(
     ops
 }
 
-fn declared_for<'a>(declared: &'a [DeclaredReplacement], rel: &str) -> Option<&'a DeclaredReplacement> {
+fn declared_for<'a>(
+    declared: &'a [DeclaredReplacement],
+    rel: &str,
+) -> Option<&'a DeclaredReplacement> {
     let key = normalize_logical(rel)?;
     declared
         .iter()
@@ -544,10 +568,14 @@ fn resolve_one(
         return op;
     }
     if let Some(g) = src.facts.game {
-        op.evidence.push(format!("model chunks are {} format", g.key()));
+        op.evidence
+            .push(format!("model chunks are {} format", g.key()));
     }
     if let Some(p) = src.facts.platform {
-        op.evidence.push(format!("texture and geometry chunks are {} format", p.key()));
+        op.evidence.push(format!(
+            "texture and geometry chunks are {} format",
+            p.key()
+        ));
     }
     let segs: Vec<String> = key.split('/').map(str::to_owned).collect();
 
@@ -563,7 +591,11 @@ fn resolve_one(
         }),
     };
     if let Some((choice, by_user, mode)) = explicit {
-        let who = if by_user { "your selection" } else { "openbf_mod.ron" };
+        let who = if by_user {
+            "your selection"
+        } else {
+            "openbf_mod.ron"
+        };
         op.selected_by_user = by_user;
         op.mode = mode;
         match choice {
@@ -573,7 +605,8 @@ fn resolve_one(
             }
             TargetChoice::Target(label) => {
                 let Some(t) = TargetRef::parse(&label) else {
-                    op.status = OpStatus::Unresolved(format!("{who} names `{label}`, not a target"));
+                    op.status =
+                        OpStatus::Unresolved(format!("{who} names `{label}`, not a target"));
                     return op;
                 };
                 op.evidence.push(format!("target set by {who}"));
@@ -850,7 +883,13 @@ pub fn replacement_key(ops: &[ResourceOp], catalogs: &StockCatalogs) -> String {
         h.update([0]);
         h.update(op.source_sha256.as_bytes());
         h.update([0]);
-        h.update(op.target.as_ref().map(TargetRef::label).unwrap_or_default().as_bytes());
+        h.update(
+            op.target
+                .as_ref()
+                .map(TargetRef::label)
+                .unwrap_or_default()
+                .as_bytes(),
+        );
         h.update([0]);
         h.update(format!("{:?}{:?}", op.mode, op.status).as_bytes());
         h.update([0xff]);
@@ -937,11 +976,19 @@ mod tests {
                 ),
                 lvl(
                     "fpm/imp/allxwing.lvl",
-                    facts("s-imp-x", SourceGame::Bf2, vec![res("tex_", "cockpit_a", 1)]),
+                    facts(
+                        "s-imp-x",
+                        SourceGame::Bf2,
+                        vec![res("tex_", "cockpit_a", 1)],
+                    ),
                 ),
                 lvl(
                     "fpm/rep/allxwing.lvl",
-                    facts("s-rep-x", SourceGame::Bf2, vec![res("tex_", "cockpit_a", 1)]),
+                    facts(
+                        "s-rep-x",
+                        SourceGame::Bf2,
+                        vec![res("tex_", "cockpit_a", 1)],
+                    ),
                 ),
                 lvl(
                     "end/end1.lvl",
@@ -965,10 +1012,16 @@ mod tests {
         cats
     }
 
-    fn resolve(srcs: Vec<(&str, LvlFacts)>, choices: &BTreeMap<String, TargetChoice>) -> Vec<ResourceOp> {
+    fn resolve(
+        srcs: Vec<(&str, LvlFacts)>,
+        choices: &BTreeMap<String, TargetChoice>,
+    ) -> Vec<ResourceOp> {
         let srcs: Vec<SourceLvl> = srcs
             .into_iter()
-            .map(|(r, f)| SourceLvl { rel: r.into(), facts: f })
+            .map(|(r, f)| SourceLvl {
+                rel: r.into(),
+                facts: f,
+            })
             .collect();
         resolve_replacements(&srcs, &catalogs(), choices, &[])
     }
@@ -991,7 +1044,10 @@ mod tests {
 
     #[test]
     fn side_lvl_resolves_by_path_under_any_wrapper_and_any_case() {
-        let ops = resolve(vec![("Improved Sides 1.0/SIDE/Imp.LVL", modded_imp())], &BTreeMap::new());
+        let ops = resolve(
+            vec![("Improved Sides 1.0/SIDE/Imp.LVL", modded_imp())],
+            &BTreeMap::new(),
+        );
         let op = &ops[0];
         assert_eq!(op.status, OpStatus::Active);
         assert_eq!(op.target.as_ref().unwrap().label(), "bf2 pc:side/imp.lvl");
@@ -1068,7 +1124,10 @@ mod tests {
             &BTreeMap::new(),
         );
         let by = |s: &str| ops.iter().find(|o| o.source == s).unwrap();
-        assert!(matches!(by("_lvl_pc - Copia/side/imp.lvl").status, OpStatus::Inactive(_)));
+        assert!(matches!(
+            by("_lvl_pc - Copia/side/imp.lvl").status,
+            OpStatus::Inactive(_)
+        ));
         assert_eq!(by("data/_lvl_pc/side/imp.lvl").status, OpStatus::Active);
         assert!(matches!(by("imp.lvl").status, OpStatus::Inactive(_)));
         assert_eq!(by("side/end1.lvl").status, OpStatus::Identical);
@@ -1083,7 +1142,10 @@ mod tests {
         s.save(&dir).unwrap();
         let back = TargetSelections::load(&dir);
         assert_eq!(back, s);
-        let ops = resolve(vec![("side/imp.lvl", modded_imp())], &back.for_mod("content.a"));
+        let ops = resolve(
+            vec![("side/imp.lvl", modded_imp())],
+            &back.for_mod("content.a"),
+        );
         assert!(matches!(ops[0].status, OpStatus::Inactive(_)));
         let _ = std::fs::remove_dir_all(&dir);
     }

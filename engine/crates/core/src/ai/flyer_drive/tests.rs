@@ -1729,8 +1729,7 @@ fn the_last_pilots_land_get_out_and_the_round_ends() {
 #[test]
 fn a_stand_in_pilot_lands_too() {
     let (mut s, bots, craft) = last_three_in_the_air();
-    s.units[bots[2].index as usize].proxy_human =
-        Some(crate::ai::proxy::Strength::Good.profile());
+    s.units[bots[2].index as usize].proxy_human = Some(crate::ai::proxy::Strength::Good.profile());
     assert!(s.unit(bots[2]).unwrap().is_human());
     all_come_down(s, bots, craft);
 }
@@ -1820,7 +1819,10 @@ fn a_craft_resting_high_while_landing_lets_its_pilot_out() {
         c.pos = at;
         c.vel = Vec3::ZERO;
         s.step(&[]);
-        assert_eq!(s.vehicle(craft[0]).unwrap().flyer.phase, FlightPhase::Landing);
+        assert_eq!(
+            s.vehicle(craft[0]).unwrap().flyer.phase,
+            FlightPhase::Landing
+        );
         if s.unit(bots[0]).unwrap().mount.is_none() {
             out = Some(s.tick);
             break;
@@ -1838,10 +1840,13 @@ fn a_craft_resting_high_while_landing_lets_its_pilot_out() {
 fn a_gunner_left_aboard_is_put_down_too() {
     let (mut s, bots, craft) = last_three_in_the_air();
     s.seat_setup[0].as_mut().unwrap().boardable = vec![true, true];
-    s.vehicle_mut(craft[0]).unwrap().seats.push(crate::vehicle::Seat {
-        kind: SeatKind::Gunner(0),
-        occupant: None,
-    });
+    s.vehicle_mut(craft[0])
+        .unwrap()
+        .seats
+        .push(crate::vehicle::Seat {
+            kind: SeatKind::Gunner(0),
+            occupant: None,
+        });
     // The scene's second team-0 bot moves to the gun.
     let g = bots[1];
     s.exit_vehicle(g);

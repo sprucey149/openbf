@@ -162,7 +162,11 @@ impl GcSession {
         // turns the map to the AI side (SetZoom 1 on its selection).
         let fleet = self.replay.as_ref().and_then(|r| {
             let side = r.shown.active_side;
-            r.shown.fleets.iter().find(|(_, f)| f.has(side)).map(|(b, _)| b.clone())
+            r.shown
+                .fleets
+                .iter()
+                .find(|(_, f)| f.has(side))
+                .map(|(b, _)| b.clone())
         });
         self.sync_replay_ui(ui, fleet);
     }
@@ -226,7 +230,13 @@ impl GcSession {
 
 /// The card an AI side plays from `slot` (`None`: no card), by side.
 pub(super) fn played_card(state: &GcState, side: u8, slot: Option<usize>) -> (u8, Option<String>) {
-    let card = slot.and_then(|i| state.sides[usize::from(side)].cards.get(i).cloned().flatten());
+    let card = slot.and_then(|i| {
+        state.sides[usize::from(side)]
+            .cards
+            .get(i)
+            .cloned()
+            .flatten()
+    });
     (side, card)
 }
 
@@ -236,7 +246,11 @@ pub(super) fn show_played(ui: &mut GcUiState, played: &[(u8, Option<String>)]) {
     let lines: Vec<String> = played
         .iter()
         .map(|(side, card)| {
-            let who = ui.side_names.get(usize::from(*side)).cloned().unwrap_or_default();
+            let who = ui
+                .side_names
+                .get(usize::from(*side))
+                .cloned()
+                .unwrap_or_default();
             match card {
                 Some(c) => format!("{who} plays {}.", super::card_display_name(c)),
                 None => format!("{who} plays no bonus."),

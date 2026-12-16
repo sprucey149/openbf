@@ -426,7 +426,10 @@ fn gc_shared_renderer_shots() {
     let home = m.galactic.selected_body;
     let build = (0..m.galactic.bodies.len()).find(|&i| {
         m.galactic.selected_body = i;
-        matches!(m.galactic.map_accept(), ui::shell_ps2::galactic::MapAccept::Build { .. })
+        matches!(
+            m.galactic.map_accept(),
+            ui::shell_ps2::galactic::MapAccept::Build { .. }
+        )
     });
     match build {
         Some(i) => {
@@ -439,8 +442,18 @@ fn gc_shared_renderer_shots() {
     m.galactic.selected_body = home;
     if let Some(fleet) = m.galactic.current_body().filter(|b| b.has_own_fleet) {
         let body_id = Some(fleet.id.clone());
-        command(&mut session, &mut m, &save_dir, GcUiCommand::PickFleet { body_id });
-        match m.galactic.bodies.iter().position(|b| b.can_move_here && b.kind != "Star") {
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::PickFleet { body_id },
+        );
+        match m
+            .galactic
+            .bodies
+            .iter()
+            .position(|b| b.can_move_here && b.kind != "Star")
+        {
             Some(i) => {
                 let id = m.galactic.bodies[i].id.clone();
                 command(&mut session, &mut m, &save_dir, GcUiCommand::SelectBody(id));
@@ -457,7 +470,12 @@ fn gc_shared_renderer_shots() {
             }
             None => missing.push("13i_gc_galaxy_move (no reachable planet)".into()),
         }
-        command(&mut session, &mut m, &save_dir, GcUiCommand::PickFleet { body_id: None });
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::PickFleet { body_id: None },
+        );
     }
     m.galactic.selected_body = home;
 

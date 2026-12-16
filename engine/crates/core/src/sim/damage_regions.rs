@@ -156,10 +156,7 @@ impl TimedDeathRegion {
     pub fn on_at(&self, tick: u64) -> bool {
         let hz = u64::from(crate::TICK_HZ);
         let first = self.start + u64::from(self.first) * hz;
-        let (on, cycle) = (
-            u64::from(self.on) * hz,
-            u64::from(self.on + self.off) * hz,
-        );
+        let (on, cycle) = (u64::from(self.on) * hz, u64::from(self.on + self.off) * hz);
         tick >= first && cycle > 0 && (tick - first) % cycle < on
     }
 }

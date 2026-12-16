@@ -2063,10 +2063,8 @@ mod tests {
 
     #[test]
     fn pick_for_era_distinguishes_custom_era_from_gcw_with_same_factions() {
-        let dir = std::env::temp_dir().join(format!(
-            "openbf_mission_custom_era_{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("openbf_mission_custom_era_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ron = |era: &str, custom_names: &str| {
@@ -2090,7 +2088,10 @@ mod tests {
         std::fs::write(dir.join("mod_tst__tst_con.ron"), ron("gcw", "")).unwrap();
         std::fs::write(
             dir.join("mod_tst__tst_con_era_y.ron"),
-            ron("y", r#"custom_team_names: Some(("New Republic", "Yuuzhan Vong")),"#),
+            ron(
+                "y",
+                r#"custom_team_names: Some(("New Republic", "Yuuzhan Vong")),"#,
+            ),
         )
         .unwrap();
 

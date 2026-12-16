@@ -8,10 +8,10 @@ use crate::ai::draw::{
 };
 use crate::ai::state::{AiState, FightState, HoldState, NavTick, Walk};
 use crate::ai::{
-    census, route, snipe, tactic, AIM_TOLERANCE, CIRCLE_PAUSE, CIRCLE_STOP, DODGE_COOLDOWN, FIGHT_BEYOND,
-    FIGHT_SPACING, FIGHT_STEP, HOLD_CLOSE, HOLD_COMMIT, HOLD_MOVE_PERIOD, HOLD_QUIET, HOLD_SPACING,
-    HOLD_SPOT_RADIUS, HOLD_STRAFE, REACT_COOLDOWN, REACT_STEP, RING_BACK, RING_SNAP, ROLL_LANE,
-    ROLL_LEAD, ROLL_PAST, ROLL_REACH, SIDESTEP_TICKS, STAND_CROUCH, STAND_SHARE,
+    census, route, snipe, tactic, AIM_TOLERANCE, CIRCLE_PAUSE, CIRCLE_STOP, DODGE_COOLDOWN,
+    FIGHT_BEYOND, FIGHT_SPACING, FIGHT_STEP, HOLD_CLOSE, HOLD_COMMIT, HOLD_MOVE_PERIOD, HOLD_QUIET,
+    HOLD_SPACING, HOLD_SPOT_RADIUS, HOLD_STRAFE, REACT_COOLDOWN, REACT_STEP, RING_BACK, RING_SNAP,
+    ROLL_LANE, ROLL_LEAD, ROLL_PAST, ROLL_REACH, SIDESTEP_TICKS, STAND_CROUCH, STAND_SHARE,
 };
 use crate::fmath;
 use crate::fmath::FloatExt;
@@ -81,8 +81,7 @@ pub(in crate::ai) fn fight_position(
     // A soldier on foot steeply above or below, past the pitch the bot's gun
     // can take: no shot from here, by either style ([`beyond_pitch`]).
     let steep = beyond_pitch(tk, e);
-    let stands =
-        !steep && (e.mount.is_some() || (stander && (anywhere || stands_at(wc, range))));
+    let stands = !steep && (e.mount.is_some() || (stander && (anywhere || stands_at(wc, range))));
     let live = st.hold.filter(|h| sim.tick < h.until);
     let mut h = live.unwrap_or(HoldState {
         spot: pos,

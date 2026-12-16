@@ -682,10 +682,7 @@ fn one_bot_of_a_team_throws_at_a_soldier_at_a_time() {
 fn a_hunt_sticky_grenade_takes_no_claim() {
     assert!(claims(false, &thermal()) && !claims(true, &thermal()));
     let rounds = throwers_by_round(true);
-    assert!(
-        rounds.contains(&2),
-        "throwers by round {rounds:?}"
-    );
+    assert!(rounds.contains(&2), "throwers by round {rounds:?}");
 }
 
 /// A shell weapon on channel 1 (the BF2 Ewok's rock) is fired through its

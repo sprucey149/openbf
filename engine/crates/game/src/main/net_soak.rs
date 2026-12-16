@@ -464,8 +464,7 @@ pub(super) fn run(args: &[String]) -> Result<()> {
     // `--gc`: the battle rides on the round, each human on its seat's side.
     let gc_side_for_team = match &gc {
         Some((_, battle)) => {
-            let (_, preview) =
-                super::round_setup::gc_setup(&a.missions, &a.assets, battle, true)?;
+            let (_, preview) = super::round_setup::gc_setup(&a.missions, &a.assets, battle, true)?;
             let map = preview.gc.as_ref().map_or([0, 1], |g| g.gc_side_for_team);
             setup.era = Some(battle.era_id.clone());
             setup.seed = battle.seed as u32;
@@ -657,7 +656,9 @@ pub(super) fn run(args: &[String]) -> Result<()> {
         (row_us, nudged_tick, host_nudged),
         &check_wall_ms,
         &away,
-        gc.as_ref().zip(gc_side_for_team).map(|((state, _), map)| gc_agreement(&vnet, state, map)),
+        gc.as_ref()
+            .zip(gc_side_for_team)
+            .map(|((state, _), map)| gc_agreement(&vnet, state, map)),
     )
 }
 

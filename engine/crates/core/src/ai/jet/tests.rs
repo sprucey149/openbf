@@ -810,7 +810,12 @@ fn abandoned_hover_attack_drops_to_the_deck_after_wall_contact() {
 #[test]
 fn hops_and_hover_attacks_stay_inside_the_boundary() {
     // Inside: x <= 5 (a strip far wider than the hop's spread along z).
-    let strip = [[-500.0, -500.0], [-500.0, 500.0], [5.0, 500.0], [5.0, -500.0]];
+    let strip = [
+        [-500.0, -500.0],
+        [-500.0, 500.0],
+        [5.0, 500.0],
+        [5.0, -500.0],
+    ];
     for hover in [false, true] {
         for tick in 1..40 {
             let (mut sim, h) = sim(hover);
@@ -828,7 +833,12 @@ fn hops_and_hover_attacks_stay_inside_the_boundary() {
     }
     let (mut sim, h) = sim(true);
     // Inside: z >= -15; the contact stands at z = -30.
-    sim.boundary.add_shape(&[[-500.0, -15.0], [-500.0, 500.0], [500.0, 500.0], [500.0, -15.0]]);
+    sim.boundary.add_shape(&[
+        [-500.0, -15.0],
+        [-500.0, 500.0],
+        [500.0, 500.0],
+        [500.0, -15.0],
+    ]);
     assert!(sim.boundary.outside(0.0, -30.0) && !sim.boundary.outside(0.0, 0.0));
     let mut st = AiState::default();
     engage(&mut sim, &mut st, 30.0);

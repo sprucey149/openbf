@@ -52,10 +52,7 @@ impl GcRound {
             let (id, def) = battle.per_side_bonus[gc_side as usize].as_ref()?;
             TeamBonusConfig::from_id_and_params(id, &def.params)
         };
-        let bonuses = [
-            to_bonus(gc_side_for_team[0]),
-            to_bonus(gc_side_for_team[1]),
-        ];
+        let bonuses = [to_bonus(gc_side_for_team[0]), to_bonus(gc_side_for_team[1])];
         let allowed_units = [
             battle.per_side_units[gc_side_for_team[0] as usize].clone(),
             battle.per_side_units[gc_side_for_team[1] as usize].clone(),
@@ -372,8 +369,20 @@ pub fn class_role_for_name(class_name: &str) -> &'static str {
 /// Name parts of the basic trooper classes (BF1 and BF2 sides and natives),
 /// the free GC "soldier" (cost 0 on the PS2, purchase_unit main pc 38).
 const BASIC_INFANTRY: &[&str] = &[
-    "basic", "rifleman", "soldier", "trooper", "battledroid", "defender", "rider",
-    "geonosian", "gamorrean", "jawa", "tusken", "wampa", "wok_inf", "ewk_inf",
+    "basic",
+    "rifleman",
+    "soldier",
+    "trooper",
+    "battledroid",
+    "defender",
+    "rider",
+    "geonosian",
+    "gamorrean",
+    "jawa",
+    "tusken",
+    "wampa",
+    "wok_inf",
+    "ewk_inf",
 ];
 
 /// Filter a `MissionDef`'s team class rosters by each team's unlocked GC unit roles (§4.6).
@@ -562,8 +571,12 @@ mod tests {
         assert_eq!(round.team_for_gc_side(1), 0);
 
         let mut sim = Sim::empty(1);
-        sim.spawn(&core::unit::UnitSpec::player_in_slot(0, 0, glam::Vec3::ZERO))
-            .unwrap();
+        sim.spawn(&core::unit::UnitSpec::player_in_slot(
+            0,
+            0,
+            glam::Vec3::ZERO,
+        ))
+        .unwrap();
         sim.open_spawn_screens(0, true);
         assert_eq!(sim.spawn_stage[0], core::sim::SpawnStage::Side);
         assign_gc_player_team(&mut sim, 0, 1);
@@ -621,7 +634,9 @@ mod tests {
     #[test]
     fn gc_bonus_lines_resolve_in_a_real_bf2_bank() {
         let (mut round, mut walk) = announcing(["rep", "cis"], false);
-        walk.sim.team_bonuses.activate(0, TeamBonusConfig::SensorArray);
+        walk.sim
+            .team_bonuses
+            .activate(0, TeamBonusConfig::SensorArray);
         walk.sim.team_bonuses.activate(
             1,
             TeamBonusConfig::from_id_and_params("leader", &BTreeMap::new()).unwrap(),
@@ -632,7 +647,10 @@ mod tests {
         let first = round.maybe_announce_bonuses(&mut walk);
         assert_eq!(
             first,
-            ["team_bonus_sensor_array_us_rep", "team_bonus_leader_them_rep"]
+            [
+                "team_bonus_sensor_array_us_rep",
+                "team_bonus_leader_them_rep"
+            ]
         );
         assert!(round.maybe_announce_bonuses(&mut walk).is_empty());
         // A bonus activated later is announced when it appears.
@@ -687,7 +705,14 @@ mod tests {
     #[test]
     fn gc_bonus_lines_on_bf1_maps_use_bf1_lines() {
         let (mut round, mut walk) = announcing(["rep", "cis"], true);
-        for id in ["sabotage", "bacta_tanks", "leader", "sensor_array", "garrison", "supplies"] {
+        for id in [
+            "sabotage",
+            "bacta_tanks",
+            "leader",
+            "sensor_array",
+            "garrison",
+            "supplies",
+        ] {
             let cfg = TeamBonusConfig::from_id_and_params(id, &BTreeMap::new()).unwrap();
             walk.sim.team_bonuses.activate(1, cfg);
         }

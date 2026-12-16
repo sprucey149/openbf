@@ -234,7 +234,9 @@ fn rocket_classes_reach_the_mesh_and_the_pixels() {
                     renderer.render(&camera, &[], [0.0, 0.0, 0.0, 1.0]).unwrap();
                     let (rgba, _, _) = renderer.capture_rgba().unwrap();
                     bright.push(
-                        rgba.as_chunks::<4>().0.iter()
+                        rgba.as_chunks::<4>()
+                            .0
+                            .iter()
                             .filter(|p| p[2] > 150 && i16::from(p[2]) - i16::from(p[0]) > 40)
                             .count(),
                     );
@@ -307,7 +309,9 @@ fn rocket_classes_reach_the_mesh_and_the_pixels() {
                 }
                 let changed = |a: usize, b: usize| {
                     frames[a]
-                        .as_chunks::<4>().0.iter()
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .zip(frames[b].as_chunks::<4>().0)
                         .enumerate()
                         .filter(|(i, (a, b))| {

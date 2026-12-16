@@ -11,8 +11,8 @@
 //! back after an unplug returns to the seat that waits for it. Generic over the pad id so it
 //! tests without hardware.
 
-use core::fmath::FloatExt;
 use crate::profile::{Profile, Store, NAME_LIMIT};
+use core::fmath::FloatExt;
 use input::owners::PadOwners;
 use ui::shell_feel::MenuSound;
 use ui::shell_ps2::profiles::{Page, Picker, Target};

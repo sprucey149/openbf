@@ -731,27 +731,66 @@ fn show_json_line(p: &str, head: &Value, end: &Value, mc: Option<usize>, pr: &Pr
         ),
         format!("\"cheats\": [{}]", cheats.join(", ")),
         format!("\"main_class\": {mc_s}"),
-        format!("\"minutes\": {}", crate::json::num::float_json_plain(pr.minutes)),
+        format!(
+            "\"minutes\": {}",
+            crate::json::num::float_json_plain(pr.minutes)
+        ),
         format!("\"kills\": {}", pr.kills),
         format!("\"deaths\": {}", pr.deaths),
         format!("\"kd\": {}", crate::json::num::float_json_plain(pr.kd)),
-        format!("\"kills_min\": {}", crate::json::num::float_json_plain(pr.kills_min)),
+        format!(
+            "\"kills_min\": {}",
+            crate::json::num::float_json_plain(pr.kills_min)
+        ),
         format!("\"shots\": {}", pr.shots),
         format!("\"hits\": {}", pr.hits),
         format!("\"acc\": {}", crate::json::num::float_json_plain(pr.acc)),
-        format!("\"sight_hit_s\": {}", crate::json::num::float_json_plain(pr.sight_hit_s)),
+        format!(
+            "\"sight_hit_s\": {}",
+            crate::json::num::float_json_plain(pr.sight_hit_s)
+        ),
         format!("\"sight_hit_n\": {}", pr.sight_hit_n),
-        format!("\"sight_conv\": {}", crate::json::num::float_json_plain(pr.sight_conv)),
+        format!(
+            "\"sight_conv\": {}",
+            crate::json::num::float_json_plain(pr.sight_conv)
+        ),
         format!("\"lives\": {}", pr.lives),
-        format!("\"life_s\": {}", crate::json::num::float_json_plain(pr.life_s)),
-        format!("\"taken_min\": {}", crate::json::num::float_json_plain(pr.taken_min)),
-        format!("\"dist_min\": {}", crate::json::num::float_json_plain(pr.dist_min)),
-        format!("\"strafe_min\": {}", crate::json::num::float_json_plain(pr.strafe_min)),
-        format!("\"strafe_share\": {}", crate::json::num::float_json_plain(pr.strafe_share)),
-        format!("\"crouch_min\": {}", crate::json::num::float_json_plain(pr.crouch_min)),
-        format!("\"crouch_share\": {}", crate::json::num::float_json_plain(pr.crouch_share)),
-        format!("\"prone_min\": {}", crate::json::num::float_json_plain(pr.prone_min)),
-        format!("\"prone_share\": {}", crate::json::num::float_json_plain(pr.prone_share)),
+        format!(
+            "\"life_s\": {}",
+            crate::json::num::float_json_plain(pr.life_s)
+        ),
+        format!(
+            "\"taken_min\": {}",
+            crate::json::num::float_json_plain(pr.taken_min)
+        ),
+        format!(
+            "\"dist_min\": {}",
+            crate::json::num::float_json_plain(pr.dist_min)
+        ),
+        format!(
+            "\"strafe_min\": {}",
+            crate::json::num::float_json_plain(pr.strafe_min)
+        ),
+        format!(
+            "\"strafe_share\": {}",
+            crate::json::num::float_json_plain(pr.strafe_share)
+        ),
+        format!(
+            "\"crouch_min\": {}",
+            crate::json::num::float_json_plain(pr.crouch_min)
+        ),
+        format!(
+            "\"crouch_share\": {}",
+            crate::json::num::float_json_plain(pr.crouch_share)
+        ),
+        format!(
+            "\"prone_min\": {}",
+            crate::json::num::float_json_plain(pr.prone_min)
+        ),
+        format!(
+            "\"prone_share\": {}",
+            crate::json::num::float_json_plain(pr.prone_share)
+        ),
     ];
     format!("{{{}}}", items.join(", "))
 }

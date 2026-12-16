@@ -396,7 +396,9 @@ pub fn allowed_classes(env: &Env, root: &Path) -> BTreeSet<String> {
         } else {
             format!("; oracle={ap}")
         };
-        ok.extend(oracle_declared(&(declares_of(&committed_card(&cid, root)) + &extra)));
+        ok.extend(oracle_declared(
+            &(declares_of(&committed_card(&cid, root)) + &extra),
+        ));
     }
     ok
 }
@@ -426,7 +428,16 @@ const WRAPPERS: [&str; 6] = ["sudo", "env", "command", "time", "nohup", "flock"]
 /// Plain readers: a command made only of these may name the hook folder or
 /// its install (grep, git log, a commit message) without being refused.
 const READERS: [&str; 10] = [
-    "grep", "egrep", "fgrep", "rg", "cat", "head", "tail", "wc", "sha256sum", "cmp",
+    "grep",
+    "egrep",
+    "fgrep",
+    "rg",
+    "cat",
+    "head",
+    "tail",
+    "wc",
+    "sha256sum",
+    "cmp",
 ];
 const GIT_READS: [&str; 6] = ["log", "show", "diff", "status", "grep", "commit"];
 
@@ -455,7 +466,9 @@ fn only_reads(cmd: &str, segments: &Regex) -> bool {
         if verb == "git" {
             // No global options (-c, -C): the first word is the subcommand.
             let opens = ["--output", "-O", "--open-files-in-pager", "--ext-diff"];
-            return args.first().is_some_and(|s| GIT_READS.contains(&s.as_str()))
+            return args
+                .first()
+                .is_some_and(|s| GIT_READS.contains(&s.as_str()))
                 && !args.iter().any(|a| opens.iter().any(|o| a.starts_with(o)));
         }
         // rg --pre runs a program on each file.
@@ -592,7 +605,8 @@ pub fn bash_hits(cmd: &str, cwd: Option<&str>) -> Vec<(String, String)> {
     }
     // A job never replaces a hook binary or pin, by name or by install (an
     // emptied env var would pass run()). Read-only commands may name them.
-    if (cmd.contains("openbf-hooks") || rx.install.is_match(cmd)) && !only_reads(cmd, &rx.segments) {
+    if (cmd.contains("openbf-hooks") || rx.install.is_match(cmd)) && !only_reads(cmd, &rx.segments)
+    {
         hits.push((
             "guards".into(),
             "the installed hook binary (oracle-guard install, openbf-hooks)".into(),
@@ -664,7 +678,11 @@ pub fn bash_hits(cmd: &str, cwd: Option<&str>) -> Vec<(String, String)> {
                 }
             }
         } else if verb == "git" && !args.is_empty() {
-            let sub = args.iter().find(|a| !a.starts_with('-')).map(String::as_str).unwrap_or("");
+            let sub = args
+                .iter()
+                .find(|a| !a.starts_with('-'))
+                .map(String::as_str)
+                .unwrap_or("");
             if GIT_WRITES.contains(&sub) {
                 for a in args {
                     hit(&mut hits, a);
@@ -679,7 +697,9 @@ pub fn bash_hits(cmd: &str, cwd: Option<&str>) -> Vec<(String, String)> {
         }
     }
     let mut seen = BTreeSet::new();
-    hits.into_iter().filter(|h| seen.insert(h.clone())).collect()
+    hits.into_iter()
+        .filter(|h| seen.insert(h.clone()))
+        .collect()
 }
 
 /// A malformed payload (a field of the wrong type).
@@ -690,7 +710,10 @@ fn field<'a>(v: &'a serde_json::Value, k: &str) -> Option<&'a serde_json::Value>
     v.get(k).filter(|x| !x.is_null())
 }
 
-fn opt_str<'a>(v: Option<&'a serde_json::Value>, what: &str) -> Result<Option<&'a str>, BadPayload> {
+fn opt_str<'a>(
+    v: Option<&'a serde_json::Value>,
+    what: &str,
+) -> Result<Option<&'a str>, BadPayload> {
     match v {
         None => Ok(None),
         Some(serde_json::Value::String(s)) => Ok(Some(s)),
@@ -922,7 +945,11 @@ oracle-guard install [--tree WORKTREE]            copy this binary into the tree
 fn git_dir(tree: &Path, flag: &str) -> Result<PathBuf> {
     let out = crate::util::git(
         tree,
-        &["rev-parse".into(), "--path-format=absolute".into(), flag.into()],
+        &[
+            "rev-parse".into(),
+            "--path-format=absolute".into(),
+            flag.into(),
+        ],
     )?;
     let p = PathBuf::from(out.trim());
     Ok(p.canonicalize().unwrap_or(p))
@@ -944,12 +971,18 @@ pub fn hook_paths(tree: &Path) -> Result<(PathBuf, PathBuf)> {
     let id = if gd == common {
         "main".to_string()
     } else {
-        format!("wt-{}", gd.file_name().unwrap_or_default().to_string_lossy())
+        format!(
+            "wt-{}",
+            gd.file_name().unwrap_or_default().to_string_lossy()
+        )
     };
     let bin = gd
         .join("openbf-hooks")
         .join(format!("xtask{}", std::env::consts::EXE_SUFFIX));
-    let pin = common.join("openbf-hooks").join("pins").join(format!("{id}.sha256"));
+    let pin = common
+        .join("openbf-hooks")
+        .join("pins")
+        .join(format!("{id}.sha256"));
     Ok((bin, pin))
 }
 
@@ -981,7 +1014,10 @@ pub fn prune_pins(common: &Path) -> Result<Vec<String>> {
     let mut gone = Vec::new();
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
-        let Some(wt) = name.strip_prefix("wt-").and_then(|n| n.strip_suffix(".sha256")) else {
+        let Some(wt) = name
+            .strip_prefix("wt-")
+            .and_then(|n| n.strip_suffix(".sha256"))
+        else {
             continue;
         };
         if !wt.is_empty() && !common.join("worktrees").join(wt).is_dir() {
@@ -1045,11 +1081,7 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
                 .unwrap_or_else(crate::util::repo_root);
             match changed_by_class(&tree, &pos[0]) {
                 Ok(r) => {
-                    let j = J::Obj(
-                        r.iter()
-                            .map(|(k, v)| (k.clone(), J::strs(v)))
-                            .collect(),
-                    );
+                    let j = J::Obj(r.iter().map(|(k, v)| (k.clone(), J::strs(v))).collect());
                     println!("{}", j.dumps(Some(1), false));
                     Ok(if r.is_empty() { 0 } else { 1 })
                 }
@@ -1072,7 +1104,9 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
             // The installed binary is the hook itself: class guards.
             let env = process_env();
             if active(&env) && !allowed_classes(&env, &root).contains("guards") {
-                eprintln!("oracle-guard: an agent job may not replace the hook binary (class guards)");
+                eprintln!(
+                    "oracle-guard: an agent job may not replace the hook binary (class guards)"
+                );
                 return Ok(1);
             }
             // The pins live in main's git dir: install only from main's tree.
@@ -1100,6 +1134,8 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
             }
             Ok(0)
         }
-        _ => usage(format!("unknown oracle-guard command {cmd}\nusage:\n{HELP}")),
+        _ => usage(format!(
+            "unknown oracle-guard command {cmd}\nusage:\n{HELP}"
+        )),
     }
 }

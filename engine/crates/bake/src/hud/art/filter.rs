@@ -29,7 +29,9 @@ fn axis(len: usize, scale: usize) -> Vec<Axis> {
 
 pub(super) fn upsample(rgba: &[u8], width: usize, height: usize, scale: usize) -> Vec<u8> {
     let source: Vec<_> = rgba
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|p| {
             let a = f32::from(p[3]) / 255.0;
             [

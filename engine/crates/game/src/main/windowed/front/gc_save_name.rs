@@ -190,7 +190,11 @@ mod tests {
         assert_eq!(gc.save_id.as_deref(), Some("Bespin"));
         rename_save(&mut gc, &mut ui, &dir, "Kamino", "bespin");
         assert!(file("Kamino"));
-        assert!(ui.status_message.as_deref().unwrap().contains("already exists"));
+        assert!(ui
+            .status_message
+            .as_deref()
+            .unwrap()
+            .contains("already exists"));
         // Renaming the campaign's own save follows it.
         rename_save(&mut gc, &mut ui, &dir, "Bespin", "Yavin");
         assert_eq!(gc.save_id.as_deref(), Some("Yavin"));

@@ -256,14 +256,22 @@ impl StockCatalogs {
     }
 
     pub fn lvl(&self, target: &TargetRef) -> Option<&CatalogLvl> {
-        self.get(target.game, target.platform)?.by_path(&target.path)
+        self.get(target.game, target.platform)?
+            .by_path(&target.path)
     }
 
     fn files() -> Vec<String> {
         let mut out = Vec::new();
         for game in [SourceGame::Bf1, SourceGame::Bf2] {
-            for platform in [SourcePlatform::Pc, SourcePlatform::Ps2, SourcePlatform::Xbox] {
-                out.push(format!("{CATALOG_DIR}/{}", StockCatalog::file_name(game, platform)));
+            for platform in [
+                SourcePlatform::Pc,
+                SourcePlatform::Ps2,
+                SourcePlatform::Xbox,
+            ] {
+                out.push(format!(
+                    "{CATALOG_DIR}/{}",
+                    StockCatalog::file_name(game, platform)
+                ));
             }
         }
         out.push(format!("{CATALOG_DIR}/{STOCK_BAKE_FILE}"));

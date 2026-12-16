@@ -187,8 +187,8 @@ mod tests {
     // installs see the same data key.
     #[test]
     fn embedded_corrections_match_files_in_stamp_order() {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../manifest/data/gameplay/corrections-v1");
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../manifest/data/gameplay/corrections-v1");
         let names: Vec<&str> = embedded_corrections().map(|(name, _)| name).collect();
         assert_eq!(
             names,
@@ -203,7 +203,10 @@ mod tests {
         );
         for (name, body) in embedded_corrections() {
             let disk = std::fs::read(dir.join(name)).unwrap();
-            assert!(body.as_bytes() == disk.as_slice(), "{name} differs from disk");
+            assert!(
+                body.as_bytes() == disk.as_slice(),
+                "{name} differs from disk"
+            );
         }
     }
 

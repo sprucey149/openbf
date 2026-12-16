@@ -312,8 +312,7 @@ impl ExecCtx {
                         break;
                     };
                     for args in steps {
-                        if self.cancel.load(Ordering::SeqCst)
-                            || abort_batch.load(Ordering::SeqCst)
+                        if self.cancel.load(Ordering::SeqCst) || abort_batch.load(Ordering::SeqCst)
                         {
                             return;
                         }
@@ -643,7 +642,13 @@ pub fn run_setup_with(
     }
     let bake_record = baked.record;
     let Some(base_game_bin) = base_game_bin else {
-        keep_outputs(&ctx, opts, &trees.out_dir, &missions_dir, bake_record.as_ref())?;
+        keep_outputs(
+            &ctx,
+            opts,
+            &trees.out_dir,
+            &missions_dir,
+            bake_record.as_ref(),
+        )?;
         let elapsed = started.elapsed().as_secs();
         ctx.log(&format!(
             "Bake only: done in {:02}:{:02}; no game written",
@@ -679,7 +684,13 @@ pub fn run_setup_with(
         extras.replacements.as_deref(),
         &temp.dir,
     )?;
-    keep_outputs(&ctx, opts, &trees.out_dir, &missions_dir, bake_record.as_ref())?;
+    keep_outputs(
+        &ctx,
+        opts,
+        &trees.out_dir,
+        &missions_dir,
+        bake_record.as_ref(),
+    )?;
 
     // Drop temp workspace explicitly so cleanup errors (if any) happen before "Setup complete".
     drop(temp);
@@ -781,10 +792,7 @@ fn keep_outputs(
 /// systems. Never through a link: that folder belongs to someone else.
 pub(crate) fn move_tree(src: &Path, dst: &Path) -> Result<()> {
     if dst.is_symlink() {
-        bail!(
-            "{} is a link; give a folder of your own",
-            dst.display()
-        );
+        bail!("{} is a link; give a folder of your own", dst.display());
     }
     match std::fs::remove_dir_all(dst) {
         Ok(()) => {}

@@ -508,11 +508,7 @@ pub fn unresolved_class_baseline(
         return Ok(None);
     }
     for scene in [&*reference, &*source] {
-        let leaf = scene
-            .doc
-            .get("leaf")
-            .and_then(Value::as_arr)
-            .unwrap_or(&[]);
+        let leaf = scene.doc.get("leaf").and_then(Value::as_arr).unwrap_or(&[]);
         let grass = scene
             .doc
             .get("foliage")
@@ -801,13 +797,8 @@ pub fn compare_map(
                 let (collision_points, triangles) =
                     ref_scene.collision_samples(&geometry, samples)?;
                 let entry = if collision_points.is_empty() {
-                    let visual = visual_only_cert(
-                        &ref_surface,
-                        &src_surface,
-                        tolerance,
-                        max_cells,
-                        true,
-                    )?;
+                    let visual =
+                        visual_only_cert(&ref_surface, &src_surface, tolerance, max_cells, true)?;
                     PrimaryCacheEntry {
                         ref_surface,
                         src_surface,
@@ -1287,7 +1278,10 @@ pub fn compare_map(
                 .map(|(i, _)| i)
                 .collect();
             let art_delta: Vec<f64> = art_chosen.iter().map(|&i| cached.art_d[i]).collect();
-            row.set("render_to_reference_samples", Value::Int(art_chosen.len() as i64));
+            row.set(
+                "render_to_reference_samples",
+                Value::Int(art_chosen.len() as i64),
+            );
             row.set("render_to_reference_max_m", max_opt(&art_delta));
             row.set(
                 "render_to_reference_p95_m",
@@ -1301,7 +1295,10 @@ pub fn compare_map(
                 .iter()
                 .map(|&i| cached.reverse_delta[i])
                 .collect();
-            row.set("render_to_collision_residual_increase_max_m", max_opt(&rev_play));
+            row.set(
+                "render_to_collision_residual_increase_max_m",
+                max_opt(&rev_play),
+            );
             row.set(
                 "render_to_collision_samples_regressed",
                 Value::Int(rev_play.iter().filter(|&&d| d > tolerance).count() as i64),

@@ -19,9 +19,12 @@ pub fn dependency_problems_val(receipt: &Value) -> Vec<String> {
     if !matches!(status, Some("pass" | "offender" | "unmeasured")) {
         errors.push("invalid terrain dependency status".to_string());
     }
-    let tiers_ok = receipt.get("tiers").and_then(Value::as_arr).is_some_and(|a| {
-        a.len() == 2 && a[0].as_str() == Some("ps2") && a[1].as_str() == Some("pc")
-    });
+    let tiers_ok = receipt
+        .get("tiers")
+        .and_then(Value::as_arr)
+        .is_some_and(|a| {
+            a.len() == 2 && a[0].as_str() == Some("ps2") && a[1].as_str() == Some("pc")
+        });
     if !tiers_ok {
         errors.push("terrain dependencies omit a texture tier".to_string());
     }
@@ -96,11 +99,13 @@ pub fn dependency_problems_val(receipt: &Value) -> Vec<String> {
         let st_ok = matches!(st_val, Some("pass" | "offender" | "unmeasured"));
         let comp_val = row.get("complete").and_then(Value::as_bool);
         let reason_ok = row.get("reason").and_then(Value::as_str).is_some();
-        let tier_ok = matches!(row.get("tier"), None | Some(Value::Null) | Some(Value::Str(_)))
-            && row
-                .get("tier")
-                .and_then(Value::as_str)
-                .is_none_or(|t| t == "ps2" || t == "pc");
+        let tier_ok = matches!(
+            row.get("tier"),
+            None | Some(Value::Null) | Some(Value::Str(_))
+        ) && row
+            .get("tier")
+            .and_then(Value::as_str)
+            .is_none_or(|t| t == "ps2" || t == "pc");
         if let Some(cv) = comp_val {
             if row.as_obj().is_none() || !kind_ok || !st_ok || !reason_ok || !tier_ok {
                 errors.push("invalid terrain dependency record".to_string());
@@ -213,7 +218,10 @@ pub fn dependency_problems_val(receipt: &Value) -> Vec<String> {
         }
         let direct: Vec<&Value> = records
             .iter()
-            .filter(|r| r.as_obj().is_some() && r.get("kind").and_then(Value::as_str) == Some("far_geometry"))
+            .filter(|r| {
+                r.as_obj().is_some()
+                    && r.get("kind").and_then(Value::as_str) == Some("far_geometry")
+            })
             .collect();
         if direct.len() != usize::from(extra_far) {
             errors.push("missing or duplicate direct far geometry proof".to_string());
@@ -316,7 +324,9 @@ pub fn terrain_problems_val(receipt: &Value) -> Vec<String> {
                 errors.push(format!("invalid terrain {key}"));
             }
         }
-        let ident = row.get("reference_bytes_identical").and_then(Value::as_bool);
+        let ident = row
+            .get("reference_bytes_identical")
+            .and_then(Value::as_bool);
         if ident.is_none() {
             errors.push("invalid terrain byte-identity flag".to_string());
         }

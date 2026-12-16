@@ -459,14 +459,14 @@ mod idle;
 /// The LAN session (issue #168).
 #[path = "windowed/lan.rs"]
 mod lan;
+/// LAN Galactic Conquest on the galaxy pages (issue #168).
+#[path = "windowed/lan_gc.rs"]
+mod lan_gc;
 #[path = "windowed/load_notice.rs"]
 mod load_notice;
 /// The multiplayer pages and the lobby (issue #168).
 #[path = "windowed/lobby.rs"]
 mod lobby;
-/// LAN Galactic Conquest on the galaxy pages (issue #168).
-#[path = "windowed/lan_gc.rs"]
-mod lan_gc;
 #[path = "windowed/mouse.rs"]
 mod mouse;
 #[path = "windowed/spawn_feedback.rs"]
@@ -1567,8 +1567,7 @@ impl App {
             Err(e) => {
                 eprintln!("galactic battle setup failed: {e:#}");
                 if let Some(f) = self.front.as_mut() {
-                    f.menus.galactic.status_message =
-                        Some(format!("Battle could not start: {e}"));
+                    f.menus.galactic.status_message = Some(format!("Battle could not start: {e}"));
                 }
                 return;
             }
@@ -2695,9 +2694,7 @@ impl App {
         let front = self
             .front
             .get_or_insert_with(|| front::FrontShell::new(&assets_dir));
-        front
-            .menus
-            .open_page(ui::shell_ps2::Page::GalacticConquest);
+        front.menus.open_page(ui::shell_ps2::Page::GalacticConquest);
         if let Err(e) = gc.apply_battle_outcome(winner_side, &mut front.menus.galactic, &save_dir) {
             eprintln!("galactic outcome apply failed: {e}");
             front.menus.galactic.status_message = Some(format!("Outcome error: {e}"));

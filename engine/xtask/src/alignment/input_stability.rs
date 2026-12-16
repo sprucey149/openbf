@@ -482,7 +482,10 @@ pub fn snapshot_problems_val(snapshot: &Value, roots: &Roots) -> Vec<String> {
                 .get("sha256")
                 .and_then(Value::as_str)
                 .is_some_and(|s| s.len() == 64);
-            let link_ok = matches!(row.get("link"), None | Some(Value::Null) | Some(Value::Str(_)));
+            let link_ok = matches!(
+                row.get("link"),
+                None | Some(Value::Null) | Some(Value::Str(_))
+            );
             if p.is_absolute()
                 || p.components().any(|c| matches!(c, Component::ParentDir))
                 || !sha_ok
@@ -512,8 +515,7 @@ where
     if receipt.get("schema") != Some(&Value::Int(1))
         || receipt.get("status").and_then(Value::as_str) != Some("pass")
         || receipt.get("complete") != Some(&Value::Bool(true))
-        || receipt.get("method").and_then(Value::as_str)
-            != Some("full_content_and_stat_catalog_v1")
+        || receipt.get("method").and_then(Value::as_str) != Some("full_content_and_stat_catalog_v1")
     {
         return vec!["missing complete unchanged input receipt".into()];
     }
@@ -554,11 +556,7 @@ pub fn to_value<T: Serialize>(v: &T) -> Value {
         .expect("stability struct parses")
 }
 
-pub fn problems_val(
-    receipt: &Value,
-    reference: &Path,
-    cases: &[(String, PathBuf)],
-) -> Vec<String> {
+pub fn problems_val(receipt: &Value, reference: &Path, cases: &[(String, PathBuf)]) -> Vec<String> {
     let repo = crate::util::repo_root();
     problems_with_val(receipt, reference, cases, || source_snapshot_typed(&repo))
 }

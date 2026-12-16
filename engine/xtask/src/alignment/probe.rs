@@ -9,8 +9,8 @@ use crate::alignment::fmath_exact;
 use crate::alignment::known::{default_known_path, load_known_rows};
 use crate::alignment::scene::{load_surface, parse_transform_val, InstanceId, Scene};
 use crate::alignment::surface::{
-    placed, primitive_distance_val, primitive_samples_val, require_rigid, surface_samples,
-    Surface, Vec3,
+    placed, primitive_distance_val, primitive_samples_val, require_rigid, surface_samples, Surface,
+    Vec3,
 };
 use crate::json::{self, value::Value, Style};
 use crate::util;
@@ -439,7 +439,10 @@ pub fn measure_map(
             }
         }
         let mut row = Value::obj([
-            ("layer", Value::Str(reference.layer_names[identity.0].clone())),
+            (
+                "layer",
+                Value::Str(reference.layer_names[identity.0].clone()),
+            ),
             ("layer_ordinal", Value::Int(identity.0 as i64)),
             ("index", Value::Int(identity.1 as i64)),
             ("name", instance.get("name").cloned().unwrap_or(Value::Null)),
@@ -865,7 +868,10 @@ pub fn run_probe(args: Vec<String>) -> Result<i32> {
     }
     fs::write(
         &out_path,
-        format!("{}\n", json::to_string(&report, Style::indent(2).allow_nan())?),
+        format!(
+            "{}\n",
+            json::to_string(&report, Style::indent(2).allow_nan())?
+        ),
     )?;
 
     let fail = rows.iter().any(|r| {

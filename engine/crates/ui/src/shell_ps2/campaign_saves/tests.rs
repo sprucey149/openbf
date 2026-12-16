@@ -165,7 +165,13 @@ fn load_lists_saves_deletes_after_asking_and_shows_no_games() {
         m.campaign_save_options();
         assert_eq!(m.campaign_saves.step, SaveStep::Options);
         assert_eq!(m.campaign_saves.prompt(), Some("Cody"));
-        let labels: Vec<_> = m.stack().unwrap().rows.iter().map(|r| r.label.clone()).collect();
+        let labels: Vec<_> = m
+            .stack()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|r| r.label.clone())
+            .collect();
         assert_eq!(labels, ["Rename", "Delete", "Cancel"]);
         // Cancel and Back keep the list.
         press(&mut m, |i| i.up = true);
@@ -219,7 +225,12 @@ fn renaming_a_save_keeps_it_and_refuses_a_taken_name() {
     assert_eq!(pending.replace.as_deref(), Some("Cody"));
     // A name another save has is refused, and nothing is written.
     assert_eq!(m.campaign_save_named("rex".into()), None);
-    assert!(m.campaign_saves.message.as_deref().unwrap().contains("already exists"));
+    assert!(m
+        .campaign_saves
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("already exists"));
     assert_eq!(m.campaign_saves.pending, None);
     // A free name is written as a rename; the list stays, on the new name.
     m.campaign_save_options();

@@ -1463,8 +1463,8 @@ mod tests {
 
     #[test]
     fn donor_copies_list_the_pc_before_the_xbox_and_skip_missing_files() {
-        let dir = std::env::temp_dir()
-            .join(format!("openbf_launcher_donor_test_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("openbf_launcher_donor_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let pc = dir.join("_LVL_PC");
         let xbox = dir.join("_LVL_XBOX");

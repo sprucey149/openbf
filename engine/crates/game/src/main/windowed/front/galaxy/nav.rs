@@ -162,7 +162,8 @@ impl GalaxyNavState {
                     })
                     .collect();
                 if let Some(next_body) =
-                    self.stick.step(input.stick, cur_proj.screen_pos, &neighbours)
+                    self.stick
+                        .step(input.stick, cur_proj.screen_pos, &neighbours)
                 {
                     self.cursor_body = next_body.clone();
                     return Some(GalaxyNavEvent::CursorMoved(next_body));

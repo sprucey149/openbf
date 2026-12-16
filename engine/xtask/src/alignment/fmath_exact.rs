@@ -118,7 +118,10 @@ pub fn value_repr(v: &crate::json::Value) -> String {
             }
         }
         Value::Str(s) => crate::util::quote_repr(s),
-        Value::Arr(a) => format!("[{}]", a.iter().map(value_repr).collect::<Vec<_>>().join(", ")),
+        Value::Arr(a) => format!(
+            "[{}]",
+            a.iter().map(value_repr).collect::<Vec<_>>().join(", ")
+        ),
         Value::Obj(m) => format!(
             "{{{}}}",
             m.iter()

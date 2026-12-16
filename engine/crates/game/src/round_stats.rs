@@ -697,12 +697,7 @@ mod tests {
         let bots: Vec<_> = rows.iter().filter(|r| !r.human).map(|r| &r.name).collect();
         assert_eq!(bots.len(), bot_names.len());
         assert!(bots.iter().all(|n| bot_names.contains(n)), "{bots:?}");
-        let nemesis = &rex
-            .personal
-            .iter()
-            .find(|(l, _)| l == "Nemesis")
-            .unwrap()
-            .1;
+        let nemesis = &rex.personal.iter().find(|(l, _)| l == "Nemesis").unwrap().1;
         assert_eq!(nemesis, "Kai (1)");
         let board = scoreboard(sim, &r, w.player, &unit, ["A".into(), "B".into()], None);
         let board: Vec<_> = board.teams.iter().flat_map(|t| &t.rows).collect();

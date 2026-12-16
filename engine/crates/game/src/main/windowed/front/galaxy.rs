@@ -21,25 +21,25 @@ use super::gal::{
     PS2_GAL_FOV_Y_RAD,
 };
 
+#[path = "galaxy/card_ease.rs"]
+mod card_ease;
+#[path = "galaxy/lanes.rs"]
+mod lanes;
 #[path = "galaxy/nav.rs"]
 mod nav;
 #[path = "galaxy/pan.rs"]
 pub(super) mod pan;
-#[path = "galaxy/card_ease.rs"]
-mod card_ease;
 #[path = "galaxy/scene.rs"]
 mod scene;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
 #[path = "galaxy/sky.rs"]
 mod sky;
-#[path = "galaxy/units.rs"]
-mod units;
-#[path = "galaxy/lanes.rs"]
-mod lanes;
 #[cfg(test)]
 #[path = "galaxy/tests.rs"]
 mod tests;
+#[path = "galaxy/units.rs"]
+mod units;
 
 pub(super) use lanes::{project_lanes_with_positions, ProjectedLane};
 #[allow(unused_imports)]
@@ -48,8 +48,24 @@ pub(super) use showcase::GalaxyShowcase;
 
 /// All planet, moon, and station globe instances in `bf2_gal1`.
 const ALL_PLANET_GLOBES: &[&str] = &[
-    "cor", "dag", "dea", "end", "end_giant", "fel", "geo", "hot", "kam", "kas", "mus", "myg",
-    "nab", "pol", "tat", "uta", "yav", "yav_giant",
+    "cor",
+    "dag",
+    "dea",
+    "end",
+    "end_giant",
+    "fel",
+    "geo",
+    "hot",
+    "kam",
+    "kas",
+    "mus",
+    "myg",
+    "nab",
+    "pol",
+    "tat",
+    "uta",
+    "yav",
+    "yav_giant",
 ];
 
 /// Orbital ship marker instances in `bf2_gal1`.
@@ -230,7 +246,10 @@ pub(super) struct GalaxyView {
 /// How many sites the planet screen lists for `body` (its list shows, and
 /// the globe frames beside it, from two).
 pub(super) fn listed_sites(body: &Body) -> usize {
-    body.sites.values().filter(|s| super::galactic::site_is_listed(s)).count()
+    body.sites
+        .values()
+        .filter(|s| super::galactic::site_is_listed(s))
+        .count()
 }
 
 /// A map camera at `offset` from `target`, looking at it and pitched down
@@ -384,7 +403,12 @@ pub(super) fn frame_globe(
             let Some(q) = project_world_to_screen(&cam, p, viewport) else {
                 continue;
             };
-            b = [b[0].fmin(q[0]), b[1].fmin(q[1]), b[2].fmax(q[0]), b[3].fmax(q[1])];
+            b = [
+                b[0].fmin(q[0]),
+                b[1].fmin(q[1]),
+                b[2].fmax(q[0]),
+                b[3].fmax(q[1]),
+            ];
         }
         if b[0] > b[2] {
             break;
@@ -504,7 +528,10 @@ pub(super) fn project_bodies_with_positions(
         let Some(screen_pos) = project_world_to_screen(camera, world_pos, viewport) else {
             continue;
         };
-        let fleets = state.fleets.get(body_id).map_or([false, false], |f| f.sides);
+        let fleets = state
+            .fleets
+            .get(body_id)
+            .map_or([false, false], |f| f.sides);
         out.push(ProjectedBody {
             body_id: body_id.clone(),
             kind: body.kind,
@@ -527,9 +554,10 @@ pub(super) fn project_beacons_with_positions(
     ring_radius_px: f32,
     viewport: [f32; 2],
 ) -> Vec<ProjectedSiteBeacon> {
-    let (Some(body), Some(&body_world)) =
-        (state.galaxy.bodies.get(body_id), body_positions.get(body_id))
-    else {
+    let (Some(body), Some(&body_world)) = (
+        state.galaxy.bodies.get(body_id),
+        body_positions.get(body_id),
+    ) else {
         return Vec::new();
     };
     let Some(center_px) = project_world_to_screen(camera, body_world, viewport) else {
@@ -846,10 +874,12 @@ impl GalaxyView {
             } else if key == "gal_prp_galaxy" {
                 collect_range(&gpu.draws, range.clone(), &mut galaxy_draws);
             } else if let Some(stem) = key.strip_suffix("_system") {
-                let grp = systems.entry(stem.to_owned()).or_insert_with(|| ModelGroup {
-                    center,
-                    draws: Vec::new(),
-                });
+                let grp = systems
+                    .entry(stem.to_owned())
+                    .or_insert_with(|| ModelGroup {
+                        center,
+                        draws: Vec::new(),
+                    });
                 collect_range(&gpu.draws, range.clone(), &mut grp.draws);
             } else if ORBITAL_PROPS.contains(&key.as_str()) {
                 let grp = orbital_props.entry(key).or_insert_with(|| ModelGroup {
@@ -1120,7 +1150,11 @@ impl GalaxyView {
         let spin = if spin_rate == 0.0 && tilt == 0.0 {
             Mat4::IDENTITY
         } else {
-            let angle = if spin_rate == 0.0 { 0.0 } else { self.spin_angle };
+            let angle = if spin_rate == 0.0 {
+                0.0
+            } else {
+                self.spin_angle
+            };
             Mat4::from_translation(group.center)
                 * Mat4::from_rotation_x(tilt)
                 * Mat4::from_rotation_y(angle)
@@ -1140,7 +1174,11 @@ impl GalaxyView {
         self.camera = if dt <= 0.0 {
             target_cam
         } else {
-            lerp_camera(self.camera, target_cam, 1.0 - (-dt * CAMERA_LERP_SPEED).exp())
+            lerp_camera(
+                self.camera,
+                target_cam,
+                1.0 - (-dt * CAMERA_LERP_SPEED).exp(),
+            )
         };
 
         let mut draws = Vec::new();
@@ -1355,7 +1393,12 @@ impl GalaxyView {
     }
 
     pub(super) fn project_lanes(&self, state: &GcState, viewport: [f32; 2]) -> Vec<ProjectedLane> {
-        project_lanes_with_positions(&self.camera, state, &self.body_positions_map(state), viewport)
+        project_lanes_with_positions(
+            &self.camera,
+            state,
+            &self.body_positions_map(state),
+            viewport,
+        )
     }
 
     pub(super) fn pick_body_at(

@@ -29,8 +29,14 @@ fn floats() -> Vec<f64> {
 
 fn value_fixture() -> Value {
     Value::obj([
-        ("z", Value::Arr(floats().into_iter().map(Value::Float).collect())),
-        ("big", Value::BigInt("9999999999999999538762658202121142272".into())),
+        (
+            "z",
+            Value::Arr(floats().into_iter().map(Value::Float).collect()),
+        ),
+        (
+            "big",
+            Value::BigInt("9999999999999999538762658202121142272".into()),
+        ),
         ("bigger", Value::BigInt(format!("-1{}", "0".repeat(50)))),
         (
             "i",
@@ -278,24 +284,40 @@ fn value_writes_every_style() {
 #[test]
 fn plain_rust_styles_and_escaping() {
     let v = Value::obj([
-        ("z", Value::Arr(vec![
-            Value::Float(-0.0),
-            Value::Float(0.0),
-            Value::Float(1.0),
-            Value::Float(1e16),
-            Value::Float(1e-5),
-            Value::Float(0.1 + 0.2),
-        ])),
-        ("big", Value::BigInt("9999999999999999538762658202121142272".into())),
-        ("i", Value::Arr(vec![Value::Int(i64::MIN), Value::Int(i64::MAX), Value::Int(0)])),
+        (
+            "z",
+            Value::Arr(vec![
+                Value::Float(-0.0),
+                Value::Float(0.0),
+                Value::Float(1.0),
+                Value::Float(1e16),
+                Value::Float(1e-5),
+                Value::Float(0.1 + 0.2),
+            ]),
+        ),
+        (
+            "big",
+            Value::BigInt("9999999999999999538762658202121142272".into()),
+        ),
+        (
+            "i",
+            Value::Arr(vec![
+                Value::Int(i64::MIN),
+                Value::Int(i64::MAX),
+                Value::Int(0),
+            ]),
+        ),
         ("empty", Value::Arr(vec![])),
         ("eo", Value::Obj(vec![])),
         ("s", Value::Str(SPECIAL.into())),
-        ("floatkeys", Value::obj([
-            ("10.5", Value::Int(1)),
-            ("9.25", Value::Int(2)),
-            ("-1.5", Value::Null),
-        ])),
+        (
+            "floatkeys",
+            Value::obj([
+                ("10.5", Value::Int(1)),
+                ("9.25", Value::Int(2)),
+                ("-1.5", Value::Null),
+            ]),
+        ),
         ("\u{e9}", Value::Bool(true)),
         ("A", Value::Null),
     ]);
@@ -307,12 +329,18 @@ fn plain_rust_styles_and_escaping() {
         "{compact}"
     );
     assert!(compact.contains("\"\u{e9}\":true"), "{compact}");
-    assert!(compact.contains("9999999999999999538762658202121142272"), "{compact}");
+    assert!(
+        compact.contains("9999999999999999538762658202121142272"),
+        "{compact}"
+    );
     assert!(compact.contains("\"empty\":[],\"eo\":{}"), "{compact}");
 
     // Plain lexicographical key sort (not numeric float-key order).
     let sorted = v.text(Style::compact().sorted()).unwrap();
-    assert!(sorted.contains("\"floatkeys\":{\"-1.5\":null,\"10.5\":1,\"9.25\":2}"), "{sorted}");
+    assert!(
+        sorted.contains("\"floatkeys\":{\"-1.5\":null,\"10.5\":1,\"9.25\":2}"),
+        "{sorted}"
+    );
     assert!(sorted.starts_with("{\"A\":null,"), "{sorted}");
 
     // Round-trip through exact Value::parse preserves every value.
@@ -323,7 +351,10 @@ fn plain_rust_styles_and_escaping() {
 #[test]
 fn nan_is_written_only_when_allowed() {
     let v = Value::obj([
-        ("n", Value::Arr(vec![Value::Float(f64::NAN), Value::Float(1.5)])),
+        (
+            "n",
+            Value::Arr(vec![Value::Float(f64::NAN), Value::Float(1.5)]),
+        ),
         ("i", Value::Float(f64::INFINITY)),
         ("m", Value::Float(f64::NEG_INFINITY)),
     ]);
@@ -658,7 +689,10 @@ fn committed_gameplay_json_is_in_writer_format() {
             out.push('\n');
         }
         if OLD_FORMAT.contains(&rel.as_str()) {
-            assert_ne!(out, raw, "{rel} is now in writer format; drop it from OLD_FORMAT");
+            assert_ne!(
+                out, raw,
+                "{rel} is now in writer format; drop it from OLD_FORMAT"
+            );
             // Same values either way: the writer's text reads back equal.
             assert_eq!(Value::parse(&out).unwrap(), parsed, "{rel}");
         } else {
@@ -764,17 +798,24 @@ fn p14_value_equivalence_proof_over_matrix() {
                     return;
                 }
                 let denom = x.abs().max(y.abs());
-                let rel = if denom == 0.0 { 0.0 } else { (x - y).abs() / denom };
+                let rel = if denom == 0.0 {
+                    0.0
+                } else {
+                    (x - y).abs() / denom
+                };
                 if rel > st.max_rel_err {
                     st.max_rel_err = rel;
                     st.max_rel_path = format!("{path}: {x} vs {y}");
                 }
                 if rel > 1e-9 {
-                    st.diffs.push(format!("{path}: float {x} != {y} (rel={rel:.3e})"));
+                    st.diffs
+                        .push(format!("{path}: float {x} != {y} (rel={rel:.3e})"));
                 }
             }
             (Value::Str(x), Value::Str(y)) => {
-                if in_components && x.len() == 64 && y.len() == 64
+                if in_components
+                    && x.len() == 64
+                    && y.len() == 64
                     && x.bytes().all(|c| c.is_ascii_hexdigit())
                     && y.bytes().all(|c| c.is_ascii_hexdigit())
                 {
@@ -788,7 +829,8 @@ fn p14_value_equivalence_proof_over_matrix() {
             }
             (Value::Arr(x), Value::Arr(y)) => {
                 if x.len() != y.len() {
-                    st.diffs.push(format!("{path}: arr len {} != {}", x.len(), y.len()));
+                    st.diffs
+                        .push(format!("{path}: arr len {} != {}", x.len(), y.len()));
                     return;
                 }
                 for (i, (p, q)) in x.iter().zip(y.iter()).enumerate() {
@@ -799,7 +841,8 @@ fn p14_value_equivalence_proof_over_matrix() {
                 let mx: BTreeMap<&str, &Value> = x.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 let my: BTreeMap<&str, &Value> = y.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 if mx.len() != my.len() {
-                    st.diffs.push(format!("{path}: obj len {} != {}", mx.len(), my.len()));
+                    st.diffs
+                        .push(format!("{path}: obj len {} != {}", mx.len(), my.len()));
                     return;
                 }
                 for (k, vx) in &mx {
@@ -833,18 +876,23 @@ fn p14_value_equivalence_proof_over_matrix() {
                         st.zero_gap_tie_witnesses += 1;
                         continue;
                     }
-                    let child_comp = in_components || matches!(*k, "components" | "digests" | "hashes");
+                    let child_comp =
+                        in_components || matches!(*k, "components" | "digests" | "hashes");
                     cmp_val(&format!("{path}.{k}"), vx, vy, st, child_comp);
                 }
             }
             _ => {
-                st.diffs.push(format!("{path}: type mismatch {a:?} vs {b:?}"));
+                st.diffs
+                    .push(format!("{path}: type mismatch {a:?} vs {b:?}"));
             }
         }
     }
 
     fn collect_json(dir: &Path, out: &mut Vec<PathBuf>) {
-        let mut ents: Vec<_> = std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).collect();
+        let mut ents: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
         ents.sort();
         for p in ents {
             if p.is_dir() {
@@ -908,7 +956,11 @@ fn p14_value_equivalence_proof_over_matrix() {
     let mut by_file: BTreeMap<String, usize> = BTreeMap::new();
     for d in &st.diffs {
         let f = d.split(':').next().unwrap_or(d);
-        let f = f.split(".json").next().map(|p| format!("{p}.json")).unwrap_or_else(|| f.to_string());
+        let f = f
+            .split(".json")
+            .next()
+            .map(|p| format!("{p}.json"))
+            .unwrap_or_else(|| f.to_string());
         *by_file.entry(f).or_insert(0) += 1;
     }
     for (f, n) in &by_file {

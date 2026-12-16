@@ -1491,12 +1491,16 @@ mod shadow_tests {
             r.render(&camera, &draws, [0.1, 0.1, 0.1, 1.]).unwrap();
             let (without, _, _) = r.capture_rgba().unwrap();
             let changed = with
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(without.as_chunks::<4>().0)
                 .filter(|(a, b)| a[..3] != b[..3])
                 .count();
             let ground = with
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(without.as_chunks::<4>().0)
                 .filter(|(a, b)| {
                     a[..3] != b[..3] && b[0] == b[1] && b[1] == b[2] && (185..=190).contains(&b[0])
@@ -1674,7 +1678,9 @@ mod local_light_tests {
         r.render(&camera, &draws, [0.0; 4]).unwrap();
         let after = r.capture_rgba().unwrap().0;
         assert!(after
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(before.as_chunks::<4>().0)
             .any(|(a, b)| a[0] > b[0] + 10 && a[0] > a[1]));
     }

@@ -217,16 +217,25 @@ mod tests {
     #[test]
     fn a_patch_carries_only_authored_changes_onto_other_values() {
         let pc = vec![
-            def("trooper", &[(1, "pc-speed"), (2, "a"), (2, "b"), (3, "tex")]),
+            def(
+                "trooper",
+                &[(1, "pc-speed"), (2, "a"), (2, "b"), (3, "tex")],
+            ),
             def("gone", &[]),
         ];
         let modded = vec![
-            def("trooper", &[(1, "pc-speed"), (2, "a"), (2, "c"), (4, "new")]),
+            def(
+                "trooper",
+                &[(1, "pc-speed"), (2, "a"), (2, "c"), (4, "new")],
+            ),
             def("added", &[(9, "x")]),
         ];
         let patch = diff(&pc, &modded, "test");
         let mut ps2 = vec![
-            def("trooper", &[(1, "ps2-speed"), (2, "a"), (2, "b"), (3, "tex"), (5, "ps2")]),
+            def(
+                "trooper",
+                &[(1, "ps2-speed"), (2, "a"), (2, "b"), (3, "tex"), (5, "ps2")],
+            ),
             def("gone", &[]),
         ];
         apply(&mut ps2, &patch);
@@ -310,7 +319,11 @@ mod tests {
         let mut defs_full = base_defs();
         apply_stack(&mut defs_full, &[full_a, full_b.clone()]);
         assert_eq!(
-            defs_full.iter().find(|c| c.name == "trooper").unwrap().props,
+            defs_full
+                .iter()
+                .find(|c| c.name == "trooper")
+                .unwrap()
+                .props,
             vec![(1, "stock_hp".into()), (2, "a_tex".into())]
         );
         assert_eq!(
@@ -323,11 +336,19 @@ mod tests {
         let mut defs_mixed = base_defs();
         apply_stack(&mut defs_mixed, &[patch_a, full_b]);
         assert_eq!(
-            defs_mixed.iter().find(|c| c.name == "trooper").unwrap().props,
+            defs_mixed
+                .iter()
+                .find(|c| c.name == "trooper")
+                .unwrap()
+                .props,
             vec![(1, "stock_hp".into()), (2, "a_tex".into())]
         );
         assert_eq!(
-            defs_mixed.iter().find(|c| c.name == "sniper").unwrap().props,
+            defs_mixed
+                .iter()
+                .find(|c| c.name == "sniper")
+                .unwrap()
+                .props,
             vec![(1, "stock_sniper".into()), (2, "b_sniper_tex".into())]
         );
     }

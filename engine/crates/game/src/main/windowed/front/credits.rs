@@ -152,8 +152,12 @@ impl Backdrop {
                         .map(game::assets::CpuTexture::into_rgba8)
                 {
                     if (clouds.width, clouds.height) == (t.width, t.height) {
-                        for (ground, cloud) in
-                            t.rgba.as_chunks_mut::<4>().0.iter_mut().zip(clouds.rgba.as_chunks::<4>().0)
+                        for (ground, cloud) in t
+                            .rgba
+                            .as_chunks_mut::<4>()
+                            .0
+                            .iter_mut()
+                            .zip(clouds.rgba.as_chunks::<4>().0)
                         {
                             let alpha = u16::from(cloud[3]);
                             for channel in &mut ground[..3] {

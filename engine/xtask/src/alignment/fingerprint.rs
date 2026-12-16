@@ -457,7 +457,11 @@ pub fn glb_geometry(path: &Path) -> Result<(Vec<[f64; 3]>, Vec<u32>)> {
     let mut positions: Vec<[f64; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
-        for p in mesh.get("primitives").and_then(Value::as_arr).unwrap_or(&[]) {
+        for p in mesh
+            .get("primitives")
+            .and_then(Value::as_arr)
+            .unwrap_or(&[])
+        {
             if p.get("mode").and_then(Value::as_i64).unwrap_or(4) != 4 {
                 bail!("gameplay GLB must contain triangles");
             }
@@ -500,7 +504,11 @@ pub fn model_spheres(doc: &Value, folder: &Path) -> Result<Value> {
                 sphere = s.clone();
             }
         }
-        out.push(Value::Arr(vec![name, Value::Str(model.to_string()), sphere]));
+        out.push(Value::Arr(vec![
+            name,
+            Value::Str(model.to_string()),
+            sphere,
+        ]));
     }
     Ok(Value::Arr(out))
 }
@@ -845,11 +853,16 @@ pub fn collisions(doc: &Value, folder: &Path) -> Result<Value> {
                 let (pos, idx) = glb_geometry(&safe_child(folder, rel)?)?;
                 let pos_j = Value::Arr(
                     pos.into_iter()
-                        .map(|p| Value::Arr(vec![Value::Float(p[0]), Value::Float(p[1]), Value::Float(p[2])]))
+                        .map(|p| {
+                            Value::Arr(vec![
+                                Value::Float(p[0]),
+                                Value::Float(p[1]),
+                                Value::Float(p[2]),
+                            ])
+                        })
                         .collect(),
                 );
-                let idx_j =
-                    Value::Arr(idx.into_iter().map(|i| Value::Int(i64::from(i))).collect());
+                let idx_j = Value::Arr(idx.into_iter().map(|i| Value::Int(i64::from(i))).collect());
                 Value::Arr(vec![pos_j, idx_j])
             }
             None => Value::Null,
@@ -1185,7 +1198,10 @@ pub fn fingerprint(assets: &Path, missions: &Path, key: &str) -> Result<Fingerpr
         "terrain_query_frame".into(),
         digest_sorted(&terr.query_frame)?,
     );
-    components.insert("vehicles".into(), digest_val(&Value::Arr(vehicles.clone()))?);
+    components.insert(
+        "vehicles".into(),
+        digest_val(&Value::Arr(vehicles.clone()))?,
+    );
     components.insert("saber_inputs".into(), digest_sorted(&saber)?);
 
     let top_sha = digest_sorted(&components)?;

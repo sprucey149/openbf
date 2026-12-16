@@ -296,13 +296,7 @@ fn mac_warnings_name_slow_setups_only() {
         None,
     );
     assert!(rosetta[0].contains("Rosetta"));
-    let synced = mac_warnings(
-        Path::new("/h/p/Documents/openbf"),
-        home,
-        false,
-        None,
-        None,
-    );
+    let synced = mac_warnings(Path::new("/h/p/Documents/openbf"), home, false, None, None);
     assert!(synced[0].contains("iCloud"));
     let external = mac_warnings(
         &Path::new("/Volumes").join("usb/openbf"),

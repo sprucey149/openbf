@@ -754,7 +754,8 @@ impl winit::application::ApplicationHandler for App {
                     let hover = self.focus_control_row(row);
                     sound = hover.or(sound);
                     let model = if hover.is_some() {
-                        self.controls_model(icons).filter(|_| !input.back && native_pause)
+                        self.controls_model(icons)
+                            .filter(|_| !input.back && native_pause)
                     } else {
                         model
                     };
@@ -1220,7 +1221,12 @@ impl winit::application::ApplicationHandler for App {
                                 (Some(([x, y], false)), Some((at, size))) => {
                                     let moved = Some(([x - at[0], y - at[1]], false));
                                     let anim = &self.pause_menu.animation;
-                                    super::front::hover::hover_menu(&mut model, anim, moved, Some(size));
+                                    super::front::hover::hover_menu(
+                                        &mut model,
+                                        anim,
+                                        moved,
+                                        Some(size),
+                                    );
                                     None
                                 }
                                 _ => None,

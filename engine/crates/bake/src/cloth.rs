@@ -187,7 +187,9 @@ pub fn item_cloths(inner: &[u8]) -> Result<Vec<(String, Vec<manifest::cloth::Clo
         .filter_map(|c| GeomModel::parse(c).ok())
         .filter(|g| !g.cloths.is_empty())
     {
-        let skel = skels.iter().find(|k| k.name.eq_ignore_ascii_case(&gmod.name));
+        let skel = skels
+            .iter()
+            .find(|k| k.name.eq_ignore_ascii_case(&gmod.name));
         let mut worn = Vec::new();
         for name in &gmod.cloths {
             let Some(class) = classes.iter().find(|c| c.name.eq_ignore_ascii_case(name)) else {
@@ -197,16 +199,26 @@ pub fn item_cloths(inner: &[u8]) -> Result<Vec<(String, Vec<manifest::cloth::Clo
                 continue;
             };
             if flag(class, PROP_HARDEDGE) || flag(class, PROP_TRANSPARENT) {
-                bail!("cloth {name} on {}: a blend the item draw does not follow", gmod.name);
+                bail!(
+                    "cloth {name} on {}: a blend the item draw does not follow",
+                    gmod.name
+                );
             }
             if !cloth.pin_bones.is_empty() || !cloth.shapes.is_empty() {
-                bail!("cloth {name} on {}: pin bones or shapes on an item", gmod.name);
+                bail!(
+                    "cloth {name} on {}: pin bones or shapes on an item",
+                    gmod.name
+                );
             }
             let bind = match skel {
                 Some(k) => {
                     let binds = k.bind_matrices().map_err(|e| anyhow!("{e}"))?;
                     let i = k.index_of(&cloth.parent_bone).ok_or_else(|| {
-                        anyhow!("cloth {name}: bone {} not in skel {}", cloth.parent_bone, k.name)
+                        anyhow!(
+                            "cloth {name}: bone {} not in skel {}",
+                            cloth.parent_bone,
+                            k.name
+                        )
                     })?;
                     binds[i]
                 }

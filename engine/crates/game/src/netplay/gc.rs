@@ -105,8 +105,7 @@ pub fn installed_maps_from_content(manifest: &ContentManifest) -> BTreeSet<MapRe
         manifest.games.is_empty() || manifest.games.iter().any(|x| x.eq_ignore_ascii_case(g))
     };
     let mod_allowed = |mod_id: &str| -> bool {
-        manifest.active_mods.is_empty()
-            || manifest.active_mods.iter().any(|(id, _)| id == mod_id)
+        manifest.active_mods.is_empty() || manifest.active_mods.iter().any(|(id, _)| id == mod_id)
     };
     let stock = |game: &str, code: &str| MapRef {
         game: game.to_owned(),
@@ -345,7 +344,10 @@ pub fn galaxy_chunks(galaxy: &Galaxy) -> Result<Vec<GalaxyChunk>> {
         zstd::bulk::compress(ron_str.as_bytes(), ZSTD_LEVEL).context("compress galaxy")?;
     let slices: Vec<&[u8]> = compressed.chunks(MAX_GALAXY_CHUNK_BYTES).collect();
     if slices.is_empty() || slices.len() > usize::from(MAX_GALAXY_CHUNKS) {
-        bail!("galaxy needs {} chunks (at most {MAX_GALAXY_CHUNKS})", slices.len());
+        bail!(
+            "galaxy needs {} chunks (at most {MAX_GALAXY_CHUNKS})",
+            slices.len()
+        );
     }
     Ok(slices
         .into_iter()
@@ -508,7 +510,11 @@ impl GalaxyReassembler {
             );
         }
         if chunk.data.len() > MAX_GALAXY_CHUNK_BYTES * 2 {
-            bail!("galaxy chunk {} too large ({} hex)", chunk.index, chunk.data.len());
+            bail!(
+                "galaxy chunk {} too large ({} hex)",
+                chunk.index,
+                chunk.data.len()
+            );
         }
         if self.parts[i].is_some() {
             return Ok(None);
@@ -524,7 +530,8 @@ impl GalaxyReassembler {
             .context("decompress reassembled galaxy")?;
         let ron_str =
             std::str::from_utf8(&decompressed).context("reassembled galaxy is not valid UTF-8")?;
-        let galaxy: Galaxy = ron::from_str(ron_str).context("deserialize reassembled galaxy RON")?;
+        let galaxy: Galaxy =
+            ron::from_str(ron_str).context("deserialize reassembled galaxy RON")?;
         let computed = galaxy
             .compute_digest()
             .map_err(|e| anyhow!("compute galaxy digest: {e}"))?;
@@ -626,7 +633,11 @@ impl GcLanHost {
     /// Machine `machine`'s pick for one of its own seats: deselect, move, then
     /// ready, in that order. `false` if the seat is not that machine's.
     pub fn pick(&mut self, machine: u8, slot: u8, side: u8, ready: bool) -> bool {
-        if !self.seats.iter().any(|s| s.slot == slot && s.machine == machine) {
+        if !self
+            .seats
+            .iter()
+            .any(|s| s.slot == slot && s.machine == machine)
+        {
             return false;
         }
         if !ready {

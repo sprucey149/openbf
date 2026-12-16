@@ -169,7 +169,8 @@ pub fn bake_fonts_with_menu_source(
         "--menu-font-core is only for unprefixed BF2 fonts"
     );
     let menu_source = menu_core.map(menu::source).transpose()?;
-    let core = crate::safe_names::read_lvl(core_path).with_context(|| core_path.display().to_string())?;
+    let core =
+        crate::safe_names::read_lvl(core_path).with_context(|| core_path.display().to_string())?;
     let core_inner = mungefs::open(&core).map_err(|e| anyhow!("{}: {e}", core_path.display()))?;
     let fonts_dir = out.join("fonts");
     std::fs::create_dir_all(&fonts_dir)?;

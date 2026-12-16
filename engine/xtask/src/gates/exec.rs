@@ -24,8 +24,14 @@ pub trait Exec {
     /// A shell line, stdout and stderr to out_file; the exit code.
     fn sh(&mut self, cmd: &str, cwd: &Path, env: &Env, out_file: &Path, lock: Lock) -> Result<i32>;
     /// A shell line, stdout and stderr to separate files.
-    fn run_split(&mut self, cmd: &str, cwd: &Path, env: &Env, out: &Path, err: &Path)
-        -> Result<i32>;
+    fn run_split(
+        &mut self,
+        cmd: &str,
+        cwd: &Path,
+        env: &Env,
+        out: &Path,
+        err: &Path,
+    ) -> Result<i32>;
 }
 
 pub type ChildHook = Rc<RefCell<dyn FnMut(u32)>>;
@@ -101,7 +107,8 @@ impl Exec for RealExec {
             Lock::Ci => format!("flock {} bash -c {}", self.ci_lock.display(), q(cmd)),
             Lock::None => cmd.to_string(),
         };
-        let f = File::create(out_file).with_context(|| format!("writing {}", out_file.display()))?;
+        let f =
+            File::create(out_file).with_context(|| format!("writing {}", out_file.display()))?;
         let f2 = f.try_clone()?;
         self.spawn(&line, cwd, env, f, f2)
     }
@@ -129,7 +136,14 @@ pub struct FnExec(pub Box<FakeFn>);
 
 #[cfg(test)]
 impl Exec for FnExec {
-    fn sh(&mut self, cmd: &str, cwd: &Path, env: &Env, out_file: &Path, _lock: Lock) -> Result<i32> {
+    fn sh(
+        &mut self,
+        cmd: &str,
+        cwd: &Path,
+        env: &Env,
+        out_file: &Path,
+        _lock: Lock,
+    ) -> Result<i32> {
         (self.0)(cmd, cwd, env, out_file, None)
     }
 

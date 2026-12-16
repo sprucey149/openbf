@@ -12,17 +12,21 @@ use std::path::Path;
 use std::rc::Rc;
 
 fn quiet_exec() -> FnExec {
-    FnExec(Box::new(|_: &str, _: &Path, _: &Env, out: &Path, err: Option<&Path>| {
-        std::fs::write(out, "")?;
-        if let Some(e) = err {
-            std::fs::write(e, "")?;
-        }
-        Ok(0)
-    }))
+    FnExec(Box::new(
+        |_: &str, _: &Path, _: &Env, out: &Path, err: Option<&Path>| {
+            std::fs::write(out, "")?;
+            if let Some(e) = err {
+                std::fs::write(e, "")?;
+            }
+            Ok(0)
+        },
+    ))
 }
 
 fn verdicts(rows: &[Row]) -> Vec<(String, String)> {
-    rows.iter().map(|r| (r.gate.clone(), r.verdict.clone())).collect()
+    rows.iter()
+        .map(|r| (r.gate.clone(), r.verdict.clone()))
+        .collect()
 }
 
 #[test]
@@ -31,10 +35,12 @@ fn rounds_build_failure_clears_previous_receipt() {
     let out = r.tmp.join("out");
     let ran = Rc::new(RefCell::new(0));
     let r2 = ran.clone();
-    let ex = FnExec(Box::new(move |_: &str, _: &Path, _: &Env, _: &Path, _: Option<&Path>| {
-        *r2.borrow_mut() += 1;
-        Ok(0)
-    }));
+    let ex = FnExec(Box::new(
+        move |_: &str, _: &Path, _: &Env, _: &Path, _: Option<&Path>| {
+            *r2.borrow_mut() += 1;
+            Ok(0)
+        },
+    ));
     let mut g = gates_for(&r.dir, &out, "", ex);
     let builds = Rc::new(RefCell::new(Vec::new()));
     let b2 = builds.clone();
@@ -46,7 +52,10 @@ fn rounds_build_failure_clears_previous_receipt() {
     std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
     std::fs::write(&receipt, "stale receipt").unwrap();
     g.g_rounds().unwrap();
-    assert_eq!(*builds.borrow(), vec![("round_to_outcome".to_string(), "rounds".to_string())]);
+    assert_eq!(
+        *builds.borrow(),
+        vec![("round_to_outcome".to_string(), "rounds".to_string())]
+    );
     assert_eq!(*ran.borrow(), 0);
     assert!(!receipt.exists());
 }
@@ -56,17 +65,26 @@ fn rounds_build_failure_is_replaced_when_resumed() {
     let r = Repo::new();
     let out = r.tmp.join("out");
     let groups = vec!["rounds".to_string(), "protect".to_string()];
-    let o = RunOptions { tree: r.dir.display().to_string(), ..RunOptions::default() };
+    let o = RunOptions {
+        tree: r.dir.display().to_string(),
+        ..RunOptions::default()
+    };
     let make = |resumed: bool, builds: Rc<RefCell<Vec<String>>>| -> Gates {
-        let ex = FnExec(Box::new(move |cmd: &str, _: &Path, _: &Env, log: &Path, _: Option<&Path>| {
-            if cmd.starts_with("cargo build") {
-                builds.borrow_mut().push(cmd.to_string());
-                std::fs::write(log, "")?;
-                return Ok(if !resumed && cmd.contains("--example round_to_outcome") { 101 } else { 0 });
-            }
-            std::fs::write(log, "round goldens: 14 PASS\n")?;
-            Ok(0)
-        }));
+        let ex = FnExec(Box::new(
+            move |cmd: &str, _: &Path, _: &Env, log: &Path, _: Option<&Path>| {
+                if cmd.starts_with("cargo build") {
+                    builds.borrow_mut().push(cmd.to_string());
+                    std::fs::write(log, "")?;
+                    return Ok(if !resumed && cmd.contains("--example round_to_outcome") {
+                        101
+                    } else {
+                        0
+                    });
+                }
+                std::fs::write(log, "round goldens: 14 PASS\n")?;
+                Ok(0)
+            },
+        ));
         let mut g = gates_for(&r.dir, &out, "", ex);
         g.hooks.build = None;
         g.hooks.groups.insert(
@@ -89,14 +107,28 @@ fn rounds_build_failure_is_replaced_when_resumed() {
     assert_eq!(saved["done"], serde_json::json!(["rounds"]));
     let rows = state::rows_from(saved.get("rows"));
     assert_eq!(verdicts(&rows), vec![("rounds".into(), "FAIL".into())]);
-    assert!(builds.borrow()[1].contains("--example ordnance_census"), "{:?}", builds.borrow());
+    assert!(
+        builds.borrow()[1].contains("--example ordnance_census"),
+        "{:?}",
+        builds.borrow()
+    );
     let g = make(true, Rc::new(RefCell::new(Vec::new())));
     let rows = state::run(g, &o, &groups, true, true, None).unwrap();
-    assert_eq!(verdicts(&rows), vec![("rounds".into(), "PASS".into()), ("protect".into(), "PASS".into())]);
+    assert_eq!(
+        verdicts(&rows),
+        vec![
+            ("rounds".into(), "PASS".into()),
+            ("protect".into(), "PASS".into())
+        ]
+    );
 }
 
 fn metric(agg: Option<f64>, maps: &[(&str, f64)]) -> Metric {
-    Metric { maps: maps.iter().map(|(k, v)| (k.to_string(), *v)).collect(), agg, int: false }
+    Metric {
+        maps: maps.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+        agg,
+        int: false,
+    }
 }
 
 fn vals(m: Option<Metric>) -> FidValues {
@@ -108,10 +140,20 @@ const CFG_CONFIRM: &str =
     "[fidelity]\nenabled = true\nconfirm_seeds = '9-16'\nseeds = '1-8'\n[fidelity.metrics.still]\ndir = 'down'\nagg = 3\nmaps = { m1 = 2, m2 = 4 }\n";
 
 /// A Gates for the fidelity group with measure faked by a queue.
-fn fid_gates(r: &Repo, cfg: &str, queue: Vec<anyhow::Result<FidValues>>, allow: Option<&str>, ex: FnExec) -> Gates {
+fn fid_gates(
+    r: &Repo,
+    cfg: &str,
+    queue: Vec<anyhow::Result<FidValues>>,
+    allow: Option<&str>,
+    ex: FnExec,
+) -> Gates {
     let mut g = gates_for(&r.dir, &r.tmp.join("out"), cfg, ex);
     let q = Rc::new(RefCell::new(queue.into_iter()));
-    g.hooks.measure = Box::new(move |_| q.borrow_mut().next().unwrap_or_else(|| Ok(FidValues::new())));
+    g.hooks.measure = Box::new(move |_| {
+        q.borrow_mut()
+            .next()
+            .unwrap_or_else(|| Ok(FidValues::new()))
+    });
     g.hooks.card_allow = Box::new(|_| BTreeSet::new());
     g.hooks.card_exposes = Box::new(|_| String::new());
     g.hooks.confirm_base = Box::new(|_| None);
@@ -134,7 +176,10 @@ fn fidelity_completeness() {
     let cases: [(FidValues, &[&str]); 3] = [
         (vals(None), &["still@agg", "still@m1", "still@m2"]),
         (vals(Some(metric(Some(3.0), &[("m1", 2.0)]))), &["still@m2"]),
-        (vals(Some(metric(None, &[("m1", 2.0), ("m2", 4.0)]))), &["still@agg"]),
+        (
+            vals(Some(metric(None, &[("m1", 2.0), ("m2", 4.0)]))),
+            &["still@agg"],
+        ),
     ];
     for (v, missing) in cases {
         let row = fidelity(CFG, v, Some("all"));
@@ -144,9 +189,17 @@ fn fidelity_completeness() {
         }
     }
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        let row = fidelity(CFG, vals(Some(metric(Some(bad), &[("m1", 2.0), ("m2", 4.0)]))), Some("all"));
+        let row = fidelity(
+            CFG,
+            vals(Some(metric(Some(bad), &[("m1", 2.0), ("m2", 4.0)]))),
+            Some("all"),
+        );
         assert!(row.verdict == "FAIL" && row.value.contains("still@agg"));
-        let row = fidelity(CFG, vals(Some(metric(Some(3.0), &[("m1", bad), ("m2", 4.0)]))), Some("all"));
+        let row = fidelity(
+            CFG,
+            vals(Some(metric(Some(3.0), &[("m1", bad), ("m2", 4.0)]))),
+            Some("all"),
+        );
         assert!(row.verdict == "FAIL" && row.value.contains("still@m1"));
     }
     let moved = || vals(Some(metric(Some(9.0), &[("m1", 2.0), ("m2", 4.0)])));
@@ -154,7 +207,11 @@ fn fidelity_completeness() {
     assert_eq!(fidelity(CFG, moved(), Some("")).verdict, "FAIL");
     // Partial helper consumers keep their intersection behaviour.
     let cfg = super::toml::parse(CFG).unwrap();
-    let res = super::fidelity::fidelity_compare(cfg.get("fidelity").unwrap(), &FidValues::new(), &BTreeSet::new());
+    let res = super::fidelity::fidelity_compare(
+        cfg.get("fidelity").unwrap(),
+        &FidValues::new(),
+        &BTreeSet::new(),
+    );
     assert_eq!(res.checked, 0);
 }
 
@@ -163,9 +220,19 @@ fn confirmation_requires_complete_finite_evidence() {
     let first = || vals(Some(metric(Some(3.0), &[("m1", 8.0), ("m2", 4.0)])));
     let complete = || vals(Some(metric(Some(3.0), &[("m1", 2.0), ("m2", 4.0)])));
     let invalid = || vals(Some(metric(Some(3.0), &[("m1", f64::NAN), ("m2", 4.0)])));
-    for (second, want) in [(vals(None), "FAIL"), (invalid(), "FAIL"), (complete(), "PASS")] {
+    for (second, want) in [
+        (vals(None), "FAIL"),
+        (invalid(), "FAIL"),
+        (complete(), "PASS"),
+    ] {
         let r = Repo::new();
-        let mut g = fid_gates(&r, CFG_CONFIRM, vec![Ok(first()), Ok(second)], Some(""), quiet_exec());
+        let mut g = fid_gates(
+            &r,
+            CFG_CONFIRM,
+            vec![Ok(first()), Ok(second)],
+            Some(""),
+            quiet_exec(),
+        );
         g.fidelity_dir = Some(r.tmp.join("first"));
         g.fidelity_confirm_dir = Some(r.tmp.join("second"));
         g.g_fidelity().unwrap();
@@ -180,25 +247,50 @@ fn required_baseline_confirm_block() {
     let cases: Vec<(Second, Option<i32>, &str)> = vec![
         (Box::new(move || Ok(complete())), Some(0), "PASS"),
         (Box::new(|| Ok(vals(None))), Some(0), "FAIL"),
-        (Box::new(|| Ok(vals(Some(metric(Some(3.0), &[("m1", 2.0)]))))), Some(0), "FAIL"),
-        (Box::new(|| Ok(vals(Some(metric(Some(f64::INFINITY), &[("m1", 2.0), ("m2", 4.0)]))))), Some(0), "FAIL"),
-        (Box::new(|| Err(anyhow::anyhow!("unreadable fixture"))), Some(0), "FAIL"),
+        (
+            Box::new(|| Ok(vals(Some(metric(Some(3.0), &[("m1", 2.0)]))))),
+            Some(0),
+            "FAIL",
+        ),
+        (
+            Box::new(|| {
+                Ok(vals(Some(metric(
+                    Some(f64::INFINITY),
+                    &[("m1", 2.0), ("m2", 4.0)],
+                ))))
+            }),
+            Some(0),
+            "FAIL",
+        ),
+        (
+            Box::new(|| Err(anyhow::anyhow!("unreadable fixture"))),
+            Some(0),
+            "FAIL",
+        ),
         (Box::new(move || Ok(complete())), Some(8), "FAIL"),
         (Box::new(move || Ok(complete())), None, "FAIL"),
     ];
     for (second, rc, want) in cases {
         let r = Repo::new();
         let mut n = 0;
-        let ex = FnExec(Box::new(move |_: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
-            n += 1;
-            std::fs::write(out, "")?;
-            match (n, rc) {
-                (1, _) => Ok(0),
-                (_, Some(c)) => Ok(c),
-                (_, None) => anyhow::bail!("exec fixture"),
-            }
-        }));
-        let mut g = fid_gates(&r, CFG_CONFIRM, vec![Ok(complete()), second()], Some("all"), ex);
+        let ex = FnExec(Box::new(
+            move |_: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
+                n += 1;
+                std::fs::write(out, "")?;
+                match (n, rc) {
+                    (1, _) => Ok(0),
+                    (_, Some(c)) => Ok(c),
+                    (_, None) => anyhow::bail!("exec fixture"),
+                }
+            },
+        ));
+        let mut g = fid_gates(
+            &r,
+            CFG_CONFIRM,
+            vec![Ok(complete()), second()],
+            Some("all"),
+            ex,
+        );
         g.fidelity_both = true;
         let receipt = g.out.join("fidelity").join("fidelity_confirm_new.json");
         std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
@@ -206,7 +298,8 @@ fn required_baseline_confirm_block() {
         g.g_fidelity().unwrap();
         assert_eq!(g.rows[0].verdict, want, "{:?}", g.rows[0]);
         if want == "PASS" {
-            let got: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
+            let got: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&receipt).unwrap()).unwrap();
             let exp = serde_json::json!({"seeds": "9-16", "values": {"still": {"agg": 3.0, "maps": {"m1": 2.0, "m2": 4.0}}}});
             assert_eq!(got, exp);
         } else {
@@ -261,7 +354,14 @@ fn resume_restoration_and_retention() {
     run(&a, false);
     let saved = state::load_state(&out).unwrap()["args"].clone();
     let resumed = RunOptions::from_saved(&saved);
-    assert_eq!((resumed.base.as_str(), resumed.fidelity_both, resumed.leak_plan.as_str()), ("custom", true, "auto"));
+    assert_eq!(
+        (
+            resumed.base.as_str(),
+            resumed.fidelity_both,
+            resumed.leak_plan.as_str()
+        ),
+        ("custom", true, "auto")
+    );
     assert_eq!(resumed.fidelity_allow, None);
     assert_eq!(resumed, a);
     run(&resumed, true);
@@ -274,13 +374,17 @@ fn resume_restoration_and_retention() {
         |o| o.fidelity_allow = Some(String::new()),
     ];
     let state_with = |args: serde_json::Value| {
-        let st = serde_json::json!({"args": args, "rows": [], "done": ["protect"], "status": "running"});
+        let st =
+            serde_json::json!({"args": args, "rows": [], "done": ["protect"], "status": "running"});
         std::fs::write(out.join(super::STATE), st.to_string()).unwrap();
     };
     for ch in changes {
         let mut c = resumed.clone();
         ch(&mut c);
-        assert_ne!(serde_json::to_value(state::run_args(&c, &groups, &r.dir)).unwrap(), saved);
+        assert_ne!(
+            serde_json::to_value(state::run_args(&c, &groups, &r.dir)).unwrap(),
+            saved
+        );
         state_with(saved.clone());
         run(&c, true);
     }
@@ -313,13 +417,20 @@ fn oracle_comparison() {
     r.git(&["add", "."]);
     r.git(&["commit", "-qm", "protected"]);
     let got = cbc(&r.dir, "main").unwrap();
-    assert_eq!(got.get("guards"), Some(&vec!["scripts/gates.py".to_string()]));
+    assert_eq!(
+        got.get("guards"),
+        Some(&vec!["scripts/gates.py".to_string()])
+    );
     assert_eq!(got.len(), 1);
     // A valid unrelated root has no merge base.
     r.git(&["checkout", "--orphan", "unrelated"]);
     r.git(&["commit", "-qm", "root"]);
     let absent = r.tmp.join("absent");
-    for (base, tree) in [("main", r.dir.clone()), ("missing-base", r.dir.clone()), ("main", absent)] {
+    for (base, tree) in [
+        ("main", r.dir.clone()),
+        ("missing-base", r.dir.clone()),
+        ("main", absent),
+    ] {
         assert!(cbc(&tree, base).is_err(), "{base} {}", tree.display());
         let mut g = gates_for(&r.dir, &r.tmp.join("out"), "", quiet_exec());
         g.tree = tree;
@@ -330,7 +441,11 @@ fn oracle_comparison() {
         assert!(g.rows[0].value.contains(base));
     }
     r.git(&["checkout", "-q", "fixture"]);
-    let cases: [(&str, &str, &[&str]); 3] = [("HEAD", "PASS", &[]), ("main", "FAIL", &[]), ("main", "MOVED", &["guards"])];
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("HEAD", "PASS", &[]),
+        ("main", "FAIL", &[]),
+        ("main", "MOVED", &["guards"]),
+    ];
     for (base, want, approved) in cases {
         let mut g = gates_for(&r.dir, &r.tmp.join("out"), "", quiet_exec());
         g.base = base.into();
@@ -344,12 +459,16 @@ fn oracle_comparison() {
     r.git(&["add", "."]);
     r.git(&["commit", "-qm", "gates code"]);
     let got = cbc(&r.dir, "main").unwrap();
-    assert!(got["guards"].contains(&"engine/xtask/src/gates/plan.rs".to_string()), "{got:?}");
+    assert!(
+        got["guards"].contains(&"engine/xtask/src/gates/plan.rs".to_string()),
+        "{got:?}"
+    );
 }
 
 // ---- test_gates_alignment ----------------------------------------------------
 
-const REQUIRED_BF1: &str = "bes1 bes2 end1 geo1 hot1 kam1 kas1 kas2 nab1 nab2 rhn1 rhn2 tat2 yav1 yav2";
+const REQUIRED_BF1: &str =
+    "bes1 bes2 end1 geo1 hot1 kam1 kas1 kas2 nab1 nab2 rhn1 rhn2 tat2 yav1 yav2";
 const REQUIRED_BF2: &str = "cor1 dag1 dea1 end1 fel1 geo1 hot1 kam1 kas2 mus1 myg1 nab2 pol1 tan1 tat3 uta1 yav1 spa1 spa3 spa6 spa7 spa8 spa9";
 
 struct Align {
@@ -364,7 +483,10 @@ impl Align {
         let r = Repo::new();
         let reference = r.tmp.join("reference").display().to_string();
         let source = r.tmp.join("source").display().to_string();
-        let mut keys: Vec<String> = REQUIRED_BF1.split_whitespace().map(|n| format!("bf1_{n}")).collect();
+        let mut keys: Vec<String> = REQUIRED_BF1
+            .split_whitespace()
+            .map(|n| format!("bf1_{n}"))
+            .collect();
         keys.extend(REQUIRED_BF2.split_whitespace().map(|n| format!("bf2_{n}")));
         keys.extend(["tat1".to_string(), "tat2".to_string()]);
         let anc = serde_json::json!({"status": "pass", "complete": true});
@@ -378,28 +500,40 @@ impl Align {
             .collect();
         let receipt = serde_json::json!({"schema": 2, "complete": true, "method": "continuous_surface_certificates",
             "tolerance_m": 0.01, "reference": reference, "source_paths": {"xbox": source}, "maps": maps});
-        Align { cases: vec![format!("xbox={source}")], r, reference, receipt }
+        Align {
+            cases: vec![format!("xbox={source}")],
+            r,
+            reference,
+            receipt,
+        }
     }
 
     /// Run g_alignment with the tools faked: (verdict, value, commands).
-    fn execute(&self, raw: Option<String>, vrc: i32, vout: &str) -> (String, String, Vec<Vec<String>>) {
+    fn execute(
+        &self,
+        raw: Option<String>,
+        vrc: i32,
+        vout: &str,
+    ) -> (String, String, Vec<Vec<String>>) {
         let cmds = Rc::new(RefCell::new(Vec::new()));
         let c2 = cmds.clone();
         let vout = vout.to_string();
-        let ex = FnExec(Box::new(move |cmd: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
-            let argv = super::oracle_guard::shlex_split(cmd).unwrap();
-            c2.borrow_mut().push(argv.clone());
-            if cmd.contains("validate-report") {
-                std::fs::write(out, &vout)?;
-                return Ok(vrc);
-            }
-            std::fs::write(out, "")?;
-            if let Some(t) = &raw {
-                let rep = &argv[argv.iter().position(|a| a == "--out").unwrap() + 1];
-                std::fs::write(rep, t)?;
-            }
-            Ok(0)
-        }));
+        let ex = FnExec(Box::new(
+            move |cmd: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
+                let argv = super::oracle_guard::shlex_split(cmd).unwrap();
+                c2.borrow_mut().push(argv.clone());
+                if cmd.contains("validate-report") {
+                    std::fs::write(out, &vout)?;
+                    return Ok(vrc);
+                }
+                std::fs::write(out, "")?;
+                if let Some(t) = &raw {
+                    let rep = &argv[argv.iter().position(|a| a == "--out").unwrap() + 1];
+                    std::fs::write(rep, t)?;
+                }
+                Ok(0)
+            },
+        ));
         let mut g = gates_for(&self.r.dir, &self.r.tmp.join("out"), "", ex);
         g.alignment_reference = Some(self.reference.clone());
         g.alignment_cases = self.cases.clone();
@@ -428,7 +562,10 @@ fn required_alignment_without_configured_roots_fails() {
 
 #[test]
 fn landing_filter_keeps_automatically_required_alignment() {
-    assert_eq!(super::policy::landing_gate_groups(&["map", "alignment"]), vec!["map", "alignment"]);
+    assert_eq!(
+        super::policy::landing_gate_groups(&["map", "alignment"]),
+        vec!["map", "alignment"]
+    );
 }
 
 #[test]
@@ -447,7 +584,10 @@ fn auto_groups_keeps_alignment_for_every_surface_consumer_change() {
         "engine/Cargo.toml",
         "scripts/data/terrain_play.json",
     ] {
-        assert!(super::plan::auto_groups_for(&[path.to_string()]).contains(&"alignment".to_string()), "{path}");
+        assert!(
+            super::plan::auto_groups_for(&[path.to_string()]).contains(&"alignment".to_string()),
+            "{path}"
+        );
     }
 }
 
@@ -465,8 +605,12 @@ fn check_and_validator_receive_the_same_roots() {
     for c in [check, validate] {
         assert!(c.contains(&"--locked".to_string()));
         assert_eq!(after(c, "--reference"), a.reference);
-        let cases: Vec<String> =
-            c.iter().enumerate().filter(|(_, x)| *x == "--case").map(|(i, _)| c[i + 1].clone()).collect();
+        let cases: Vec<String> = c
+            .iter()
+            .enumerate()
+            .filter(|(_, x)| *x == "--case")
+            .map(|(i, _)| c[i + 1].clone())
+            .collect();
         assert_eq!(cases, a.cases);
     }
     let report = a.r.tmp.join("out").join("alignment.json");
@@ -477,9 +621,21 @@ fn check_and_validator_receive_the_same_roots() {
 fn alignment_receipt_rules() {
     let a = Align::new();
     let (v, _, cmds) = a.execute(None, 0, "");
-    assert_eq!((v.as_str(), cmds.len()), ("FAIL", 1), "a zero helper without output");
-    assert_eq!(a.execute(Some("{\"complete\":".into()), 0, "").0, "FAIL", "truncated json");
-    let (v, val, _) = a.execute(Some(a.receipt.to_string()), 1, "missing continuous camera visibility certificate\n");
+    assert_eq!(
+        (v.as_str(), cmds.len()),
+        ("FAIL", 1),
+        "a zero helper without output"
+    );
+    assert_eq!(
+        a.execute(Some("{\"complete\":".into()), 0, "").0,
+        "FAIL",
+        "truncated json"
+    );
+    let (v, val, _) = a.execute(
+        Some(a.receipt.to_string()),
+        1,
+        "missing continuous camera visibility certificate\n",
+    );
     assert!(v == "FAIL" && val.contains("missing continuous camera visibility certificate"));
     let (v, val, _) = a.execute(Some(a.receipt.to_string()), 101, "");
     assert!(v == "FAIL" && val.contains("validator exit 101"));
@@ -519,15 +675,25 @@ fn alignment_receipt_rules() {
 fn parity_wrapper_errors_and_prerequisite() {
     let r = Repo::new();
     let cases: [(i32, Option<serde_json::Value>, &str); 3] = [
-        (2, Some(serde_json::json!({"status": "error", "error": "no common pairs"})), "FAIL"),
+        (
+            2,
+            Some(serde_json::json!({"status": "error", "error": "no common pairs"})),
+            "FAIL",
+        ),
         (1, None, "FAIL"),
-        (3, Some(serde_json::json!({"status": "no-baseline", "tree": 2})), "PASS"),
+        (
+            3,
+            Some(serde_json::json!({"status": "no-baseline", "tree": 2})),
+            "PASS",
+        ),
     ];
     for (rc, payload, want) in cases {
-        let ex = FnExec(Box::new(move |_: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
-            std::fs::write(out, "")?;
-            Ok(rc)
-        }));
+        let ex = FnExec(Box::new(
+            move |_: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
+                std::fs::write(out, "")?;
+                Ok(rc)
+            },
+        ));
         let mut g = gates_for(&r.dir, &r.tmp.join("out"), "", ex);
         let dest = g.out.join("parity").join("parity.json");
         std::fs::create_dir_all(dest.parent().unwrap()).unwrap();

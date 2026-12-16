@@ -216,8 +216,14 @@ fn continuous_certificates_and_union_bounds() {
     let s1 = surf(&verts, &idx);
     let verts2: Vec<[f64; 3]> = verts.iter().map(|p| [p[0], p[1] + 0.005, p[2]]).collect();
     let s2 = surf(&verts2, &idx);
-    assert_eq!(art_certificate_typed(&s1, &s2, 0.01, 2000).unwrap().status, "pass");
-    assert_eq!(art_certificate_typed(&s1, &s2, 0.001, 2000).unwrap().status, "offender");
+    assert_eq!(
+        art_certificate_typed(&s1, &s2, 0.01, 2000).unwrap().status,
+        "pass"
+    );
+    assert_eq!(
+        art_certificate_typed(&s1, &s2, 0.001, 2000).unwrap().status,
+        "offender"
+    );
 
     // Outward bound does not trust an underreported BVH distance.
     let target = Underreporting(surf(
@@ -247,7 +253,8 @@ fn continuous_certificates_and_union_bounds() {
         let delta = f64::max(0., (p[0] - 1.) / 9.);
         Ok((delta, delta, Vec::new()))
     };
-    let result = certify_surface_typed(&patches, value, 2., 0.01, 1, None, None::<NoWitness>).unwrap();
+    let result =
+        certify_surface_typed(&patches, value, 2., 0.01, 1, None, None::<NoWitness>).unwrap();
     assert_eq!(result.status, "offender");
     assert_eq!(result.cells, 0);
     assert_eq!(result.prepass_patches, 2);
@@ -283,14 +290,21 @@ fn continuous_certificates_and_union_bounds() {
     ];
     let target = surf(
         &hole_pts,
-        &[0, 1, 4, 1, 6, 4, 1, 2, 6, 2, 5, 6, 2, 3, 5, 3, 4, 5, 3, 0, 4],
+        &[
+            0, 1, 4, 1, 6, 4, 1, 2, 6, 2, 5, 6, 2, 3, 5, 3, 4, 5, 3, 0, 4,
+        ],
     );
     assert!(target
         .triangle_union_bound(&[[0., 0., 0.], [2., 0., 0.], [2., 0., 2.]], 0.01)
         .is_none());
 
     let lifted = surf(
-        &[[0., 0.02, 0.], [2., 0.02, 0.], [2., 0.02, 2.], [0., 0.02, 2.]],
+        &[
+            [0., 0.02, 0.],
+            [2., 0.02, 0.],
+            [2., 0.02, 2.],
+            [0., 0.02, 2.],
+        ],
         &[0, 1, 3, 1, 2, 3],
     );
     assert!(lifted
@@ -301,9 +315,16 @@ fn continuous_certificates_and_union_bounds() {
     let patches: Vec<_> = (0..2)
         .map(|i| test_patch([[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]], i))
         .collect();
-    let result =
-        certify_surface_typed(&patches, |_| Ok((0., 0., Vec::new())), 2., 0.1, 1, None, None::<NoWitness>)
-            .unwrap();
+    let result = certify_surface_typed(
+        &patches,
+        |_| Ok((0., 0., Vec::new())),
+        2.,
+        0.1,
+        1,
+        None,
+        None::<NoWitness>,
+    )
+    .unwrap();
     assert_eq!(result.status, "unmeasured");
     assert!(!result.complete);
 
@@ -326,7 +347,10 @@ fn continuous_certificates_and_union_bounds() {
     let plane = |y: f64| [[-1., y, -1.], [4., y, -1.], [-1., y, 4.]];
     let lifted = union_bound_over(&tri, 0.01, &[plane(0.002), plane(0.0)]).unwrap();
     assert!((lifted - 0.002).abs() < 1e-12, "{lifted}");
-    assert_eq!(union_bound_over(&tri, 0.01, &[plane(0.0), plane(0.002)]), Some(0.0));
+    assert_eq!(
+        union_bound_over(&tri, 0.01, &[plane(0.0), plane(0.002)]),
+        Some(0.0)
+    );
 }
 
 fn run_cli(extra: &[String], mutate: bool) -> (i32, Value) {
@@ -386,7 +410,10 @@ fn cli_scope_acceptance_eligibility_rules() {
 
     let (result, report) = run_cli(&[], true);
     assert_eq!(result, 1);
-    assert_eq!(s_val(report.get("input_stability").unwrap(), "status"), "unmeasured");
+    assert_eq!(
+        s_val(report.get("input_stability").unwrap(), "status"),
+        "unmeasured"
+    );
 
     let (result, report) = run_cli(&["--tolerance".into(), ".1".into()], false);
     assert_eq!(result, 1);
@@ -435,7 +462,10 @@ fn class_inputs_chain_and_lifetime_rules() {
     let (_tmp, values) = inputs(
         r#"[{"name":"wall","base":"prop","props":[]},{"name":"wall","base":"armedbuilding","props":[]}]"#,
     );
-    let err = values.static_lifetime_typed(&["wall"]).unwrap_err().to_string();
+    let err = values
+        .static_lifetime_typed(&["wall"])
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("ambiguous"), "{err}");
 
     // Disk-backed load with inheritance chain and missing direct consumers.
@@ -455,5 +485,9 @@ fn class_inputs_chain_and_lifetime_rules() {
     let (chain, _sha) = ci.chain_val("child_prop").unwrap();
     assert_eq!(chain.len(), 2);
     assert!(ci.static_lifetime_typed(&["child_prop"]).unwrap().eligible);
-    assert!(ci.missing_direct_class_consumers_typed("base_prop").unwrap().skip);
+    assert!(
+        ci.missing_direct_class_consumers_typed("base_prop")
+            .unwrap()
+            .skip
+    );
 }

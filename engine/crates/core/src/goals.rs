@@ -460,7 +460,9 @@ impl AiGoals {
             },
             (CtfStep::Chase, Some(c)) => Steer::Go(GoalTarget::Unit(c)),
             (CtfStep::Guard | CtfStep::Cover, _) => Steer::Defend(GoalTarget::Flag(flag)),
-            (CtfStep::Hold, _) if m.offset != Vec3::ZERO => Steer::Defend(GoalTarget::Point(m.offset)),
+            (CtfStep::Hold, _) if m.offset != Vec3::ZERO => {
+                Steer::Defend(GoalTarget::Point(m.offset))
+            }
             (CtfStep::Hold, _) => Steer::Defend(GoalTarget::Point(region)),
             (CtfStep::Escort | CtfStep::Chase, None) => Steer::Stand,
         }
@@ -890,7 +892,13 @@ fn one_flag_ground(sim: &Sim) -> bool {
 /// [`ONE_FLAG_HOLD_SPREAD`]) of the planning graph's way from the flag's
 /// home `from` to `region`, the routing table's first choice at every hub
 /// (no draw), moved out of any barrier. `None` with no graph or no way.
-fn hold_point(sim: &Sim, i: usize, u: &crate::unit::Unit, from: Vec3, region: Vec3) -> Option<Vec3> {
+fn hold_point(
+    sim: &Sim,
+    i: usize,
+    u: &crate::unit::Unit,
+    from: Vec3,
+    region: Vec3,
+) -> Option<Vec3> {
     let g = sim.nav.as_ref()?;
     let m = crate::ai::route::mover(sim, u);
     let dest = crate::ai::route::unit_goal_hub(sim, g, m, region)?;
@@ -907,7 +915,10 @@ fn hold_point(sim: &Sim, i: usize, u: &crate::unit::Unit, from: Vec3, region: Ve
         cur = next;
     }
     way.push(region);
-    let total: f32 = way.windows(2).map(|w| crate::nav::xz_dist(w[0], w[1])).sum();
+    let total: f32 = way
+        .windows(2)
+        .map(|w| crate::nav::xz_dist(w[0], w[1]))
+        .sum();
     let mut ahead = total * (ONE_FLAG_HOLD_OUT + (i % 3) as f32 * ONE_FLAG_HOLD_SPREAD);
     for w in way.windows(2) {
         let leg = crate::nav::xz_dist(w[0], w[1]);
@@ -1060,7 +1071,12 @@ pub fn ctf_keeps_walking(sim: &Sim, h: UnitHandle) -> bool {
     match m.step {
         CtfStep::Carry | CtfStep::Escort => true,
         CtfStep::Hold => {
-            match (sim.ai_goals.of(h.index as usize, h.gen).and_then(|g| g.target), sim.unit(h)) {
+            match (
+                sim.ai_goals
+                    .of(h.index as usize, h.gen)
+                    .and_then(|g| g.target),
+                sim.unit(h),
+            ) {
                 (Some(GoalTarget::Ctf { region, .. }), Some(u)) => {
                     crate::nav::xz_dist(region, u.soldier.pos) > ONE_FLAG_HOLD_WALK
                 }

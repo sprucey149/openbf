@@ -67,7 +67,10 @@ static LENDERS: std::sync::Mutex<Vec<(&'static str, std::ffi::OsString)>> =
 pub fn set_lender(name: &'static str, path: Option<&Path>) {
     let mut l = LENDERS.lock().unwrap_or_else(|e| e.into_inner());
     l.retain(|(n, _)| *n != name);
-    l.push((name, path.map(|p| p.as_os_str().to_owned()).unwrap_or_default()));
+    l.push((
+        name,
+        path.map(|p| p.as_os_str().to_owned()).unwrap_or_default(),
+    ));
 }
 
 fn lender_path(name: &str) -> Option<std::ffi::OsString> {
@@ -122,11 +125,7 @@ struct AnimBakeCache {
 }
 
 impl SideBakeCache {
-    pub fn load(
-        lvl_path: &str,
-        anim_lvl: Option<&str>,
-        pc_lvl: Option<&str>,
-    ) -> Result<Self> {
+    pub fn load(lvl_path: &str, anim_lvl: Option<&str>, pc_lvl: Option<&str>) -> Result<Self> {
         let lvl_resolved = crate::resolve_ci(lvl_path);
         let lvl_path = lvl_resolved.as_str();
         let pc_resolved = pc_lvl.map(crate::resolve_ci);

@@ -33,7 +33,10 @@ enum Key {
     Glb(PathBuf),
 }
 
-#[allow(clippy::large_enum_variant, reason = "short-lived values moved once into the ready table")]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "short-lived values moved once into the ready table"
+)]
 enum Value {
     Texture(CpuTexture),
     Skinned(SkinnedAsset),

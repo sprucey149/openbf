@@ -99,9 +99,18 @@ fn republic_preview_is_stable_at_the_space_felucia_camera() {
         };
         let near = render(&centered);
         let far = render(&camera);
-        assert!(near.as_chunks::<4>().0.iter().filter(|p| p[..3] != [0; 3]).count() > 1000);
+        assert!(
+            near.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[..3] != [0; 3])
+                .count()
+                > 1000
+        );
         let changed = near
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(far.as_chunks::<4>().0)
             .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > 8))
             .count();

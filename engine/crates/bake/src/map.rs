@@ -23,6 +23,7 @@ mod atmosphere;
 mod collision_standin;
 mod content;
 mod render_alignment;
+pub mod render_bounds;
 mod render_chamber;
 mod render_cloudcity;
 mod render_column;
@@ -33,7 +34,6 @@ mod render_groups;
 mod render_lookout;
 pub(crate) mod render_offsets;
 mod render_reassembly;
-pub mod render_bounds;
 mod render_recovery;
 mod render_symmetry;
 mod render_textures;
@@ -472,7 +472,10 @@ pub fn bake_common(lvl_path: &str, outdir: &str, pc_lvl: Option<&str>) -> Result
     let lvl = crate::safe_names::read_lvl(lvl_path)?;
     let inner = mungefs::open(&lvl).map_err(|e| anyhow::anyhow!("{e}"))?;
     for (model, cloths) in crate::cloth::item_cloths(inner)? {
-        crate::write_ron(&manifest::cloth::item_path(Path::new(outdir), &model), &cloths)?;
+        crate::write_ron(
+            &manifest::cloth::item_path(Path::new(outdir), &model),
+            &cloths,
+        )?;
     }
     // BF2's HUD layouts, fonts and extra sheets (card BHUD); a no-op for an
     // LVL with no `hud_` chunk.

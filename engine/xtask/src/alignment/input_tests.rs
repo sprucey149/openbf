@@ -161,7 +161,10 @@ fn symlinked_directories_cycles_and_missing_roots() {
         .find(|(k, _)| k == "case:source")
         .map(|(_, v)| v)
         .unwrap();
-    assert!(case_scan.files.iter().any(|row| row.path == "common/body.glb"));
+    assert!(case_scan
+        .files
+        .iter()
+        .any(|row| row.path == "common/body.glb"));
     fs::write(external.join("body.render-clips.glb"), b"pose").unwrap();
     assert_eq!(t.finish(&before).status, "unmeasured");
 

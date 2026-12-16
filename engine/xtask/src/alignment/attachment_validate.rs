@@ -65,10 +65,7 @@ pub fn attachment_problems_val(receipt: &Value) -> Vec<String> {
         let mut expected_counts: BTreeMap<String, Value> = BTreeMap::new();
         for r in &rows {
             if let Some(st) = r.get("status").and_then(Value::as_str) {
-                let cur = expected_counts
-                    .get(st)
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
+                let cur = expected_counts.get(st).and_then(Value::as_i64).unwrap_or(0);
                 expected_counts.insert(st.to_string(), Value::Int(cur + 1));
             }
         }

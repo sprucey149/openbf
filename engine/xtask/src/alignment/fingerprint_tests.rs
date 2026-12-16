@@ -90,7 +90,12 @@ fn glb_decodes_only_positions_and_indices() {
 fn playable_cells_crossing_edges_and_interpolation_corner() {
     let strip = vec![vec![(-1.0, 0.4), (2.0, 0.4), (2.0, 0.6), (-1.0, 0.6)]];
     assert!(fp::cell_in_play(&strip, 0.0, 0.0, 1.0, 1.0));
-    assert!(!fp::intersects((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)));
+    assert!(!fp::intersects(
+        (0.0, 0.0),
+        (1.0, 0.0),
+        (2.0, 0.0),
+        (3.0, 0.0)
+    ));
 
     let square = vec![vec![(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)]];
     assert!(fp::cell_in_play(&square, 0.0, 0.0, 1.0, 1.0));
@@ -196,7 +201,9 @@ fn canonical_query_window_keeps_render_extent_out_of_playable_hash() {
 #[test]
 fn nav_sidecars_are_required_and_hashed() {
     let dir = TempDir::new().unwrap();
-    let doc = Value::parse(r#"{"nav":{"plan":{"routes":"route.bin","plnp":{"records":"patch.bin"}}}}"#).unwrap();
+    let doc =
+        Value::parse(r#"{"nav":{"plan":{"routes":"route.bin","plnp":{"records":"patch.bin"}}}}"#)
+            .unwrap();
     let err = fp::world(&doc, dir.path()).unwrap_err().to_string();
     assert!(err.contains("required gameplay input missing"), "{err}");
     fs::write(dir.path().join("route.bin"), b"route-a").unwrap();
@@ -298,9 +305,11 @@ fn station_blast_sphere_saber_poses_and_missing_inputs() {
 #[test]
 fn collision_resource_order_is_lookup_only_but_body_order_matters() {
     let dir = TempDir::new().unwrap();
-    let a = Value::parse(r#"{"geometry":"a","prims":[{"name":"first"},{"name":"second"}]}"#).unwrap();
+    let a =
+        Value::parse(r#"{"geometry":"a","prims":[{"name":"first"},{"name":"second"}]}"#).unwrap();
     let z = Value::parse(r#"{"geometry":"z","prims":[]}"#).unwrap();
-    let a_rev = Value::parse(r#"{"geometry":"a","prims":[{"name":"second"},{"name":"first"}]}"#).unwrap();
+    let a_rev =
+        Value::parse(r#"{"geometry":"a","prims":[{"name":"second"},{"name":"first"}]}"#).unwrap();
     let hash_coll = |items: Vec<Value>| {
         let doc = Value::obj([("collision", Value::Arr(items))]);
         fp::digest_val(&fp::collisions(&doc, dir.path()).unwrap()).unwrap()
@@ -316,6 +325,9 @@ fn alignment_known_toml_loads_all_entries() {
     assert_eq!(rows.len(), 58);
     assert_eq!(rows[0].map, "bf2_tat3");
     assert_eq!(rows.last().unwrap().geometry, "water_sheet");
-    let nulls = rows.iter().filter(|r| r.prior_extra_m == Some(None)).count();
+    let nulls = rows
+        .iter()
+        .filter(|r| r.prior_extra_m == Some(None))
+        .count();
     assert_eq!(nulls, 11);
 }

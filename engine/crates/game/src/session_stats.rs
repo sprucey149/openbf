@@ -954,9 +954,7 @@ impl SessionStats {
                     if mine().all(|&(_, w)| w == first) {
                         return exact(first);
                     }
-                    let w = mine()
-                        .rfind(|(k, _)| *k < at)
-                        .map_or(first, |x| x.1);
+                    let w = mine().rfind(|(k, _)| *k < at).map_or(first, |x| x.1);
                     return Attr {
                         weapon: Some(w),
                         guess: true,

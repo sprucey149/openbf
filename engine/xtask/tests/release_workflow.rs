@@ -359,11 +359,17 @@ fn workflow_security_and_hygiene_invariants() {
         // Nobody building or releasing needs Python; the one mention is
         // the guard that keeps it so.
         assert!(
-            !text.to_lowercase().replace("cargo xtask check-no-python", "").contains("python"),
+            !text
+                .to_lowercase()
+                .replace("cargo xtask check-no-python", "")
+                .contains("python"),
             "{name} mentions python"
         );
         if name == "ci.yml" {
-            assert!(text.contains("run: cargo xtask check-no-python"), "ci.yml runs the guard");
+            assert!(
+                text.contains("run: cargo xtask check-no-python"),
+                "ci.yml runs the guard"
+            );
         }
     }
 

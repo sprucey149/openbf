@@ -191,9 +191,7 @@ impl LauncherApp {
                     wake_cb();
                 });
             }
-            if paths.is_bundled_release()
-                && !macos_unwritable
-                && UpdateWorker::updates_configured()
+            if paths.is_bundled_release() && !macos_unwritable && UpdateWorker::updates_configured()
             {
                 update_worker.check_for_updates(true, paths.data_dir.clone());
             }

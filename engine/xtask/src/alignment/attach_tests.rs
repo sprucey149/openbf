@@ -205,7 +205,11 @@ fn receipt_val() -> Value {
             .iter()
             .map(|c| {
                 let loaded = LOAD_CONSUMERS.iter().any(|(k, _)| k == c);
-                let counts = if loaded { jv(r#"{"pass":1}"#) } else { jv("{}") };
+                let counts = if loaded {
+                    jv(r#"{"pass":1}"#)
+                } else {
+                    jv("{}")
+                };
                 (
                     (*c).to_string(),
                     to_value(&CategorySummary {
@@ -231,7 +235,10 @@ fn receipt_val() -> Value {
 fn unmeasured_and_valid(report: &AttachmentReceipt) {
     assert!(!report.complete);
     assert_eq!(report.status, "unmeasured");
-    assert_eq!(attachment_problems_val(&to_value(report)), Vec::<String>::new());
+    assert_eq!(
+        attachment_problems_val(&to_value(report)),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -259,7 +266,10 @@ fn glb_import_skip_and_blank_dangling_baseline() {
         let report = attachment_map_typed(&a, &b, "map");
         assert!(report.complete, "{name}");
         assert_eq!(report.status, "pass");
-        assert_eq!(attachment_problems_val(&to_value(&report)), Vec::<String>::new());
+        assert_eq!(
+            attachment_problems_val(&to_value(&report)),
+            Vec::<String>::new()
+        );
         let consumer = |cat: &str| {
             report
                 .objects
@@ -396,10 +406,34 @@ fn shape_identity_covers_vertices_joints_animation_and_alpha_textures() {
     glb(&base, &Glb::default());
     let changes = [
         (Glb::default(), false),
-        (Glb { last_y: 9.0, ..Glb::default() }, true),
-        (Glb { joint: 1, ..Glb::default() }, true),
-        (Glb { animated_x: 3.0, ..Glb::default() }, true),
-        (Glb { animation_name: Some("walk"), ..Glb::default() }, true),
+        (
+            Glb {
+                last_y: 9.0,
+                ..Glb::default()
+            },
+            true,
+        ),
+        (
+            Glb {
+                joint: 1,
+                ..Glb::default()
+            },
+            true,
+        ),
+        (
+            Glb {
+                animated_x: 3.0,
+                ..Glb::default()
+            },
+            true,
+        ),
+        (
+            Glb {
+                animation_name: Some("walk"),
+                ..Glb::default()
+            },
+            true,
+        ),
     ];
     for (n, (change, differs)) in changes.iter().enumerate() {
         glb(&other, change);
@@ -504,7 +538,11 @@ fn validator_checks_categories_candidates_counts_and_unmeasured_bounds() {
 
     let mut wrong = value.clone();
     let objects = val_arr_mut(&mut wrong, &["objects"]);
-    val_set(objects.last_mut().unwrap(), "residual_excess_bound_m", Value::Int(0));
+    val_set(
+        objects.last_mut().unwrap(),
+        "residual_excess_bound_m",
+        Value::Int(0),
+    );
     assert!(attachment_problems_val(&wrong)
         .contains(&"unmeasured attachment claims a bound".to_string()));
 }

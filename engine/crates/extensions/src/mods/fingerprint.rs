@@ -284,7 +284,10 @@ mod tests {
         let cache_dir = dir.join("cache");
         for entry in fs::read_dir(&cache_dir).unwrap() {
             let name = entry.unwrap().file_name().to_string_lossy().into_owned();
-            assert!(!name.contains(".tmp"), "stale temp file left behind: {name}");
+            assert!(
+                !name.contains(".tmp"),
+                "stale temp file left behind: {name}"
+            );
         }
         let _ = fs::remove_dir_all(&dir);
     }

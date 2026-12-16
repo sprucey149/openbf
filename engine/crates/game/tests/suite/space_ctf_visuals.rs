@@ -229,7 +229,9 @@ fn live_space_flag_models_replace_home_on_all_maps() {
                     .unwrap();
                 let (rgba, w, h) = renderer.capture_rgba().unwrap();
                 let changed = rgba
-                    .as_chunks::<4>().0.iter()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .zip(background.as_chunks::<4>().0)
                     .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
                     .count();
@@ -275,7 +277,9 @@ fn ground_two_flag_banners_draw_in_relation_colour() {
     );
     let homes = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(40.0, 0.0, 0.0)];
     let mut sim = core::sim::Sim::empty(7);
-    let viewer = sim.spawn(&core::unit::UnitSpec::trooper(0, homes[0])).unwrap();
+    let viewer = sim
+        .spawn(&core::unit::UnitSpec::trooper(0, homes[0]))
+        .unwrap();
     sim.ctf = Some(core::sim::CtfState::new_two_flag(
         5, homes[0], homes[1], homes[1], homes[0],
     ));
@@ -294,7 +298,11 @@ fn ground_two_flag_banners_draw_in_relation_colour() {
     }
     for (k, home) in homes.iter().enumerate() {
         let flag = near(&frames, *home);
-        assert!(flag.len() >= 2, "flag {k}: pole and banner, got {}", flag.len());
+        assert!(
+            flag.len() >= 2,
+            "flag {k}: pole and banner, got {}",
+            flag.len()
+        );
         let c = flag[0].color;
         assert!(flag.iter().all(|d| d.color == c), "flag {k}: one tint");
         if k == 0 {
@@ -303,31 +311,44 @@ fn ground_two_flag_banners_draw_in_relation_colour() {
             assert!(c[0] > c[2] * 2.0, "enemy flag must read red: {c:?}");
         }
     }
-    let out = root.parent().unwrap().join("artifacts/lead_tmp/ctf-banners");
+    let out = root
+        .parent()
+        .unwrap()
+        .join("artifacts/lead_tmp/ctf-banners");
     std::fs::create_dir_all(&out).unwrap();
-    let shoot = |renderer: &mut render::Renderer, draws: &[render::DrawCmd], at: Vec3, label: &str| {
-        let camera = game::viewer::look_at(at + Vec3::new(0.0, 0.4, 2.6), at + Vec3::Y * 0.2);
-        renderer
-            .render(&camera, &[], [0.01, 0.01, 0.01, 1.0])
+    let shoot =
+        |renderer: &mut render::Renderer, draws: &[render::DrawCmd], at: Vec3, label: &str| {
+            let camera = game::viewer::look_at(at + Vec3::new(0.0, 0.4, 2.6), at + Vec3::Y * 0.2);
+            renderer
+                .render(&camera, &[], [0.01, 0.01, 0.01, 1.0])
+                .unwrap();
+            let (background, _, _) = renderer.capture_rgba().unwrap();
+            renderer
+                .render(&camera, draws, [0.01, 0.01, 0.01, 1.0])
+                .unwrap();
+            let (rgba, w, h) = renderer.capture_rgba().unwrap();
+            let changed = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(background.as_chunks::<4>().0)
+                .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
+                .count();
+            std::fs::write(
+                out.join(format!("{label}.png")),
+                render::encode_png(&rgba, w, h).unwrap(),
+            )
             .unwrap();
-        let (background, _, _) = renderer.capture_rgba().unwrap();
-        renderer.render(&camera, draws, [0.01, 0.01, 0.01, 1.0]).unwrap();
-        let (rgba, w, h) = renderer.capture_rgba().unwrap();
-        let changed = rgba
-            .as_chunks::<4>().0.iter()
-            .zip(background.as_chunks::<4>().0)
-            .filter(|(a, b)| (0..3).any(|i| a[i].abs_diff(b[i]) > 8))
-            .count();
-        std::fs::write(
-            out.join(format!("{label}.png")),
-            render::encode_png(&rgba, w, h).unwrap(),
-        )
-        .unwrap();
-        changed
-    };
+            changed
+        };
     let pole_only: Vec<_> = near(&frames, homes[0]).into_iter().take(1).collect();
     let pole_pixels = shoot(&mut renderer, &pole_only, homes[0], "own-pole");
-    let own_pixels = shoot(&mut renderer, &near(&frames, homes[0]), homes[0], "own-home");
+    let own_pixels = shoot(
+        &mut renderer,
+        &near(&frames, homes[0]),
+        homes[0],
+        "own-home",
+    );
     assert!(
         own_pixels > pole_pixels * 4,
         "the banner must cover far more than the pole: {own_pixels} vs {pole_pixels}"
@@ -345,6 +366,11 @@ fn ground_two_flag_banners_draw_in_relation_colour() {
     let carried = near(&frames, carrier_pos + Vec3::Y * 1.5);
     assert!(carried.len() >= 2, "carried pole and banner");
     assert!(carried[0].color[2] > carried[0].color[0] * 10.0);
-    let pixels = shoot(&mut renderer, &carried, carrier_pos + Vec3::Y * 1.5, "own-carried");
+    let pixels = shoot(
+        &mut renderer,
+        &carried,
+        carrier_pos + Vec3::Y * 1.5,
+        "own-carried",
+    );
     assert!(pixels > 200, "carried banner visible: {pixels}");
 }

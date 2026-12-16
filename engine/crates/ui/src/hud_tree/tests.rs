@@ -544,7 +544,11 @@ fn a_side_hud_answers_last_and_follows_the_weapon_slot() {
             .collect();
         rows.push(node("eventinput", &[s("player1.weapon1.change")], vec![]));
         rows.push(node("eventoutput", &[s("player1.weapon1.mesh")], vec![]));
-        node("viewport", &[s("Transforms")], vec![node("transformnamemesh", &[], rows)])
+        node(
+            "viewport",
+            &[s("Transforms")],
+            vec![node("transformnamemesh", &[], rows)],
+        )
     };
     let layout = HudLayout {
         name: "1playerhud".into(),
@@ -577,18 +581,23 @@ fn a_side_hud_answers_last_and_follows_the_weapon_slot() {
     let mut hud = Hud::new(&layout, &stock);
     let has = |_: &str| true;
     let event = "player1.weapon1.change";
-    assert_eq!(hud.name_mesh(event, "rifle", &has).as_deref(), Some("stock_rifle"));
+    assert_eq!(
+        hud.name_mesh(event, "rifle", &has).as_deref(),
+        Some("stock_rifle")
+    );
     hud.append_addon(&addon);
-    assert_eq!(hud.name_mesh(event, "rifle", &has).as_deref(), Some("nothing"));
-    assert_eq!(hud.name_mesh(event, "pistol", &has).as_deref(), Some("nothing"));
+    assert_eq!(
+        hud.name_mesh(event, "rifle", &has).as_deref(),
+        Some("nothing")
+    );
+    assert_eq!(
+        hud.name_mesh(event, "pistol", &has).as_deref(),
+        Some("nothing")
+    );
 
     let extra = hud.find("extra").unwrap();
     let [x, y] = PC_WEAPON_SLOTS[0];
-    let want = Vec3::new(
-        (0.4 - x - 0.25) * FRAME_W,
-        (0.5 - y + 0.36) * FRAME_H,
-        0.0,
-    );
+    let want = Vec3::new((0.4 - x - 0.25) * FRAME_W, (0.5 - y + 0.36) * FRAME_H, 0.0);
     assert!((hud.elems[extra].mesh_info[0].pos - want).length() < 1e-3);
 }
 
@@ -602,7 +611,11 @@ fn a_mods_mesh_places_fill_only_the_models_the_layout_lacks() {
         node(
             "meshinfo",
             &[s(mesh)],
-            vec![node("position", &[n(x), n(0.0), n(0.0), s("Viewport")], vec![])],
+            vec![node(
+                "position",
+                &[n(x), n(0.0), n(0.0), s("Viewport")],
+                vec![],
+            )],
         )
     };
     let row = |name: &str, infos: Vec<HudNode>| node("model3d", &[s(name)], infos);

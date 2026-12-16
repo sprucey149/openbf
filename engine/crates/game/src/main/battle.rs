@@ -662,8 +662,7 @@ pub(super) fn make_walk_with_counts(
     }
     // Issue #202: a Conquest battle's destroyable posts (D6: Conquest only,
     // Galactic Conquest battles included), after every capture post.
-    if b
-        .mission
+    if b.mission
         .as_ref()
         .is_some_and(|m| m.mode == "con" && !m.has_script())
     {
@@ -851,13 +850,13 @@ pub(super) fn make_walk_with_counts(
                 &scene.manifest,
             );
             let script_spec = m.campaign.clone().or_else(|| {
-                m.script.clone().map(|script| {
-                    game::mission::CampaignMissionDef {
+                m.script
+                    .clone()
+                    .map(|script| game::mission::CampaignMissionDef {
                         script: Some(script),
                         libs: m.loaded_script_libs.clone(),
                         ..Default::default()
-                    }
-                })
+                    })
             });
             if let Some(spec) = script_spec {
                 let team_classes: [Vec<String>; 2] = [0, 1].map(|t| {

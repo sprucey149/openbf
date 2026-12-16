@@ -74,8 +74,18 @@ mod tests {
     fn versions_format_is_the_json_pack_reads() {
         let value: serde_json::Value = serde_json::from_str(&format_versions_json()).unwrap();
         assert_eq!(value["schema"], 1);
-        assert_eq!(value["groups"]["sounds"], GROUP_VERSIONS.iter().find(|(n, _)| *n == "sounds").unwrap().1);
-        assert_eq!(value["groups"].as_object().unwrap().len(), GROUP_VERSIONS.len());
+        assert_eq!(
+            value["groups"]["sounds"],
+            GROUP_VERSIONS
+                .iter()
+                .find(|(n, _)| *n == "sounds")
+                .unwrap()
+                .1
+        );
+        assert_eq!(
+            value["groups"].as_object().unwrap().len(),
+            GROUP_VERSIONS.len()
+        );
         assert!(value["target"].as_str().unwrap().contains('-'));
     }
 }

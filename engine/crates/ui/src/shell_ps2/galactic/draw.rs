@@ -728,7 +728,6 @@ impl Ctx<'_> {
             self.text(&s, &LIST, label, at, HAlign::Center, t);
         }
     }
-
 }
 
 // `INFO_BOX` removed — galaxy overview and body focus now use `chrome::INFO_WINDOW`.

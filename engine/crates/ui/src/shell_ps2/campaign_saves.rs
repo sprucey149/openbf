@@ -522,14 +522,21 @@ impl ShellMenus {
     pub fn campaign_save_named(&mut self, name: String) -> Option<ShellCommand> {
         let s = &mut self.campaign_saves;
         if let Some(old) = s.pending.take_if(|p| p.rename).and_then(|p| p.replace) {
-            let taken = s.names.iter().any(|n| n.eq_ignore_ascii_case(&name) && *n != old);
+            let taken = s
+                .names
+                .iter()
+                .any(|n| n.eq_ignore_ascii_case(&name) && *n != old);
             if name == old || taken {
                 s.message = taken.then(|| format!("A save named {name} already exists"));
                 self.saves_step_to(SaveStep::List);
                 return None;
             }
             let replace = Some(old);
-            s.pending = Some(SaveWrite { replace, name, rename: true });
+            s.pending = Some(SaveWrite {
+                replace,
+                name,
+                rename: true,
+            });
             return Some(ShellCommand::WriteCampaignSave);
         }
         let replace = s.pending.take().and_then(|p| p.replace).or_else(|| {
@@ -704,7 +711,11 @@ impl ShellMenus {
             RowId::SaveRename => {
                 let replace = self.campaign_saves.selected_name().map(str::to_owned);
                 let name = String::new();
-                self.campaign_saves.pending = Some(SaveWrite { replace, name, rename: true });
+                self.campaign_saves.pending = Some(SaveWrite {
+                    replace,
+                    name,
+                    rename: true,
+                });
                 self.saves_step_to(SaveStep::List);
                 return Some(ShellCommand::EditCampaignSaveName);
             }

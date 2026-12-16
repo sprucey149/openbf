@@ -73,7 +73,11 @@ pub fn rows_from(v: Option<&serde_json::Value>) -> Vec<Row> {
 
 fn str_list(v: Option<&serde_json::Value>) -> Vec<String> {
     v.and_then(|r| r.as_array())
-        .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(String::from))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -106,7 +110,11 @@ impl StateFile {
 }
 
 /// A Gates for these options with the real tools, ready to run.
-pub fn real_gates(o: &RunOptions, out: &Path, repo: &Path) -> Result<(Gates, Rc<RefCell<Option<ChildHook>>>)> {
+pub fn real_gates(
+    o: &RunOptions,
+    out: &Path,
+    repo: &Path,
+) -> Result<(Gates, Rc<RefCell<Option<ChildHook>>>)> {
     let ex = RealExec::new(repo);
     let slot: Rc<RefCell<Option<ChildHook>>> = Rc::new(RefCell::new(None));
     let s2 = slot.clone();
@@ -159,11 +167,23 @@ pub fn run(
                     g.rows.retain(|r| r.gate != "rounds");
                 }
                 g.moved_goldens = str_list(old.get("moved_goldens"));
-                let kept = if done.is_empty() { "nothing".into() } else { done.join(" ") };
-                let left: Vec<&str> = groups.iter().filter(|x| !done.contains(x)).map(String::as_str).collect();
+                let kept = if done.is_empty() {
+                    "nothing".into()
+                } else {
+                    done.join(" ")
+                };
+                let left: Vec<&str> = groups
+                    .iter()
+                    .filter(|x| !done.contains(x))
+                    .map(String::as_str)
+                    .collect();
                 println!(
                     "[gates] --resume: kept {kept}; running {}",
-                    if left.is_empty() { "nothing".into() } else { left.join(" ") }
+                    if left.is_empty() {
+                        "nothing".into()
+                    } else {
+                        left.join(" ")
+                    }
                 );
             } else {
                 let why = if replay {
@@ -208,13 +228,24 @@ pub fn run(
         s.st.ended = Some(now_iso());
         s.save()
     };
-    if groups.iter().any(|x| x == "gpu") && !done.iter().any(|x| x == "gpu") && !adapter_any && !g.golden_plan().0.is_empty() {
+    if groups.iter().any(|x| x == "gpu")
+        && !done.iter().any(|x| x == "gpu")
+        && !adapter_any
+        && !g.golden_plan().0.is_empty()
+    {
         let devs = (g.hooks.vulkan)();
         let want = std::env::var("OPENBF_GOLDEN_ADAPTER").ok();
         let (present, line) = plan::adapter_check(devs.as_deref(), want.as_deref());
         println!("[gates] {line}");
         if !present {
-            g.row("gpu", "vulkaninfo --summary", EXIT_ADAPTER_LOST, &line, "the goldens' adapter present", ADAPTER_LOST);
+            g.row(
+                "gpu",
+                "vulkaninfo --summary",
+                EXIT_ADAPTER_LOST,
+                &line,
+                "the goldens' adapter present",
+                ADAPTER_LOST,
+            );
             g.write()?;
             finish(&g, &sf, EXIT_ADAPTER_LOST)?;
             return Ok(g.rows);
@@ -280,7 +311,11 @@ pub fn status_line(out: &Path) -> (String, i32) {
         return (format!("gates {o}: no state"), 5);
     };
     let done = str_list(st.get("done"));
-    let done = if done.is_empty() { "-".into() } else { done.join(" ") };
+    let done = if done.is_empty() {
+        "-".into()
+    } else {
+        done.join(" ")
+    };
     let s = |k: &str| st.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     if s("status") == "finished" {
         let bad: Vec<String> = rows_from(st.get("rows"))
@@ -288,21 +323,39 @@ pub fn status_line(out: &Path) -> (String, i32) {
             .filter(|r| r.verdict != "PASS")
             .map(|r| format!("{}={}", r.gate, r.verdict))
             .collect();
-        let tail = if bad.is_empty() { "every gate PASS".into() } else { bad.join(" ") };
-        return (format!("gates {o}: FINISHED {} \u{2014} {tail}", s("ended")), 0);
+        let tail = if bad.is_empty() {
+            "every gate PASS".into()
+        } else {
+            bad.join(" ")
+        };
+        return (
+            format!("gates {o}: FINISHED {} \u{2014} {tail}", s("ended")),
+            0,
+        );
     }
     let live = alive(st.get("pid"), "gates");
-    let cur = if s("current").is_empty() { "-".into() } else { s("current") };
+    let cur = if s("current").is_empty() {
+        "-".into()
+    } else {
+        s("current")
+    };
     let ch = match st.get("child").and_then(|c| c.as_i64()) {
         Some(c) => format!(
             ", child {c} {}",
-            if alive(st.get("child"), "") { "alive" } else { "dead" }
+            if alive(st.get("child"), "") {
+                "alive"
+            } else {
+                "dead"
+            }
         ),
         None => String::new(),
     };
     let pid = st.get("pid").map(|p| p.to_string()).unwrap_or_default();
     if live {
-        return (format!("gates {o}: RUNNING pid {pid} \u{2014} done [{done}], now {cur}{ch}"), 3);
+        return (
+            format!("gates {o}: RUNNING pid {pid} \u{2014} done [{done}], now {cur}{ch}"),
+            3,
+        );
     }
     (
         format!(
@@ -318,8 +371,16 @@ pub fn detach(out: &Path, argv: &[String], log_name: &str) -> Result<u32> {
     use std::io::Write;
     std::fs::create_dir_all(out)?;
     let log = out.join(log_name);
-    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&log)?;
-    writeln!(f, "\n=== detached {}: {}", now_iso().replace('T', " "), argv.join(" "))?;
+    let mut f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log)?;
+    writeln!(
+        f,
+        "\n=== detached {}: {}",
+        now_iso().replace('T', " "),
+        argv.join(" ")
+    )?;
     let f2 = f.try_clone()?;
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     cmd.args(argv)

@@ -115,9 +115,10 @@ pub fn verify_minisign_with_keys_for_tag(
     if expected.is_empty() {
         bail!("empty expected release tag");
     }
-    let signed_tag = trusted_comment
-        .split_whitespace()
-        .find_map(|tok| tok.strip_prefix("tag:").or_else(|| tok.strip_prefix("release:")));
+    let signed_tag = trusted_comment.split_whitespace().find_map(|tok| {
+        tok.strip_prefix("tag:")
+            .or_else(|| tok.strip_prefix("release:"))
+    });
     let Some(signed_tag) = signed_tag else {
         bail!("signed trusted comment does not bind a release tag");
     };

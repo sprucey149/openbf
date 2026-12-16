@@ -280,7 +280,9 @@ fn configure_lines_hash_like_python_on_every_platform() {
         ("windows-x64", "ea000fedf3cf23e8"),
         ("macos-arm64", "0a0474700bf9ed72"),
     ] {
-        let mut text = configure_args(plat, Path::new("/w/prefix")).unwrap().join("\n");
+        let mut text = configure_args(plat, Path::new("/w/prefix"))
+            .unwrap()
+            .join("\n");
         text.push('\n');
         let got: String = Sha256::digest(text.as_bytes())
             .iter()

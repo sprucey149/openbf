@@ -359,7 +359,9 @@ mod tests {
         );
         assert_eq!(
             vr_envs
-                .get(std::ffi::OsStr::new(extensions::profile::LAUNCHED_BY_LAUNCHER_ENV))
+                .get(std::ffi::OsStr::new(
+                    extensions::profile::LAUNCHED_BY_LAUNCHER_ENV
+                ))
                 .and_then(|v| v.as_deref()),
             Some(std::ffi::OsStr::new("1"))
         );
@@ -432,14 +434,21 @@ mod tests {
         let pid_file = dir.join("grandchild.pid");
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg(format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()))
+            .arg(format!(
+                "sleep 30 & echo $! > '{}'; wait",
+                pid_file.display()
+            ))
             .process_group(0);
         let child = cmd.spawn().expect("spawn sh");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while !pid_file.is_file() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let gpid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gpid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let children: pipeline::ActiveChildren = Arc::new(Mutex::new(vec![(1, child)]));
         let handle = BuildHandle {
             progress: Arc::new(Mutex::new(BuildProgress::default())),

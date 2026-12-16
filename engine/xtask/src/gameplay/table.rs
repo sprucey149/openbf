@@ -512,7 +512,9 @@ pub fn mission_facts(value: &Value) -> Result<Value> {
             }
             "classes" => validate_mapping(
                 v,
-                |rows| validate_sequence(rows, |r| validate_tuple(r, &[ident_val, numeric, numeric])),
+                |rows| {
+                    validate_sequence(rows, |r| validate_tuple(r, &[ident_val, numeric, numeric]))
+                },
                 false,
             )?,
             "bird_types" => {

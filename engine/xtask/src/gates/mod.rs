@@ -39,8 +39,8 @@ pub mod json;
 pub mod oracle_guard;
 pub mod oracle_table;
 pub mod plan;
-pub mod sandbox;
 pub mod policy;
+pub mod sandbox;
 pub mod state;
 pub mod toml;
 
@@ -66,10 +66,22 @@ pub const GATES_TOML: &str = "engine/artifacts/loop/gates.toml";
 pub const FULL_MARK: &str = "engine/artifacts/loop/goldens_full.sha";
 /// The last clean census run (card GSPD).
 pub const LEAK_MARK: &str = "engine/artifacts/loop/leak_full.sha";
-pub const CONFIRM_BASE: &str = "engine/artifacts/lead_tmp/loop_baselines/fidelity_confirm_main.json";
+pub const CONFIRM_BASE: &str =
+    "engine/artifacts/lead_tmp/loop_baselines/fidelity_confirm_main.json";
 pub const STATE: &str = "gates_state.json";
 pub const ALL: [&str; 13] = [
-    "ci", "gpu", "parity", "sim", "rounds", "sweep", "arena", "leak", "bake", "map", "protect", "fidelity",
+    "ci",
+    "gpu",
+    "parity",
+    "sim",
+    "rounds",
+    "sweep",
+    "arena",
+    "leak",
+    "bake",
+    "map",
+    "protect",
+    "fidelity",
     "alignment",
 ];
 
@@ -164,7 +176,11 @@ impl RunOptions {
         let l = |k: &str| -> Vec<String> {
             v.get(k)
                 .and_then(|x| x.as_array())
-                .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|x| x.as_str().map(String::from))
+                        .collect()
+                })
                 .unwrap_or_default()
         };
         let b = |k: &str| v.get(k).is_some_and(json::truthy);
@@ -177,7 +193,10 @@ impl RunOptions {
             golden_groups: s("golden_groups", &d.golden_groups),
             base: s("base", &d.base),
             leak_plan: s("leak_plan", &d.leak_plan),
-            fidelity_allow: v.get("fidelity_allow").and_then(|x| x.as_str()).map(String::from),
+            fidelity_allow: v
+                .get("fidelity_allow")
+                .and_then(|x| x.as_str())
+                .map(String::from),
             fidelity_dir: s("fidelity_dir", ""),
             fidelity_confirm_dir: s("fidelity_confirm_dir", ""),
             fidelity_both: b("fidelity_both"),
@@ -208,14 +227,19 @@ pub fn shlex_quote(s: &str) -> String {
     if s.is_empty() {
         return "''".into();
     }
-    if s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {
+    if s.chars()
+        .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
+    {
         return s.to_string();
     }
     format!("'{}'", s.replace('\'', "'\"'\"'"))
 }
 
 pub fn shlex_join(args: &[String]) -> String {
-    args.iter().map(|a| shlex_quote(a)).collect::<Vec<_>>().join(" ")
+    args.iter()
+        .map(|a| shlex_quote(a))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// `fidelity=` tokens of the running card's COMMITTED header, and the
@@ -229,12 +253,16 @@ pub fn card_fidelity_allow(tree: &Path, repo: &Path) -> BTreeSet<String> {
     let mut toks = BTreeSet::new();
     let decl = oracle_guard::declares_of(&oracle_guard::committed_card(&cid, repo));
     for part in decl.split(';') {
-        let (k, v) = policy::strip(part).split_once('=').unwrap_or((policy::strip(part), ""));
+        let (k, v) = policy::strip(part)
+            .split_once('=')
+            .unwrap_or((policy::strip(part), ""));
         if policy::strip(k) == "fidelity" {
             toks.extend(split_tokens(v));
         }
     }
-    toks.extend(split_tokens(&oracle_guard::approved(&cid, "fidelity", repo)));
+    toks.extend(split_tokens(&oracle_guard::approved(
+        &cid, "fidelity", repo,
+    )));
     toks
 }
 
@@ -405,29 +433,51 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     let repo = repo_root();
     let c = parse_cli(&args)?;
     if c.plan {
-        let tree = PathBuf::from(abspath(c.tree.as_deref().unwrap_or(&repo.to_string_lossy())));
+        let tree = PathBuf::from(abspath(
+            c.tree.as_deref().unwrap_or(&repo.to_string_lossy()),
+        ));
         let doc = plan_json(&tree, c.base.as_deref().unwrap_or("main"), &repo);
         println!("{}", xjson::to_string(&doc, Style::indent(1).allow_nan())?);
         return Ok(0);
     }
     if let Some(nj) = &c.rebaseline_fidelity {
-        let only: Option<BTreeSet<String>> = c.only.as_ref().map(|o| o.split(',').map(String::from).collect());
+        let only: Option<BTreeSet<String>> = c
+            .only
+            .as_ref()
+            .map(|o| o.split(',').map(String::from).collect());
         let toml_path = repo.join(GATES_TOML);
-        fidelity::fidelity_rebaseline(&toml_path, Path::new(nj), only.as_ref(), &c.source, &today())?;
+        fidelity::fidelity_rebaseline(
+            &toml_path,
+            Path::new(nj),
+            only.as_ref(),
+            &c.source,
+            &today(),
+        )?;
         println!("gates.toml [fidelity] rewritten from {nj}");
-        let cj = Path::new(nj).parent().unwrap_or(Path::new("")).join("fidelity_confirm_new.json");
+        let cj = Path::new(nj)
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join("fidelity_confirm_new.json");
         if cj.exists() && c.only.is_none() {
             let cb = repo.join(CONFIRM_BASE);
             std::fs::create_dir_all(cb.parent().unwrap())?;
             let mut d = Value::parse(&std::fs::read_to_string(&cj)?)?;
-            let src = if c.source.is_empty() { cj.display().to_string() } else { c.source.clone() };
+            let src = if c.source.is_empty() {
+                cj.display().to_string()
+            } else {
+                c.source.clone()
+            };
             d.set("source", Value::Str(src));
             std::fs::write(&cb, d.text(Style::indent(1).sorted().allow_nan())?)?;
             let seeds = d
                 .get("seeds")
                 .and_then(|s| s.text(Style::line().allow_nan()).ok())
                 .unwrap_or_default();
-            println!("main's confirm-seed values ({}) written to {}", seeds.trim_matches('"'), cb.display());
+            println!(
+                "main's confirm-seed values ({}) written to {}",
+                seeds.trim_matches('"'),
+                cb.display()
+            );
         } else if c.only.is_none() {
             println!(
                 "NOTE: no fidelity_confirm_new.json beside it (run the baseline with --fidelity-both): a per-map failure is \
@@ -480,25 +530,41 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         let groups: Vec<String> = saved
             .get("groups")
             .and_then(|g| g.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
             .unwrap_or_default();
         (RunOptions::from_saved(&saved), groups)
     } else {
         let tree = abspath(c.tree.as_deref().unwrap_or(&repo.to_string_lossy()));
-        let target = abspath(&c.target.clone().unwrap_or_else(|| format!("{tree}/engine/target")));
+        let target = abspath(
+            &c.target
+                .clone()
+                .unwrap_or_else(|| format!("{tree}/engine/target")),
+        );
         let base = c.base.clone().unwrap_or_else(|| "main".into());
         let mut leak_plan = c.leak_plan.clone();
         let groups = if c.auto {
             leak_plan = leak_plan.or(Some("auto".into()));
             let (g, files) = plan::auto_groups(Path::new(&tree), &base);
-            println!("[gates] --auto: {} files changed since {base} -> groups {}", files.len(), g.join(" "));
+            println!(
+                "[gates] --auto: {} files changed since {base} -> groups {}",
+                files.len(),
+                g.join(" ")
+            );
             g
         } else if c.groups.is_empty() {
             ["ci", "gpu", "map", "alignment"].map(String::from).to_vec()
         } else {
             c.groups.clone()
         };
-        let groups: Vec<String> = ALL.iter().filter(|g| groups.iter().any(|x| x == *g)).map(|g| g.to_string()).collect();
+        let groups: Vec<String> = ALL
+            .iter()
+            .filter(|g| groups.iter().any(|x| x == *g))
+            .map(|g| g.to_string())
+            .collect();
         let d = RunOptions::default();
         let opts = RunOptions {
             tree,
@@ -506,7 +572,11 @@ pub fn run(args: Vec<String>) -> Result<i32> {
             bake_groups: c.bake_groups.clone(),
             keep_goldens: c.keep_goldens,
             parity_allow: c.parity_allow.clone().unwrap_or_default(),
-            golden_groups: c.golden_groups.clone().filter(|g| !g.is_empty()).unwrap_or(d.golden_groups),
+            golden_groups: c
+                .golden_groups
+                .clone()
+                .filter(|g| !g.is_empty())
+                .unwrap_or(d.golden_groups),
             base,
             leak_plan: leak_plan.filter(|l| !l.is_empty()).unwrap_or(d.leak_plan),
             fidelity_allow: c.fidelity_allow.clone(),

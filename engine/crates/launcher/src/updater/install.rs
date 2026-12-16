@@ -64,7 +64,8 @@ impl VersionPointer {
         let tmp = install_root.join(format!("{CURRENT_POINTER_FILE}.tmp"));
         let text = serde_json::to_string_pretty(self).context("serializing current.json")?;
         {
-            let mut f = File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
+            let mut f =
+                File::create(&tmp).with_context(|| format!("creating {}", tmp.display()))?;
             f.write_all(text.as_bytes())
                 .with_context(|| format!("writing {}", tmp.display()))?;
             f.sync_all()
@@ -131,7 +132,10 @@ struct UpdateLock {
 }
 
 impl UpdateLock {
-    fn try_acquire_with_options(install_root: &Path, create_versions_dir: bool) -> Result<Option<Self>> {
+    fn try_acquire_with_options(
+        install_root: &Path,
+        create_versions_dir: bool,
+    ) -> Result<Option<Self>> {
         let versions_dir = install_root.join(VERSIONS_DIR_NAME);
         if !versions_dir.is_dir() {
             if !create_versions_dir {
@@ -318,9 +322,9 @@ fn maybe_handoff_impl(
             else {
                 return false;
             };
-            if let Some(prev_exe) =
-                find_launcher_in_version(&install_root.join(VERSIONS_DIR_NAME).join(&rolled.current))
-            {
+            if let Some(prev_exe) = find_launcher_in_version(
+                &install_root.join(VERSIONS_DIR_NAME).join(&rolled.current),
+            ) {
                 let same_as_self = current_exe
                     .and_then(|p| p.canonicalize().ok())
                     .zip(prev_exe.canonicalize().ok())
@@ -381,7 +385,9 @@ fn cleanup_and_rollback_with_lock(paths: &LauncherPaths, lock: Option<UpdateLock
     // one, leftovers of an interrupted update) go on a background thread
     // that keeps the update lock until it is done.
     if let Some(lock) = lock {
-        let running = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
+        let running = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.canonicalize().ok());
         #[cfg(not(test))]
         std::thread::spawn(move || {
             sweep_unreferenced_versions(&install_root, running.as_deref());
@@ -430,7 +436,12 @@ fn sweep_unreferenced_versions(install_root: &Path, running_exe: Option<&Path>) 
         return;
     }
     let keep: Vec<String> = ptr
-        .map(|p| [Some(p.current), p.previous].into_iter().flatten().collect())
+        .map(|p| {
+            [Some(p.current), p.previous]
+                .into_iter()
+                .flatten()
+                .collect()
+        })
         .unwrap_or_default();
     let Ok(rd) = std::fs::read_dir(&versions_dir) else {
         return;
@@ -735,7 +746,10 @@ fn apply_delta_with_fetcher(
         if first.as_deref().is_some_and(|n| {
             n == "openbf_data" || n == VERSIONS_DIR_NAME || n == CURRENT_POINTER_FILE
         }) {
-            bail!("release manifest entry {} is in a reserved folder", entry.rel_path);
+            bail!(
+                "release manifest entry {} is in a reserved folder",
+                entry.rel_path
+            );
         }
         let norm_path = rel.to_string_lossy().replace('\\', "/");
         // Windows and macOS file systems ignore case by default.
@@ -878,7 +892,9 @@ fn promote_staged_version(install_root: &Path, ver_name: &str, staging_dir: &Pat
     // known-good `previous` rollback target instead of replacing it with the
     // unverified pending version.
     let previous = match prev_ptr {
-        Some(p) if p.pending_health => p.previous.or_else(|| Some(ROOT_PREVIOUS_SENTINEL.to_owned())),
+        Some(p) if p.pending_health => p
+            .previous
+            .or_else(|| Some(ROOT_PREVIOUS_SENTINEL.to_owned())),
         Some(p) => Some(p.current),
         None => Some(ROOT_PREVIOUS_SENTINEL.to_owned()),
     };
@@ -1250,7 +1266,10 @@ mod tests {
 
     /// Manifest JSON shaped like the release generator output. With
     /// with_exec false the "executable" key is left out entirely.
-    pub(super) fn manifest_files(entries: &[(&str, &[u8], Option<&str>)], with_exec: bool) -> Vec<ManifestFile> {
+    pub(super) fn manifest_files(
+        entries: &[(&str, &[u8], Option<&str>)],
+        with_exec: bool,
+    ) -> Vec<ManifestFile> {
         let list: Vec<serde_json::Value> = entries
             .iter()
             .map(|(rel, data, url)| {
@@ -1264,7 +1283,8 @@ mod tests {
                 }
                 if with_exec {
                     // As the generator writes it: from the staged file mode.
-                    v["executable"] = serde_json::Value::from(!rel.ends_with(".py") && !rel.ends_with(".plist"));
+                    v["executable"] =
+                        serde_json::Value::from(!rel.ends_with(".py") && !rel.ends_with(".plist"));
                 }
                 v
             })
@@ -1272,7 +1292,9 @@ mod tests {
         serde_json::from_value(serde_json::Value::Array(list)).unwrap()
     }
 
-    pub(super) fn fake_fetch(table: Vec<(&'static str, &'static [u8])>) -> impl Fn(&str, &Path, bool, &AtomicBool) -> Result<String> {
+    pub(super) fn fake_fetch(
+        table: Vec<(&'static str, &'static [u8])>,
+    ) -> impl Fn(&str, &Path, bool, &AtomicBool) -> Result<String> {
         move |url, dst, _, _| {
             let data = table
                 .iter()
@@ -1290,7 +1312,6 @@ mod tests {
         std::fs::metadata(path).unwrap().permissions().mode() & 0o111 != 0
     }
 
-
     pub(super) fn linux_tree_v1() -> Vec<TreeFile<'static>> {
         vec![
             ("OpenBF", b"v1-launcher", true),
@@ -1306,10 +1327,26 @@ mod tests {
     fn linux_manifest_v2(with_exec: bool) -> Vec<ManifestFile> {
         manifest_files(
             &[
-                ("OpenBF", b"v2-launcher", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/l")),
-                ("bin/openbf-engine", b"v2-engine", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/e")),
-                ("bin/openbf-bake", b"same-bake", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/b")),
-                ("bin/ffmpeg", b"same-ffmpeg", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/f")),
+                (
+                    "OpenBF",
+                    b"v2-launcher",
+                    Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/l"),
+                ),
+                (
+                    "bin/openbf-engine",
+                    b"v2-engine",
+                    Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/e"),
+                ),
+                (
+                    "bin/openbf-bake",
+                    b"same-bake",
+                    Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/b"),
+                ),
+                (
+                    "bin/ffmpeg",
+                    b"same-ffmpeg",
+                    Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/f"),
+                ),
                 ("bin/python/bin/python3", b"py3", None),
                 ("bin/python/lib/os.py", b"os", None),
             ],
@@ -1319,17 +1356,41 @@ mod tests {
 
     fn assert_linux_v2_tree(v2: &Path) {
         assert_eq!(std::fs::read(v2.join("OpenBF")).unwrap(), b"v2-launcher");
-        assert_eq!(std::fs::read(v2.join("bin/openbf-engine")).unwrap(), b"v2-engine");
-        assert_eq!(std::fs::read(v2.join("bin/openbf-bake")).unwrap(), b"same-bake");
-        assert_eq!(std::fs::read(v2.join("bin/ffmpeg")).unwrap(), b"same-ffmpeg");
-        assert_eq!(std::fs::read(v2.join("bin/python/bin/python3")).unwrap(), b"py3");
-        assert_eq!(std::fs::read(v2.join("bin/python/lib/os.py")).unwrap(), b"os");
-        assert!(!v2.join("bin/stale-old-file.txt").exists(), "unlisted files are not carried over");
+        assert_eq!(
+            std::fs::read(v2.join("bin/openbf-engine")).unwrap(),
+            b"v2-engine"
+        );
+        assert_eq!(
+            std::fs::read(v2.join("bin/openbf-bake")).unwrap(),
+            b"same-bake"
+        );
+        assert_eq!(
+            std::fs::read(v2.join("bin/ffmpeg")).unwrap(),
+            b"same-ffmpeg"
+        );
+        assert_eq!(
+            std::fs::read(v2.join("bin/python/bin/python3")).unwrap(),
+            b"py3"
+        );
+        assert_eq!(
+            std::fs::read(v2.join("bin/python/lib/os.py")).unwrap(),
+            b"os"
+        );
+        assert!(
+            !v2.join("bin/stale-old-file.txt").exists(),
+            "unlisted files are not carried over"
+        );
         assert!(!v2.join("openbf_data").exists());
         assert!(!v2.join(VERSION_HEALTHY_MARKER).exists());
         #[cfg(unix)]
         {
-            for rel in ["OpenBF", "bin/openbf-engine", "bin/openbf-bake", "bin/ffmpeg", "bin/python/bin/python3"] {
+            for rel in [
+                "OpenBF",
+                "bin/openbf-engine",
+                "bin/openbf-bake",
+                "bin/ffmpeg",
+                "bin/python/bin/python3",
+            ] {
                 assert!(is_exec(&v2.join(rel)), "{rel} must stay executable");
             }
             assert!(!is_exec(&v2.join("bin/python/lib/os.py")));
@@ -1340,7 +1401,16 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let promoting = AtomicBool::new(false);
         let fetch = fake_fetch(vec![("/l", b"v2-launcher"), ("/e", b"v2-engine")]);
-        apply_delta_with_fetcher(paths, "v0.2.0", files, false, &cancel, &promoting, &|_| {}, &fetch)
+        apply_delta_with_fetcher(
+            paths,
+            "v0.2.0",
+            files,
+            false,
+            &cancel,
+            &promoting,
+            &|_| {},
+            &fetch,
+        )
     }
 
     #[cfg(not(windows))]
@@ -1392,7 +1462,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         write_tree(&dir, &linux_tree_v1());
         let mut files = linux_manifest_v2(true);
-        let os_py = files.iter_mut().find(|f| f.rel_path == "bin/python/lib/os.py").unwrap();
+        let os_py = files
+            .iter_mut()
+            .find(|f| f.rel_path == "bin/python/lib/os.py")
+            .unwrap();
         os_py.sha256 = hex_encode(&Sha256::digest(b"os v2"));
 
         let paths = LauncherPaths::from_exe(&dir.join("OpenBF"), None);
@@ -1409,7 +1482,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         write_tree(&dir, &[(format!("OpenBF{EXE_SUFFIX}").leak(), b"v1", true)]);
         let files = manifest_files(
-            &[("bin/openbf-engine", b"v2-engine", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/e"))],
+            &[(
+                "bin/openbf-engine",
+                b"v2-engine",
+                Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/e"),
+            )],
             true,
         );
         let paths = LauncherPaths::from_exe(&dir.join(format!("OpenBF{EXE_SUFFIX}")), None);
@@ -1427,13 +1504,23 @@ mod tests {
         let paths = LauncherPaths::from_exe(&dir.join("OpenBF"), None);
 
         let mut dup = linux_manifest_v2(true);
-        let bake = dup.iter().find(|f| f.rel_path == "bin/openbf-bake").unwrap().clone();
+        let bake = dup
+            .iter()
+            .find(|f| f.rel_path == "bin/openbf-bake")
+            .unwrap()
+            .clone();
         dup.push(bake);
         assert!(run_delta(&paths, &dup).is_err());
-        assert_eq!(std::fs::read(dir.join("bin/openbf-bake")).unwrap(), b"same-bake");
+        assert_eq!(
+            std::fs::read(dir.join("bin/openbf-bake")).unwrap(),
+            b"same-bake"
+        );
 
         let mut reserved = linux_manifest_v2(true);
-        reserved.extend(manifest_files(&[("openbf_data/launcher.ron", b"x", None)], true));
+        reserved.extend(manifest_files(
+            &[("openbf_data/launcher.ron", b"x", None)],
+            true,
+        ));
         assert!(run_delta(&paths, &reserved).is_err());
         assert!(!dir.join("versions").join("v0.2.0").exists());
         let _ = std::fs::remove_dir_all(&dir);
@@ -1487,30 +1574,60 @@ mod tests {
             &[
                 ("OpenBF.app/Contents/Info.plist", b"<plist/>", false),
                 ("OpenBF.app/Contents/MacOS/OpenBF", b"mac-v1", true),
-                ("OpenBF.app/Contents/Resources/bin/openbf-engine", b"mac-eng-v1", true),
-                ("OpenBF.app/Contents/Resources/bin/python/bin/python3", b"mac-py3", true),
+                (
+                    "OpenBF.app/Contents/Resources/bin/openbf-engine",
+                    b"mac-eng-v1",
+                    true,
+                ),
+                (
+                    "OpenBF.app/Contents/Resources/bin/python/bin/python3",
+                    b"mac-py3",
+                    true,
+                ),
             ],
         );
         // New-style paths with the bundle prefix, plus one legacy Contents/ path.
         let files = manifest_files(
             &[
                 ("OpenBF.app/Contents/Info.plist", b"<plist/>", None),
-                ("OpenBF.app/Contents/MacOS/OpenBF", b"v2-launcher", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/l")),
-                ("Contents/Resources/bin/openbf-engine", b"v2-engine", Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/e")),
-                ("OpenBF.app/Contents/Resources/bin/python/bin/python3", b"mac-py3", None),
+                (
+                    "OpenBF.app/Contents/MacOS/OpenBF",
+                    b"v2-launcher",
+                    Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/l"),
+                ),
+                (
+                    "Contents/Resources/bin/openbf-engine",
+                    b"v2-engine",
+                    Some("https://github.com/sprucey149/openbf/releases/download/v0.2.0/e"),
+                ),
+                (
+                    "OpenBF.app/Contents/Resources/bin/python/bin/python3",
+                    b"mac-py3",
+                    None,
+                ),
             ],
             false,
         );
-        let mac_paths = LauncherPaths::from_exe(&mac_dir.join("OpenBF.app/Contents/MacOS/OpenBF"), None);
+        let mac_paths =
+            LauncherPaths::from_exe(&mac_dir.join("OpenBF.app/Contents/MacOS/OpenBF"), None);
         let outcome = run_delta(&mac_paths, &files).unwrap();
         assert_eq!(outcome, Some(UpdateOutcome::Updated("v0.2.0".into())));
 
         let root = mac_dir.join("versions").join("v0.2.0");
         let contents = root.join("OpenBF.app").join("Contents");
         assert!(contents.join("Info.plist").is_file());
-        assert_eq!(std::fs::read(contents.join("MacOS/OpenBF")).unwrap(), b"v2-launcher");
-        assert_eq!(std::fs::read(contents.join("Resources/bin/openbf-engine")).unwrap(), b"v2-engine");
-        assert_eq!(std::fs::read(contents.join("Resources/bin/python/bin/python3")).unwrap(), b"mac-py3");
+        assert_eq!(
+            std::fs::read(contents.join("MacOS/OpenBF")).unwrap(),
+            b"v2-launcher"
+        );
+        assert_eq!(
+            std::fs::read(contents.join("Resources/bin/openbf-engine")).unwrap(),
+            b"v2-engine"
+        );
+        assert_eq!(
+            std::fs::read(contents.join("Resources/bin/python/bin/python3")).unwrap(),
+            b"mac-py3"
+        );
         #[cfg(unix)]
         assert!(is_exec(&contents.join("MacOS/OpenBF")));
         assert!(find_launcher_in_version(&root).is_some());
@@ -1537,7 +1654,9 @@ mod tests {
 
         std::fs::write(v1_bin.join(format!("openbf-engine{EXE_SUFFIX}")), b"v1").unwrap();
         std::fs::write(
-            payload.join("bin").join(format!("openbf-engine{EXE_SUFFIX}")),
+            payload
+                .join("bin")
+                .join(format!("openbf-engine{EXE_SUFFIX}")),
             b"v2",
         )
         .unwrap();
@@ -1607,7 +1726,9 @@ mod tests {
         let payload = dir.join("payload");
         std::fs::create_dir_all(payload.join("bin")).unwrap();
         std::fs::write(
-            payload.join("bin").join(format!("openbf-engine{EXE_SUFFIX}")),
+            payload
+                .join("bin")
+                .join(format!("openbf-engine{EXE_SUFFIX}")),
             b"v3",
         )
         .unwrap();
@@ -1648,14 +1769,16 @@ mod tests {
         assert!(dir.join("versions").join("v0.1.0").is_dir());
         assert!(dir.join("versions").join("v0.3.0").is_dir());
         assert!(dir.join("versions").join("notes").is_dir());
-        assert!(dir.join("versions").join("v9.9.9").is_dir(), "no launcher: not touched");
+        assert!(
+            dir.join("versions").join("v9.9.9").is_dir(),
+            "no launcher: not touched"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn update_lock_is_exclusive_and_not_created_on_unversioned_root() {
-        let dir =
-            std::env::temp_dir().join(format!("openbf_lock_n5_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("openbf_lock_n5_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("openbf_data")).unwrap();
 
@@ -1666,7 +1789,9 @@ mod tests {
 
         // The lock is exclusive while held and free again after drop.
         let lock = UpdateLock::acquire(&dir).unwrap();
-        assert!(UpdateLock::try_acquire_if_versions_exist(&dir).unwrap().is_none());
+        assert!(UpdateLock::try_acquire_if_versions_exist(&dir)
+            .unwrap()
+            .is_none());
         assert!(UpdateLock::acquire_with_wait(&dir, std::time::Duration::ZERO).is_err());
         drop(lock);
         let again = UpdateLock::acquire(&dir).expect("free after drop");
@@ -1759,7 +1884,9 @@ mod tests {
         let payload = dir.join("payload");
         std::fs::create_dir_all(payload.join("bin")).unwrap();
         std::fs::write(
-            payload.join("bin").join(format!("openbf-engine{EXE_SUFFIX}")),
+            payload
+                .join("bin")
+                .join(format!("openbf-engine{EXE_SUFFIX}")),
             b"bad-v99",
         )
         .unwrap();
@@ -1836,7 +1963,10 @@ mod tests {
         assert_eq!(target, mac_launcher);
 
         let paths = LauncherPaths::from_exe(&root_exe, None);
-        assert_eq!(paths.runtime_bin_dir().as_deref(), Some(v030_app_bin.as_path()));
+        assert_eq!(
+            paths.runtime_bin_dir().as_deref(),
+            Some(v030_app_bin.as_path())
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1903,7 +2033,11 @@ mod tests {
         .save_atomic(&dir)
         .unwrap();
 
-        assert!(!maybe_handoff_impl(&paths, Some(&root_exe), CURRENT_VERSION));
+        assert!(!maybe_handoff_impl(
+            &paths,
+            Some(&root_exe),
+            CURRENT_VERSION
+        ));
         assert!(
             VersionPointer::load(&dir).is_none(),
             "unspawnable first versioned update must roll back and delete current.json"
@@ -1915,8 +2049,7 @@ mod tests {
 
     #[test]
     fn extract_tar_gz_and_zip_unpack_cleanly_and_reject_traversal_and_links() {
-        let dir =
-            std::env::temp_dir().join(format!("openbf_extract_test_{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("openbf_extract_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1930,7 +2063,9 @@ mod tests {
             header.set_size(data.len() as u64);
             header.set_mode(0o755);
             header.set_cksum();
-            builder.append_data(&mut header, "bin/openbf-engine", &data[..]).unwrap();
+            builder
+                .append_data(&mut header, "bin/openbf-engine", &data[..])
+                .unwrap();
             builder.into_inner().unwrap().finish().unwrap();
         }
         let tgz_out = dir.join("tgz_out");

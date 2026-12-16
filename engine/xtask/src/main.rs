@@ -10,13 +10,13 @@ mod alignment;
 mod audition;
 mod check_no_python;
 mod check_provisional;
-mod parity;
 mod fidelity;
 mod gameplay;
 mod gates;
 mod guarded_commands;
 mod json;
 mod pack;
+mod parity;
 #[cfg(xtask_private)]
 mod private;
 mod re;

@@ -1,6 +1,6 @@
+use super::view_tests;
 use super::*;
 use crate::shell_ps2::{Page, RowId, ShellCommand, ShellMenus};
-use super::view_tests;
 
 fn menus() -> ShellMenus {
     ShellMenus::new(&|_k, en| en.to_owned())
@@ -90,36 +90,40 @@ pub(super) fn sample_bodies() -> Vec<GcBodySummary> {
 fn set_galactic_available_toggles_row_while_default_is_disabled() {
     let mut m = menus();
     // Default remains disabled in both Singleplayer and Splitscreen.
-    assert!(!m
-        .singleplayer
-        .rows
-        .iter()
-        .find(|r| r.id == RowId::GalacticConquest)
-        .unwrap()
-        .enabled);
-    assert!(!m
-        .split_modes
-        .rows
-        .iter()
-        .find(|r| r.id == RowId::GalacticConquest)
-        .unwrap()
-        .enabled);
+    assert!(
+        !m.singleplayer
+            .rows
+            .iter()
+            .find(|r| r.id == RowId::GalacticConquest)
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        !m.split_modes
+            .rows
+            .iter()
+            .find(|r| r.id == RowId::GalacticConquest)
+            .unwrap()
+            .enabled
+    );
 
     m.set_galactic_available(true);
-    assert!(m
-        .singleplayer
-        .rows
-        .iter()
-        .find(|r| r.id == RowId::GalacticConquest)
-        .unwrap()
-        .enabled);
-    assert!(m
-        .split_modes
-        .rows
-        .iter()
-        .find(|r| r.id == RowId::GalacticConquest)
-        .unwrap()
-        .enabled);
+    assert!(
+        m.singleplayer
+            .rows
+            .iter()
+            .find(|r| r.id == RowId::GalacticConquest)
+            .unwrap()
+            .enabled
+    );
+    assert!(
+        m.split_modes
+            .rows
+            .iter()
+            .find(|r| r.id == RowId::GalacticConquest)
+            .unwrap()
+            .enabled
+    );
 
     // Activating Galactic Conquest from Singleplayer opens Page::GalacticConquest
     // and emits ShellCommand::OpenGalacticConquest.
@@ -140,7 +144,10 @@ fn set_galactic_available_toggles_row_while_default_is_disabled() {
     m.open_page(Page::Singleplayer);
     m.focus_row(gc_idx);
     m.set_galactic_available(false);
-    assert_ne!(m.singleplayer.rows[m.singleplayer.focus].id, RowId::GalacticConquest);
+    assert_ne!(
+        m.singleplayer.rows[m.singleplayer.focus].id,
+        RowId::GalacticConquest
+    );
 }
 
 #[test]
@@ -178,11 +185,15 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
     m.galactic.set_screen(GcScreen::GalaxyOverview);
     assert_eq!(
         m.step(key(|i| i.right = true), false, 0.1),
-        Some(ShellCommand::Galactic(GcUiCommand::SelectBody("nab".into())))
+        Some(ShellCommand::Galactic(GcUiCommand::SelectBody(
+            "nab".into()
+        )))
     );
     assert_eq!(
         m.step(key(|i| i.left = true), false, 0.1),
-        Some(ShellCommand::Galactic(GcUiCommand::SelectBody("tat".into())))
+        Some(ShellCommand::Galactic(GcUiCommand::SelectBody(
+            "tat".into()
+        )))
     );
     // Accept picks up the fleet here, then opens its own planet.
     assert_eq!(
@@ -199,8 +210,14 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
 
     // 3. BodyView has no shop: Y does nothing. The galaxy's Units tab
     // (R1) opens it, and Back returns to the galaxy.
-    let shop = GcExtraInput { shop: true, ..Default::default() };
-    assert_eq!(m.step_galactic_with_extra(MenuInput::default(), false, shop), None);
+    let shop = GcExtraInput {
+        shop: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, shop),
+        None
+    );
     assert_eq!(m.galactic.screen, GcScreen::BodyView);
     assert!(m.galactic.body_actions().len() > 1);
     m.galactic.set_screen(GcScreen::GalaxyOverview);
@@ -455,9 +472,8 @@ fn loading_a_save_asks_first() {
     let mut m = menus();
     saves_page(&mut m);
     let none = GcExtraInput::default();
-    let step = |m: &mut ShellMenus, f: fn(&mut MenuInput)| {
-        m.step_galactic_with_extra(key(f), false, none)
-    };
+    let step =
+        |m: &mut ShellMenus, f: fn(&mut MenuInput)| m.step_galactic_with_extra(key(f), false, none);
     m.galactic.cursor = 1;
     assert_eq!(step(&mut m, |i| i.confirm = true), None);
     let ask = m.galactic.save_ask.clone().expect("the load question");
@@ -471,13 +487,18 @@ fn loading_a_save_asks_first() {
     assert_eq!(step(&mut m, |i| i.back = true), None);
     assert_eq!(m.galactic.screen, GcScreen::Saves);
     step(&mut m, |i| i.confirm = true);
-    let load = GcUiCommand::LoadGame { save_id: "P1_1".into() };
+    let load = GcUiCommand::LoadGame {
+        save_id: "P1_1".into(),
+    };
     assert_eq!(step(&mut m, |i| i.confirm = true), gc_cmd(load));
     // From the title nothing is lost, and it says so.
     m.galactic.ask_save(SaveAskKind::Load, "P1_1");
     assert!(m.galactic.save_ask_text().unwrap().contains("unsaved"));
     m.galactic.return_screen = GcScreen::ScenarioSelect;
-    assert_eq!(m.galactic.save_ask_text().as_deref(), Some("Load this saved game?"));
+    assert_eq!(
+        m.galactic.save_ask_text().as_deref(),
+        Some("Load this saved game?")
+    );
 }
 
 #[test]
@@ -497,10 +518,15 @@ fn a_saves_options_rename_or_delete_it() {
     // Square opens Options on the save under the cursor: Rename, Delete, Cancel.
     assert_eq!(step(&mut m, nothing, square), None);
     let ask = m.galactic.save_ask.clone().expect("options");
-    assert_eq!((ask.kind, ask.id.as_str()), (SaveAskKind::Options, "cw_rep_auto"));
+    assert_eq!(
+        (ask.kind, ask.id.as_str()),
+        (SaveAskKind::Options, "cw_rep_auto")
+    );
     assert_eq!(ask.kind.buttons(), ["Rename", "Delete", "Cancel"]);
     assert_eq!(m.galactic.save_ask_focus, 0);
-    let rename = GcUiCommand::RenameSave { save_id: "cw_rep_auto".into() };
+    let rename = GcUiCommand::RenameSave {
+        save_id: "cw_rep_auto".into(),
+    };
     assert_eq!(step(&mut m, |i| i.confirm = true, none), gc_cmd(rename));
     assert_eq!(m.galactic.save_ask, None);
     // Up wraps to Cancel; B also cancels.
@@ -524,7 +550,11 @@ fn a_saves_options_rename_or_delete_it() {
     assert_eq!(step(&mut m, |i| i.confirm = true, none), None);
     assert_eq!(m.galactic.save_ask, None);
     // Up to Yes deletes; on the question Square is Yes too.
-    let delete = || gc_cmd(GcUiCommand::DeleteSave { save_id: "cw_rep_auto".into() });
+    let delete = || {
+        gc_cmd(GcUiCommand::DeleteSave {
+            save_id: "cw_rep_auto".into(),
+        })
+    };
     m.galactic.ask_save(SaveAskKind::Delete, "cw_rep_auto");
     step(&mut m, |i| i.up = true, none);
     assert_eq!(step(&mut m, |i| i.confirm = true, none), delete());
@@ -549,24 +579,38 @@ fn a_saves_options_work_with_the_mouse() {
         m.step_galactic_with_extra(p.input, p.start, p.extra)
     };
     let at = view_tests::point_of(&m, &anims, size, GcTarget::Row(1)).expect("row 1");
-    assert_eq!(view_tests::target(&m, &anims, at, size), Some(GcTarget::Row(1)));
+    assert_eq!(
+        view_tests::target(&m, &anims, at, size),
+        Some(GcTarget::Row(1))
+    );
     press_for(&mut m.galactic, GcTarget::Row(1), false);
     assert_eq!(m.galactic.cursor, 1);
     let at = view_tests::point_of(&m, &anims, size, GcTarget::Delete).expect("options line");
-    assert_eq!(view_tests::target(&m, &anims, at, size), Some(GcTarget::Delete));
+    assert_eq!(
+        view_tests::target(&m, &anims, at, size),
+        Some(GcTarget::Delete)
+    );
     assert_eq!(click(&mut m, GcTarget::Delete), None);
-    assert_eq!(m.galactic.save_ask.as_ref().map(|a| a.kind), Some(SaveAskKind::Options));
+    assert_eq!(
+        m.galactic.save_ask.as_ref().map(|a| a.kind),
+        Some(SaveAskKind::Options)
+    );
     // Every button of the three is on screen and hits as itself.
     for k in 0..3 {
         let p = view_tests::point_of(&m, &anims, size, GcTarget::Popup(k)).expect("button");
-        assert_eq!(view_tests::target(&m, &anims, p, size), Some(GcTarget::Popup(k)));
+        assert_eq!(
+            view_tests::target(&m, &anims, p, size),
+            Some(GcTarget::Popup(k))
+        );
     }
     // Delete, then Yes.
     assert_eq!(click(&mut m, GcTarget::Popup(1)), None);
     let anims = view_tests::settled(&m);
     let yes = view_tests::point_of(&m, &anims, size, GcTarget::Popup(0)).expect("Yes");
     let t = view_tests::target(&m, &anims, yes, size).unwrap();
-    let delete = GcUiCommand::DeleteSave { save_id: "P1_1".into() };
+    let delete = GcUiCommand::DeleteSave {
+        save_id: "P1_1".into(),
+    };
     assert_eq!(click(&mut m, t), gc_cmd(delete));
 }
 
@@ -588,7 +632,11 @@ fn a_long_save_list_scrolls_with_its_arrows() {
     let anims = view_tests::settled(&m);
     let up = GcTarget::More { down: false };
     let down = GcTarget::More { down: true };
-    assert_eq!(view_tests::point_of(&m, &anims, size, up), None, "at the top");
+    assert_eq!(
+        view_tests::point_of(&m, &anims, size, up),
+        None,
+        "at the top"
+    );
     let at = view_tests::point_of(&m, &anims, size, down).expect("down arrow");
     assert_eq!(view_tests::target(&m, &anims, at, size), Some(down));
     let count = m.galactic.saves_row_count();
@@ -597,7 +645,11 @@ fn a_long_save_list_scrolls_with_its_arrows() {
         m.step_galactic_with_extra(p.input, p.start, p.extra);
     }
     assert_eq!(m.galactic.cursor, count - 1);
-    assert_eq!(view_tests::point_of(&m, &anims, size, down), None, "at the end");
+    assert_eq!(
+        view_tests::point_of(&m, &anims, size, down),
+        None,
+        "at the end"
+    );
     assert!(view_tests::point_of(&m, &anims, size, up).is_some());
     // A hover alone presses nothing.
     assert!(!press_for(&mut m.galactic, up, false).any());
@@ -616,7 +668,10 @@ fn a_lan_watcher_browses_but_every_action_input_is_disabled() {
         ..Default::default()
     };
     // Square does not end someone else's turn.
-    assert_eq!(m.step_galactic_with_extra(MenuInput::default(), false, square), None);
+    assert_eq!(
+        m.step_galactic_with_extra(MenuInput::default(), false, square),
+        None
+    );
     // The cursor and the body view still move.
     assert!(matches!(
         m.step_galactic_with_extra(key(|i| i.down = true), false, GcExtraInput::default()),
@@ -670,7 +725,11 @@ fn gc_view_menu_offers_only_resume_and_a_guests_leave() {
     assert_eq!(gc_view_menu_reason(&gc), "Only P1 can save or quit");
     open_view_menu(&mut gc, 1, 1, "P2".into());
     open_view_menu(&mut gc, 2, 2, "P3".into());
-    assert_eq!(open_view_menu(&mut gc, 1, 1, "P2".into()), None, "opened twice");
+    assert_eq!(
+        open_view_menu(&mut gc, 1, 1, "P2".into()),
+        None,
+        "opened twice"
+    );
     assert_eq!(gc.view_menus.len(), 2);
     // Down stays on Resume (nothing else can be chosen); a disabled row does nothing.
     step_view_menu(&mut gc, 1, key(|i| i.down = true), false);
@@ -678,7 +737,10 @@ fn gc_view_menu_offers_only_resume_and_a_guests_leave() {
     assert_eq!(pick_view_menu_row(&mut gc, 1, 5), (None, None));
     assert_eq!(gc.screen, GcScreen::GalaxyOverview);
     // A on Resume closes P2's; P3's Start closes its own.
-    assert_eq!(step_view_menu(&mut gc, 1, key(|i| i.confirm = true), false).0, None);
+    assert_eq!(
+        step_view_menu(&mut gc, 1, key(|i| i.confirm = true), false).0,
+        None
+    );
     assert_eq!(gc.view_menus.len(), 1);
     step_view_menu(&mut gc, 2, MenuInput::default(), true);
     assert!(gc.view_menus.is_empty());
@@ -819,7 +881,13 @@ fn unaffordable_buys_are_asked_for_so_the_advisor_can_refuse_them() {
     let none = GcExtraInput::default();
     assert_eq!(
         step_purchase(&mut gc, confirm, none),
-        (Some(GcUiCommand::BuyUnit { unit_id: "sniper".into() }), false, None)
+        (
+            Some(GcUiCommand::BuyUnit {
+                unit_id: "sniper".into()
+            }),
+            false,
+            None
+        )
     );
     gc.cursor = 1;
     assert_eq!(step_purchase(&mut gc, confirm, none).0, None, "owned");
@@ -827,10 +895,16 @@ fn unaffordable_buys_are_asked_for_so_the_advisor_can_refuse_them() {
     gc.cursor = 0;
     assert_eq!(
         step_purchase(&mut gc, confirm, none).0,
-        Some(GcUiCommand::BuyCard { card_id: "adrenaline".into() })
+        Some(GcUiCommand::BuyCard {
+            card_id: "adrenaline".into()
+        })
     );
     gc.held_cards = [Some("a".into()), Some("b".into()), Some("c".into())];
-    assert_eq!(step_purchase(&mut gc, confirm, none).0, None, "no free slot");
+    assert_eq!(
+        step_purchase(&mut gc, confirm, none).0,
+        None,
+        "no free slot"
+    );
     gc.purchase_tab = GcPurchaseTab::Fleet;
     gc.can_build_fleet_here = true;
     gc.credits = 0;

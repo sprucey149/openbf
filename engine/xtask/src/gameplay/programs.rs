@@ -1186,7 +1186,10 @@ fn bank_chunk(program: &BankProgram, donor: Option<&Bank>) -> Result<Vec<u8>> {
             tnja.extend_from_slice(&scale);
         };
 
-    let unpack_row = |tada: &mut Vec<u8>, row: &TrackRow, frames: usize| -> Result<([u32; 7], [u8; 12], [u8; 4])> {
+    let unpack_row = |tada: &mut Vec<u8>,
+                      row: &TrackRow,
+                      frames: usize|
+     -> Result<([u32; 7], [u8; 12], [u8; 4])> {
         let offsets = put(tada, &row.5, frames)?;
         let mut base = [0u8; 12];
         base[0..4].copy_from_slice(&bits(row.1.as_f64()));

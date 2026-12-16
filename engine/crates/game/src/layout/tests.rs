@@ -643,7 +643,13 @@ fn ctf_map_fix_rows_apply_by_post_name_mode_and_era() {
     let mut l = layout();
     l.apply_ctf_parity(&ctf("1flag", "cw"), &table);
     assert_eq!(l.cps[0].team, 0);
-    let xs: Vec<f32> = l.path("cp2spawn").unwrap().nodes.iter().map(|n| n.pos.x).collect();
+    let xs: Vec<f32> = l
+        .path("cp2spawn")
+        .unwrap()
+        .nodes
+        .iter()
+        .map(|n| n.pos.x)
+        .collect();
     assert_eq!(xs, [1.0, 3.0]);
     assert_eq!(l.cps[2].ai_spawn_weight, 25.0);
     assert_eq!(l.cps[3].team, 1);

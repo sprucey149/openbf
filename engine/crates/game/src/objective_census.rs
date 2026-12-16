@@ -123,7 +123,8 @@ impl ObjectiveCensus {
             for e in &sim.events {
                 match *e {
                     Event::PostDestroyed { cp, killer, .. } if cp as usize == p.cp => {
-                        p.falls.push((sim.tick, team_of(killer), seat_of(sim, killer)));
+                        p.falls
+                            .push((sim.tick, team_of(killer), seat_of(sim, killer)));
                         // The region's deaths are this same tick's.
                         p.region_deaths += sim
                             .events
@@ -211,9 +212,7 @@ impl ObjectiveCensus {
                     "objective {label} {name} owner {} falls [{}] rebuilds [{}] region_deaths {} \
                      enemy_damage [{}] other_damage [{}] near_samples {} defenders {:.2} \
                      in_kill_region {:.2} attackers {:.2}",
-                    sim.cps[p.cp]
-                        .owner
-                        .map_or("-".into(), |o| o.to_string()),
+                    sim.cps[p.cp].owner.map_or("-".into(), |o| o.to_string()),
                     falls.join(" "),
                     rebuilds.join(" "),
                     p.region_deaths,

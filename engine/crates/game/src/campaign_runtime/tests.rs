@@ -422,14 +422,7 @@ fn synthetic_runtime(script: manifest::script_ir::ScriptDef) -> (WalkSim, Campai
         script: Some(script),
         ..Default::default()
     };
-    let mut rt = CampaignRuntime::new(
-        spec,
-        &layout,
-        &manifest,
-        &[],
-        Vec::new(),
-        &walk.sim,
-    );
+    let mut rt = CampaignRuntime::new(spec, &layout, &manifest, &[], Vec::new(), &walk.sim);
     rt.set_is_campaign(false);
     rt.set_team_rosters([vec!["hero".into()], vec!["trooper".into()]], [1, 20]);
     rt.start(&mut walk.sim);

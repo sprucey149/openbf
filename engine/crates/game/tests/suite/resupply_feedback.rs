@@ -34,7 +34,9 @@ fn the_authored_resupply_effects_reach_the_gpu_with_their_real_textures() {
             .unwrap();
         let (rgba, w, h) = renderer.capture_rgba().unwrap();
         let red = rgba
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .filter(|p| {
                 i16::from(p[0]) - i16::from(p[1]) > 15 && i16::from(p[0]) - i16::from(p[2]) > 15
             })

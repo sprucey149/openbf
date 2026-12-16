@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{
-    resolve_inside_lvl_pc, stock_world_path, AddonWorldLoad,InspectedMission, ParsedCtf, ParsedCtfFlag, ParsedTeam,
+    resolve_inside_lvl_pc, stock_world_path, AddonWorldLoad, InspectedMission, ParsedCtf,
+    ParsedCtfFlag, ParsedTeam,
 };
 use crate::lua50::{self, LuaCall, LuaVal, MissionScriptAnalysis};
 

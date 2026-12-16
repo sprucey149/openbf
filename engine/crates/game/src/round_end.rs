@@ -8,8 +8,8 @@
 //! no input (§3, both games); leaving goes on to the next playlist map or
 //! back to the shell.
 
-use core::fmath::FloatExt;
 use crate::spawn_backdrop::{CameraShot, ShotPicker};
+use core::fmath::FloatExt;
 use ui::shell_feel::MenuSound;
 use ui::stats::{Command, Pad, Page, StatsScreens};
 

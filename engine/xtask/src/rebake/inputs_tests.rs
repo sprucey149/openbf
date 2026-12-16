@@ -362,7 +362,12 @@ fn dlc_heroes_without_an_addon_script_are_still_found() {
     std::fs::remove_file(heroes.join("addme.script")).unwrap();
     pc_install(&iso.join("pc2"), "bf2");
     let (plan, scans) = scan(std::slice::from_ref(&iso), &t.path().join("extracted"));
-    assert_eq!(plan.dlc.as_deref(), Some(heroes.as_path()), "{:?}", summary(&plan, &scans));
+    assert_eq!(
+        plan.dlc.as_deref(),
+        Some(heroes.as_path()),
+        "{:?}",
+        summary(&plan, &scans)
+    );
     assert_eq!(loose_dlc(&scans[0]), vec![heroes.clone()]);
 }
 

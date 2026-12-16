@@ -131,7 +131,10 @@ fn every_screen_is_a_shared_component_view() {
     let mut m = menus_on(GcScreen::CustomSetup);
     let v = values(&m);
     let names: Vec<&str> = v.rows.iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names, ["Era", "Layout", "Victory", "Mod Sites", "Start Campaign"]);
+    assert_eq!(
+        names,
+        ["Era", "Layout", "Victory", "Mod Sites", "Start Campaign"]
+    );
     assert_eq!(v.rows[0].value.as_deref(), Some("Clone Wars"));
     assert!(v.rows[..4].iter().all(|r| r.steps && !r.locked));
     assert_eq!(v.rows[4].value, None);
@@ -324,8 +327,8 @@ fn a_laid_out_target_hits_itself_back() {
         [2560.0, 1080.0],
     ] {
         for want in [GcTarget::Row(0), GcTarget::Row(5)] {
-            let p = point_of(&m, &a, aspect, want)
-                .unwrap_or_else(|| panic!("{want:?} at {aspect:?}"));
+            let p =
+                point_of(&m, &a, aspect, want).unwrap_or_else(|| panic!("{want:?} at {aspect:?}"));
             assert_eq!(target(&m, &a, p, aspect), Some(want));
         }
     }
@@ -664,7 +667,11 @@ fn a_planet_without_a_site_list_has_no_beacon_picks() {
         assert_eq!(target(&m, &a, [402.0, 301.0], size), None, "{n}");
         let f = frame(&m, &a, size);
         let window = f.batches.iter().any(|b| b.texture == "border_3_pieces");
-        assert_eq!(window, n > 0, "{n}: the info window only for a planet with a site");
+        assert_eq!(
+            window,
+            n > 0,
+            "{n}: the info window only for a planet with a site"
+        );
     }
 }
 
@@ -706,7 +713,11 @@ fn body_of(n: usize) -> GcBodySummary {
     body.sites = (0..n)
         .map(|i| GcSiteSummary {
             id: format!("s{i}"),
-            name: if i == 0 { "Polis Massa (pol1)".into() } else { format!("Site {i}") },
+            name: if i == 0 {
+                "Polis Massa (pol1)".into()
+            } else {
+                format!("Site {i}")
+            },
             source_label: "(BF2)".into(),
             owner_label: ["Republic", "Rebels", "Dormant", "Neutral"][i % 4].into(),
             is_base: i % 2 == 0,
@@ -791,7 +802,12 @@ fn the_body_list_shows_every_line_whole_and_its_bar_under_it() {
 /// wide enough for a globe.
 #[test]
 fn the_globe_area_is_clear_of_the_site_list() {
-    for size in [[1440.0, 1080.0], [1920.0, 1080.0], [2560.0, 1080.0], [1280.0, 800.0]] {
+    for size in [
+        [1440.0, 1080.0],
+        [1920.0, 1080.0],
+        [2560.0, 1080.0],
+        [1280.0, 800.0],
+    ] {
         let a = view::body_globe_area(size);
         let s = crate::spawn_draw::screen_at(size, crate::spawn_draw::Anchor::Centre);
         let list_left = s.origin[0] + view::BODY_X[0] * s.scale[0];
@@ -813,12 +829,22 @@ fn beacon_labels_never_overlap() {
     let avoid = [[200.0, 30.0, 420.0, 300.0]];
     let bounds = [0.0, 0.0, 597.0, 448.0];
     for (count, ring) in [(3usize, 50.0f32), (3, 12.0), (6, 60.0), (1, 40.0)] {
-        let names = ["Temple (BF1)", "Arena (BF1)", "Temple (BF2)", "Docks (BF2)", "Plains (BF1)", "Theed (BF2)"];
+        let names = [
+            "Temple (BF1)",
+            "Arena (BF1)",
+            "Temple (BF2)",
+            "Docks (BF2)",
+            "Plains (BF1)",
+            "Theed (BF2)",
+        ];
         let beacons: Vec<([f32; 2], f32)> = (0..count)
             .map(|i| {
-                let a = -std::f32::consts::FRAC_PI_2
-                    + std::f32::consts::TAU * i as f32 / count as f32;
-                ([110.0 + a.cos() * ring, 220.0 + a.sin() * ring], w(names[i]))
+                let a =
+                    -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU * i as f32 / count as f32;
+                (
+                    [110.0 + a.cos() * ring, 220.0 + a.sin() * ring],
+                    w(names[i]),
+                )
             })
             .collect();
         let boxes = view::beacon_label_boxes(&beacons, Some(count - 1), 15.0, 5.0, &avoid, bounds);
@@ -933,7 +959,10 @@ fn the_sides_rows_page_by_four() {
     let a = settled(&m);
     assert!(point_of(&m, &a, size, GcTarget::Row(5)).is_some());
     assert!(point_of(&m, &a, size, GcTarget::Row(0)).is_none());
-    assert!(point_of(&m, &a, size, GcTarget::Row(6)).is_none(), "no confirm bar");
+    assert!(
+        point_of(&m, &a, size, GcTarget::Row(6)).is_none(),
+        "no confirm bar"
+    );
     // Every drawn vertex stays inside the window with six seats.
     for v in &frame(&m, &a, size).verts {
         assert!((-1.0..=size[1] + 1.0).contains(&v.pos[1]));
@@ -978,7 +1007,12 @@ fn the_units_shop_with_key_caps_draws_inside_the_window() {
     use crate::input_icons::{IconSet, Icons};
     let mut art = art();
     art.icons = Icons::of(IconSet::KeyboardMouse);
-    for size in [[1280.0, 720.0], [1024.0, 768.0], [2880.0, 1920.0], [2560.0, 1080.0]] {
+    for size in [
+        [1280.0, 720.0],
+        [1024.0, 768.0],
+        [2880.0, 1920.0],
+        [2560.0, 1080.0],
+    ] {
         let mut m = menus_on(GcScreen::Purchase);
         m.galactic.return_screen = GcScreen::GalaxyOverview;
         m.galactic.purchase_tab = GcPurchaseTab::Units;

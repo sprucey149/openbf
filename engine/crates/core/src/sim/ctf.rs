@@ -747,7 +747,9 @@ impl Sim {
                             .death_regions
                             .iter()
                             .any(|r| r.contains(flag.current_pos))
-                        || self.boundary.outside(flag.current_pos.x, flag.current_pos.z);
+                        || self
+                            .boundary
+                            .outside(flag.current_pos.x, flag.current_pos.z);
 
                     if out_of_bounds || timer <= 0.0 {
                         flag.status = FlagStatus::AtHome;
@@ -1380,7 +1382,8 @@ mod tests {
     #[test]
     fn a_flag_dropped_outside_the_boundary_goes_home_at_once() {
         let mut sim = setup_sim();
-        sim.boundary.add_shape(&[[-60.0, -60.0], [-60.0, 60.0], [60.0, 60.0], [60.0, -60.0]]);
+        sim.boundary
+            .add_shape(&[[-60.0, -60.0], [-60.0, 60.0], [60.0, 60.0], [60.0, -60.0]]);
         let team0_home = Vec3::new(-50.0, 0.0, 0.0);
         let team1_home = Vec3::new(50.0, 0.0, 0.0);
         let ctf = CtfState::new_two_flag(3, team0_home, team1_home, team1_home, team0_home);
@@ -1395,7 +1398,11 @@ mod tests {
         sim.tick_ctf(0.1);
         sim.tick_ctf(0.1);
         let status = sim.ctf.as_ref().unwrap().flags[0].status;
-        assert!(matches!(status, FlagStatus::Dropped { .. }), "{status:?} {:?}", sim.events);
+        assert!(
+            matches!(status, FlagStatus::Dropped { .. }),
+            "{status:?} {:?}",
+            sim.events
+        );
         sim.ctf.as_mut().unwrap().flags[0].status = FlagStatus::AtHome;
         sim.ctf.as_mut().unwrap().flags[0].current_pos = team0_home;
 
@@ -1411,7 +1418,10 @@ mod tests {
         let flag = &sim.ctf.as_ref().unwrap().flags[0];
         assert_eq!(flag.status, FlagStatus::AtHome);
         assert_eq!(flag.current_pos, team0_home);
-        assert!(sim.events.iter().any(|e| matches!(e, Event::FlagReset { flag: 0 })));
+        assert!(sim
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::FlagReset { flag: 0 })));
     }
 
     /// A homed ground flag starts its return timer at the flag class's

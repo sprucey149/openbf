@@ -283,8 +283,15 @@ fn gate_ceiling_known_slack_near_limits_and_unmeasured() {
     assert!(problems[0].contains(" a "), "{problems:?}");
 
     // Listed offender that grew past slack fails.
-    assert!(gate(&report("xbox", "bf2_pol1", &[witness("k", 0.94, true)]), &known).is_empty());
-    let problems = gate(&report("xbox", "bf2_pol1", &[witness("k", 3.0, true)]), &known);
+    assert!(gate(
+        &report("xbox", "bf2_pol1", &[witness("k", 0.94, true)]),
+        &known
+    )
+    .is_empty());
+    let problems = gate(
+        &report("xbox", "bf2_pol1", &[witness("k", 3.0, true)]),
+        &known,
+    );
     assert_eq!(problems.len(), 1);
     assert!(
         problems[0].contains("past its listed 0.900 m"),
@@ -342,13 +349,21 @@ fn gate_ceiling_known_slack_near_limits_and_unmeasured() {
     // Default gate tables allow known bes2_bldg_mall and flag unlisted_wall.
     let def_known = default_gate_known();
     let def_unm = default_gate_unmeasured();
-    let sweep_rep = val(r#"{"maps":[{"source":"xbox","map":"bf1_bes2","objects":{"witnesses":[
+    let sweep_rep = val(
+        r#"{"maps":[{"source":"xbox","map":"bf1_bes2","objects":{"witnesses":[
         {"geometry":"bes2_bldg_mall","state":"model","scene_extra_m":0.45,
          "in_playable_boundary":true,"below_all_ps2_terrain":false,"instant_action":true,"world":[1.0,2.0,3.0]},
         {"geometry":"unlisted_wall","state":"model","scene_extra_m":0.50,
          "in_playable_boundary":true,"below_all_ps2_terrain":false,"instant_action":true,"world":[4.0,5.0,6.0]}
-    ]},"terrain":{"worst_excess_m":0.0}}]}"#);
-    let probs = gate_problems(&sweep_rep, GATE_CEILING_M, &def_known, &def_unm, GATE_SLACK_M);
+    ]},"terrain":{"worst_excess_m":0.0}}]}"#,
+    );
+    let probs = gate_problems(
+        &sweep_rep,
+        GATE_CEILING_M,
+        &def_known,
+        &def_unm,
+        GATE_SLACK_M,
+    );
     assert_eq!(probs.len(), 1);
     assert!(probs[0].contains("unlisted_wall"));
     assert!(gate_problems(

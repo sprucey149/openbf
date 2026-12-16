@@ -358,7 +358,9 @@ fn upload_arm_part(
     on_arm: &[bool],
 ) -> Option<MeshHandle> {
     let indices: Vec<_> = indices
-        .as_chunks::<3>().0.iter()
+        .as_chunks::<3>()
+        .0
+        .iter()
         .filter(|tri| {
             tri.iter().all(|&i| (i as usize) < on_arm.len())
                 && tri.iter().filter(|&&i| on_arm[i as usize]).count() >= 2
@@ -494,7 +496,9 @@ mod tests {
             let (rgba, _, _) = renderer.capture_rgba().unwrap();
             let mut halves = [0, 0];
             for (i, (pixel, clear)) in rgba
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(background.as_chunks::<4>().0)
                 .enumerate()
             {

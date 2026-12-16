@@ -421,7 +421,10 @@ pub fn ignored_at_root(scan: &EntryScan) -> Vec<PathBuf> {
     let mut files: Vec<PathBuf> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.metadata().is_ok_and(|m| m.is_file() && m.len() >= 17 * 2048))
+        .filter(|p| {
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.len() >= 17 * 2048)
+        })
         .filter(|p| {
             !scan.copies.iter().any(|c| &c.path == p) && !scan.skipped.iter().any(|s| &s.path == p)
         })

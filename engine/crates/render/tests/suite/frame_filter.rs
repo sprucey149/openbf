@@ -218,7 +218,9 @@ fn bloom_uses_preclip_marked_light_and_scene_depth() {
     let off = capture(&[d], None);
     let on = capture(&[d], Some(settings));
     let halo = on
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(off.as_chunks::<4>().0)
         .filter(|(a, b)| b[0] == 0 && a[0] > 1)
         .count();
@@ -231,7 +233,9 @@ fn bloom_uses_preclip_marked_light_and_scene_depth() {
     );
     let boosted = capture(&[d], Some(settings));
     assert!(boosted
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(on.as_chunks::<4>().0)
         .zip(off.as_chunks::<4>().0)
         .any(|((a, b), base)| base[0] == 0 && a[0] > b[0].saturating_add(8)));
@@ -295,7 +299,9 @@ fn bloom_uses_preclip_marked_light_and_scene_depth() {
     r.render(&cam, &[], [0.0; 4]).unwrap();
     let on = r.capture_rgba().unwrap().0;
     assert!(
-        on.as_chunks::<4>().0.iter()
+        on.as_chunks::<4>()
+            .0
+            .iter()
             .zip(off.as_chunks::<4>().0)
             .any(|(a, b)| b[0] == 0 && a[0] > 1),
         "overlapping additive light must cross threshold"
@@ -355,7 +361,9 @@ fn airborne_leaf_draw_and_scene_clear() {
         r.capture_rgba()
             .unwrap()
             .0
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|p| p[..3] == [0; 3]),
         "leaf survived scene clear"
     );

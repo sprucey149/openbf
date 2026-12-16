@@ -171,7 +171,10 @@ fn counts_table(m: &ReportDoc, game: &str) -> Vec<String> {
         fmt_ratio(k.changed, k.compared)
     };
 
-    type CountSpec<'a> = (&'a str, Box<dyn Fn(&str, &ComparisonSummary) -> String + 'a>);
+    type CountSpec<'a> = (
+        &'a str,
+        Box<dyn Fn(&str, &ComparisonSummary) -> String + 'a>,
+    );
     let specs: Vec<CountSpec<'_>> = vec![
         (
             "Class records (all four kinds)",
@@ -313,7 +316,10 @@ fn unmatched_table(m: &ReportDoc) -> Vec<String> {
     type UnmatchedSpec = (&'static str, fn(&ComparisonSummary) -> String);
     let specs: [UnmatchedSpec; 11] = [
         ("Classes L/R", |c| {
-            format!("{}/{}", c.entities.left_only_count, c.entities.right_only_count)
+            format!(
+                "{}/{}",
+                c.entities.left_only_count, c.entities.right_only_count
+            )
         }),
         ("Properties L/R; NM", |c| {
             format!(
@@ -322,7 +328,10 @@ fn unmatched_table(m: &ReportDoc) -> Vec<String> {
             )
         }),
         ("Mission records L/R", |c| {
-            format!("{}/{}", c.missions.left_only_count, c.missions.right_only_count)
+            format!(
+                "{}/{}",
+                c.missions.left_only_count, c.missions.right_only_count
+            )
         }),
         ("Mission declaration leaves L/R; NM subtrees", |c| {
             format!(
@@ -358,7 +367,10 @@ fn unmatched_table(m: &ReportDoc) -> Vec<String> {
             )
         }),
         ("Scoped content occurrences L/R", |c| {
-            format!("{}/{}", c.content.left_only_count, c.content.right_only_count)
+            format!(
+                "{}/{}",
+                c.content.left_only_count, c.content.right_only_count
+            )
         }),
         ("Unique content names L/R", |c| {
             format!(

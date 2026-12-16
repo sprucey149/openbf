@@ -132,7 +132,9 @@ fn real_droideka_carousels_replace_the_infantry_body_and_weapon() {
             .all(|d| d.light == render::LightPath::Iface && d.cull.is_none()));
         let correct = pixels(&mut r, &cam, &body, &models);
         let changed = old
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(correct.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count();

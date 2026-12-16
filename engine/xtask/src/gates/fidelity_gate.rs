@@ -45,7 +45,11 @@ fn fmt_items(items: &[Item]) -> String {
         .iter()
         .take(n)
         .map(|(m, k, b, v)| {
-            let at = if k.is_empty() { String::new() } else { format!("@{k}") };
+            let at = if k.is_empty() {
+                String::new()
+            } else {
+                format!("@{k}")
+            };
             format!("{m}{at} {b:.2}->{v:.2}")
         })
         .collect();
@@ -79,8 +83,14 @@ impl Gates {
             );
             return Ok(());
         };
-        let seeds = cfg.get("seeds").map(Tv::as_text).unwrap_or_else(|| "1-8".into());
-        let confirm = cfg.get("confirm_seeds").filter(|c| c.truthy()).map(Tv::as_text);
+        let seeds = cfg
+            .get("seeds")
+            .map(Tv::as_text)
+            .unwrap_or_else(|| "1-8".into());
+        let confirm = cfg
+            .get("confirm_seeds")
+            .filter(|c| c.truthy())
+            .map(Tv::as_text);
         let eng = self.tree.join("engine");
         let d: PathBuf = match &self.fidelity_dir {
             Some(d) => d.clone(),
@@ -91,7 +101,13 @@ impl Gates {
                 }
                 let cmd = sweep_cmd(&cfg, &d, &seeds, &self.target.clone());
                 let env = self.env.clone();
-                let rc = self.exec.run_split(&cmd, &eng, &env, &self.p("fidelity_run.txt"), &self.p("fidelity_run.err"))?;
+                let rc = self.exec.run_split(
+                    &cmd,
+                    &eng,
+                    &env,
+                    &self.p("fidelity_run.txt"),
+                    &self.p("fidelity_run.err"),
+                )?;
                 if rc != 0 {
                     self.row(
                         "fidelity",
@@ -109,14 +125,24 @@ impl Gates {
         let new = match self.measure(&d) {
             Ok(n) => n,
             Err(e) => {
-                self.row("fidelity", "fidelity_measure", 1, &format!("could not read {}: {e:#}", d.display()), "", "FAIL");
+                self.row(
+                    "fidelity",
+                    "fidelity_measure",
+                    1,
+                    &format!("could not read {}: {e:#}", d.display()),
+                    "",
+                    "FAIL",
+                );
                 return Ok(());
             }
         };
         std::fs::create_dir_all(self.p("fidelity"))?;
         std::fs::write(
             self.out.join("fidelity").join("fidelity_new.json"),
-            json::to_string(&fid::values_json(&new), Style::indent(1).sorted().allow_nan())?,
+            json::to_string(
+                &fid::values_json(&new),
+                Style::indent(1).sorted().allow_nan(),
+            )?,
         )?;
         let missing = fid::fidelity_missing(&cfg, &new);
         if !missing.is_empty() {
@@ -124,7 +150,10 @@ impl Gates {
                 "fidelity",
                 "fidelity_measure",
                 1,
-                &format!("missing or nonfinite required values: {}", missing.join(", ")),
+                &format!(
+                    "missing or nonfinite required values: {}",
+                    missing.join(", ")
+                ),
                 "all configured non-track baseline values measured",
                 "FAIL",
             );
@@ -151,7 +180,14 @@ impl Gates {
                 let rc = match rc {
                     Ok(rc) => rc,
                     Err(e) => {
-                        self.row("fidelity", "required confirm block", 1, &format!("could not execute/read {}: {e:#}", d2.display()), "", "FAIL");
+                        self.row(
+                            "fidelity",
+                            "required confirm block",
+                            1,
+                            &format!("could not execute/read {}: {e:#}", d2.display()),
+                            "",
+                            "FAIL",
+                        );
                         return Ok(());
                     }
                 };
@@ -169,7 +205,14 @@ impl Gates {
                 let new2 = match self.measure(&d2) {
                     Ok(n) => n,
                     Err(e) => {
-                        self.row("fidelity", "required confirm block", 1, &format!("could not execute/read {}: {e:#}", d2.display()), "", "FAIL");
+                        self.row(
+                            "fidelity",
+                            "required confirm block",
+                            1,
+                            &format!("could not execute/read {}: {e:#}", d2.display()),
+                            "",
+                            "FAIL",
+                        );
                         return Ok(());
                     }
                 };
@@ -179,7 +222,10 @@ impl Gates {
                         "fidelity",
                         "fidelity_measure (required confirm block)",
                         1,
-                        &format!("missing or nonfinite required confirm values: {}", missing.join(", ")),
+                        &format!(
+                            "missing or nonfinite required confirm values: {}",
+                            missing.join(", ")
+                        ),
                         "all configured non-track baseline values measured",
                         "FAIL",
                     );
@@ -218,11 +264,19 @@ impl Gates {
             && (self.fidelity_dir.is_none() || self.fidelity_confirm_dir.is_some())
         {
             // Per-map counts and sums are noisy: look again on other seeds.
-            let d2 = self.fidelity_confirm_dir.clone().unwrap_or_else(|| self.p("fidelity_confirm"));
+            let d2 = self
+                .fidelity_confirm_dir
+                .clone()
+                .unwrap_or_else(|| self.p("fidelity_confirm"));
             let ready = if self.fidelity_confirm_dir.is_some() {
                 true
             } else {
-                let cmd2 = sweep_cmd(&cfg, &d2, confirm.as_deref().unwrap_or(""), &self.target.clone());
+                let cmd2 = sweep_cmd(
+                    &cfg,
+                    &d2,
+                    confirm.as_deref().unwrap_or(""),
+                    &self.target.clone(),
+                );
                 let env = self.env.clone();
                 self.exec.run_split(
                     &cmd2,
@@ -253,10 +307,16 @@ impl Gates {
             if allow.is_empty() {
                 String::new()
             } else {
-                format!(" (declared: {})", allow.iter().cloned().collect::<Vec<_>>().join(","))
+                format!(
+                    " (declared: {})",
+                    allow.iter().cloned().collect::<Vec<_>>().join(",")
+                )
             }
         );
-        let source = cfg.get("source").map(Tv::as_text).unwrap_or_else(|| "?".into());
+        let source = cfg
+            .get("source")
+            .map(Tv::as_text)
+            .unwrap_or_else(|| "?".into());
         let mut val = if res.checked > 0 {
             format!("{} values vs baseline ({source})", res.checked)
         } else {

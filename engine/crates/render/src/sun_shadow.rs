@@ -107,7 +107,14 @@ impl Receivers {
         layout: &wgpu::PipelineLayout,
         key: PassKey,
     ) -> Self {
-        Self::build_named(device, shader, layout, key, "sun shadow composite", "fs_composite")
+        Self::build_named(
+            device,
+            shader,
+            layout,
+            key,
+            "sun shadow composite",
+            "fs_composite",
+        )
     }
 
     /// The three with `fs` for the plain and outside-volume pipelines (the
@@ -407,7 +414,15 @@ impl SunShadow {
         cell: bool,
     ) -> u32 {
         let map = &self.map(&r.device, cell).depth;
-        self.draw_into(r, encoder, map, &self.camera, draws, casters, first_instance)
+        self.draw_into(
+            r,
+            encoder,
+            map,
+            &self.camera,
+            draws,
+            casters,
+            first_instance,
+        )
     }
 
     /// Draw `casters` (sorted by [`caster_key`], their instances from
@@ -486,16 +501,18 @@ impl SunShadow {
             });
         let near = &self.map(&r.device, cell).depth;
         let cascaded = self.cascades.group(&r.device, self, &scene_depth, near);
-        let group = cascaded.unwrap_or_else(|| r.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sun shadow receiver"),
-            layout: &self.composite_layout,
-            entries: &[
-                bindings::entire_buffer(0, &self.uniform),
-                bindings::texture_view(1, &scene_depth),
-                bindings::texture_view(2, near),
-                bindings::sampler(3, &self.compare),
-            ],
-        }));
+        let group = cascaded.unwrap_or_else(|| {
+            r.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("sun shadow receiver"),
+                layout: &self.composite_layout,
+                entries: &[
+                    bindings::entire_buffer(0, &self.uniform),
+                    bindings::texture_view(1, &scene_depth),
+                    bindings::texture_view(2, near),
+                    bindings::sampler(3, &self.compare),
+                ],
+            })
+        });
         let display = frame.create_view(&wgpu::TextureViewDescriptor {
             format: Some(self.display_format),
             ..Default::default()

@@ -462,7 +462,9 @@ fn mustafar_world_material_moves_and_static_control_does_not() {
     let repeated = frame(&mut r, &gpu, 255.0);
     assert_eq!(a, repeated, "whole material period must repeat");
     let changed = a
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(b.as_chunks::<4>().0)
         .filter(|(a, b)| a != b)
         .count();

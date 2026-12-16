@@ -809,7 +809,12 @@ fn a_low_health_voice_is_the_units_own_handles_not_a_slots() {
         Vec::new(),
         Vec::new(),
     );
-    v.calls(&w.sim, w.rosters(), &[(w.local_slot, w.player)], &w.vehicle_sounds);
+    v.calls(
+        &w.sim,
+        w.rosters(),
+        &[(w.local_slot, w.player)],
+        &w.vehicle_sounds,
+    );
     assert!(v.calls_asked.iter().all(|a| a.call != Call::LowHealth));
     assert!(asked(&w), "asked at full health, on its own handle");
     w.sim.units[me as usize].alive = false;
@@ -2210,7 +2215,11 @@ fn every_gc_site_and_era_resolves_its_armies_voice() {
             }
         }
     }
-    assert!(missing.is_empty(), "{checked} battles; missing:\n{}", missing.join("\n"));
+    assert!(
+        missing.is_empty(),
+        "{checked} battles; missing:\n{}",
+        missing.join("\n")
+    );
 }
 
 /// The donor fills only what the map lacks: BF1 Endor with the Clone Wars
@@ -2250,8 +2259,14 @@ fn a_missing_era_is_filled_from_a_donor_bank() {
     }
     // The Republic's capture line is now its own take, not the Alliance's
     // alias in end1gcw; the Empire's own line is unchanged.
-    assert_ne!(lib.audio_of_name("rep_off_com_report_captured_commandpost"), alias);
-    assert_eq!(lib.audio_of_name("imp_off_com_report_captured_commandpost"), own);
+    assert_ne!(
+        lib.audio_of_name("rep_off_com_report_captured_commandpost"),
+        alias
+    );
+    assert_eq!(
+        lib.audio_of_name("imp_off_com_report_captured_commandpost"),
+        own
+    );
     // A second call adds nothing.
     assert_eq!(lib.import_missing_eras(&end1, ["rep", "cis"], &wanted), 0);
     let nab1 = root.join("bf1_nab1");

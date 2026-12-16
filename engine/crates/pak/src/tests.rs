@@ -722,9 +722,21 @@ fn overlay_canonical_keys_handle_mixed_case_removals_and_patch_stack() {
     std::fs::create_dir_all(hi_dir.join("classes")).unwrap();
     std::fs::create_dir_all(lo_dir.join("classes")).unwrap();
 
-    std::fs::write(stock_dir.join("side_bf2/textures/trooper.ktx2"), b"stock-tex").unwrap();
-    std::fs::write(stock_dir.join("side_bf2/textures/cloth.ktx2"), b"stock-cloth").unwrap();
-    std::fs::write(stock_dir.join("side_bf2/textures/fallback.ktx2"), b"stock-fb").unwrap();
+    std::fs::write(
+        stock_dir.join("side_bf2/textures/trooper.ktx2"),
+        b"stock-tex",
+    )
+    .unwrap();
+    std::fs::write(
+        stock_dir.join("side_bf2/textures/cloth.ktx2"),
+        b"stock-cloth",
+    )
+    .unwrap();
+    std::fs::write(
+        stock_dir.join("side_bf2/textures/fallback.ktx2"),
+        b"stock-fb",
+    )
+    .unwrap();
     std::fs::write(hi_dir.join("side_bf2/textures/trooper.ktx2"), b"hi-tex").unwrap();
     std::fs::write(hi_dir.join("classes/bf2_imp.patch.ron"), "hi-patch").unwrap();
     std::fs::write(lo_dir.join("classes/bf2_imp.patch.ron"), "lo-patch").unwrap();
@@ -783,9 +795,11 @@ fn overlay_canonical_keys_handle_mixed_case_removals_and_patch_stack() {
         b"stock-tex"
     );
     assert!(is_file(stock_dir.join("side_bf2/textures/cloth.ktx2")));
-    assert!(read_override_stack(stock_dir.join("classes/bf2_imp.patch.ron"))
-        .unwrap()
-        .is_empty());
+    assert!(
+        read_override_stack(stock_dir.join("classes/bf2_imp.patch.ron"))
+            .unwrap()
+            .is_empty()
+    );
 
     set_overlay_scope(None);
     assert_eq!(

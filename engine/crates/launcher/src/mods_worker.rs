@@ -731,10 +731,7 @@ pub(crate) fn scan_mods_sync(
 ) -> std::io::Result<(BTreeMap<String, DiscoveredMod>, Vec<String>)> {
     let mut cache = WorkerCache::default();
     let (map, ids) = scan_mods_with_cache(env, &mut cache, true)?;
-    Ok((
-        map.into_iter().map(|(k, (m, _))| (k, m)).collect(),
-        ids,
-    ))
+    Ok((map.into_iter().map(|(k, (m, _))| (k, m)).collect(), ids))
 }
 
 #[allow(clippy::type_complexity, reason = "one scan result read by one caller")]
@@ -765,7 +762,10 @@ fn scan_mods_with_cache(
                 hashes: &hashes,
                 facts: &facts,
             };
-            mods.insert(entry.mod_id.clone(), (inspect_folder_entry(entry, &ctx), true));
+            mods.insert(
+                entry.mod_id.clone(),
+                (inspect_folder_entry(entry, &ctx), true),
+            );
             continue;
         }
         let choices = selections.for_mod(&entry.mod_id);
@@ -783,13 +783,9 @@ fn scan_mods_with_cache(
                 continue;
             }
         }
-        if let Some(info) = try_discovered_from_cache_fast(
-            entry,
-            data_dir,
-            &selections,
-            &catalog_digest,
-            max_mtime,
-        ) {
+        if let Some(info) =
+            try_discovered_from_cache_fast(entry, data_dir, &selections, &catalog_digest, max_mtime)
+        {
             cache.remember(tree_stamp, &catalog_digest, choices, &info);
             mods.insert(info.id.clone(), (info, true));
             continue;
@@ -922,10 +918,8 @@ fn run_inspect_mods(
     let Ok(entries) = list_mod_folders(&mdir) else {
         return;
     };
-    let by_id: BTreeMap<String, ModFolderEntry> = entries
-        .into_iter()
-        .map(|e| (e.mod_id.clone(), e))
-        .collect();
+    let by_id: BTreeMap<String, ModFolderEntry> =
+        entries.into_iter().map(|e| (e.mod_id.clone(), e)).collect();
     let selections = TargetSelections::load(data_dir);
     cache.ensure_data_dir(data_dir);
     let catalog_digest = cache.catalog_digest(env.stock.as_deref()).to_owned();
@@ -1009,7 +1003,10 @@ fn run_inspect_mods(
     }
 }
 
-#[allow(clippy::too_many_arguments, reason = "the queue's settings and shared state")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the queue's settings and shared state"
+)]
 fn run_convert_queue(
     bake_bin: Option<&Path>,
     env: &ModsEnv,
@@ -1202,8 +1199,7 @@ fn run_bake_convert(
             cmd.env("OPENBF_FFMPEG", bundled);
         }
     }
-    cmd.stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(target_os = "windows")]
     {
         use std::os::windows::process::CommandExt;
@@ -1440,16 +1436,17 @@ mod tests {
 
         meta.converter = extensions::mods::MOD_CONVERTER_ID.into();
         meta.save_atomic(&cache).unwrap();
-        assert_eq!(converted_status(&cache, "fp", "", bake), ModCacheStatus::Ready);
+        assert_eq!(
+            converted_status(&cache, "fp", "", bake),
+            ModCacheStatus::Ready
+        );
         let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]
     fn fast_scan_lists_large_uncached_mods_without_reading_lvl_contents() {
-        let root = std::env::temp_dir().join(format!(
-            "openbf-worker-fast-list-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("openbf-worker-fast-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mod_dir = extensions::profile::mods_dir(&root)
             .join("HugeSidePack")
@@ -1469,7 +1466,10 @@ mod tests {
         let (mods, ids) = scan_mods_with_cache(&env, &mut cache, false).unwrap();
         assert_eq!(ids, ["content.hugesidepack"]);
         let (info, inspected) = &mods["content.hugesidepack"];
-        assert!(!inspected, "large uncached mod should defer deep LVL scanning");
+        assert!(
+            !inspected,
+            "large uncached mod should defer deep LVL scanning"
+        );
         assert_eq!(info.mod_type, ModContentType::LegacySideOverhaul);
         assert!(info.compatibility.is_playable());
         assert!(

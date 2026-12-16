@@ -160,7 +160,10 @@ fn sphere_proxy_is_closed_and_covers_every_radial_direction() {
 
 #[test]
 fn query_frame_and_ray_frame_bounds() {
-    assert_eq!(crate::alignment::query_frame::f32_checked(1.5).unwrap(), 1.5);
+    assert_eq!(
+        crate::alignment::query_frame::f32_checked(1.5).unwrap(),
+        1.5
+    );
     assert!(crate::alignment::query_frame::f32_checked(f64::NAN).is_err());
 
     let inst = Transform3 {

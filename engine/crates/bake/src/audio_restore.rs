@@ -157,4 +157,3 @@ impl Drop for Worker {
         let _ = self.child.wait();
     }
 }
-

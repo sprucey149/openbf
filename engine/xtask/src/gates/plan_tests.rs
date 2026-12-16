@@ -72,11 +72,22 @@ impl Repo {
         let o = std::process::Command::new("git")
             .arg("-C")
             .arg(&self.dir)
-            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .output()
             .unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8_lossy(&o.stdout).trim().to_string()
     }
 
@@ -178,7 +189,9 @@ fn all() -> Vec<String> {
 
 #[test]
 fn plan_goldens_on_a_throwaway_repo() {
-    let Some(deps_txt) = golden_file("deps.toml") else { return };
+    let Some(deps_txt) = golden_file("deps.toml") else {
+        return;
+    };
     let r = Repo::new();
     r.write("engine/goldens/deps.toml", &deps_txt);
     r.commit("README.md");
@@ -188,12 +201,23 @@ fn plan_goldens_on_a_throwaway_repo() {
     let plan = |base: &str, all_: bool| plan::plan_goldens(&r.dir, &r.dir, base, all_, &mark);
 
     r.git(&["checkout", "-q", "-b", "docs"]);
-    for f in ["analysis/re-new.md", "engine/crates/input/src/lib.rs", "PLAN.md"] {
+    for f in [
+        "analysis/re-new.md",
+        "engine/crates/input/src/lib.rs",
+        "PLAN.md",
+    ] {
         r.commit(f);
     }
-    assert_eq!(plan("base", false).0, Vec::<String>::new(), "docs + input only");
+    assert_eq!(
+        plan("base", false).0,
+        Vec::<String>::new(),
+        "docs + input only"
+    );
 
-    for f in ["engine/crates/core/src/collision/rays.rs", "engine/crates/core/src/heightfield.rs"] {
+    for f in [
+        "engine/crates/core/src/collision/rays.rs",
+        "engine/crates/core/src/heightfield.rs",
+    ] {
         let name = format!("core_{}", f.rsplit('/').next().unwrap());
         r.git(&["checkout", "-q", "-b", &name, "base"]);
         r.commit(f);
@@ -242,7 +266,10 @@ fn plan_goldens_on_a_throwaway_repo() {
     // A group may opt out with not_by.
     r.git(&["checkout", "-q", "-b", "optout", "base"]);
     let dp = "engine/goldens/deps.toml";
-    let txt = deps_txt.replace("[groups.hud]\nnot_by = []", "[groups.hud]\nnot_by = [\"engine/crates/bake/\"]");
+    let txt = deps_txt.replace(
+        "[groups.hud]\nnot_by = []",
+        "[groups.hud]\nnot_by = [\"engine/crates/bake/\"]",
+    );
     r.write(dp, &txt);
     r.git(&["add", "-A"]);
     r.git(&["commit", "-q", "-m", "deps"]);
@@ -250,7 +277,10 @@ fn plan_goldens_on_a_throwaway_repo() {
     r.commit("engine/crates/bake/src/x.rs");
     std::fs::write(&mark, r.git(&["rev-parse", "base2"]) + "\n").unwrap();
     let g = plan("base2", false).0;
-    assert!(!g.contains(&"hud".into()) && g.contains(&"gallery".into()), "{g:?}");
+    assert!(
+        !g.contains(&"hud".into()) && g.contains(&"gallery".into()),
+        "{g:?}"
+    );
     r.commit("engine/crates/render/src/y.rs");
     assert!(plan("base2", false).0.contains(&"hud".into()));
 }
@@ -274,21 +304,53 @@ fn strs(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn linked_core_and_skip_list() {
-    let mods = strs(&["ai", "collision", "door", "fmath", "heightfield", "sim", "unit"]);
+    let mods = strs(&[
+        "ai",
+        "collision",
+        "door",
+        "fmath",
+        "heightfield",
+        "sim",
+        "unit",
+    ]);
     let got = plan::linked_core(NM, &mods);
-    let want: BTreeMap<String, i64> =
-        [("collision", 1), ("fmath", 1), ("heightfield", 2), ("door", 1)].iter().map(|(k, v)| (k.to_string(), *v)).collect();
+    let want: BTreeMap<String, i64> = [
+        ("collision", 1),
+        ("fmath", 1),
+        ("heightfield", 2),
+        ("door", 1),
+    ]
+    .iter()
+    .map(|(k, v)| (k.to_string(), *v))
+    .collect();
     assert_eq!(got, want);
     let Some(d) = deps("deps.toml") else { return };
-    let today = strs(&["collision", "heightfield", "door", "fmath", "region", "announcer", "vehicle"]);
+    let today = strs(&[
+        "collision",
+        "heightfield",
+        "door",
+        "fmath",
+        "region",
+        "announcer",
+        "vehicle",
+    ]);
     assert!(plan::skipped_but_linked(&today, &d).is_empty());
     let keys: Vec<String> = got.keys().cloned().collect();
     let old = toml::parse("skip = [\"engine/crates/core/\"]").unwrap();
-    assert_eq!(plan::skipped_but_linked(&keys, &old), strs(&["collision", "door", "fmath", "heightfield"]));
+    assert_eq!(
+        plan::skipped_but_linked(&keys, &old),
+        strs(&["collision", "door", "fmath", "heightfield"])
+    );
     let sim = toml::parse("skip = [\"engine/crates/core/src/sim\"]").unwrap();
-    assert_eq!(plan::skipped_but_linked(&strs(&["sim", "door"]), &sim), strs(&["sim"]));
+    assert_eq!(
+        plan::skipped_but_linked(&strs(&["sim", "door"]), &sim),
+        strs(&["sim"])
+    );
     let veh = toml::parse("skip = [\"engine/crates/core/src/vehicle.rs\"]").unwrap();
-    assert_eq!(plan::skipped_but_linked(&strs(&["vehicle"]), &veh), strs(&["vehicle"]));
+    assert_eq!(
+        plan::skipped_but_linked(&strs(&["vehicle"]), &veh),
+        strs(&["vehicle"])
+    );
 
     let t = tempfile::tempdir().unwrap();
     let core = t.path().join(plan::CORE_SRC);
@@ -297,7 +359,11 @@ fn linked_core_and_skip_list() {
         std::fs::write(core.join(n), "").unwrap();
     }
     let cm = plan::core_modules(t.path());
-    assert!(!cm.contains(&"lib".into()) && cm.iter().filter(|m| *m == "zdir").count() == 1 && cm.contains(&"zfile".into()));
+    assert!(
+        !cm.contains(&"lib".into())
+            && cm.iter().filter(|m| *m == "zdir").count() == 1
+            && cm.contains(&"zfile".into())
+    );
 }
 
 /// A fake exec for example programs: prog(name, call) -> (stdout, rc).
@@ -307,21 +373,23 @@ pub(super) type Prog = Rc<RefCell<dyn FnMut(&str, usize) -> (String, i32)>>;
 /// call count; sh writes "" and returns 0. Counts land in `calls`.
 pub(super) fn fake_exec(prog: Prog, calls: Rc<RefCell<Vec<String>>>) -> FnExec {
     let mut n: BTreeMap<String, usize> = BTreeMap::new();
-    FnExec(Box::new(move |cmd: &str, _cwd: &Path, _env: &Env, out: &Path, err: Option<&Path>| {
-        calls.borrow_mut().push(cmd.to_string());
-        if err.is_none() {
-            std::fs::write(out, "")?;
-            return Ok(0);
-        }
-        let exe = cmd.split_whitespace().next().unwrap_or("");
-        let name = exe.rsplit(['/', '\\']).next().unwrap_or(exe).to_string();
-        let k = n.entry(name.clone()).or_insert(0);
-        *k += 1;
-        let (text, rc) = (prog.borrow_mut())(&name, *k);
-        std::fs::write(out, text)?;
-        std::fs::write(err.unwrap(), "")?;
-        Ok(rc)
-    }))
+    FnExec(Box::new(
+        move |cmd: &str, _cwd: &Path, _env: &Env, out: &Path, err: Option<&Path>| {
+            calls.borrow_mut().push(cmd.to_string());
+            if err.is_none() {
+                std::fs::write(out, "")?;
+                return Ok(0);
+            }
+            let exe = cmd.split_whitespace().next().unwrap_or("");
+            let name = exe.rsplit(['/', '\\']).next().unwrap_or(exe).to_string();
+            let k = n.entry(name.clone()).or_insert(0);
+            *k += 1;
+            let (text, rc) = (prog.borrow_mut())(&name, *k);
+            std::fs::write(out, text)?;
+            std::fs::write(err.unwrap(), "")?;
+            Ok(rc)
+        },
+    ))
 }
 
 fn pair_case(kind: &'static str) -> (String, usize) {
@@ -364,7 +432,10 @@ fn bake_group_of_table() {
         ("bf2_kam1/sounds/names.ron", Some("sounds")),
         ("tat1/sounds/sounds.ron", Some("sounds")),
         ("core_bf1/sounds/sounds.ron", Some("sounds")),
-        ("side_bf2/vehicles/rep/collision/rep_fly_vwing.glb", Some("side")),
+        (
+            "side_bf2/vehicles/rep/collision/rep_fly_vwing.glb",
+            Some("side"),
+        ),
         ("classes/bf1_all.ron", Some("classes")),
         ("audio/global_bf2/1.ogg", Some("global-sound")),
         ("audio/ui_load_lp.ogg", Some("beep")),
@@ -375,7 +446,10 @@ fn bake_group_of_table() {
         ("side_bf2/dlc_sounds/a.ogg", Some("dlc")),
         ("side_bf2/effects/dlc/a.ron", Some("dlc")),
         ("side_bf2/soldiers/rep_inf_kitfisto.glb", Some("dlc")),
-        ("side_bf2/soldiers/cis_inf_asajjventress.low.skins.ron", Some("dlc")),
+        (
+            "side_bf2/soldiers/cis_inf_asajjventress.low.skins.ron",
+            Some("dlc"),
+        ),
         ("side_bf2/textures/dlch_rep_inf_kitfisto.ktx2", Some("dlc")),
         ("side_bf2/weapons/fisto_l_fist.nodes.ron", Some("dlc")),
         ("side_bf2/weapons/cis_inf_weap_starblade.glb", Some("dlc")),
@@ -392,12 +466,28 @@ fn bake_group_of_table() {
     }
     // Fix 1: rebake.sh gained the catalog group.
     let sh = real("scripts/rebake.sh");
-    let line = sh.lines().find(|l| l.starts_with("REBAKE_GROUPS=\"")).unwrap();
-    let groups: std::collections::BTreeSet<&str> =
-        line.trim_start_matches("REBAKE_GROUPS=\"").trim_end_matches('"').split_whitespace().collect();
+    let line = sh
+        .lines()
+        .find(|l| l.starts_with("REBAKE_GROUPS=\""))
+        .unwrap();
+    let groups: std::collections::BTreeSet<&str> = line
+        .trim_start_matches("REBAKE_GROUPS=\"")
+        .trim_end_matches('"')
+        .split_whitespace()
+        .collect();
     let table: std::collections::BTreeSet<&str> = [
-        "tat1/a", "tat2/a", "bf1_x/a", "common_bf1/a", "side_bf1/a", "classes/a", "x/sounds/a",
-        "audio/global_bf1/a", "tat1/load/a", "audio/a", "classes/bf2_dlc.ron", "catalog/x",
+        "tat1/a",
+        "tat2/a",
+        "bf1_x/a",
+        "common_bf1/a",
+        "side_bf1/a",
+        "classes/a",
+        "x/sounds/a",
+        "audio/global_bf1/a",
+        "tat1/load/a",
+        "audio/a",
+        "classes/bf2_dlc.ron",
+        "catalog/x",
     ]
     .iter()
     .filter_map(|f| plan::bake_group_of(f))
@@ -428,56 +518,112 @@ fn bake_verdicts() {
     );
     assert!(s.is_empty(), "a dlc card moving a hero's body");
     let g = "SAME=1 DIFF=0 ONLY_IN_A=1 ONLY_IN_B=0\nONLY_IN_A galactic/galaxy.ron\n";
-    assert!(plan::bake_verdict(g, &strs(&["common"]), true, "1").3.is_empty());
-    assert_eq!(plan::bake_verdict(g, &strs(&["maps"]), true, "1").3, pair("galactic/galaxy.ron", "common"));
+    assert!(plan::bake_verdict(g, &strs(&["common"]), true, "1")
+        .3
+        .is_empty());
+    assert_eq!(
+        plan::bake_verdict(g, &strs(&["maps"]), true, "1").3,
+        pair("galactic/galaxy.ron", "common")
+    );
     assert_eq!(maps(), strs(&["maps", "tat1", "tat2"]));
 
     let (v, val, _, s) = plan::bake_verdict(&cmp_text(), &maps(), true, "22690");
-    assert!(v == "FAIL" && val.contains(VWING) && val.contains("rebake=side") && s == pair(VWING, "side"), "{v} {val}");
+    assert!(
+        v == "FAIL"
+            && val.contains(VWING)
+            && val.contains("rebake=side")
+            && s == pair(VWING, "side"),
+        "{v} {val}"
+    );
     let mut ms = maps();
     ms.push("side".into());
     let (v, _, _, s) = plan::bake_verdict(&cmp_text(), &ms, true, "22690");
     assert_eq!((v.as_str(), s.len()), ("MOVED", 0));
-    let (v, _, _, s) = plan::bake_verdict("A=x\nSAME=22690 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=0\n", &maps(), true, "22690");
+    let (v, _, _, s) = plan::bake_verdict(
+        "A=x\nSAME=22690 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=0\n",
+        &maps(),
+        true,
+        "22690",
+    );
     assert_eq!((v.as_str(), s.len()), ("PASS", 0));
     let t = format!("ONLY_IN_B {VWING}\nSAME=22689 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=1\n");
     let (v, val, _, _) = plan::bake_verdict(&t, &maps(), true, "22690");
     assert!(v == "FAIL" && val.contains(VWING));
-    let (v, val, _, _) = plan::bake_verdict("DIFF zzz/a.ron\nSAME=9 DIFF=1 ONLY_IN_A=0 ONLY_IN_B=0\n", &maps(), true, "22690");
+    let (v, val, _, _) = plan::bake_verdict(
+        "DIFF zzz/a.ron\nSAME=9 DIFF=1 ONLY_IN_A=0 ONLY_IN_B=0\n",
+        &maps(),
+        true,
+        "22690",
+    );
     assert!(v == "FAIL" && val.contains("zzz/a.ron"));
     assert_eq!(plan::bake_verdict(PART, &maps(), false, "22690").0, "MOVED");
     assert_eq!(
-        plan::bake_verdict("SAME=5000 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=17000\n", &maps(), false, "22690").0,
+        plan::bake_verdict(
+            "SAME=5000 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=17000\n",
+            &maps(),
+            false,
+            "22690"
+        )
+        .0,
         "PASS"
     );
-    assert_eq!(plan::bake_verdict(&cmp_text(), &[], false, "22690").0, "MOVED");
     assert_eq!(
-        plan::bake_verdict("SAME=0 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=22690\n", &maps(), false, "22690").0,
+        plan::bake_verdict(&cmp_text(), &[], false, "22690").0,
+        "MOVED"
+    );
+    assert_eq!(
+        plan::bake_verdict(
+            "SAME=0 DIFF=0 ONLY_IN_A=0 ONLY_IN_B=22690\n",
+            &maps(),
+            false,
+            "22690"
+        )
+        .0,
         "FAIL"
     );
 }
 
 /// g_bake on a branch that changes path, the build and bake tools faked:
 /// (the scratch_bake command, the row, policy::undeclared's refusals, out).
-fn bake_gate(r: &Repo, branch: &str, path: &str, declares: &str, cmp_txt: &str) -> (String, Row, Vec<String>, PathBuf) {
+fn bake_gate(
+    r: &Repo,
+    branch: &str,
+    path: &str,
+    declares: &str,
+    cmp_txt: &str,
+) -> (String, Row, Vec<String>, PathBuf) {
     r.git(&["checkout", "-q", "-b", branch, "main"]);
     r.commit(path);
     let out = r.tmp.join(format!("out_{branch}"));
     let cmds = Rc::new(RefCell::new(Vec::<String>::new()));
     let c2 = cmds.clone();
     let cmp = cmp_txt.to_string();
-    let ex = FnExec(Box::new(move |cmd: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
-        c2.borrow_mut().push(cmd.to_string());
-        std::fs::write(out, if cmd.contains("cmp_bake.sh") { cmp.as_str() } else { "" })?;
-        Ok(0)
-    }));
+    let ex = FnExec(Box::new(
+        move |cmd: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
+            c2.borrow_mut().push(cmd.to_string());
+            std::fs::write(
+                out,
+                if cmd.contains("cmp_bake.sh") {
+                    cmp.as_str()
+                } else {
+                    ""
+                },
+            )?;
+            Ok(0)
+        },
+    ));
     let dec = policy::parse_declares(declares);
     let mut g = gates_for(&r.dir, &out, "[bake]\nfiles = 22690\n", ex);
     g.base = "main".into();
     g.bake_groups = dec.rebake.clone();
     g.g_bake().unwrap();
     r.git(&["checkout", "-q", "main"]);
-    let cmd = cmds.borrow().iter().find(|c| c.contains("scratch_bake.sh")).unwrap().clone();
+    let cmd = cmds
+        .borrow()
+        .iter()
+        .find(|c| c.contains("scratch_bake.sh"))
+        .unwrap()
+        .clone();
     let row = g.rows.last().unwrap().clone();
     let bad = policy::undeclared(&g.rows, &dec, &[]);
     (cmd, row, bad, out)
@@ -487,19 +633,51 @@ fn bake_gate(r: &Repo, branch: &str, path: &str, declares: &str, cmp_txt: &str) 
 fn bake_gate_bakes_everything_on_bake_code() {
     let r = Repo::new();
     r.commit("README.md");
-    let (cmd, row, bad, out) = bake_gate(&r, "starc", "engine/crates/mungefs/src/coll.rs", "rebake=maps", &cmp_text());
+    let (cmd, row, bad, out) = bake_gate(
+        &r,
+        "starc",
+        "engine/crates/mungefs/src/coll.rs",
+        "rebake=maps",
+        &cmp_text(),
+    );
     assert!(cmd.trim_end().ends_with("scratch_bake.sh"), "{cmd}");
-    assert!(row.verdict == "FAIL" && bad.len() == 1 && bad[0].contains(VWING) && bad[0].contains("rebake=side"), "{row:?} {bad:?}");
-    assert_eq!(std::fs::read_to_string(out.join("bake_undeclared.txt")).unwrap(), format!("side\t{VWING}\n"));
-    let (_, row, bad, _) = bake_gate(&r, "starc2", "engine/crates/mungefs/src/coll.rs", "rebake=maps,side", &cmp_text());
+    assert!(
+        row.verdict == "FAIL"
+            && bad.len() == 1
+            && bad[0].contains(VWING)
+            && bad[0].contains("rebake=side"),
+        "{row:?} {bad:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out.join("bake_undeclared.txt")).unwrap(),
+        format!("side\t{VWING}\n")
+    );
+    let (_, row, bad, _) = bake_gate(
+        &r,
+        "starc2",
+        "engine/crates/mungefs/src/coll.rs",
+        "rebake=maps,side",
+        &cmp_text(),
+    );
     assert!(row.verdict == "MOVED" && bad.is_empty(), "{row:?} {bad:?}");
-    let (cmd, row, bad, _) = bake_gate(&r, "snd", "engine/crates/game/src/x.rs", "rebake=sounds", PART);
-    assert!(cmd.ends_with("scratch_bake.sh sounds") && row.verdict == "MOVED" && bad.is_empty(), "{cmd} {row:?}");
+    let (cmd, row, bad, _) = bake_gate(
+        &r,
+        "snd",
+        "engine/crates/game/src/x.rs",
+        "rebake=sounds",
+        PART,
+    );
+    assert!(
+        cmd.ends_with("scratch_bake.sh sounds") && row.verdict == "MOVED" && bad.is_empty(),
+        "{cmd} {row:?}"
+    );
 }
 
 #[test]
 fn can_move_leak_table() {
-    let Some(d) = deps("leak_deps.toml") else { return };
+    let Some(d) = deps("leak_deps.toml") else {
+        return;
+    };
     let t = [
         // Fixes 2-3: leak_deps.toml v2 un-skipped core/src/ai/ and put ai.rs in always.
         ("engine/crates/core/src/ai/brain.rs", true),
@@ -566,10 +744,29 @@ fn leak_repo() -> Option<(Repo, PathBuf)> {
     std::fs::write(&mark, r.head() + "\n").unwrap();
     let cases: [(&str, &[&str]); 5] = [
         // Fix 4: core/src/ai is census input now; render + docs + ui are not.
-        ("l_skip", &["engine/crates/render/src/lib.rs", "analysis/re-x.md", "engine/crates/ui/src/hud.rs"]),
-        ("l_col", &["engine/crates/core/src/ai/brain.rs", "engine/crates/core/src/collision.rs"]),
+        (
+            "l_skip",
+            &[
+                "engine/crates/render/src/lib.rs",
+                "analysis/re-x.md",
+                "engine/crates/ui/src/hud.rs",
+            ],
+        ),
+        (
+            "l_col",
+            &[
+                "engine/crates/core/src/ai/brain.rs",
+                "engine/crates/core/src/collision.rs",
+            ],
+        ),
         ("l_walk", &["engine/crates/game/src/walk.rs"]),
-        ("l_vis", &["engine/crates/game/src/animator.rs", "engine/crates/audio/src/lib.rs"]),
+        (
+            "l_vis",
+            &[
+                "engine/crates/game/src/animator.rs",
+                "engine/crates/audio/src/lib.rs",
+            ],
+        ),
         ("l_gates", &["engine/xtask/src/gates/plan.rs"]),
     ];
     for (name, files) in cases {
@@ -592,7 +789,10 @@ fn plan_leak_cases() {
     assert!(lp("l_col", &mark).0);
     assert!(lp("l_walk", &mark).0);
     assert!(!lp("l_vis", &mark).0);
-    assert!(lp("l_gates", &mark).0, "a change to the gates code itself -> runs");
+    assert!(
+        lp("l_gates", &mark).0,
+        "a change to the gates code itself -> runs"
+    );
     let (run, why) = lp("l_skip", &r.tmp.join("no_such_mark"));
     assert!(run && why.contains("due"), "{why}");
     r.git(&["checkout", "-q", "-b", "l_ten", "lbase"]);
@@ -624,12 +824,21 @@ fn leak_gate(r: &Repo, branch: &str, plan_: &str, text: &'static str) -> (Vec<Ro
     std::fs::write(&lm, format!("{lbase}\n")).unwrap();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let prog: Prog = Rc::new(RefCell::new(move |_: &str, _: usize| (text.to_string(), 0)));
-    let mut g = gates_for(&r.dir, &out, &format!("baseline_dir = {}\n", toml_str(&base)), fake_exec(prog, calls.clone()));
+    let mut g = gates_for(
+        &r.dir,
+        &out,
+        &format!("baseline_dir = {}\n", toml_str(&base)),
+        fake_exec(prog, calls.clone()),
+    );
     g.base = "lbase".into();
     g.leak_plan = plan_.into();
     g.leak_mark = lm.clone();
     g.g_leak().unwrap();
-    let ran = calls.borrow().iter().filter(|c| c.contains("leak_census")).count();
+    let ran = calls
+        .borrow()
+        .iter()
+        .filter(|c| c.contains("leak_census"))
+        .count();
     let marked = std::fs::read_to_string(&lm).unwrap().trim() != lbase;
     (g.rows, ran, marked)
 }
@@ -639,13 +848,25 @@ fn leak_gate_under_the_auto_plan() {
     let Some((r, _)) = leak_repo() else { return };
     let (rows, ran, marked) = leak_gate(&r, "l_skip", "auto", LEAK_OK);
     let last = rows.last().unwrap();
-    assert!(last.verdict == "PASS" && last.cmd.contains("skipped") && ran == 0 && !marked, "{rows:?} {ran}");
+    assert!(
+        last.verdict == "PASS" && last.cmd.contains("skipped") && ran == 0 && !marked,
+        "{rows:?} {ran}"
+    );
     let (rows, ran, marked) = leak_gate(&r, "l_col", "auto", LEAK_OK);
-    assert!(rows.last().unwrap().verdict == "PASS" && ran == 1 && marked, "{rows:?} {ran} {marked}");
+    assert!(
+        rows.last().unwrap().verdict == "PASS" && ran == 1 && marked,
+        "{rows:?} {ran} {marked}"
+    );
     let (rows, ran, _) = leak_gate(&r, "l_skip", "always", LEAK_OK);
-    assert!(ran == 1 && rows.last().unwrap().verdict == "PASS", "{rows:?} {ran}");
+    assert!(
+        ran == 1 && rows.last().unwrap().verdict == "PASS",
+        "{rows:?} {ran}"
+    );
     let (rows, _, marked) = leak_gate(&r, "l_col", "auto", LEAK_NEW);
-    assert!(rows.iter().any(|r| r.verdict == "FAIL") && !marked, "{rows:?}");
+    assert!(
+        rows.iter().any(|r| r.verdict == "FAIL") && !marked,
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -657,39 +878,78 @@ fn leak_gate_without_the_ratchet_fails() {
     std::fs::create_dir_all(&base).unwrap();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let prog: Prog = Rc::new(RefCell::new(|_: &str, _: usize| (LEAK_OK.to_string(), 0)));
-    let mut g = gates_for(&r.dir, &out, &format!("baseline_dir = {}\n", toml_str(&base)), fake_exec(prog, calls));
+    let mut g = gates_for(
+        &r.dir,
+        &out,
+        &format!("baseline_dir = {}\n", toml_str(&base)),
+        fake_exec(prog, calls),
+    );
     g.leak_mark = r.tmp.join("lm_none");
     g.g_leak().unwrap();
     let last = g.rows.last().unwrap();
-    assert!(last.verdict == "FAIL" && last.value.contains("no ratchet"), "{last:?}");
+    assert!(
+        last.verdict == "FAIL" && last.value.contains("no ratchet"),
+        "{last:?}"
+    );
 }
 
 /// build_release with the shell faked: (the cargo args, the codes, rows).
-fn build_plan(calls: &[&[&str]], fail_on: Option<&'static str>) -> (Vec<String>, Vec<i32>, Vec<Row>) {
+fn build_plan(
+    calls: &[&[&str]],
+    fail_on: Option<&'static str>,
+) -> (Vec<String>, Vec<i32>, Vec<Row>) {
     let r = Repo::new();
     let cmds = Rc::new(RefCell::new(Vec::<String>::new()));
     let c2 = cmds.clone();
-    let ex = FnExec(Box::new(move |cmd: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
-        c2.borrow_mut().push(cmd.to_string());
-        std::fs::write(out, "")?;
-        Ok(if fail_on.is_some_and(|f| cmd.contains(f)) { 101 } else { 0 })
-    }));
+    let ex = FnExec(Box::new(
+        move |cmd: &str, _: &Path, _: &Env, out: &Path, _: Option<&Path>| {
+            c2.borrow_mut().push(cmd.to_string());
+            std::fs::write(out, "")?;
+            Ok(if fail_on.is_some_and(|f| cmd.contains(f)) {
+                101
+            } else {
+                0
+            })
+        },
+    ));
     let mut g = gates_for(&r.dir, &r.tmp.join("out_build"), "", ex);
     g.hooks.build = None;
-    let rcs: Vec<i32> = calls.iter().map(|c| g.build_release(c, "build").unwrap()).collect();
-    let args = cmds.borrow().iter().map(|c| c.split("-p game ").nth(1).unwrap_or("").to_string()).collect();
+    let rcs: Vec<i32> = calls
+        .iter()
+        .map(|c| g.build_release(c, "build").unwrap())
+        .collect();
+    let args = cmds
+        .borrow()
+        .iter()
+        .map(|c| c.split("-p game ").nth(1).unwrap_or("").to_string())
+        .collect();
     (args, rcs, g.rows)
 }
 
 #[test]
 fn build_release_builds_each_example_once() {
-    let (cmds, rcs, _) = build_plan(&[&[], &["arena"], &["arena"], &["round_to_outcome"], &["arena", "round_to_outcome"]], None);
-    assert_eq!(cmds, strs(&["--bins", "--example arena", "--example round_to_outcome"]));
+    let (cmds, rcs, _) = build_plan(
+        &[
+            &[],
+            &["arena"],
+            &["arena"],
+            &["round_to_outcome"],
+            &["arena", "round_to_outcome"],
+        ],
+        None,
+    );
+    assert_eq!(
+        cmds,
+        strs(&["--bins", "--example arena", "--example round_to_outcome"])
+    );
     assert_eq!(rcs, vec![0; 5]);
     let (cmds, rcs, rows) = build_plan(&[&["leak_census"], &["arena"]], Some("leak_census"));
     assert_eq!(cmds, strs(&["--bins --example leak_census"]));
     assert_eq!(rcs, vec![101, 101]);
-    assert_eq!(rows.iter().map(|r| r.verdict.as_str()).collect::<Vec<_>>(), ["FAIL"]);
+    assert_eq!(
+        rows.iter().map(|r| r.verdict.as_str()).collect::<Vec<_>>(),
+        ["FAIL"]
+    );
 }
 
 const DEVS: [&str; 3] = [
@@ -706,19 +966,31 @@ fn adapter_checks() {
     let (ok, line) = plan::adapter_check(Some(&lost), None);
     assert!(!ok && line.starts_with("ADAPTER LOST"));
     assert!(!plan::adapter_check(Some(&all), Some("nosuchgpu")).0);
-    assert!(plan::adapter_check(Some(&all), Some("rpl-s")).0, "case-insensitive");
+    assert!(
+        plan::adapter_check(Some(&all), Some("rpl-s")).0,
+        "case-insensitive"
+    );
     let (ok, line) = plan::adapter_check(Some(&[]), None);
     assert!(!ok && line.starts_with("ADAPTER LOST"));
     let (ok, line) = plan::adapter_check(None, None);
     assert!(ok && line.contains("not checked"));
-    let row = |v: &str| Row { verdict: v.into(), ..Row::default() };
-    let codes: Vec<i32> =
-        [row("PASS"), row("MOVED"), row("ADAPTER LOST")].iter().map(|r| super::state::rows_exit(std::slice::from_ref(r))).collect();
+    let row = |v: &str| Row {
+        verdict: v.into(),
+        ..Row::default()
+    };
+    let codes: Vec<i32> = [row("PASS"), row("MOVED"), row("ADAPTER LOST")]
+        .iter()
+        .map(|r| super::state::rows_exit(std::slice::from_ref(r)))
+        .collect();
     assert_eq!(codes, [0, 1, 7]);
 }
 
 /// state::run with every group faked: (rows, groups run, SUMMARY.md, exit, out).
-pub(super) fn adapter_run(devices: &[&str], plan_: &[&str], any: bool) -> (Vec<Row>, Vec<String>, String, i64, PathBuf, Repo) {
+pub(super) fn adapter_run(
+    devices: &[&str],
+    plan_: &[&str],
+    any: bool,
+) -> (Vec<Row>, Vec<String>, String, i64, PathBuf, Repo) {
     let r = Repo::new();
     let out = r.tmp.join("adapter_out");
     let calls = Rc::new(RefCell::new(Vec::new()));
@@ -739,7 +1011,10 @@ pub(super) fn adapter_run(devices: &[&str], plan_: &[&str], any: bool) -> (Vec<R
             }),
         );
     }
-    let o = RunOptions { tree: r.dir.display().to_string(), ..RunOptions::default() };
+    let o = RunOptions {
+        tree: r.dir.display().to_string(),
+        ..RunOptions::default()
+    };
     let groups = strs(&["ci", "gpu", "map", "protect"]);
     let rows = super::state::run(g, &o, &groups, false, any, None).unwrap();
     let st = super::state::load_state(&out).unwrap();
@@ -756,13 +1031,22 @@ fn adapter_lost_stops_the_run() {
     }
     let four = strs(&["ci", "gpu", "map", "protect"]);
     let (rows, ran, summ, ex, out, _r) = adapter_run(&[DEVS[0]], &["tat1"], false);
-    assert_eq!(rows.iter().map(|r| r.verdict.as_str()).collect::<Vec<_>>(), ["ADAPTER LOST"]);
-    assert!(ran.is_empty() && ex == 7 && summ.starts_with("ADAPTER LOST"), "{ran:?} {ex} {summ}");
+    assert_eq!(
+        rows.iter().map(|r| r.verdict.as_str()).collect::<Vec<_>>(),
+        ["ADAPTER LOST"]
+    );
+    assert!(
+        ran.is_empty() && ex == 7 && summ.starts_with("ADAPTER LOST"),
+        "{ran:?} {ex} {summ}"
+    );
     assert_eq!(super::state::status_line(&out).1, 0);
     let (_, ran, _, ex, _, _) = adapter_run(&DEVS, &["tat1"], false);
     assert!(ran == four && ex == 0);
     let (_, ran, _, ex, _, _) = adapter_run(&[DEVS[0]], &[], false);
-    assert!(ran == four && ex == 0, "no golden to regenerate -> not checked");
+    assert!(
+        ran == four && ex == 0,
+        "no golden to regenerate -> not checked"
+    );
     let (_, ran, _, ex, _, _) = adapter_run(&[DEVS[0]], &["tat1"], true);
     assert!(ran == four && ex == 0, "--adapter-any");
     let dec = policy::parse_declares("goldens=any");
@@ -772,7 +1056,10 @@ fn adapter_lost_stops_the_run() {
         value: "ADAPTER LOST: no Vulkan device".into(),
         ..Row::default()
     };
-    assert_eq!(policy::undeclared(&[row], &dec, &[]), strs(&["gpu ADAPTER LOST: no Vulkan device"]));
+    assert_eq!(
+        policy::undeclared(&[row], &dec, &[]),
+        strs(&["gpu ADAPTER LOST: no Vulkan device"])
+    );
 }
 
 #[test]

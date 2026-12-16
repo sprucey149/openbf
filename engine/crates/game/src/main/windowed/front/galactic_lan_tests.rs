@@ -152,9 +152,12 @@ impl Lan {
         let cmd = step_gc_seats(&mut menus, Some(&guest.session), presses);
         std::mem::swap(&mut menus.galactic, &mut guest.ui);
         match cmd {
-            Some(ShellCommand::Galactic(c)) => {
-                Some(guest.session.handle_command(c, &mut guest.ui, &guest.save_dir, "Pad"))
-            }
+            Some(ShellCommand::Galactic(c)) => Some(guest.session.handle_command(
+                c,
+                &mut guest.ui,
+                &guest.save_dir,
+                "Pad",
+            )),
             _ => None,
         }
     }
@@ -280,10 +283,16 @@ impl Lan {
                 p
             };
             if guests_right {
-                let right: Vec<_> = own.iter().map(|&s| seat_press(s, |i| i.right = true)).collect();
+                let right: Vec<_> = own
+                    .iter()
+                    .map(|&s| seat_press(s, |i| i.right = true))
+                    .collect();
                 self.guest_seats(g, &right);
             }
-            let accept: Vec<_> = own.iter().map(|&s| seat_press(s, |i| i.confirm = true)).collect();
+            let accept: Vec<_> = own
+                .iter()
+                .map(|&s| seat_press(s, |i| i.confirm = true))
+                .collect();
             self.guest_seats(g, &accept);
         }
         self.host_press(16);
@@ -364,21 +373,14 @@ fn a_guest_commands_its_side_by_pad_alone_over_a_lossy_link() {
     assert_eq!(lan.guests[0].ui.waiting_for.as_deref(), Some("Host"));
     assert_eq!(lan.guest_end_turn(0), None);
     let turn = lan.host.state.as_ref().unwrap().turn;
-    assert_eq!(
-        lan.host_end_turn(),
-        Some(GcCommandResult::Stay)
-    );
+    assert_eq!(lan.host_end_turn(), Some(GcCommandResult::Stay));
     // The guest's side now: it commands, the host watches.
     let state = lan.host.state.as_ref().unwrap();
     assert_eq!(state.active_side, 1 - first);
     assert!(state.turn > turn);
     assert!(!lan.hui.can_act);
     assert_eq!(lan.hui.waiting_for.as_deref(), Some("Guest"));
-    assert_eq!(
-        lan.host_end_turn(),
-        None,
-        "a watcher ended a turn"
-    );
+    assert_eq!(lan.host_end_turn(), None, "a watcher ended a turn");
     assert!(lan.run_until(10.0, Lan::synced));
     assert!(lan.guests[0].ui.can_act);
     assert_eq!(
@@ -601,7 +603,10 @@ fn two_player_guest(tag: &str) -> Lan {
     let mut lan = Lan::new(tag, &[(1, &[(1, "Ann"), (2, "Ben")])], 25);
     lan.host_starts();
     assert!(lan.run_until(30.0, |l| l.guests[0].ui.screen == GcScreen::Sides));
-    assert_eq!(gc_focus(&lan.guests[0].ui, Some(&lan.guests[0].session)), GcFocus::EachSeat);
+    assert_eq!(
+        gc_focus(&lan.guests[0].ui, Some(&lan.guests[0].session)),
+        GcFocus::EachSeat
+    );
     // Ben and Ann move their own rows with their own pads in the same frame: both
     // picks reach the host.
     let right = [
@@ -631,7 +636,11 @@ fn a_two_player_guest_watches_a_remote_turn_with_no_local_action_focus() {
     let turn = lan.host.state.as_ref().unwrap().turn;
     for seat in [1, 2] {
         let p = press(seat, seat - 1, |p| p.extra.end_turn = true);
-        assert_eq!(lan.guest_seats(0, &[p]), None, "slot {seat} ended the host's turn");
+        assert_eq!(
+            lan.guest_seats(0, &[p]),
+            None,
+            "slot {seat} ended the host's turn"
+        );
     }
     // Ben's Start opens his view-only menu, with Leave Game; Ann's mouse browses, Ben's not.
     lan.guest_seats(0, &[press(2, 1, |p| p.start = true)]);
@@ -728,7 +737,10 @@ fn each_lan_machine_hears_its_own_sides_advisor() {
     let host_start = says(lan.host.take_voice());
     assert_eq!(host_start, vec!["mtg_rep_fleet_select"], "the host's turn");
     let guest_start = says(lan.guests[0].session.take_voice());
-    assert!(guest_start.is_empty(), "not the guest's turn: {guest_start:?}");
+    assert!(
+        guest_start.is_empty(),
+        "not the guest's turn: {guest_start:?}"
+    );
     let r = lan.host.handle_command(
         GcUiCommand::MoveFleet {
             to_body: "tat".into(),
@@ -740,7 +752,10 @@ fn each_lan_machine_hears_its_own_sides_advisor() {
     );
     assert_eq!(r, GcCommandResult::Stay);
     assert!(lan.run_until(10.0, |l| l.guests[0].ui.screen == GcScreen::CardPick));
-    assert_eq!(says(lan.host.take_voice()), vec!["mtg_rep_fleet_attacking_us"]);
+    assert_eq!(
+        says(lan.host.take_voice()),
+        vec!["mtg_rep_fleet_attacking_us"]
+    );
     assert!(says(lan.guests[0].session.take_voice()).is_empty());
     lan.guest_press(0, 16);
     assert!(lan.run_until(5.0, |l| l.host.card_picked[1]));

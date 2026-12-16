@@ -959,8 +959,7 @@ impl App {
             .get(&0)
             .cloned()
             .unwrap_or_else(|| "host".to_owned());
-        let dir =
-            super::front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let dir = super::front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!("lan gc: create fork dir failed: {e}");
             return;
@@ -993,7 +992,13 @@ impl App {
         }
         let setup_res = {
             let n = self.netplay.as_ref().expect("session");
-            n.host_gc_setup(&battle, &seats, &self.assets_dir, &self.missions_dir, &self.profile)
+            n.host_gc_setup(
+                &battle,
+                &seats,
+                &self.assets_dir,
+                &self.missions_dir,
+                &self.profile,
+            )
         };
         let (setup, gc_side_for_team, benched) = match setup_res {
             Ok(v) => v,
@@ -1266,7 +1271,10 @@ impl App {
             }
             // The session type: Select / Tab (or the lobby's button) opens
             // the galaxy's setup screens for everyone (`lan_gc`).
-            if choosing && edges & game::kbm::MENU_MAP != 0 && super::lan_gc::host_gc_offered(&self.assets_dir) {
+            if choosing
+                && edges & game::kbm::MENU_MAP != 0
+                && super::lan_gc::host_gc_offered(&self.assets_dir)
+            {
                 front.menus.cues.play(MenuSound::Accept);
                 n.lobby.gc_open = true;
             }

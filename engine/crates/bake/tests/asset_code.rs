@@ -36,7 +36,11 @@ fn logic(crates: &Path) -> Vec<String> {
     let script = std::fs::read_to_string(crates.join("extensions/build.rs")).unwrap();
     let list = script.split("const LOGIC: &[&str] = &[").nth(1).unwrap();
     let list = list.split("];").next().unwrap();
-    list.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+    list.split('"')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
 }
 
 fn sources(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -66,7 +70,9 @@ fn no_asset_code_calls_the_mission_logic() {
     let mut found = Vec::new();
     for file in files {
         let rel = file.strip_prefix(crates).unwrap();
-        let rel = rel.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/");
+        let rel = rel
+            .to_string_lossy()
+            .replace(std::path::MAIN_SEPARATOR, "/");
         let left_out = |l: &String| rel == *l || (l.ends_with('/') && rel.starts_with(l));
         if logic.iter().any(left_out) {
             continue;

@@ -23,15 +23,15 @@ use galactic::{
     GcSetupKind, GcState, LayoutKind, ModEraInput, ModMapInput, ModStamp, SideController,
     SiteOwner, VictoryRule,
 };
-use manifest::galactic::{BodyKind, GalaxyDef, GalaxyLayer, MapRef, SiteRole};
 use game::netplay::gc::{
     commander_seat, GalaxySender, GcEnvelope, GcLanHost, GcLanPeer, GcLanPhase, GcLanSeat,
     GcLogTally, GcRequest,
 };
+use manifest::galactic::{BodyKind, GalaxyDef, GalaxyLayer, MapRef, SiteRole};
 use ui::shell_ps2::galactic::{
     GcBodySummary, GcCardChoice, GcCustomSetup, GcEndSummary, GcExtraInput, GcResultPanel,
-    GcResultSummary, GcSaveSummary, GcScreen, GcShopItem, GcSiteSummary,
-    GcUiCommand, GcUiState, GcVictoryType,
+    GcResultSummary, GcSaveSummary, GcScreen, GcShopItem, GcSiteSummary, GcUiCommand, GcUiState,
+    GcVictoryType,
 };
 
 /// Result of handling one [`GcUiCommand`] against [`GcSession`].
@@ -516,8 +516,18 @@ fn merge_press(merged: &mut GcSeatPress, p: &GcSeatPress) {
 /// `seat`'s name: its LAN seat's, else its row on the sides screen, else "P<n>".
 pub(in super::super) fn gc_seat_name(ui: &GcUiState, gc: Option<&GcSession>, seat: u8) -> String {
     gc.and_then(GcSession::lan_view)
-        .and_then(|lan| lan.seats.iter().find(|s| s.slot == seat).map(|s| s.name.clone()))
-        .or_else(|| ui.seats.iter().find(|s| s.seat == seat).map(|s| s.name.clone()))
+        .and_then(|lan| {
+            lan.seats
+                .iter()
+                .find(|s| s.slot == seat)
+                .map(|s| s.name.clone())
+        })
+        .or_else(|| {
+            ui.seats
+                .iter()
+                .find(|s| s.seat == seat)
+                .map(|s| s.name.clone())
+        })
         .unwrap_or_else(|| format!("P{}", u16::from(seat) + 1))
 }
 
@@ -1250,7 +1260,12 @@ impl GcSession {
         if let Some(p) = &state.pending {
             self.voice_seen.attacker = Some(p.attacker);
         }
-        let result = apply_outcome(state, GcOutcome { winner: winner_side })?;
+        let result = apply_outcome(
+            state,
+            GcOutcome {
+                winner: winner_side,
+            },
+        )?;
         let campaign_over = result.campaign_winner.is_some();
         self.last_result = Some(result);
         self.card_picked = [false, false];
@@ -1275,12 +1290,7 @@ impl GcSession {
         }
 
         // Custom eras list in deterministic BTreeMap key order.
-        let era_names: Vec<String> = self
-            .def
-            .eras
-            .keys()
-            .map(|id| self.era_label(id))
-            .collect();
+        let era_names: Vec<String> = self.def.eras.keys().map(|id| self.era_label(id)).collect();
         if !era_names.is_empty() {
             ui.custom.eras = era_names;
             if ui.custom.era_index >= ui.custom.eras.len() {
@@ -1509,14 +1519,13 @@ impl GcSession {
         ui::shell_ps2::galactic::sort_units(&mut ui.shop_units);
 
         // Shop cards (sorted by Card::order then id)
-        let mut cards: Vec<(&String, &manifest::galactic::Card)> =
-            state
-                .galaxy
-                .economy
-                .cards
-                .iter()
-                .filter(|(_, c)| galactic::card_on_sale(c))
-                .collect();
+        let mut cards: Vec<(&String, &manifest::galactic::Card)> = state
+            .galaxy
+            .economy
+            .cards
+            .iter()
+            .filter(|(_, c)| galactic::card_on_sale(c))
+            .collect();
         cards.sort_by(|(id_a, a), (id_b, b)| a.order.cmp(&b.order).then_with(|| id_a.cmp(id_b)));
         ui.shop_cards = cards
             .into_iter()
@@ -1525,7 +1534,10 @@ impl GcSession {
                 GcShopItem {
                     id: card_id.clone(),
                     name: card_display_name(card_id),
-                    description: format!("Activates {} bonus for one battle.", card_display_name(&card.bonus)),
+                    description: format!(
+                        "Activates {} bonus for one battle.",
+                        card_display_name(&card.bonus)
+                    ),
                     cost: card.cost,
                     owned: false,
                     affordable,
@@ -1622,10 +1634,7 @@ impl GcSession {
                     };
                     format!(
                         "Turn {}: {} at {} - {} victory",
-                        e.turn,
-                        kind,
-                        e.body,
-                        side_names[e.winner as usize]
+                        e.turn, kind, e.body, side_names[e.winner as usize]
                     )
                 })
                 .collect();
@@ -1863,7 +1872,12 @@ impl GcSession {
                     era_mod,
                     splitscreen: self.splitscreen,
                 };
-                match new_game(&self.def, &self.installed_maps, setup, env!("CARGO_PKG_VERSION")) {
+                match new_game(
+                    &self.def,
+                    &self.installed_maps,
+                    setup,
+                    env!("CARGO_PKG_VERSION"),
+                ) {
                     Ok(mut state) => {
                         if self.is_lan_host() {
                             // Every seat starts on the scenario's side; each moves on the sides screen.
@@ -1875,12 +1889,10 @@ impl GcSession {
                         if self.splitscreen && !ui.seats.is_empty() {
                             let human = state.active_side;
                             let seat_ids: Vec<u8> = ui.seats.iter().map(|s| s.seat).collect();
-                            state.sides[human as usize].controller = SideController::Local(seat_ids);
-                            state.seats = ui
-                                .seats
-                                .iter()
-                                .map(|s| (s.name.clone(), human))
-                                .collect();
+                            state.sides[human as usize].controller =
+                                SideController::Local(seat_ids);
+                            state.seats =
+                                ui.seats.iter().map(|s| (s.name.clone(), human)).collect();
                         } else if !owner_profile.is_empty() {
                             let human = state.active_side;
                             state.seats.insert(owner_profile.to_owned(), human);
@@ -1915,7 +1927,8 @@ impl GcSession {
                     ui.selected_body = idx;
                 }
                 if let Some(state) = &self.state {
-                    if state.has_fleet(&body_id, state.active_side) && self.picked_fleet().is_none() {
+                    if state.has_fleet(&body_id, state.active_side) && self.picked_fleet().is_none()
+                    {
                         self.selected_fleet_body = Some(body_id);
                     }
                 }
@@ -1952,7 +1965,8 @@ impl GcSession {
                             .as_deref()
                             .and_then(|b| fleets.iter().position(|x| x == b))
                             .unwrap_or(0) as isize;
-                        let next = (cur + delta as isize).rem_euclid(fleets.len() as isize) as usize;
+                        let next =
+                            (cur + delta as isize).rem_euclid(fleets.len() as isize) as usize;
                         self.selected_fleet_body = Some(fleets[next].clone());
                         self.sync_ui(ui);
                         self.focus_selected_fleet_body(ui);
@@ -1973,10 +1987,9 @@ impl GcSession {
                     self.lan_follow(ui, GcScreen::BattleResult);
                     return GcCommandResult::Stay;
                 }
-                let (has_winner, has_pending) = self
-                    .state
-                    .as_ref()
-                    .map_or((false, false), |s| (s.winner.is_some(), s.pending.is_some()));
+                let (has_winner, has_pending) = self.state.as_ref().map_or((false, false), |s| {
+                    (s.winner.is_some(), s.pending.is_some())
+                });
                 let res = if has_winner {
                     ui.set_screen(GcScreen::CampaignEnd);
                     self.sync_ui(ui);
@@ -1993,9 +2006,7 @@ impl GcSession {
             GcUiCommand::OpenOptions
             | GcUiCommand::HurryReplay
             | GcUiCommand::NameSave { .. }
-            | GcUiCommand::RenameSave { .. } => {
-                GcCommandResult::Stay
-            }
+            | GcUiCommand::RenameSave { .. } => GcCommandResult::Stay,
             GcUiCommand::ReturnToShell | GcUiCommand::QuitToShell => {
                 if !self.is_lan_peer() {
                     self.autosave_or_clear(save_dir);
@@ -2202,7 +2213,12 @@ impl GcSession {
     /// Apply one action here (single player, or the LAN host's own or a
     /// guest's checked one): the rules, the card picks, the AI's turns that
     /// follow, the autosave and the screens.
-    fn apply_action(&mut self, action: GcAction, ui: &mut GcUiState, save_dir: &Path) -> GcCommandResult {
+    fn apply_action(
+        &mut self,
+        action: GcAction,
+        ui: &mut GcUiState,
+        save_dir: &Path,
+    ) -> GcCommandResult {
         let Some(state) = self.state.as_mut() else {
             return GcCommandResult::Stay;
         };
@@ -2533,7 +2549,10 @@ impl GcSession {
             if h.auth.side_of(seat.slot).is_some() {
                 continue;
             }
-            let known = self.state.as_ref().and_then(|s| s.seats.get(&seat.name).copied());
+            let known = self
+                .state
+                .as_ref()
+                .and_then(|s| s.seats.get(&seat.name).copied());
             let count = |side: u8| h.auth.seats().iter().filter(|s| s.side == side).count();
             let held = [count(0) > 0, count(1) > 0];
             seat.side = known.unwrap_or(match held {
@@ -2559,11 +2578,22 @@ impl GcSession {
     /// galaxy delivery to its machine once none of its seats is left), and
     /// command of its side passes on, or to the AI. Returns whether anything
     /// changed.
-    pub(in super::super) fn lan_remove_slot(&mut self, slot: u8, ui: &mut GcUiState, save_dir: &Path) -> bool {
+    pub(in super::super) fn lan_remove_slot(
+        &mut self,
+        slot: u8,
+        ui: &mut GcUiState,
+        save_dir: &Path,
+    ) -> bool {
         let GcDriver::LanHost(h) = &mut self.driver else {
             return false;
         };
-        let Some(machine) = h.auth.seats().iter().find(|s| s.slot == slot).map(|s| s.machine) else {
+        let Some(machine) = h
+            .auth
+            .seats()
+            .iter()
+            .find(|s| s.slot == slot)
+            .map(|s| s.machine)
+        else {
             return false;
         };
         if machine == 0 {
@@ -2588,7 +2618,12 @@ impl GcSession {
     }
 
     /// A guest's galaxy report (`GcRequest::GcGalaxy`).
-    pub(in super::super) fn lan_galaxy_report(&mut self, machine: u8, digest: &str, missing: &[u16]) {
+    pub(in super::super) fn lan_galaxy_report(
+        &mut self,
+        machine: u8,
+        digest: &str,
+        missing: &[u16],
+    ) {
         if let GcDriver::LanHost(h) = &mut self.driver {
             if let Some(sender) = h.sender.as_mut() {
                 sender.on_report(machine, digest, missing);
@@ -2599,7 +2634,11 @@ impl GcSession {
     /// The host's work between frames: the AI's turns and card picks when no
     /// human has to act first (after a start, a load, a leave). Waits while
     /// the host reads a battle's result, as single player's Continue does.
-    pub(in super::super) fn lan_host_tick(&mut self, ui: &mut GcUiState, save_dir: &Path) -> GcCommandResult {
+    pub(in super::super) fn lan_host_tick(
+        &mut self,
+        ui: &mut GcUiState,
+        save_dir: &Path,
+    ) -> GcCommandResult {
         let GcDriver::LanHost(h) = &self.driver else {
             return GcCommandResult::Stay;
         };
@@ -2744,7 +2783,9 @@ impl GcSession {
 
     /// The LAN seats and their sides (the host's table or a guest's copy).
     pub(in super::super) fn lan_seats(&self) -> Vec<GcLanSeat> {
-        self.lan_view().map(|l| l.seats.to_vec()).unwrap_or_default()
+        self.lan_view()
+            .map(|l| l.seats.to_vec())
+            .unwrap_or_default()
     }
 
     /// Where the LAN campaign stands (`None` in single player).
@@ -2792,7 +2833,12 @@ impl GcSession {
             era_mod,
             splitscreen: self.splitscreen || seat_pairs.is_some(),
         };
-        match new_game(&self.def, &self.installed_maps, setup, env!("CARGO_PKG_VERSION")) {
+        match new_game(
+            &self.def,
+            &self.installed_maps,
+            setup,
+            env!("CARGO_PKG_VERSION"),
+        ) {
             Ok(state) if self.is_lan_host() => {
                 // The LAN sides screen comes after the setup, for every seat.
                 self.begin_campaign(state, ui, save_dir);
@@ -2872,11 +2918,9 @@ impl GcSession {
     /// The screen after the AI's turns: the campaign's end, the card pick of
     /// a battle it queued, or the player's turn on the map.
     fn after_ai_turns(&mut self, ui: &mut GcUiState, save_dir: &Path) -> GcCommandResult {
-
-        let (has_winner, has_pending) = self
-            .state
-            .as_ref()
-            .map_or((false, false), |s| (s.winner.is_some(), s.pending.is_some()));
+        let (has_winner, has_pending) = self.state.as_ref().map_or((false, false), |s| {
+            (s.winner.is_some(), s.pending.is_some())
+        });
         if has_winner {
             ui.set_screen(GcScreen::CampaignEnd);
             self.sync_ui(ui);
@@ -2897,7 +2941,10 @@ impl GcSession {
         let active = state.active_side;
         // A picked fleet is the only one that moves; out of reach, no move.
         if let Some(p) = self.picked_fleet() {
-            return state.galaxy.are_lane_linked(p, to_body).then(|| p.to_owned());
+            return state
+                .galaxy
+                .are_lane_linked(p, to_body)
+                .then(|| p.to_owned());
         }
         if let Some(selected) = &self.selected_fleet_body {
             if state.has_fleet(selected, active) && state.galaxy.are_lane_linked(selected, to_body)
@@ -2930,9 +2977,9 @@ impl GcSession {
             });
         }
         let legal = move_actions(state);
-        legal.into_iter().find(|act| {
-            matches!(act, GcAction::Push { to_site, .. } if to_site == site_id)
-        })
+        legal
+            .into_iter()
+            .find(|act| matches!(act, GcAction::Push { to_site, .. } if to_site == site_id))
     }
 
     fn ensure_selected_fleet(&mut self) {
@@ -3190,10 +3237,8 @@ pub(in super::super) mod tests {
 
     #[test]
     fn galactic_session_full_lifecycle_autosave_reload_and_victory() {
-        let tmp = std::env::temp_dir().join(format!(
-            "openbf_gc_session_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("openbf_gc_session_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let save_dir = saves_dir(&tmp, "Test Pilot");
 
@@ -3285,7 +3330,8 @@ pub(in super::super) mod tests {
 
         // Verify pre-battle autosave persisted `pending`.
         let save_id = autosave_id(session.state.as_ref().expect("campaign"));
-        let saved_pre = read_save(&save_dir.join(format!("{save_id}.gcs"))).expect("pre-battle save");
+        let saved_pre =
+            read_save(&save_dir.join(format!("{save_id}.gcs"))).expect("pre-battle save");
         assert!(saved_pre.pending.is_some());
 
         // 5. Apply space battle victory -> BattleResult screen + follow-up ground battle queued!
@@ -3359,7 +3405,10 @@ pub(in super::super) mod tests {
             .apply_battle_outcome(0, &mut reloaded_ui, &save_dir)
             .expect("apply ground outcome");
         assert_eq!(reloaded_ui.screen, GcScreen::CampaignEnd);
-        let end = reloaded_ui.campaign_end.as_ref().expect("campaign end summary");
+        let end = reloaded_ui
+            .campaign_end
+            .as_ref()
+            .expect("campaign end summary");
         assert_eq!(end.winner_side, 0);
         assert_eq!(end.battles_fought, 2);
         assert_eq!(end.battles_won, 2);
@@ -3382,10 +3431,8 @@ pub(in super::super) mod tests {
 
     #[test]
     fn missing_era_mod_opens_save_read_only() {
-        let tmp = std::env::temp_dir().join(format!(
-            "openbf_gc_readonly_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("openbf_gc_readonly_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let save_dir = saves_dir(&tmp, "ModUser");
 
@@ -3443,10 +3490,8 @@ pub(in super::super) mod tests {
 
     #[test]
     fn mod_overlay_and_custom_era_merge_into_session() {
-        let tmp = std::env::temp_dir().join(format!(
-            "openbf_gc_overlay_test_{}",
-            std::process::id()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("openbf_gc_overlay_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let assets_dir = tmp.join("assets");
         let data_dir = tmp.join("openbf_data");
@@ -3805,10 +3850,7 @@ pub(in super::super) mod tests {
         assert_eq!(victory_movie_name("all"), "gcwinall1");
         assert_eq!(victory_movie_name("imp"), "gcwinimp1");
 
-        let tmp = std::env::temp_dir().join(format!(
-            "openbf_gc_movie_test_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("openbf_gc_movie_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let save_dir = saves_dir(&tmp, "MovieTester");
 
@@ -3992,7 +4034,10 @@ pub(in super::super) mod tests {
         assert_eq!(ui.screen, GcScreen::TurnSummary);
         assert_eq!(session.state.as_ref().unwrap().turn, turn);
         // Its End Turn (Accept) ends it.
-        assert_eq!(press(&mut session, &mut ui, 16), Some(GcCommandResult::Stay));
+        assert_eq!(
+            press(&mut session, &mut ui, 16),
+            Some(GcCommandResult::Stay)
+        );
         // The human side passed and the AI side took its turn: back to the
         // human, or the card pick for a battle the AI started.
         let state = session.state.as_ref().unwrap();
@@ -4083,7 +4128,12 @@ pub(in super::super) mod tests {
     }
 
     /// `seat` presses Skip, then End Turn on the summary it opened (if it did).
-    fn end_turn_step(s: &mut GcSession, m: &mut ShellMenus, dir: &Path, seat: u8) -> Option<GcUiCommand> {
+    fn end_turn_step(
+        s: &mut GcSession,
+        m: &mut ShellMenus,
+        dir: &Path,
+        seat: u8,
+    ) -> Option<GcUiCommand> {
         split_step(s, m, dir, &[end_turn(seat)]);
         let accept = seat_press(seat, |p| p.input.confirm = true);
         (m.galactic.screen == GcScreen::TurnSummary).then(|| split_step(s, m, dir, &[accept]))?
@@ -4276,15 +4326,9 @@ pub(in super::super) mod tests {
         let (session, mut menus, _) = split_campaign(&[(0, 0), (1, 0)], "cards_ai");
         menus.galactic.set_screen(GcScreen::CardPick);
         menus.galactic.card_pick_side = 1;
-        assert_eq!(
-            gc_focus(&menus.galactic, Some(&session)),
-            GcFocus::Nobody
-        );
+        assert_eq!(gc_focus(&menus.galactic, Some(&session)), GcFocus::Nobody);
         menus.galactic.card_pick_side = 0;
-        assert_eq!(
-            gc_focus(&menus.galactic, Some(&session)),
-            GcFocus::Seat(0)
-        );
+        assert_eq!(gc_focus(&menus.galactic, Some(&session)), GcFocus::Seat(0));
     }
 
     #[test]
@@ -4394,10 +4438,16 @@ pub(in super::super) mod tests {
             assert_eq!(menus.galactic.screen, GcScreen::GalaxyOverview);
             // Shown with the GC menu's rows: only Resume can be chosen; Save and Quit name P1.
             let rows = gc_view_menu_rows(&menus.galactic);
-            assert_eq!(rows.iter().filter(|r| r.1).map(|r| r.0).collect::<Vec<_>>(), ["Resume Game"]);
+            assert_eq!(
+                rows.iter().filter(|r| r.1).map(|r| r.0).collect::<Vec<_>>(),
+                ["Resume Game"]
+            );
             assert!(rows.iter().any(|r| r.0 == "Save Game" && !r.1));
             assert!(rows.iter().any(|r| r.0 == "Quit" && !r.1));
-            assert_eq!(gc_view_menu_reason(&menus.galactic), "Only P1 can save or quit");
+            assert_eq!(
+                gc_view_menu_reason(&menus.galactic),
+                "Only P1 can save or quit"
+            );
             // A seat's presses go to its own menu: A there picks nothing that saves or quits.
             let p = seat_press(1, |p| p.input.confirm = true);
             assert_eq!(split_step(&mut session, &mut menus, &save_dir, &[p]), None);
@@ -4449,7 +4499,12 @@ pub(in super::super) mod tests {
         split_step(&mut session, &mut menus, &save_dir, &[]);
         let state = session.state.as_ref().unwrap();
         assert_eq!(state.active_side, 0);
-        split_step(&mut session, &mut menus, &save_dir, &[seat_press(1, |p| p.start = true)]);
+        split_step(
+            &mut session,
+            &mut menus,
+            &save_dir,
+            &[seat_press(1, |p| p.start = true)],
+        );
         assert_eq!(view_seats(&menus), [2, 1]);
     }
 
@@ -4461,7 +4516,10 @@ pub(in super::super) mod tests {
             p.keyboard = true;
             p.input.back = true;
         });
-        assert_eq!(split_step(&mut session, &mut menus, &save_dir, &[esc]), None);
+        assert_eq!(
+            split_step(&mut session, &mut menus, &save_dir, &[esc]),
+            None
+        );
         assert_eq!(view_seats(&menus), [1]);
         assert_eq!(menus.galactic.screen, GcScreen::GalaxyOverview);
         // Esc again closes it; a pad's B does not open one.
@@ -4537,7 +4595,10 @@ pub(in super::super) mod tests {
             })
             .collect();
         menus.galactic.set_screen(GcScreen::Sides);
-        let change = GcTarget::Step { row: 1, right: true };
+        let change = GcTarget::Step {
+            row: 1,
+            right: true,
+        };
         let state = |m: &ShellMenus| -> Vec<(u8, bool)> {
             m.galactic.seats.iter().map(|s| (s.side, s.ready)).collect()
         };
@@ -4556,7 +4617,9 @@ pub(in super::super) mod tests {
         step_gc_seats(&mut menus, None, &[p]);
         assert_eq!(state(&menus), [(0, false), (1, false)]);
         // A hover presses nothing.
-        assert!(gc_pointer_press(&mut menus.galactic, None, 1, 1, GcTarget::Row(1), false).is_none());
+        assert!(
+            gc_pointer_press(&mut menus.galactic, None, 1, 1, GcTarget::Row(1), false).is_none()
+        );
     }
 
     #[test]

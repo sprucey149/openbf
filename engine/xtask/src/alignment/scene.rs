@@ -388,37 +388,40 @@ impl Scene {
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        let door = cls.get("door").filter(|v| !matches!(v, Value::Null)).map(|d| {
-            let triggers = d
-                .get("triggers")
-                .and_then(Value::as_arr)
-                .unwrap_or(&[])
-                .iter()
-                .map(|val| DoorTrigger {
-                    position: val.get("position").cloned().unwrap_or(Value::Null),
-                    radius: val.get("radius").cloned().unwrap_or(Value::Null),
-                })
-                .collect();
-            let prims = d
-                .get("prims")
-                .and_then(Value::as_arr)
-                .unwrap_or(&[])
-                .iter()
-                .map(|val| DoorPrim {
-                    name: val
-                        .get("name")
-                        .and_then(Value::as_str)
-                        .unwrap_or("")
-                        .to_ascii_lowercase(),
-                    motion: val.get("motion").cloned().unwrap_or(Value::Null),
-                })
-                .collect();
-            DoorPolicy {
-                frames: d.get("frames").cloned().unwrap_or(Value::Null),
-                triggers,
-                prims,
-            }
-        });
+        let door = cls
+            .get("door")
+            .filter(|v| !matches!(v, Value::Null))
+            .map(|d| {
+                let triggers = d
+                    .get("triggers")
+                    .and_then(Value::as_arr)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|val| DoorTrigger {
+                        position: val.get("position").cloned().unwrap_or(Value::Null),
+                        radius: val.get("radius").cloned().unwrap_or(Value::Null),
+                    })
+                    .collect();
+                let prims = d
+                    .get("prims")
+                    .and_then(Value::as_arr)
+                    .unwrap_or(&[])
+                    .iter()
+                    .map(|val| DoorPrim {
+                        name: val
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                        motion: val.get("motion").cloned().unwrap_or(Value::Null),
+                    })
+                    .collect();
+                DoorPolicy {
+                    frames: d.get("frames").cloned().unwrap_or(Value::Null),
+                    triggers,
+                    prims,
+                }
+            });
         let rig = cls.get("turret_rig").filter(|v| !matches!(v, Value::Null));
         let armed_nodes = match rig {
             Some(r) if base == "armedbuilding" => Some(
@@ -785,7 +788,10 @@ impl Scene {
             for (i, &tri) in s.triangles.iter().enumerate() {
                 patches.push(triangle_patch_val(
                     tri,
-                    vec![Value::Str("collision_triangle".to_string()), Value::Int(i as i64)],
+                    vec![
+                        Value::Str("collision_triangle".to_string()),
+                        Value::Int(i as i64),
+                    ],
                 ));
             }
         }

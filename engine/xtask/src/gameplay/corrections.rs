@@ -8,9 +8,7 @@ pub use super::corrections_terrain::ResLoc;
 use super::corrections_terrain::{
     exact, terrain_record, water_mask_record, TerrainRecord, TerrainSummary, WaterMaskRecord,
 };
-use super::programs::{
-    self, digest, BankProgram, CollisionProgram, RouteProgram, SkeletonProgram,
-};
+use super::programs::{self, digest, BankProgram, CollisionProgram, RouteProgram, SkeletonProgram};
 use super::table::{self, ConvertedMission};
 use crate::json::num::round_sigfigs;
 use crate::json::{self, Style, Value};
@@ -738,9 +736,8 @@ pub fn world_difference(
     target: &WorldRecord,
     existing: Option<&WorldRecord>,
 ) -> Result<Option<WorldPatch>> {
-    let row_key = |r: &WorldEntry| -> (String, String, i64) {
-        (r.kind.clone(), r.name.clone(), r.ordinal)
-    };
+    let row_key =
+        |r: &WorldEntry| -> (String, String, i64) { (r.kind.clone(), r.name.clone(), r.ordinal) };
     let existing_records: &[WorldEntry] = existing.map_or(&[], |e| e.records.as_slice());
     let mut before: HashMap<(String, String, i64), &WorldEntry> = HashMap::new();
     let mut donor_indexes: HashMap<(String, String, i64), usize> = HashMap::new();
@@ -787,9 +784,8 @@ pub fn world_difference(
         records.push(patched);
     }
 
-    let same_meta = existing.is_none_or(|ex| {
-        target.terrain_name == ex.terrain_name && target.sky_name == ex.sky_name
-    });
+    let same_meta = existing
+        .is_none_or(|ex| target.terrain_name == ex.terrain_name && target.sky_name == ex.sky_name);
     if records.is_empty() && identity_order && order.len() == existing_records.len() && same_meta {
         return Ok(None);
     }
@@ -1181,10 +1177,9 @@ pub fn generate(
                         {
                             bail!("multiple {file} water corrections");
                         }
-                        row.sections
-                            .push(FileSection::WaterMask(water_mask_record(
-                                payload, op, &polygon,
-                            )?));
+                        row.sections.push(FileSection::WaterMask(water_mask_record(
+                            payload, op, &polygon,
+                        )?));
                     }
                 }
             } else if matches!(
@@ -1270,7 +1265,8 @@ pub fn generate(
     for row in &mut files {
         if let Some(cf) = target_files.get(&row.file) {
             if !cf.missions.is_empty() {
-                row.sections.push(FileSection::Missions(cf.missions.clone()));
+                row.sections
+                    .push(FileSection::Missions(cf.missions.clone()));
             }
         }
     }
@@ -1402,8 +1398,8 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         }
         std::fs::write(&rp, encoded(&report)?)?;
     }
-    let sorted = Value::parse(&json::to_string(&report, Style::compact())?)?
-        .text(Style::line().sorted())?;
+    let sorted =
+        Value::parse(&json::to_string(&report, Style::compact())?)?.text(Style::line().sorted())?;
     println!("{sorted}");
     Ok(0)
 }

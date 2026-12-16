@@ -249,21 +249,13 @@ impl StockSources {
         rel: &str,
         scratch: &Path,
     ) -> Result<PathBuf> {
-        let src = self.source(game, platform).ok_or_else(|| {
-            anyhow!(
-                "no {} {} copy is configured",
-                game.key(),
-                platform.key()
-            )
-        })?;
+        let src = self
+            .source(game, platform)
+            .ok_or_else(|| anyhow!("no {} {} copy is configured", game.key(), platform.key()))?;
         let rel = normalize_logical(rel).ok_or_else(|| anyhow!("bad stock path {rel}"))?;
         if src.path.is_dir() {
             let root = Self::lvl_root(src).ok_or_else(|| {
-                anyhow!(
-                    "{}: no {} folder",
-                    src.path.display(),
-                    platform.lvl_dir()
-                )
+                anyhow!("{}: no {} folder", src.path.display(), platform.lvl_dir())
             })?;
             let p = crate::join_ci(&root, &rel);
             if !p.is_file() {
@@ -299,11 +291,7 @@ impl StockSources {
 
     /// As [`Self::file`], refusing a file whose SHA-256 is not `sha256`:
     /// a conversion translates against the exact stock bytes it was told of.
-    pub fn verified_file(
-        &self,
-        dep: &StockDependency,
-        scratch: &Path,
-    ) -> Result<PathBuf> {
+    pub fn verified_file(&self, dep: &StockDependency, scratch: &Path) -> Result<PathBuf> {
         let p = self.file(dep.game, dep.platform, &dep.path, scratch)?;
         let got = mungefs::inventory::sha256_hex(&std::fs::read(&p)?);
         if got != dep.sha256 {
@@ -330,10 +318,7 @@ fn lvl_files(root: &Path) -> Vec<(String, PathBuf)> {
             let p = e.path();
             if p.is_dir() {
                 stack.push(p);
-            } else if p
-                .extension()
-                .is_some_and(|x| x.eq_ignore_ascii_case("lvl"))
-            {
+            } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("lvl")) {
                 if let Some(rel) = p
                     .strip_prefix(root)
                     .ok()
@@ -387,11 +372,7 @@ pub fn load_output_dir(game: SourceGame, logical: &str) -> Option<String> {
 /// vehicles, combos and effects; a world LVL's map folder; load-screen
 /// folders; common/core/shell assets; and the first-person folder for every
 /// FPM LVL. Only outputs that exist are recorded.
-pub fn stock_outputs(
-    game: SourceGame,
-    logical: &str,
-    assets: Option<&StockAssets>,
-) -> Vec<String> {
+pub fn stock_outputs(game: SourceGame, logical: &str, assets: Option<&StockAssets>) -> Vec<String> {
     let Some(assets) = assets else {
         return Vec::new();
     };
@@ -530,7 +511,11 @@ pub fn write_catalog(
 /// Record, in `<assets_baked>/catalog/stock_bake.ron`, that `game`'s gameplay
 /// was baked from `platform`, and the class property hashes the gameplay
 /// correction tables treat as presentation.
-pub fn record_gameplay(assets_dir: &Path, game: SourceGame, platform: SourcePlatform) -> Result<()> {
+pub fn record_gameplay(
+    assets_dir: &Path,
+    game: SourceGame,
+    platform: SourcePlatform,
+) -> Result<()> {
     let presentation: Vec<u32> = presentation_hashes(game).into_iter().collect();
     update_bake_info(assets_dir, |info| {
         info.gameplay.insert(game, platform);

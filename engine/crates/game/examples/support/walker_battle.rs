@@ -109,7 +109,9 @@ fn battle_with(
     if destroyables {
         walk.link_destroyable_posts(&layout);
         // The battle's commander, as the game's (its post lines by layout).
-        walk.voice = Some(game::announce::Commander::for_battle(&mission, &layout, &walk));
+        walk.voice = Some(game::announce::Commander::for_battle(
+            &mission, &layout, &walk,
+        ));
     }
     walk.sim.open_spawn_screens(0, false);
     walk.sim.set_spawn_points(0, 12);

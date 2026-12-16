@@ -339,7 +339,9 @@ fn transcode_audio(segment: &[u8]) -> Result<Option<(u16, u32, Vec<i16>)>> {
     let rate = MOVIE_AUDIO_RATE.to_string();
     let (status, stdout) = run_ffmpeg(
         segment,
-        &["-vn", "-map", "0:a:0?", "-ac", "2", "-ar", &rate, "-f", "s16le", "pipe:1"],
+        &[
+            "-vn", "-map", "0:a:0?", "-ac", "2", "-ar", &rate, "-f", "s16le", "pipe:1",
+        ],
     )?;
     // The picture's transcode already vouches for the segment: a sound that
     // will not decode leaves the movie silent rather than failing it.
@@ -347,7 +349,9 @@ fn transcode_audio(segment: &[u8]) -> Result<Option<(u16, u32, Vec<i16>)>> {
         return Ok(None);
     }
     let pcm = stdout
-        .as_chunks::<2>().0.iter()
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect();
     Ok(Some((2, MOVIE_AUDIO_RATE, pcm)))
@@ -509,7 +513,9 @@ fn decode_pcm_or_vag(audio_type: u32, block: &[u8]) -> Result<Vec<i16>> {
     match audio_type {
         // PS2 SShd type 1 is uncompressed 16-bit signed little-endian PCM.
         1 => Ok(block
-            .as_chunks::<2>().0.iter()
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| i16::from_le_bytes([c[0], c[1]]))
             .collect()),
         // PS2 SShd type 0x10 is SPU2 VAG ADPCM.
@@ -761,7 +767,11 @@ fn bake_movie_group(
 
     let mut out = Vec::with_capacity(resolved.len());
     for (job, slot) in resolved.iter().zip(results) {
-        match slot.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap() {
+        match slot
+            .into_inner()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap()
+        {
             Ok(movie) => out.push(movie),
             // An optional movie (a campaign transition) that will not transcode is
             // left out, as if the disc lacked it; the game plays on without it.
@@ -1125,7 +1135,8 @@ mod tests {
     /// as a disc image, and an empty list is refused rather than baking none.
     #[test]
     fn campaign_movie_sources_are_read_from_any_copy() {
-        let dir = std::env::temp_dir().join(format!("openbf-campaign-movies-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("openbf-campaign-movies-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mvs = dir.join("ingame.mvs");
         let crawl = dir.join("crawl, en.mvs");
@@ -1146,7 +1157,10 @@ mod tests {
         let path = |p: &Path| p.to_string_lossy().into_owned();
         assert_eq!(
             names(campaign_movie_files(&[path(&mvs), path(&crawl)]).unwrap()),
-            [format!("mvs {}", path(&mvs)), format!("mvs {}", path(&crawl))]
+            [
+                format!("mvs {}", path(&mvs)),
+                format!("mvs {}", path(&crawl))
+            ]
         );
         assert_eq!(
             names(campaign_movie_files(&[path(&disc)]).unwrap()),

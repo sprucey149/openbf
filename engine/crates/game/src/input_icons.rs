@@ -320,15 +320,24 @@ pub(crate) static ARTS: [Art; 63] = [
     kenney!(["icon_ps_cross", "btna"], "playstation_button_color_cross"),
     kenney!(["icon_ps_circle"], "playstation_button_color_circle"),
     kenney!(["icon_ps_square"], "playstation_button_color_square"),
-    kenney!(["icon_ps_triangle", "btnb"], "playstation_button_color_triangle"),
+    kenney!(
+        ["icon_ps_triangle", "btnb"],
+        "playstation_button_color_triangle"
+    ),
     kenney!(["icon_ps_l1"], "playstation_trigger_l1"),
     kenney!(["icon_ps_r1"], "playstation_trigger_r1"),
     kenney!(["icon_ps_l2"], "playstation_trigger_l2"),
     kenney!(["icon_ps_r2"], "playstation_trigger_r2"),
     kenney!(["icon_ps_l3"], "playstation_stick_l_press"),
     kenney!(["icon_ps_r3"], "playstation_stick_r_press"),
-    kenney!(["icon_ps_dpad", "btn_directional_pad"], "playstation_dpad_all"),
-    kenney!(["icon_ps_dpad_lr", "btn_directional_pad_lr"], "playstation_dpad_horizontal"),
+    kenney!(
+        ["icon_ps_dpad", "btn_directional_pad"],
+        "playstation_dpad_all"
+    ),
+    kenney!(
+        ["icon_ps_dpad_lr", "btn_directional_pad_lr"],
+        "playstation_dpad_horizontal"
+    ),
     kenney!(["icon_ps_dpad_up"], "playstation_dpad_up"),
     kenney!(["icon_ps_dpad_down"], "playstation_dpad_down"),
     kenney!(["icon_ps_dpad_left"], "playstation_dpad_left"),
@@ -347,18 +356,62 @@ pub(crate) static ARTS: [Art; 63] = [
     kenney!(["icon_xbone_rb"], "xbox_rb"),
     kenney!(["icon_xbone_lt", "icon_duke_l"], "xbox_lt"),
     kenney!(["icon_xbone_rt", "icon_duke_r"], "xbox_rt"),
-    kenney!(["icon_xbone_l3", "icon_duke_l3", "icon_switch_l3"], "xbox_stick_l_press"),
-    kenney!(["icon_xbone_r3", "icon_duke_r3", "icon_switch_r3"], "xbox_stick_r_press"),
+    kenney!(
+        ["icon_xbone_l3", "icon_duke_l3", "icon_switch_l3"],
+        "xbox_stick_l_press"
+    ),
+    kenney!(
+        ["icon_xbone_r3", "icon_duke_r3", "icon_switch_r3"],
+        "xbox_stick_r_press"
+    ),
     kenney!(["icon_xbone_view"], "xbox_button_view"),
     kenney!(["icon_xbone_menu"], "xbox_button_menu"),
     kenney!(["icon_duke_back"], "xbox_button_back"),
     kenney!(["icon_duke_start"], "xbox_button_start"),
-    kenney!(["icon_xbone_dpad", "icon_duke_dpad", "icon_switch_dpad"], "xbox_dpad_all"),
-    kenney!(["icon_xbone_dpad_lr", "icon_duke_dpad_lr", "icon_switch_dpad_lr"], "xbox_dpad_horizontal"),
-    kenney!(["icon_xbone_dpad_up", "icon_duke_dpad_up", "icon_switch_dpad_up"], "xbox_dpad_up"),
-    kenney!(["icon_xbone_dpad_down", "icon_duke_dpad_down", "icon_switch_dpad_down"], "xbox_dpad_down"),
-    kenney!(["icon_xbone_dpad_left", "icon_duke_dpad_left", "icon_switch_dpad_left"], "xbox_dpad_left"),
-    kenney!(["icon_xbone_dpad_right", "icon_duke_dpad_right", "icon_switch_dpad_right"], "xbox_dpad_right"),
+    kenney!(
+        ["icon_xbone_dpad", "icon_duke_dpad", "icon_switch_dpad"],
+        "xbox_dpad_all"
+    ),
+    kenney!(
+        [
+            "icon_xbone_dpad_lr",
+            "icon_duke_dpad_lr",
+            "icon_switch_dpad_lr"
+        ],
+        "xbox_dpad_horizontal"
+    ),
+    kenney!(
+        [
+            "icon_xbone_dpad_up",
+            "icon_duke_dpad_up",
+            "icon_switch_dpad_up"
+        ],
+        "xbox_dpad_up"
+    ),
+    kenney!(
+        [
+            "icon_xbone_dpad_down",
+            "icon_duke_dpad_down",
+            "icon_switch_dpad_down"
+        ],
+        "xbox_dpad_down"
+    ),
+    kenney!(
+        [
+            "icon_xbone_dpad_left",
+            "icon_duke_dpad_left",
+            "icon_switch_dpad_left"
+        ],
+        "xbox_dpad_left"
+    ),
+    kenney!(
+        [
+            "icon_xbone_dpad_right",
+            "icon_duke_dpad_right",
+            "icon_switch_dpad_right"
+        ],
+        "xbox_dpad_right"
+    ),
     drawn!(["icon_duke_a"], "duke_a"),
     drawn!(["icon_duke_b"], "duke_b"),
     drawn!(["icon_duke_x"], "duke_x"),
@@ -480,7 +533,12 @@ mod tests {
         for sheet in &sheets {
             let (rgba, w, h) = rasterize(sheet, 48).unwrap_or_else(|| panic!("{sheet}: no art"));
             assert_eq!(rgba.len(), (w * h * 4) as usize, "{sheet}");
-            let ink = rgba.as_chunks::<4>().0.iter().filter(|p| p[3] > 128).count();
+            let ink = rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[3] > 128)
+                .count();
             assert!(ink > 100, "{sheet}: {ink} opaque texels");
         }
         eprintln!(
@@ -662,14 +720,38 @@ mod tests {
         let map = input::Mapping::default();
         let sw = icons(IconSet::SwitchPro, &map);
         // Nintendo positions: A right (East), B bottom (South), X top (North), Y left (West).
-        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::East), "icon_switch_a");
-        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::South), "icon_switch_b");
-        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::North), "icon_switch_x");
-        assert_eq!(ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::West), "icon_switch_y");
-        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::East), "A");
-        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::South), "B");
-        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::North), "X");
-        assert_eq!(ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::West), "Y");
+        assert_eq!(
+            ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::East),
+            "icon_switch_a"
+        );
+        assert_eq!(
+            ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::South),
+            "icon_switch_b"
+        );
+        assert_eq!(
+            ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::North),
+            "icon_switch_x"
+        );
+        assert_eq!(
+            ui::input_icons::pad_sheet(IconSet::SwitchPro, PadButton::West),
+            "icon_switch_y"
+        );
+        assert_eq!(
+            ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::East),
+            "A"
+        );
+        assert_eq!(
+            ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::South),
+            "B"
+        );
+        assert_eq!(
+            ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::North),
+            "X"
+        );
+        assert_eq!(
+            ui::input_icons::pad_name(IconSet::SwitchPro, PadButton::West),
+            "Y"
+        );
         assert_eq!(sw.class_keys(), "R / -");
 
         // Every prompt and every mapped pad button gets a Switch icon with real art.
@@ -685,12 +767,18 @@ mod tests {
         }
         for button in sw.controls {
             let sheet = ui::input_icons::pad_sheet(IconSet::SwitchPro, button);
-            assert!(sheet.starts_with("icon_switch_"), "control {button:?} -> {sheet}");
+            assert!(
+                sheet.starts_with("icon_switch_"),
+                "control {button:?} -> {sheet}"
+            );
         }
         for &(gilrs_btn, _) in &map.table {
             let pad_btn = pad_button(gilrs_btn).expect("default mapping button has PadButton");
             let sheet = ui::input_icons::pad_sheet(IconSet::SwitchPro, pad_btn);
-            assert!(sheet.starts_with("icon_switch_"), "action {gilrs_btn:?} -> {sheet}");
+            assert!(
+                sheet.starts_with("icon_switch_"),
+                "action {gilrs_btn:?} -> {sheet}"
+            );
             assert!(has_art(sheet), "missing art for {sheet}");
         }
     }

@@ -161,10 +161,16 @@ fn write_branding_writes_each_os_container_from_the_master() {
     }
     let ico_bytes = std::fs::read(out.join("windows/openbf.ico")).unwrap();
     assert_eq!(&ico_bytes[..4], &[0, 0, 1, 0]);
-    assert_eq!(u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) as usize, SIZES.len());
+    assert_eq!(
+        u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]) as usize,
+        SIZES.len()
+    );
     let icns = std::fs::read(out.join("macos/openbf.icns")).unwrap();
     assert_eq!(&icns[..4], b"icns");
-    assert_eq!(u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize, icns.len());
+    assert_eq!(
+        u32::from_be_bytes(icns[4..8].try_into().unwrap()) as usize,
+        icns.len()
+    );
     // Walk the entries: only sizes the 256 px master can fill.
     let mut kinds = Vec::new();
     let mut at = 8;
@@ -180,7 +186,10 @@ fn write_branding_writes_each_os_container_from_the_master() {
     // The same master gives the same bytes.
     let again = dir.join("again");
     write_branding(&master, &again).unwrap();
-    assert_eq!(std::fs::read(again.join("macos/openbf.icns")).unwrap(), icns);
+    assert_eq!(
+        std::fs::read(again.join("macos/openbf.icns")).unwrap(),
+        icns
+    );
     // A master that is not the 256 px render is refused.
     std::fs::write(&master, encode_png(&vec![0u8; 16 * 16 * 4], 16)).unwrap();
     assert!(write_branding(&master, &dir.join("small")).is_err());

@@ -662,8 +662,8 @@ pub fn fit_to(out: &Path, model_rs: &Path) -> Result<String> {
             f64::NAN
         };
         let sd = if done.len() > 1 {
-            let var =
-                crate::json::num::fsum(done.iter().map(|v| (v - mean).powi(2))) / (done.len() - 1) as f64;
+            let var = crate::json::num::fsum(done.iter().map(|v| (v - mean).powi(2)))
+                / (done.len() - 1) as f64;
             var.sqrt()
         } else {
             f64::NAN

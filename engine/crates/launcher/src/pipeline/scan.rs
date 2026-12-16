@@ -279,7 +279,10 @@ pub(crate) fn has_ps2_system_id(path: &Path) -> Result<bool> {
     f.seek(SeekFrom::Start(16 * SECTOR + 8))?;
     let mut id = [0u8; 32];
     f.read_exact(&mut id)?;
-    let end = id.iter().rposition(|b| !matches!(b, b' ' | 0)).map_or(0, |i| i + 1);
+    let end = id
+        .iter()
+        .rposition(|b| !matches!(b, b' ' | 0))
+        .map_or(0, |i| i + 1);
     Ok(&id[..end] == b"PLAYSTATION")
 }
 

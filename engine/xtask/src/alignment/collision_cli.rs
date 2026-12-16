@@ -107,20 +107,23 @@ pub fn certificate_problems(cert: &Value, tolerance: f64) -> Vec<String> {
             return vec!["invalid placed-surface stretch bound".to_string()];
         }
         if method == Some("whole_scene_bidirectional_hausdorff") {
-            let life_ok = cert.get("lifetime").and_then(Value::as_obj).is_some_and(|e| {
-                let keys: BTreeSet<&str> = e.iter().map(|(k, _)| k.as_str()).collect();
-                let exp: BTreeSet<&str> = ["reference", "source"].into_iter().collect();
-                keys == exp
-                    && e.iter().all(|(_, v)| {
-                        v.get("eligible").and_then(Value::as_bool) == Some(true)
-                            && v.get("class_inputs_sha256")
-                                .and_then(Value::as_str)
-                                .is_some_and(|s| s.len() == 64)
-                            && v.get("class_files")
-                                .and_then(Value::as_i64)
-                                .is_some_and(|n| n >= 1)
-                    })
-            });
+            let life_ok = cert
+                .get("lifetime")
+                .and_then(Value::as_obj)
+                .is_some_and(|e| {
+                    let keys: BTreeSet<&str> = e.iter().map(|(k, _)| k.as_str()).collect();
+                    let exp: BTreeSet<&str> = ["reference", "source"].into_iter().collect();
+                    keys == exp
+                        && e.iter().all(|(_, v)| {
+                            v.get("eligible").and_then(Value::as_bool) == Some(true)
+                                && v.get("class_inputs_sha256")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|s| s.len() == 64)
+                                && v.get("class_files")
+                                    .and_then(Value::as_i64)
+                                    .is_some_and(|n| n >= 1)
+                        })
+                });
             if !life_ok {
                 return vec!["scene borrowing has no complete class lifetime proof".to_string()];
             }
@@ -173,10 +176,7 @@ pub fn certificate_problems(cert: &Value, tolerance: f64) -> Vec<String> {
             ("reference_to_source", budgets[0]),
             ("source_to_reference", budgets[1]),
         ] {
-            probs.extend(certificate_problems(
-                cert.get(k).unwrap_or(&Value::Null),
-                b,
-            ));
+            probs.extend(certificate_problems(cert.get(k).unwrap_or(&Value::Null), b));
         }
         return probs;
     }
@@ -361,8 +361,9 @@ pub(crate) fn report_problems_with(
         let counts_entries = row.get("counts").and_then(Value::as_obj);
         let counts_ok = counts_entries.is_some_and(|e| {
             !e.is_empty()
-                && e.iter()
-                    .all(|(k, v)| statuses.contains(k.as_str()) && v.as_i64().is_some_and(|n| n >= 0))
+                && e.iter().all(|(k, v)| {
+                    statuses.contains(k.as_str()) && v.as_i64().is_some_and(|n| n >= 0)
+                })
         });
         if !counts_ok {
             errors.push(format!("invalid counts for {src_name} {map_name}"));
@@ -565,8 +566,7 @@ pub(crate) fn report_problems_with(
                             .get("runtime_consumer_skip_proven")
                             .and_then(Value::as_bool)
                             != Some(true)
-                        || obj.get("layout_inputs_identical").and_then(Value::as_bool)
-                            != Some(true)
+                        || obj.get("layout_inputs_identical").and_then(Value::as_bool) != Some(true)
                         || p_keys != Some(exp)
                     {
                         errors.push("unproved runtime skip".to_string());
@@ -875,7 +875,10 @@ pub(crate) fn run_check_with(args: Vec<String>, compare: &mut CompareFn) -> Resu
                 method: METHOD,
                 maps: &rows,
             };
-            fs::write(&out_path, format!("{}\n", json::to_string(&partial, Style::indent(2))?))?;
+            fs::write(
+                &out_path,
+                format!("{}\n", json::to_string(&partial, Style::indent(2))?),
+            )?;
         }
     }
 
@@ -926,11 +929,8 @@ pub(crate) fn run_check_with(args: Vec<String>, compare: &mut CompareFn) -> Resu
                     != 0
                 || ["terrain", "attachment"].iter().any(|name| {
                     let sub = r.get(name);
-                    sub.and_then(|v| v.get("complete"))
-                        .and_then(Value::as_bool)
-                        != Some(true)
-                        || sub.and_then(|v| v.get("status")).and_then(Value::as_str)
-                            != Some("pass")
+                    sub.and_then(|v| v.get("complete")).and_then(Value::as_bool) != Some(true)
+                        || sub.and_then(|v| v.get("status")).and_then(Value::as_str) != Some("pass")
                 })
         });
     Ok(i32::from(any_fail))

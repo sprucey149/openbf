@@ -33,7 +33,8 @@ fn reconstruct(texture: &Texture) -> Option<Resolved> {
         return None;
     }
     let base = texture.rgba8(0);
-    if base.len() != (w * h * 4) as usize || base.as_chunks::<4>().0.iter().all(|p| p == &base[..4]) {
+    if base.len() != (w * h * 4) as usize || base.as_chunks::<4>().0.iter().all(|p| p == &base[..4])
+    {
         return None;
     }
     // Four samples per texel cover the ordinary 4K magnification of the
@@ -62,7 +63,9 @@ fn registered(base: &Texture, alpha: &[u8], donor: &Resolved) -> bool {
     // Require the same nonzero and half-coverage support on the base grid.
     let down = tier::box_down(&coverage, donor.width, donor.height, w, h);
     if alpha
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(down.as_chunks::<4>().0)
         .any(|(a, b)| (a[0] == 0, a[0] >= 128) != (b[0] == 0, b[0] >= 128))
     {
@@ -79,7 +82,9 @@ fn registered(base: &Texture, alpha: &[u8], donor: &Resolved) -> bool {
 }
 
 fn alpha_image(rgba: &[u8]) -> Vec<u8> {
-    rgba.as_chunks::<4>().0.iter()
+    rgba.as_chunks::<4>()
+        .0
+        .iter()
         .flat_map(|p| [p[3], p[3], p[3], 255])
         .collect()
 }

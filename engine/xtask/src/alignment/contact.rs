@@ -298,7 +298,11 @@ pub fn axis_frame(tr: &Transform3) -> bool {
     true
 }
 
-pub type DrawSurfacesResult = (Option<Arc<Surface>>, Option<Arc<Surface>>, Vec<DrawSurfaceRecord>);
+pub type DrawSurfacesResult = (
+    Option<Arc<Surface>>,
+    Option<Arc<Surface>>,
+    Vec<DrawSurfaceRecord>,
+);
 pub type ProxySurfaceResult = (Arc<Surface>, f64, Vec<BodyCatalogRow>, Vec<ProxyFrame>);
 
 pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurfacesResult> {
@@ -314,12 +318,7 @@ pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurface
         let desc = model_descriptor_typed(path, scene)?;
         let glb = GlbFile::read(path)?;
         let mut parts = Vec::new();
-        for mesh in glb
-            .doc
-            .get("meshes")
-            .and_then(Value::as_arr)
-            .unwrap_or(&[])
-        {
+        for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
             for p in mesh
                 .get("primitives")
                 .and_then(Value::as_arr)
@@ -329,15 +328,15 @@ pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurface
             }
         }
         for (ordinal, part) in parts.iter().enumerate() {
-            let pos_i = part
-                .get("attributes")
-                .and_then(|a| a.get("POSITION"))
-                .and_then(Value::as_i64)
-                .ok_or_else(|| anyhow::anyhow!("missing POSITION"))? as usize;
-            let idx_i = part
-                .get("indices")
-                .and_then(Value::as_i64)
-                .ok_or_else(|| anyhow::anyhow!("missing indices"))? as usize;
+            let pos_i =
+                part.get("attributes")
+                    .and_then(|a| a.get("POSITION"))
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("missing POSITION"))? as usize;
+            let idx_i =
+                part.get("indices")
+                    .and_then(Value::as_i64)
+                    .ok_or_else(|| anyhow::anyhow!("missing indices"))? as usize;
             let positions = glb.accessor_vec3(pos_i)?;
             let indices = glb.accessor_u32(idx_i)?;
             let tris = Surface::new(&positions, &indices)?.triangles;
@@ -543,18 +542,37 @@ pub fn analytic_proxy(kind: &str, dims: [f64; 3], budget: f64) -> Result<(Vec<Tr
         let p = Value::obj([
             ("kind", Value::Str("box".to_string())),
             ("name", Value::Str("proxy".to_string())),
-            ("dims", Value::Arr(dims.into_iter().map(Value::Float).collect())),
+            (
+                "dims",
+                Value::Arr(dims.into_iter().map(Value::Float).collect()),
+            ),
             (
                 "rotation",
                 Value::Arr(vec![
-                    Value::Arr(vec![Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]),
-                    Value::Arr(vec![Value::Float(0.0), Value::Float(1.0), Value::Float(0.0)]),
-                    Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(1.0)]),
+                    Value::Arr(vec![
+                        Value::Float(1.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                    ]),
+                    Value::Arr(vec![
+                        Value::Float(0.0),
+                        Value::Float(1.0),
+                        Value::Float(0.0),
+                    ]),
+                    Value::Arr(vec![
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(1.0),
+                    ]),
                 ]),
             ),
             (
                 "translation",
-                Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)]),
+                Value::Arr(vec![
+                    Value::Float(0.0),
+                    Value::Float(0.0),
+                    Value::Float(0.0),
+                ]),
             ),
         ]);
         let tris = primitive_patches_val(&p, 0)?
@@ -892,12 +910,28 @@ fn group_context(
         for (k, v) in entries.iter_mut() {
             if k == "rotation" {
                 *v = Value::Arr(vec![
-                    Value::Arr(vec![Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]),
-                    Value::Arr(vec![Value::Float(0.0), Value::Float(1.0), Value::Float(0.0)]),
-                    Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(1.0)]),
+                    Value::Arr(vec![
+                        Value::Float(1.0),
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                    ]),
+                    Value::Arr(vec![
+                        Value::Float(0.0),
+                        Value::Float(1.0),
+                        Value::Float(0.0),
+                    ]),
+                    Value::Arr(vec![
+                        Value::Float(0.0),
+                        Value::Float(0.0),
+                        Value::Float(1.0),
+                    ]),
                 ]);
             } else if k == "translation" {
-                *v = Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)]);
+                *v = Value::Arr(vec![
+                    Value::Float(0.0),
+                    Value::Float(0.0),
+                    Value::Float(0.0),
+                ]);
             }
         }
     }
@@ -969,7 +1003,8 @@ fn group_context(
                 None => None,
             };
             let actual = query_frame(&tra, prim_tr.as_ref())?;
-            let err = actual.rotation_error_per_unit * frame.radius_m() + actual.translation_error_m;
+            let err =
+                actual.rotation_error_per_unit * frame.radius_m() + actual.translation_error_m;
             if err >= body_error {
                 body_error = err;
                 body_at = Some((frame.body().clone(), actual.to_receipt()));

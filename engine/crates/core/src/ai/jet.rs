@@ -298,13 +298,13 @@ pub(super) fn run(
             }
             Some(goal)
         });
-        let attack =
-            st.target
-                .and_then(|t| perception::contact_of(st, t))
-                .map(|t| t.last_pos)
-                .filter(|p| {
-                    let distance = p.distance(s.pos);
-                    c.jet_hover
+        let attack = st
+            .target
+            .and_then(|t| perception::contact_of(st, t))
+            .map(|t| t.last_pos)
+            .filter(|p| {
+                let distance = p.distance(s.pos);
+                c.jet_hover
                         && !sim.nav.as_ref().is_some_and(|graph| {
                             graph.attack_takeoff_keepout.iter().any(|area| {
                                 area.min.cmple(s.pos).all() && s.pos.cmplt(area.max).all()
@@ -318,7 +318,7 @@ pub(super) fn run(
                         && c.max_speed > 0.0
                         && distance / c.max_speed <= (s.fuel - c.jet_fuel_initial) / c.jet_fuel_cost
                         && discretionary_landing_clear(sim, s.pos, *p, c.max_speed)
-                });
+            });
         let hint = if !c.jet_hover && sim.tick >= st.jet.next_hint {
             st.jet.next_hint = after(tk.me, sim.tick, 3, 8, HINT_SALT);
             // Authored radius is the hint's activation range. No radius means

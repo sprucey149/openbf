@@ -34,18 +34,18 @@ pub(super) mod galactic;
 pub(super) mod galaxy;
 #[path = "front/gc_end_movie.rs"]
 mod gc_end_movie;
+#[path = "front/gc_save_name.rs"]
+mod gc_save_name;
 #[path = "front/gc_voice_player.rs"]
 pub(super) mod gc_voice_player;
+#[path = "front/hover.rs"]
+pub(super) mod hover;
 #[path = "front/players.rs"]
 mod players;
 #[path = "front/profiles.rs"]
 mod profiles;
 #[path = "front/stall.rs"]
 mod stall;
-#[path = "front/gc_save_name.rs"]
-mod gc_save_name;
-#[path = "front/hover.rs"]
-pub(super) mod hover;
 
 // The binding editor is built in `windowed` (the pause / shell command path)
 // and its state travels with `App`, so keep the facade's names visible there.
@@ -1133,7 +1133,10 @@ impl App {
                     );
                 }
             }
-            let size = self.renderer.as_ref().map(|r| [r.size().0 as f32, r.size().1 as f32]);
+            let size = self
+                .renderer
+                .as_ref()
+                .map(|r| [r.size().0 as f32, r.size().1 as f32]);
             if native && hover::hover_menu(&mut model, &front.settings_animation, pointer, size) {
                 front.cue(MenuSound::Select);
             }
@@ -1594,7 +1597,8 @@ impl App {
             if let Some(keep) = name_done {
                 pending_name = Some(keep);
             }
-            let (cam, planet_draws, planet_skinned) = if front.menus.page == ui::shell_ps2::Page::GalacticConquest
+            let (cam, planet_draws, planet_skinned) = if front.menus.page
+                == ui::shell_ps2::Page::GalacticConquest
                 && front.menus.galactic.uses_galaxy_scene()
                 && !front.menus.covered
             {
@@ -1621,7 +1625,9 @@ impl App {
                     let (w, h) = r.size();
                     gv.set_viewport([w as f32, h as f32]);
                     // [ours] Mouse edge pan, on the galaxy map only (galaxy/pan.rs).
-                    if front.menus.galactic.screen == ui::shell_ps2::galactic::GcScreen::GalaxyOverview {
+                    if front.menus.galactic.screen
+                        == ui::shell_ps2::galactic::GcScreen::GalaxyOverview
+                    {
                         gv.edge_pan(self.shell_pointer.pos().filter(|_| self.focused), dt);
                     }
                     (r.time, r.water_time) = render::advance_clocks(r.time, r.water_time, dt);

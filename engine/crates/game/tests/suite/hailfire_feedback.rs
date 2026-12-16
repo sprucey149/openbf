@@ -171,7 +171,9 @@ fn bf1_hailfire_draws_scrolling_wheels_and_moving_suspension() {
     m.walk.sim.tick += 15;
     let rolling = capture(&m.walk.sim, "rolling");
     let changed = |a: &[u8], b: &[u8]| {
-        a.as_chunks::<4>().0.iter()
+        a.as_chunks::<4>()
+            .0
+            .iter()
             .zip(b.as_chunks::<4>().0)
             .filter(|(a, b)| a != b)
             .count()

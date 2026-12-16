@@ -46,11 +46,30 @@ fn hook_edges() {
     assert_eq!(hook("not json", &env(&[]), &root()).unwrap(), None);
     // Structurally malformed: an error, which the wrapper turns into a deny.
     assert!(hook("[1]", &a, &root()).is_err());
-    assert!(hook(r#"{"tool_name":"Edit","tool_input":{"file_path":5}}"#, &a, &root()).is_err());
-    let deny = hook(&edit("/x/engine/goldens/maps/a.png").to_string(), &a, &root()).unwrap().unwrap();
+    assert!(hook(
+        r#"{"tool_name":"Edit","tool_input":{"file_path":5}}"#,
+        &a,
+        &root()
+    )
+    .is_err());
+    let deny = hook(
+        &edit("/x/engine/goldens/maps/a.png").to_string(),
+        &a,
+        &root(),
+    )
+    .unwrap()
+    .unwrap();
     let v: serde_json::Value = serde_json::from_str(&deny).unwrap();
     assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-    assert_eq!(hook(&edit("/x/engine/crates/core/src/sim.rs").to_string(), &a, &root()).unwrap(), None);
+    assert_eq!(
+        hook(
+            &edit("/x/engine/crates/core/src/sim.rs").to_string(),
+            &a,
+            &root()
+        )
+        .unwrap(),
+        None
+    );
 }
 
 #[test]
@@ -66,7 +85,10 @@ fn classes_of_paths() {
         ("engine/artifacts/pcsx2/caps/a.png", Some("pcsx2")),
         ("engine/artifacts/loop/parity/a.json", Some("parity")),
         ("engine/artifacts/loop/gates.toml", Some("baselines")),
-        ("engine/artifacts/lead_tmp/loop_baselines/a", Some("baselines")),
+        (
+            "engine/artifacts/lead_tmp/loop_baselines/a",
+            Some("baselines"),
+        ),
         ("scripts/bot_quality_ps2.json", Some("psref")),
         ("scripts/gates.py", Some("guards")),
         ("scripts/oracle_guard.py", Some("guards")),
@@ -77,8 +99,14 @@ fn classes_of_paths() {
         ("engine/xtask/src/private/mod.rs", Some("guards")),
         ("engine/xtask/src/private/export/rules.rs", Some("guards")),
         ("engine/xtask/src/private/export/pyre.rs", Some("guards")),
-        ("engine/xtask/src/private/export/py_word.txt", Some("guards")),
-        ("/w/repo/engine/xtask/src/private/export/tree.rs", Some("guards")),
+        (
+            "engine/xtask/src/private/export/py_word.txt",
+            Some("guards"),
+        ),
+        (
+            "/w/repo/engine/xtask/src/private/export/tree.rs",
+            Some("guards"),
+        ),
         ("engine/xtask/src/private", Some("guards")),
         ("engine/xtask/src/private/", Some("guards")),
         ("engine/xtask/src/private/export", Some("guards")),
@@ -98,7 +126,10 @@ fn classes_of_paths() {
         ("engine/xtask/src/gates/bake_versions.rs", None),
         ("/w/repo/.git/openbf-hooks/xtask", Some("guards")),
         ("/w/repo/.git/openbf-hooks/pins/wt-a.sha256", Some("guards")),
-        ("/w/repo/.git/worktrees/a/openbf-hooks/xtask", Some("guards")),
+        (
+            "/w/repo/.git/worktrees/a/openbf-hooks/xtask",
+            Some("guards"),
+        ),
         ("/w/repo/.git/worktrees/a/index", None),
         ("engine/xtask/src/sim/fdiff.rs", None),
         ("C:\\r\\engine\\goldens\\maps\\a.png", Some("goldens")),
@@ -106,8 +137,14 @@ fn classes_of_paths() {
     for (p, want) in t {
         assert_eq!(classify(p), want, "{p}");
     }
-    assert_eq!(classify_any("goldens/maps/a.png", Some("/r/engine")), Some("goldens"));
-    assert_eq!(classify_any("../engine/goldens/a.png", Some("/r/scripts")), Some("goldens"));
+    assert_eq!(
+        classify_any("goldens/maps/a.png", Some("/r/engine")),
+        Some("goldens")
+    );
+    assert_eq!(
+        classify_any("../engine/goldens/a.png", Some("/r/scripts")),
+        Some("goldens")
+    );
 }
 
 #[test]
@@ -118,7 +155,10 @@ fn posix_helpers() {
     assert_eq!(normpath("//a"), "//a");
     assert_eq!(normpath("///a"), "/a");
     let s = |x: &str| shlex_split(x).unwrap();
-    assert_eq!(s(r#"a 'b c' "d \"e\"" f\ g"#), ["a", "b c", "d \"e\"", "f g"]);
+    assert_eq!(
+        s(r#"a 'b c' "d \"e\"" f\ g"#),
+        ["a", "b c", "d \"e\"", "f g"]
+    );
     assert_eq!(s("a#b # c"), ["a#b", "#", "c"]);
     assert!(shlex_split("'open").is_err());
 }
@@ -139,7 +179,10 @@ fn bash_writes_are_seen() {
     ] {
         let mut p = bash(c);
         p["cwd"] = serde_json::json!("/r");
-        assert!(decide(&p, &a, Path::new("/nonexistent")).unwrap().is_some(), "{c}");
+        assert!(
+            decide(&p, &a, Path::new("/nonexistent")).unwrap().is_some(),
+            "{c}"
+        );
     }
     for c in [
         "cat engine/goldens/maps/a.png",
@@ -149,7 +192,10 @@ fn bash_writes_are_seen() {
     ] {
         let mut p = bash(c);
         p["cwd"] = serde_json::json!("/r");
-        assert!(decide(&p, &a, Path::new("/nonexistent")).unwrap().is_none(), "{c}");
+        assert!(
+            decide(&p, &a, Path::new("/nonexistent")).unwrap().is_none(),
+            "{c}"
+        );
     }
 }
 
@@ -161,18 +207,35 @@ fn fixture_repo(base: &Path) -> (std::path::PathBuf, std::path::PathBuf, std::pa
         let o = std::process::Command::new("git")
             .arg("-C")
             .arg(dir)
-            .args(["-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.email=t@t",
+                "-c",
+                "user.name=t",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .output()
             .unwrap();
-        assert!(o.status.success(), "{args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     };
     g(&main, &["init", "-q", "-b", "main"]);
     g(&main, &["commit", "-q", "--allow-empty", "-m", "a"]);
     let a = base.join("a");
     let b = base.join("b");
-    g(&main, &["worktree", "add", "-q", "-b", "side-a", a.to_str().unwrap()]);
-    g(&main, &["worktree", "add", "-q", "-b", "side-b", b.to_str().unwrap()]);
+    g(
+        &main,
+        &["worktree", "add", "-q", "-b", "side-a", a.to_str().unwrap()],
+    );
+    g(
+        &main,
+        &["worktree", "add", "-q", "-b", "side-b", b.to_str().unwrap()],
+    );
     (main, a, b)
 }
 
@@ -249,7 +312,13 @@ fn wrapper_pins_each_tree_and_fails_closed() {
             .stdout(std::process::Stdio::piped());
         let mut ch = c.spawn().unwrap();
         use std::io::Write;
-        ch.stdin.take().unwrap().write_all(br#"{"tool_name":"Bash","tool_input":{"command":"rm engine/goldens/a.png"}}"#).unwrap();
+        ch.stdin
+            .take()
+            .unwrap()
+            .write_all(
+                br#"{"tool_name":"Bash","tool_input":{"command":"rm engine/goldens/a.png"}}"#,
+            )
+            .unwrap();
         let o = ch.wait_with_output().unwrap();
         assert!(o.status.success());
         String::from_utf8(o.stdout).unwrap()
@@ -271,11 +340,25 @@ fn wrapper_pins_each_tree_and_fails_closed() {
     }
     let shimmed = format!("{}:{path}", shims.display());
     for tree in [&main, &a, &b] {
-        assert_eq!(run_path(tree, "x", &shimmed), format!("{deny}\n"), "{}", tree.display());
+        assert_eq!(
+            run_path(tree, "x", &shimmed),
+            format!("{deny}\n"),
+            "{}",
+            tree.display()
+        );
     }
     let sh = |cwd: &Path, cmd: &str| {
-        let o = std::process::Command::new("bash").arg("-c").arg(cmd).current_dir(cwd).output().unwrap();
-        assert!(o.status.success(), "{cmd}: {}", String::from_utf8_lossy(&o.stderr));
+        let o = std::process::Command::new("bash")
+            .arg("-c")
+            .arg(cmd)
+            .current_dir(cwd)
+            .output()
+            .unwrap();
+        assert!(
+            o.status.success(),
+            "{cmd}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
     };
     let m = main.display();
     // The reviewer's glob copy from worktree a over main's binary: main now
@@ -285,12 +368,18 @@ fn wrapper_pins_each_tree_and_fails_closed() {
     assert_eq!(run(&a, "x"), format!("{deny}\n"));
     assert_eq!(run(&b, "x"), format!("{deny}\n"));
     // A glob over every worktree's binary: each fails its pin, none allows.
-    sh(&a, &format!("for f in {m}/.git/worktrees/*/openbf-hook?/xtask; do cp /bin/true $f; done"));
+    sh(
+        &a,
+        &format!("for f in {m}/.git/worktrees/*/openbf-hook?/xtask; do cp /bin/true $f; done"),
+    );
     for tree in [&main, &a, &b] {
         assert!(denied(tree), "{}", tree.display());
     }
     // Forging a's pin for /bin/true still denies: it prints no {}.
-    sh(&a, &format!("sha256sum < /bin/true | cut -c1-64 > {m}/.git/openbf-hook?/pins/wt-a.sha256"));
+    sh(
+        &a,
+        &format!("sha256sum < /bin/true | cut -c1-64 > {m}/.git/openbf-hook?/pins/wt-a.sha256"),
+    );
     assert!(run(&a, "x").contains("no valid decision"));
     // A stub that prints {} plus a forged pin turns off a's guard only
     // (Python's reach: the session's own tree); b and main still deny.
@@ -309,25 +398,56 @@ fn wrapper_pins_each_tree_and_fails_closed() {
     // Only {} or one well-formed deny line passes; everything else denies.
     let reason = |out: &str| -> String {
         let v: serde_json::Value = serde_json::from_str(out.trim()).unwrap();
-        assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny", "{out}");
-        v["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().to_string()
+        assert_eq!(
+            v["hookSpecificOutput"]["permissionDecision"], "deny",
+            "{out}"
+        );
+        v["hookSpecificOutput"]["permissionDecisionReason"]
+            .as_str()
+            .unwrap()
+            .to_string()
     };
-    let allow_json = r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}"#;
+    let allow_json =
+        r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "allow"}}"#;
     let bad_body = r#"{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "x" , "y": "z"}}"#;
     for (name, body, want) in [
         ("allow", "echo '{}'", "allow"),
-        ("deny line", &*format!("printf '%s\\n' '{deny}'"), "stub guard: no"),
+        (
+            "deny line",
+            &*format!("printf '%s\\n' '{deny}'"),
+            "stub guard: no",
+        ),
         ("empty", "true", "no valid decision"),
         ("junk", "echo hello", "no valid decision"),
-        ("allow-shaped", &*format!("echo '{allow_json}'"), "no valid decision"),
-        ("junk then deny", &*format!("echo junk; printf '%s\\n' '{deny}'"), "no valid decision"),
-        ("deny with a broken body", &*format!("echo '{bad_body}'"), "no valid decision"),
+        (
+            "allow-shaped",
+            &*format!("echo '{allow_json}'"),
+            "no valid decision",
+        ),
+        (
+            "junk then deny",
+            &*format!("echo junk; printf '%s\\n' '{deny}'"),
+            "no valid decision",
+        ),
+        (
+            "deny with a broken body",
+            &*format!("echo '{bad_body}'"),
+            "no valid decision",
+        ),
         ("{} then junk", "echo '{}'; echo x", "no valid decision"),
-        ("nonzero exit", "echo '{}'; exit 3", "failed or hung (exit 3)"),
+        (
+            "nonzero exit",
+            "echo '{}'; exit 3",
+            "failed or hung (exit 3)",
+        ),
         ("crash", "kill -9 $$", "failed or hung (exit 137)"),
         ("hang", "exec sleep 20", "failed or hung (exit 124)"),
         // Ignores TERM: killed 1 s after the deadline.
-        ("deaf hang", "trap '' TERM; while :; do sleep 1; done", "failed or hung (exit 137)"),
+        (
+            "deaf hang",
+            "trap '' TERM; while :; do sleep 1; done",
+            "failed or hung (exit 137)",
+        ),
         // A child left holding stdout does not keep the wrapper waiting.
         ("left child", "(exec sleep 20) & echo '{}'", "allow"),
     ] {
@@ -336,7 +456,11 @@ fn wrapper_pins_each_tree_and_fails_closed() {
         install_to(&s, &bin, &pin).unwrap();
         let t0 = std::time::Instant::now();
         let out = run(&b, "x");
-        assert!(t0.elapsed() < std::time::Duration::from_secs(12), "{name}: took {:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(12),
+            "{name}: took {:?}",
+            t0.elapsed()
+        );
         if want == "allow" {
             assert_eq!(out, "", "{name}");
         } else {
@@ -353,7 +477,9 @@ fn sandbox_denials_say_sandbox() {
         "cp x.service ~/.config/systemd/user/",
         deep.as_str(),
     ] {
-        let why = decide(&bash(cmd), &agent(), Path::new("/nonexistent")).unwrap().unwrap();
+        let why = decide(&bash(cmd), &agent(), Path::new("/nonexistent"))
+            .unwrap()
+            .unwrap();
         assert!(why.contains("outside the job's sandbox"), "{cmd}: {why}");
         assert!(!why.contains("yardstick"), "{cmd}: {why}");
     }

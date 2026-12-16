@@ -110,10 +110,7 @@ fn ron_reads_bake_syntax_and_non_finite_floats() {
 
     let nf = parse_ron_value("(a: inf, b: -inf, c: NaN, infinite: true, NaNny: 1.0)").unwrap();
     assert_eq!(nf.get("a").and_then(Value::as_f64), Some(f64::INFINITY));
-    assert_eq!(
-        nf.get("b").and_then(Value::as_f64),
-        Some(f64::NEG_INFINITY)
-    );
+    assert_eq!(nf.get("b").and_then(Value::as_f64), Some(f64::NEG_INFINITY));
     assert!(nf.get("c").and_then(Value::as_f64).unwrap().is_nan());
     assert_eq!(nf.get("infinite").and_then(Value::as_bool), Some(true));
     assert_eq!(nf.get("NaNny").and_then(Value::as_f64), Some(1.0));

@@ -481,11 +481,8 @@ fn pc_copy_bakes_the_same_galaxy() {
     // End-to-end bake with Source::PcLvlDir writes the byte-identical pinned galaxy.
     let dir = scratch("pc-bake");
     let out = dir.join("galactic");
-    let Outcome::Written {
-        path,
-        digest,
-        copy,
-    } = bake(Path::new(PC_SHELL), Path::new(GAL1), &out, Source::PcLvlDir)
+    let Outcome::Written { path, digest, copy } =
+        bake(Path::new(PC_SHELL), Path::new(GAL1), &out, Source::PcLvlDir)
     else {
         panic!("PC LVL dir did not bake")
     };

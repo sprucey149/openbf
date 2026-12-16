@@ -15,9 +15,9 @@
 //! with the Game Menu open, the last view paints the menu over every cell (the menu takes the
 //! HUD's place, as in single player) and the other views paint nothing.
 
-use core::fmath::FloatExt;
 use crate::hud_feed::HudView;
 use crate::split_layout::Cell;
+use core::fmath::FloatExt;
 use ui::hud::HudModel;
 
 /// A LAN split round's Game Menu line (issue #194): the round runs on under the menu, so it

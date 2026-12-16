@@ -48,7 +48,11 @@ fn a_pc_env_pass_adds_the_reflected_face_above_the_alpha_reference() {
     let table = [128u8, 128, 128, 255].repeat(4);
     r.set_specular_table(Some((2, 2, &table))).expect("table");
     let quad = view_quad(&mut r, -3.0);
-    for (alpha, add) in [(255, f32::from(FACE) * 0.5), (128, f32::from(FACE) * 0.5), (127, 0.0)] {
+    for (alpha, add) in [
+        (255, f32::from(FACE) * 0.5),
+        (128, f32::from(FACE) * 0.5),
+        (127, 0.0),
+    ] {
         let tex = grey_with_cube(&mut r, alpha);
         let base = DrawCmd::textured(quad, tex, Mat4::IDENTITY);
         let without = shot(&mut r, &[base]);

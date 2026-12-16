@@ -402,7 +402,10 @@ fn write_app_icon(dir: &std::path::Path) -> Result<()> {
         ("openbf-launcher.ico".to_owned(), logo_ico()),
     ];
     for s in [16, 32, 64, 256] {
-        files.push((format!("openbf-launcher-{s}.png"), encode_png(&logo_rgba(s), s)));
+        files.push((
+            format!("openbf-launcher-{s}.png"),
+            encode_png(&logo_rgba(s), s),
+        ));
     }
     for (name, bytes) in files {
         let path = dir.join(name);

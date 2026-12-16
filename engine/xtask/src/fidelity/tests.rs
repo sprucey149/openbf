@@ -479,13 +479,11 @@ fn session_stats_tables_split_heroes_and_who() {
             .as_str(),
         Some("all_weap_lightsaber")
     );
-    assert!(t
-        .get("classes")
+    assert!(t.get("classes").unwrap().as_arr().unwrap().iter().any(|c| c
+        .get("hero")
         .unwrap()
-        .as_arr()
-        .unwrap()
-        .iter()
-        .any(|c| c.get("hero").unwrap().as_bool() == Some(true)));
+        .as_bool()
+        == Some(true)));
     let all_h = t
         .get("factions")
         .unwrap()
@@ -538,7 +536,10 @@ fn session_stats_multi_hit_weapons_have_no_accuracy() {
     let w = p1.get_mut("weapons").unwrap();
     w.set(
         "tur_weap_beam",
-        JVal::parse(r#"{"shots": 2, "hits": 24, "kills": 1, "estimated_hits": 3, "estimated_kills": 1}"#).unwrap(),
+        JVal::parse(
+            r#"{"shots": 2, "hits": 24, "kills": 1, "estimated_hits": 3, "estimated_kills": 1}"#,
+        )
+        .unwrap(),
     );
     w.set(
         "imp_weap_emitter",
@@ -584,13 +585,13 @@ fn session_stats_multi_hit_weapons_have_no_accuracy() {
 fn session_stats_no_heroes_drops_hero_turns() {
     let t = ss::tuning(&[ss_round()], true);
     assert!(t.get("hero_weapons").unwrap().as_arr().unwrap().is_empty());
-    assert!(!t
-        .get("classes")
-        .unwrap()
-        .as_arr()
-        .unwrap()
-        .iter()
-        .any(|c| c.get("hero").unwrap().as_bool() == Some(true)));
+    assert!(
+        !t.get("classes").unwrap().as_arr().unwrap().iter().any(|c| c
+            .get("hero")
+            .unwrap()
+            .as_bool()
+            == Some(true))
+    );
     let all_h = t
         .get("factions")
         .unwrap()

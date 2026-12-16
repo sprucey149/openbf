@@ -392,7 +392,9 @@ fn contact_group_class_validation_rules() {
     let row = t.contact();
     assert_eq!(status(&row), "unmeasured");
     assert_eq!(
-        row.get("reason").and_then(Value::as_str).unwrap_or_default(),
+        row.get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
         "unresolved placed class missing_class"
     );
 
@@ -415,7 +417,9 @@ fn contact_group_class_validation_rules() {
     let row = t.contact();
     assert_eq!(status(&row), "unmeasured");
     assert_eq!(
-        row.get("reason").and_then(Value::as_str).unwrap_or_default(),
+        row.get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
         "instance class is not a string"
     );
 }

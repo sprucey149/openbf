@@ -168,7 +168,10 @@ fn table_repeated_properties_presentation_pooling_and_reproducibility() {
         "properties",
         Value::Arr(vec![
             Value::Arr(vec![Value::Int(label), Value::Str("Stormtrooper".into())]),
-            Value::Arr(vec![Value::Int(sound), Value::Str("imp_inf_chatter".into())]),
+            Value::Arr(vec![
+                Value::Int(sound),
+                Value::Str("imp_inf_chatter".into()),
+            ]),
             Value::Arr(vec![Value::Int(health), Value::Int(300)]),
         ]),
     );
@@ -265,8 +268,7 @@ fn table_repeated_properties_presentation_pooling_and_reproducibility() {
     let second = gen_table(&[cpath], &tmp.path().join("two")).unwrap();
     assert_eq!(first, second);
     let doc: GameplayTableDoc =
-        json::from_str(&std::fs::read_to_string(tmp.path().join("one/bf1.json")).unwrap())
-            .unwrap();
+        json::from_str(&std::fs::read_to_string(tmp.path().join("one/bf1.json")).unwrap()).unwrap();
     assert_eq!(doc.class_pool.len(), 2);
     for name in ["bf1.json", "manifest.json"] {
         let one = std::fs::read(tmp.path().join("one").join(name)).unwrap();
@@ -595,8 +597,16 @@ fn root_signature_and_bank_program_over_donor() {
         &donor_dir,
         &tmp.path().join("table.json"),
         &tmp.path().join("programs.json"),
-        Some(mock_census_for_file("ps2", "side/gun.lvl", &digest(&ref_raw))),
-        Some(mock_census_for_file("pc", "side/gun.lvl", &digest(&donor_raw))),
+        Some(mock_census_for_file(
+            "ps2",
+            "side/gun.lvl",
+            &digest(&ref_raw),
+        )),
+        Some(mock_census_for_file(
+            "pc",
+            "side/gun.lvl",
+            &digest(&donor_raw),
+        )),
     )
     .unwrap();
     assert_eq!(report.programs.bank, 1);

@@ -198,7 +198,11 @@ pub fn fidelity_measure(d: &Path) -> Result<FidValues> {
         names.sort();
         for f in names {
             if f.ends_with(".csv") && !f.ends_with(".ev.csv") && f.contains("_s") {
-                let key = f.rsplit_once("_s").map(|(a, _)| a).unwrap_or(&f).to_string();
+                let key = f
+                    .rsplit_once("_s")
+                    .map(|(a, _)| a)
+                    .unwrap_or(&f)
+                    .to_string();
                 let path = bq.join(&f);
                 match by.iter_mut().find(|(k, _)| *k == key) {
                     Some((_, v)) => v.push(path),
@@ -221,7 +225,11 @@ pub fn fidelity_measure(d: &Path) -> Result<FidValues> {
                 .collect();
             if !v.is_empty() {
                 let s = fsum(v.iter().copied());
-                let val = if FID_SUM.contains(&key) { s } else { s / v.len() as f64 };
+                let val = if FID_SUM.contains(&key) {
+                    s
+                } else {
+                    s / v.len() as f64
+                };
                 out.entry(key).or_default().maps.push((k.clone(), val));
             }
         }
@@ -261,23 +269,25 @@ fn measure_all(
         .map(|i| files.iter().skip(i).step_by(threads).copied().collect())
         .collect();
     type Measured = Vec<(std::path::PathBuf, Vec<(String, f64)>)>;
-    let results: Vec<Result<Measured>> =
-        std::thread::scope(|s| {
-            let hs: Vec<_> = chunks
-                .iter()
-                .map(|chunk| {
-                    s.spawn(move || {
-                        chunk
-                            .iter()
-                            .map(|f| Ok(((*f).clone(), botq_one(f)?)))
-                            .collect::<Result<Vec<_>>>()
-                    })
+    let results: Vec<Result<Measured>> = std::thread::scope(|s| {
+        let hs: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                s.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|f| Ok(((*f).clone(), botq_one(f)?)))
+                        .collect::<Result<Vec<_>>>()
                 })
-                .collect();
-            hs.into_iter()
-                .map(|h| h.join().unwrap_or_else(|_| bail!("a measuring thread panicked")))
-                .collect()
-        });
+            })
+            .collect();
+        hs.into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| bail!("a measuring thread panicked"))
+            })
+            .collect()
+    });
     let mut out = BTreeMap::new();
     for r in results {
         out.extend(r?);
@@ -357,7 +367,8 @@ pub fn fidelity_compare(cfg: &Tv, new: &FidValues, allow: &BTreeSet<String>) -> 
                 let free = allow.contains("all")
                     || allow.contains(m)
                     || (!k.is_empty()
-                        && (allow.contains(&format!("{m}@{k}")) || allow.contains(&format!("@{k}"))))
+                        && (allow.contains(&format!("{m}@{k}"))
+                            || allow.contains(&format!("@{k}"))))
                     || (k.is_empty() && allow.contains(&format!("{m}@agg")));
                 if free {
                     res.declared.push(item);
@@ -379,9 +390,14 @@ pub fn confirm_base(cfg: &Tv, path: &Path) -> Option<FidValues> {
     let seeds = match d.get("seeds") {
         Some(Value::Str(s)) => s.clone(),
         Some(Value::Null) | None => "None".into(),
-        Some(v) => v.text(crate::json::Style::line().allow_nan()).unwrap_or_default(),
+        Some(v) => v
+            .text(crate::json::Style::line().allow_nan())
+            .unwrap_or_default(),
     };
-    let want = cfg.get("confirm_seeds").map(Tv::as_text).unwrap_or_else(|| "None".into());
+    let want = cfg
+        .get("confirm_seeds")
+        .map(Tv::as_text)
+        .unwrap_or_else(|| "None".into());
     (seeds == want).then(|| d.get("values").map(values_from_json).unwrap_or_default())
 }
 
@@ -399,10 +415,7 @@ pub fn fidelity_confirm(
     let (mut kept, mut dropped) = (Vec::new(), Vec::new());
     let empty = Tv::empty();
     for (m, k, b, v) in &res.regress {
-        let spec = cfg
-            .get("metrics")
-            .and_then(|t| t.get(m))
-            .unwrap_or(&empty);
+        let spec = cfg.get("metrics").and_then(|t| t.get(m)).unwrap_or(&empty);
         let sgn = if spec.get("dir").and_then(Tv::as_str) == Some("down") {
             1.0
         } else {
@@ -436,7 +449,9 @@ pub fn fidelity_confirm(
 }
 
 fn cfg_str(cfg: &Tv, key: &str) -> String {
-    cfg.get(key).map(Tv::as_text).unwrap_or_else(|| "None".into())
+    cfg.get(key)
+        .map(Tv::as_text)
+        .unwrap_or_else(|| "None".into())
 }
 
 pub fn fidelity_dropped_note(dropped: &[Dropped], cfg: &Tv) -> String {
@@ -462,8 +477,14 @@ pub fn fidelity_dropped_note(dropped: &[Dropped], cfg: &Tv) -> String {
 }
 
 pub fn fidelity_report(res: &FidRes, cfg: &Tv) -> String {
-    let src = cfg.get("source").map(Tv::as_text).unwrap_or_else(|| "?".into());
-    let date = cfg.get("date").map(Tv::as_text).unwrap_or_else(|| "?".into());
+    let src = cfg
+        .get("source")
+        .map(Tv::as_text)
+        .unwrap_or_else(|| "?".into());
+    let date = cfg
+        .get("date")
+        .map(Tv::as_text)
+        .unwrap_or_else(|| "?".into());
     let mut l = vec![
         "# Fidelity gate".to_string(),
         String::new(),
@@ -549,7 +570,15 @@ pub fn fidelity_toml(cfg: &Tv) -> String {
         "# ---- fidelity (card FIDL; values written by cargo xtask gates --rebaseline-fidelity, directions/tolerances hand-set) ----".to_string(),
         "[fidelity]".to_string(),
     ];
-    for k in ["enabled", "seeds", "confirm_seeds", "ticks", "jobs", "source", "date"] {
+    for k in [
+        "enabled",
+        "seeds",
+        "confirm_seeds",
+        "ticks",
+        "jobs",
+        "source",
+        "date",
+    ] {
         if let Some(v) = cfg.get(k) {
             l.push(format!("{k} = {}", q(v)));
         }
@@ -563,7 +592,12 @@ pub fn fidelity_toml(cfg: &Tv) -> String {
             }
         }
         l.push(format!("[fidelity.metrics.{m}.maps]"));
-        let mut maps: Vec<&(String, Tv)> = spec.get("maps").map(Tv::items).unwrap_or(&[]).iter().collect();
+        let mut maps: Vec<&(String, Tv)> = spec
+            .get("maps")
+            .map(Tv::items)
+            .unwrap_or(&[])
+            .iter()
+            .collect();
         maps.sort_by(|a, b| a.0.cmp(&b.0));
         for (k, v) in maps {
             l.push(format!("{k} = {}", q(v)));
@@ -595,7 +629,8 @@ pub fn fidelity_rebaseline(
     date: &str,
 ) -> Result<()> {
     let new = Value::parse(
-        &std::fs::read_to_string(new_json).with_context(|| format!("reading {}", new_json.display()))?,
+        &std::fs::read_to_string(new_json)
+            .with_context(|| format!("reading {}", new_json.display()))?,
     )?;
     let text = std::fs::read_to_string(toml_path)?;
     let mut cfg = super::toml::parse(&text)?
@@ -612,8 +647,16 @@ pub fn fidelity_rebaseline(
             continue;
         }
         let spec = metrics.entry(m, Tv::Table(vec![("dir".into(), Tv::Str("track".into()))]));
-        spec.set("agg", rec.get("agg").map(json_to_tv).unwrap_or(Tv::Str("None".into())));
-        spec.set("maps", rec.get("maps").map(json_to_tv).unwrap_or_else(Tv::empty));
+        spec.set(
+            "agg",
+            rec.get("agg")
+                .map(json_to_tv)
+                .unwrap_or(Tv::Str("None".into())),
+        );
+        spec.set(
+            "maps",
+            rec.get("maps").map(json_to_tv).unwrap_or_else(Tv::empty),
+        );
     }
     if !source.is_empty() {
         cfg.set("source", Tv::Str(source.into()));

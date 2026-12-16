@@ -975,7 +975,11 @@ impl InstantAction {
         })
         .chain(self.playlist.iter().map(|e| ListRow {
             text: if e.mode == Mode::Xl || matches!(e.mode, Mode::Custom(_)) {
-                format!("{} / {}", self.maps[e.map].label, self.texts.mode(&e.mode).0)
+                format!(
+                    "{} / {}",
+                    self.maps[e.map].label,
+                    self.texts.mode(&e.mode).0
+                )
             } else {
                 self.maps[e.map].label.clone()
             },

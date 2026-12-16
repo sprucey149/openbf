@@ -123,7 +123,11 @@ fn scripted_pad(k: u32) -> core::sim::PadState {
         b |= buttons::SPAWN_ACCEPT;
     }
     // Walk forward; turn in a slow sweep that reverses so the player does not walk off in a line.
-    let turn = if (k / 120).is_multiple_of(2) { 2500 } else { -2500 };
+    let turn = if (k / 120).is_multiple_of(2) {
+        2500
+    } else {
+        -2500
+    };
     core::sim::PadState {
         ly: 20000,
         rx: if k.is_multiple_of(3) { turn } else { 0 },

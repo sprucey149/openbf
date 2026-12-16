@@ -428,7 +428,10 @@ mod tests {
         write(staging.join("assets/b/world"), "in the way");
         next.adopt.push("assets/b".into());
         assert!(next.commit(&staging).is_err());
-        for (file, text) in [("assets/a/world", "baked once"), ("assets/b/world", "baked too")] {
+        for (file, text) in [
+            ("assets/a/world", "baked once"),
+            ("assets/b/world", "baked too"),
+        ] {
             assert_eq!(std::fs::read_to_string(cache.join(file)).unwrap(), text);
         }
         std::fs::remove_dir_all(&root).unwrap();

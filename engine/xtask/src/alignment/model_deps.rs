@@ -740,7 +740,10 @@ pub fn dependency_problems_val(receipt: &Value) -> Vec<String> {
                                 "primitive",
                                 r.get("primitive").cloned().unwrap_or(Value::Null),
                             ),
-                            ("coverage", r.get("coverage").cloned().unwrap_or(Value::Null)),
+                            (
+                                "coverage",
+                                r.get("coverage").cloned().unwrap_or(Value::Null),
+                            ),
                             (
                                 "shape",
                                 r.get("shape_sha256").cloned().unwrap_or(Value::Null),

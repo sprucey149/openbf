@@ -39,8 +39,7 @@ fn beep_decodes_to_traced_reference() {
     }
 
     // Two bakes of the same input must produce byte-identical WAVs.
-    let out2 =
-        std::env::temp_dir().join(format!("openbf-bake-test-beep-{}-b", std::process::id()));
+    let out2 = std::env::temp_dir().join(format!("openbf-bake-test-beep-{}-b", std::process::id()));
     let _ = std::fs::remove_dir_all(&out2);
     bake::beep::bake_beep(&core, out2.to_str().unwrap()).expect("beep bakes twice");
     for (stem, _, _) in &b.outputs {

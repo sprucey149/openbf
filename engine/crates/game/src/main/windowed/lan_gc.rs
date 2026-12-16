@@ -82,10 +82,7 @@ impl App {
     /// slots (its first player is its own slot, each further player its
     /// local's). `None`: one player here (single player, a one-player LAN
     /// machine), whose merged menu presses drive the screens.
-    pub(super) fn gc_local_seats(
-        &self,
-        front: &FrontShell,
-    ) -> Option<GcLocalSeats> {
+    pub(super) fn gc_local_seats(&self, front: &FrontShell) -> Option<GcLocalSeats> {
         if front.menus.page != ui::shell_ps2::Page::GalacticConquest {
             return None;
         }
@@ -108,11 +105,7 @@ impl App {
             .map(|s| (s as u8, n.peer.local_slot))
             .into_iter()
             .collect();
-        ids.extend(
-            n.locals
-                .iter()
-                .filter_map(|l| Some((l.seat, l.slot?))),
-        );
+        ids.extend(n.locals.iter().filter_map(|l| Some((l.seat, l.slot?))));
         Some((party.clone(), ids))
     }
 

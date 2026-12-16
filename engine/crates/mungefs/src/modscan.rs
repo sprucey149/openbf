@@ -10,8 +10,8 @@ use extensions::mods::replace::{
     OpStatus, ResourceOp, SourceLvl, TargetSelections,
 };
 use extensions::mods::{
-    compute_mod_fingerprint_cached, merge_optional_manifest, read_explicit_manifest,
-    DiscoveredMod, ModCompatibility, ModContentType, ModMapSummary, ModMissionSummary,
+    compute_mod_fingerprint_cached, merge_optional_manifest, read_explicit_manifest, DiscoveredMod,
+    ModCompatibility, ModContentType, ModMapSummary, ModMissionSummary,
 };
 use serde::{Deserialize, Serialize};
 
@@ -98,7 +98,6 @@ pub struct ScanContext<'a> {
     pub hashes: &'a FileHashCache,
     pub facts: &'a FactsCache,
 }
-
 
 fn content_type(kind: AddonKind) -> ModContentType {
     match kind {
@@ -277,11 +276,10 @@ pub fn inspect_mod_folder(
             .clamp(1, 8)
             .min(insp.stock_override_lvls.len());
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let results: Vec<Mutex<Option<Result<SourceLvl, String>>>> = (0..insp
-            .stock_override_lvls
-            .len())
-            .map(|_| Mutex::new(None))
-            .collect();
+        let results: Vec<Mutex<Option<Result<SourceLvl, String>>>> =
+            (0..insp.stock_override_lvls.len())
+                .map(|_| Mutex::new(None))
+                .collect();
         std::thread::scope(|s| {
             for _ in 0..workers {
                 s.spawn(|| loop {
@@ -391,7 +389,8 @@ pub fn inspect_mod_folder(
                 .filter(|o| o.status == OpStatus::Identical)
                 .count();
             let reason = if identical == ops.len() && identical > 0 {
-                "Every LVL in this folder is identical to the stock file it would replace.".to_owned()
+                "Every LVL in this folder is identical to the stock file it would replace."
+                    .to_owned()
             } else {
                 ops.iter()
                     .find_map(|o| o.status.reason().map(str::to_owned))

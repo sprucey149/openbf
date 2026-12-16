@@ -128,10 +128,7 @@ pub(super) fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<Strin
             site_values: BTreeMap::new(),
         },
         bodies,
-        lanes: vec![
-            ("bes".into(), "nab".into()),
-            ("nab".into(), "tat".into()),
-        ],
+        lanes: vec![("bes".into(), "nab".into()), ("nab".into(), "tat".into())],
         economy: Economy {
             start_credits: 100,
             fleet_cost_step: 100,
@@ -314,15 +311,8 @@ fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
         PS2_GAL_FOV_Y_RAD,
     );
     let vp = [1280.0, 720.0];
-    let beacons = project_beacons_with_positions(
-        &cam,
-        &state,
-        "tat",
-        &positions,
-        &orbitals,
-        72.0,
-        vp,
-    );
+    let beacons =
+        project_beacons_with_positions(&cam, &state, "tat", &positions, &orbitals, 72.0, vp);
     assert_eq!(beacons.len(), 3);
 
     let tat2 = beacons.iter().find(|b| b.site_id == "bf2.tat2").unwrap();
@@ -619,9 +609,18 @@ fn galaxy_view_renders_overview_and_body_zoom() {
 fn the_body_camera_frames_the_globe_in_the_free_area() {
     let centre = Vec3::new(-145.0, 6.0, -51.0);
     let radius = 7.5;
-    for viewport in [[1440.0, 1080.0], [1920.0, 1080.0], [2560.0, 1080.0], [1280.0, 720.0]] {
+    for viewport in [
+        [1440.0, 1080.0],
+        [1920.0, 1080.0],
+        [2560.0, 1080.0],
+        [1280.0, 720.0],
+    ] {
         let area = ui::shell_ps2::galactic::body_globe_area(viewport);
-        for dir in [Vec3::new(0.3, -0.4, -1.0), Vec3::new(-1.0, 0.1, 0.2), Vec3::NEG_Z] {
+        for dir in [
+            Vec3::new(0.3, -0.4, -1.0),
+            Vec3::new(-1.0, 0.1, 0.2),
+            Vec3::NEG_Z,
+        ] {
             let cam = frame_globe(dir, centre, radius, PS2_GAL_FOV_Y_RAD, viewport, area, 0.86);
             // Every point of the sphere lands inside the area, and the disc
             // spans most of it, centred.
@@ -631,7 +630,12 @@ fn the_body_camera_frames_the_globe_in_the_free_area() {
                     let (a, e) = (TAU * i as f32 / 48.0, PI * j as f32 / 24.0);
                     let n = Vec3::new(e.sin() * a.cos(), e.cos(), e.sin() * a.sin());
                     let p = project_world_to_screen(&cam, centre + n * radius, viewport).unwrap();
-                    b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+                    b = [
+                        b[0].min(p[0]),
+                        b[1].min(p[1]),
+                        b[2].max(p[0]),
+                        b[3].max(p[1]),
+                    ];
                 }
             }
             let tag = format!("{viewport:?} {dir:?}: {b:?} in {area:?}");
@@ -639,8 +643,12 @@ fn the_body_camera_frames_the_globe_in_the_free_area() {
             assert!(b[2] <= area[2] && b[3] <= area[3], "{tag}");
             let mid = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
             let want = [(area[0] + area[2]) * 0.5, (area[1] + area[3]) * 0.5];
-            assert!((mid[0] - want[0]).abs() < 4.0 && (mid[1] - want[1]).abs() < 4.0, "{tag}");
-            let fit = ((b[2] - b[0]) / (area[2] - area[0])).max((b[3] - b[1]) / (area[3] - area[1]));
+            assert!(
+                (mid[0] - want[0]).abs() < 4.0 && (mid[1] - want[1]).abs() < 4.0,
+                "{tag}"
+            );
+            let fit =
+                ((b[2] - b[0]) / (area[2] - area[0])).max((b[3] - b[1]) / (area[3] - area[1]));
             assert!(fit > 0.8, "{tag}: the globe fills its area");
         }
     }
@@ -787,7 +795,11 @@ fn a_space_site_does_not_count_toward_the_site_list() {
     space.role = SiteRole::Space;
     with_space.sites.insert("bf2.spa1".into(), space);
     assert_eq!(with_space.sites.len(), 2);
-    assert_eq!(listed_sites(&with_space), 1, "one ground + one space is single-site");
+    assert_eq!(
+        listed_sites(&with_space),
+        1,
+        "one ground + one space is single-site"
+    );
     // Tatooine: two ground sites and an orbital one, all listed.
     assert_eq!(listed_sites(&state.galaxy.bodies["tat"]), 3);
 }
@@ -1031,7 +1043,10 @@ fn zoom2_scene_draws_only_the_selected_globe() {
     let tat = view.planets.get("tat").expect("tat globe").draws.len();
     let nab = view.planets.get("nab").expect("nab globe").draws.len();
     // Tatooine's space site flies the Tantive IV model.
-    let tantive = view.orbital_props.get("tantive").map_or(0, |g| g.draws.len());
+    let tantive = view
+        .orbital_props
+        .get("tantive")
+        .map_or(0, |g| g.draws.len());
     assert!(tat > 0 && nab > 0);
 
     view.set_camera_mode(GalaxyCameraMode::Body("tat".into()));

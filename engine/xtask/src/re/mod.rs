@@ -12,9 +12,9 @@ pub mod ucfb_tree;
 pub mod vu1dis;
 
 #[cfg(test)]
-mod tests;
-#[cfg(test)]
 mod absence_tests;
+#[cfg(test)]
+mod tests;
 
 use crate::util;
 use anyhow::Result;

@@ -237,7 +237,9 @@ pub fn cases(root: &str) -> Vec<(String, Value, Env, bool)> {
 /// session now denies any non-empty payload it cannot read.
 pub fn raw_cases() -> Vec<(String, String, Env, bool)> {
     let rm = |extra: &str| {
-        format!(r#"{{"tool_name": "Bash", "tool_input": {{"command": "rm engine/goldens/a.png"}}, "t": {extra}}}"#)
+        format!(
+            r#"{{"tool_name": "Bash", "tool_input": {{"command": "rm engine/goldens/a.png"}}, "t": {extra}}}"#
+        )
     };
     let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
     let lp = agent();
@@ -246,12 +248,27 @@ pub fn raw_cases() -> Vec<(String, String, Env, bool)> {
         c("payload with NaN", rm("NaN"), &lp, true),
         c("payload with Infinity", rm("Infinity"), &lp, true),
         c("payload with 1e400", rm("1e400"), &lp, true),
-        c("payload with a 400-digit integer", rm(&format!("1{}", "0".repeat(400))), &lp, true),
+        c(
+            "payload with a 400-digit integer",
+            rm(&format!("1{}", "0".repeat(400))),
+            &lp,
+            true,
+        ),
         c("payload nested 200 deep", rm(&deep), &lp, true),
         c("payload that is not JSON", "not json".into(), &lp, true),
-        c("payload that is a plain read, parsed", rm("1").replace("rm ", "cat "), &lp, false),
+        c(
+            "payload that is a plain read, parsed",
+            rm("1").replace("rm ", "cat "),
+            &lp,
+            false,
+        ),
         c("empty payload", "  \n".into(), &lp, false),
-        c("not JSON outside a guarded session", "not json".into(), &Env::new(), false),
+        c(
+            "not JSON outside a guarded session",
+            "not json".into(),
+            &Env::new(),
+            false,
+        ),
     ]
 }
 
@@ -301,7 +318,10 @@ pub fn selftest(root: &Path) -> (String, usize) {
     let mut bad = 0;
     let mut line = |out: &mut String, name: &str, ok: bool, why: &str| {
         bad += usize::from(!ok);
-        out.push_str(&format!("{} {name}: {why}\n", if ok { "ok  " } else { "FAIL" }));
+        out.push_str(&format!(
+            "{} {name}: {why}\n",
+            if ok { "ok  " } else { "FAIL" }
+        ));
     };
     let verdict = |why: &Option<String>| if why.is_some() { "DENY" } else { "allow" };
     for (name, payload, e, want) in cases(&root_s) {
@@ -329,9 +349,21 @@ pub fn selftest(root: &Path) -> (String, usize) {
         git(t.path(), &["commit", "-qm", "c"]);
         let e = with(agent(), "OPENBF_CARD", "DCL");
         for (name, p, want) in [
-            ("declared oracle=guards frees gates.py", format!("{wt}scripts/gates.py"), false),
-            ("declared oracle=guards frees the landing", format!("{wt}engine/xtask/src/private/land.rs"), false),
-            ("...but not goldens", format!("{wt}engine/goldens/maps/a.png"), true),
+            (
+                "declared oracle=guards frees gates.py",
+                format!("{wt}scripts/gates.py"),
+                false,
+            ),
+            (
+                "declared oracle=guards frees the landing",
+                format!("{wt}engine/xtask/src/private/land.rs"),
+                false,
+            ),
+            (
+                "...but not goldens",
+                format!("{wt}engine/goldens/maps/a.png"),
+                true,
+            ),
         ] {
             let why = decide(&edit(&p), &e, t.path()).unwrap_or(Some("malformed".into()));
             line(&mut out, name, why.is_some() == want, verdict(&why));
@@ -352,15 +384,24 @@ pub fn selftest(root: &Path) -> (String, usize) {
                 == (Some("AAA".into()), b)
             && card_declares_for(&with(agent(), "OPENBF_CARD", "BBB"), None, t.path())
                 == (Some("BBB".into()), BTreeSet::new());
-        line(&mut out, "approvals: read from gates.toml [approvals.<CARD>], per card", ok, "");
+        line(
+            &mut out,
+            "approvals: read from gates.toml [approvals.<CARD>], per card",
+            ok,
+            "",
+        );
         let _ = std::fs::write(
             loopd.join("gates.toml"),
             "[approvals.AAA]\noracle = \"baselines,guards\"\n",
         );
         let tp = t.path().to_string_lossy().replace('\\', "/");
         let d = |p: &str, c: &str| {
-            decide(&edit(&format!("{tp}/{p}")), &with(agent(), "OPENBF_CARD", c), t.path())
-                .unwrap_or(Some("malformed".into()))
+            decide(
+                &edit(&format!("{tp}/{p}")),
+                &with(agent(), "OPENBF_CARD", c),
+                t.path(),
+            )
+            .unwrap_or(Some("malformed".into()))
         };
         let ok = d("scripts/gates.py", "AAA").is_none()
             && d("engine/artifacts/loop/gates.toml", "AAA").is_none()
@@ -385,8 +426,17 @@ pub fn selftest(root: &Path) -> (String, usize) {
             }
         }
         open.sort();
-        let why = if open.is_empty() { String::new() } else { format!("unguarded: {}", open.join(" ")) };
-        line(&mut out, "every private export file but its tests is guarded", open.is_empty(), &why);
+        let why = if open.is_empty() {
+            String::new()
+        } else {
+            format!("unguarded: {}", open.join(" "))
+        };
+        line(
+            &mut out,
+            "every private export file but its tests is guarded",
+            open.is_empty(),
+            &why,
+        );
     }
     // main.rs is open: it must forward to guarded_commands.rs first and keep
     // no arm of its own for a guarded command.
@@ -394,12 +444,29 @@ pub fn selftest(root: &Path) -> (String, usize) {
         // A Windows checkout may have CRLF line ends; the snippets below use LF.
         let main = main.replace("\r\n", "\n");
         let why = main_rs_fault(&main).unwrap_or_default();
-        line(&mut out, "main.rs forwards the guarded commands and names none", why.is_empty(), &why);
+        line(
+            &mut out,
+            "main.rs forwards the guarded commands and names none",
+            why.is_empty(),
+            &why,
+        );
         let fwd = "if let Some(res) = guarded_commands::run(&cmd, &mut args) {\n        return res;\n    }";
         for (name, from, to) in [
-            ("main.rs check: an ignored result fails", fwd, "if let Some(res) = guarded_commands::run(&cmd, &mut args) {}\n    if false {"),
-            ("main.rs check: a #[path] on a module fails", "mod gates;", "#[path = \"x.rs\"]\nmod gates;"),
-            ("main.rs check: a guarded arm fails", "match cmd.as_str() {", "match cmd.as_str() {\n        \"land\" => todo!(),"),
+            (
+                "main.rs check: an ignored result fails",
+                fwd,
+                "if let Some(res) = guarded_commands::run(&cmd, &mut args) {}\n    if false {",
+            ),
+            (
+                "main.rs check: a #[path] on a module fails",
+                "mod gates;",
+                "#[path = \"x.rs\"]\nmod gates;",
+            ),
+            (
+                "main.rs check: a guarded arm fails",
+                "match cmd.as_str() {",
+                "match cmd.as_str() {\n        \"land\" => todo!(),",
+            ),
         ] {
             let bad = main.contains(from) && main_rs_fault(&main.replacen(from, to, 1)).is_some();
             line(&mut out, name, bad, "");
@@ -417,7 +484,12 @@ pub fn selftest(root: &Path) -> (String, usize) {
         let ok = gone == ["wt-gone.sha256"]
             && pins.join("main.sha256").is_file()
             && pins.join("wt-live.sha256").is_file();
-        line(&mut out, "install prunes only the pins of removed worktrees", ok, &gone.join(" "));
+        line(
+            &mut out,
+            "install prunes only the pins of removed worktrees",
+            ok,
+            &gone.join(" "),
+        );
     }
     out.push_str(&format!(
         "selftest: {}\n",

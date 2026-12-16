@@ -35,7 +35,6 @@ pub struct ModEnv {
     pub facts: FactsCache,
 }
 
-
 impl ModEnv {
     /// `data_dir` is `openbf_data` (target choices, stock copies, caches);
     /// `stock_assets` the baked asset directory, `openbf.pak`, or a game
@@ -91,7 +90,8 @@ pub fn inspect_mod_folder(
     namespace: &str,
     env: &ModEnv,
 ) -> (DiscoveredMod, AddonInspection) {
-    let out = mungefs::modscan::inspect_mod_folder(mod_root, mod_id, namespace, &env.scan_context());
+    let out =
+        mungefs::modscan::inspect_mod_folder(mod_root, mod_id, namespace, &env.scan_context());
     env.save_caches();
     out
 }

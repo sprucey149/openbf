@@ -479,53 +479,56 @@ pub fn catalog_with_mods_and_eras(
             .find(|(k, g)| *k == prefixed || (k == code && g == game.tag()))
             .map(|(k, _)| k.clone())
     };
-    let entry = |game: Game, code: String, name: String, desc: String, stock_modes: [Vec<Mode>; 2]| {
-        let baked = find(game, &code);
-        let key = baked
-            .clone()
-            .unwrap_or_else(|| format!("{}_{code}", game.tag()));
-        let missions: Vec<_> = MODES
-            .into_iter()
-            .filter(|mode| *mode != Mode::Xl || (game == Game::Bf2 && !xl_eras(&code).is_empty()))
-            .flat_map(|m| {
-                let pairs = missions_fn(&key, m.clone());
-                pairs.into_iter().map(move |p| (m.clone(), p))
-            })
-            .collect();
-        let mut modes: BTreeMap<Era, Vec<Mode>> = BTreeMap::new();
-        let [cw_modes, gcw_modes] = stock_modes;
-        if !cw_modes.is_empty() {
-            modes.insert(Era::Cw, cw_modes);
-        }
-        if !gcw_modes.is_empty() {
-            modes.insert(Era::Gcw, gcw_modes);
-        }
-        if game == Game::Bf2 {
-            for era in xl_eras(&code) {
-                let armies = era.armies();
-                if missions.iter().any(|(mode, pair)| {
-                    let pair = pair.each_ref().map(String::as_str);
-                    *mode == Mode::Xl && (pair == armies || [pair[1], pair[0]] == armies)
-                }) {
-                    modes.entry(era.clone()).or_default().push(Mode::Xl);
+    let entry =
+        |game: Game, code: String, name: String, desc: String, stock_modes: [Vec<Mode>; 2]| {
+            let baked = find(game, &code);
+            let key = baked
+                .clone()
+                .unwrap_or_else(|| format!("{}_{code}", game.tag()));
+            let missions: Vec<_> = MODES
+                .into_iter()
+                .filter(|mode| {
+                    *mode != Mode::Xl || (game == Game::Bf2 && !xl_eras(&code).is_empty())
+                })
+                .flat_map(|m| {
+                    let pairs = missions_fn(&key, m.clone());
+                    pairs.into_iter().map(move |p| (m.clone(), p))
+                })
+                .collect();
+            let mut modes: BTreeMap<Era, Vec<Mode>> = BTreeMap::new();
+            let [cw_modes, gcw_modes] = stock_modes;
+            if !cw_modes.is_empty() {
+                modes.insert(Era::Cw, cw_modes);
+            }
+            if !gcw_modes.is_empty() {
+                modes.insert(Era::Gcw, gcw_modes);
+            }
+            if game == Game::Bf2 {
+                for era in xl_eras(&code) {
+                    let armies = era.armies();
+                    if missions.iter().any(|(mode, pair)| {
+                        let pair = pair.each_ref().map(String::as_str);
+                        *mode == Mode::Xl && (pair == armies || [pair[1], pair[0]] == armies)
+                    }) {
+                        modes.entry(era.clone()).or_default().push(Mode::Xl);
+                    }
                 }
             }
-        }
-        MapEntry {
-            label: format!("{name} ({})", game.tag()),
-            name,
-            source: game.source_name().to_owned(),
-            key,
-            game,
-            code,
-            description: desc,
-            modes,
-            era_overrides: BTreeMap::new(),
-            baked: baked.is_some(),
-            missions,
-            custom_era_missions: Vec::new(),
-        }
-    };
+            MapEntry {
+                label: format!("{name} ({})", game.tag()),
+                name,
+                source: game.source_name().to_owned(),
+                key,
+                game,
+                code,
+                description: desc,
+                modes,
+                era_overrides: BTreeMap::new(),
+                baked: baked.is_some(),
+                missions,
+                custom_era_missions: Vec::new(),
+            }
+        };
     let mut out = Vec::new();
     for (code, cw, gcw) in BF2_MAPS {
         let name = text(Game::Bf2, &format!("mapname.name.{code}"))

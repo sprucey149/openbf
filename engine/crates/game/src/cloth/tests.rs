@@ -214,7 +214,13 @@ fn constraints_and_authored_collision_shapes_project_as_on_ps2() {
     collide(&mut p, 0, Vec3::splat(1.), m, m.inverse());
     assert_eq!(p, m.transform_point3(Vec3::X));
     let mut p = Vec3::new(0.8, 0., 0.);
-    collide(&mut p, 1, Vec3::new(1., 1., 0.), Mat4::IDENTITY, Mat4::IDENTITY);
+    collide(
+        &mut p,
+        1,
+        Vec3::new(1., 1., 0.),
+        Mat4::IDENTITY,
+        Mat4::IDENTITY,
+    );
     assert_eq!(p, Vec3::X);
     let mut p = Vec3::new(-0.8, 0., 0.);
     collide(&mut p, 2, Vec3::ONE, Mat4::IDENTITY, Mat4::IDENTITY);

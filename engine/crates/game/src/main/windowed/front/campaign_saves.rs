@@ -162,7 +162,10 @@ impl App {
                 if write.rename {
                     // A rename keeps the save's turn and date.
                     let old = write.replace.as_deref();
-                    let save = campaign.saves.iter_mut().find(|s| Some(s.name.as_str()) == old);
+                    let save = campaign
+                        .saves
+                        .iter_mut()
+                        .find(|s| Some(s.name.as_str()) == old);
                     if let Some(save) = save {
                         save.name.clone_from(&write.name);
                     }
@@ -376,7 +379,9 @@ mod tests {
     fn options_rename_a_save_and_keep_its_turn() {
         let (mut app, dir) = app_with_saves("rename");
         let mut front = app.front.take().unwrap();
-        front.menus.open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
+        front
+            .menus
+            .open_campaign_saves(SaveMode::Load, SaveReturn::Menu, false);
         app.sync_campaign_saves(&mut front);
         front.menus.campaign_save_options();
         assert_eq!(front.menus.campaign_saves.step, SaveStep::Options);

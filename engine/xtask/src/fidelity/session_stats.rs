@@ -339,8 +339,11 @@ fn hero_table(rounds: &[&Value]) -> Vec<Value> {
     }
     let mut out = Vec::new();
     for (_, a) in acc {
-        let ends_obj: Vec<(String, Value)> =
-            a.ends.into_iter().map(|(k, v)| (k, Value::Int(v))).collect();
+        let ends_obj: Vec<(String, Value)> = a
+            .ends
+            .into_iter()
+            .map(|(k, v)| (k, Value::Int(v)))
+            .collect();
         out.push(Value::Obj(vec![
             ("side".into(), a.side),
             ("class".into(), a.cls),
@@ -418,7 +421,8 @@ pub fn summarise(rounds: &[Value]) -> Vec<Value> {
         for r in &rs {
             *by.entry(val_str(r.get("decided_by"), "?")).or_insert(0) += 1;
         }
-        let by_obj: Vec<(String, Value)> = by.into_iter().map(|(k, v)| (k, Value::Int(v))).collect();
+        let by_obj: Vec<(String, Value)> =
+            by.into_iter().map(|(k, v)| (k, Value::Int(v))).collect();
 
         let mut row = vec![
             ("map".into(), Value::Str(m)),
@@ -608,28 +612,29 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> Value {
             let side_k = key_text(side_raw);
             let k = kind_s3(p).to_string();
 
-            let fold_weapons = |target: &mut BTreeMap<(String, String, String), (Value, OrdMap)>,
-                                rows_val: Option<&Value>| {
-                if let Some(map) = rows_val.and_then(Value::as_obj) {
-                    for (name, w) in map {
-                        let entry = target
-                            .entry((side_k.clone(), name.clone(), k.clone()))
-                            .or_insert_with(|| (side_v.clone(), OrdMap::new()));
-                        let a = &mut entry.1;
-                        a.add_int("users", 1);
-                        a.add_val("shots", w.get("shots"));
-                        a.add_val("throws", w.get("throws"));
-                        a.add_val("hits", w.get("hits"));
-                        a.add_val("kills", w.get("kills"));
-                        a.add_val("team_kills", w.get("team_kills"));
-                        a.add_val("damage_dealt", w.get("damage_dealt"));
-                        a.add_val("vehicle_damage_dealt", w.get("vehicle_damage_dealt"));
-                        a.add_val("est_hits", w.get("estimated_hits"));
-                        a.add_val("est_kills", w.get("estimated_kills"));
-                        a.add_int("multi_hit", i64::from(val_bool(w.get("multi_hit"))));
+            let fold_weapons =
+                |target: &mut BTreeMap<(String, String, String), (Value, OrdMap)>,
+                 rows_val: Option<&Value>| {
+                    if let Some(map) = rows_val.and_then(Value::as_obj) {
+                        for (name, w) in map {
+                            let entry = target
+                                .entry((side_k.clone(), name.clone(), k.clone()))
+                                .or_insert_with(|| (side_v.clone(), OrdMap::new()));
+                            let a = &mut entry.1;
+                            a.add_int("users", 1);
+                            a.add_val("shots", w.get("shots"));
+                            a.add_val("throws", w.get("throws"));
+                            a.add_val("hits", w.get("hits"));
+                            a.add_val("kills", w.get("kills"));
+                            a.add_val("team_kills", w.get("team_kills"));
+                            a.add_val("damage_dealt", w.get("damage_dealt"));
+                            a.add_val("vehicle_damage_dealt", w.get("vehicle_damage_dealt"));
+                            a.add_val("est_hits", w.get("estimated_hits"));
+                            a.add_val("est_kills", w.get("estimated_kills"));
+                            a.add_int("multi_hit", i64::from(val_bool(w.get("multi_hit"))));
+                        }
                     }
-                }
-            };
+                };
             fold_weapons(&mut weapons, p.get("weapons"));
             fold_weapons(&mut hero_weapons, p.get("hero_weapons"));
 
@@ -1148,7 +1153,10 @@ fn format_hero_lives(rounds: &[Value]) -> Vec<String> {
         };
         for h in lives {
             let mut killer = String::new();
-            if let Some(by) = h.get("killed_by").filter(|v| v.as_obj().is_some_and(|o| !o.is_empty())) {
+            if let Some(by) = h
+                .get("killed_by")
+                .filter(|v| v.as_obj().is_some_and(|o| !o.is_empty()))
+            {
                 let who = if val_bool(by.get("human")) {
                     "human"
                 } else {

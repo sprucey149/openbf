@@ -399,7 +399,9 @@ fn presentation_owned_world_upload() {
             }
             assert_eq!(frames[0], frames[2], "removal must restore stock pixels");
             let changed = frames[0]
-                .as_chunks::<4>().0.iter()
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .zip(frames[1].as_chunks::<4>().0)
                 .filter(|(a, b)| a != b)
                 .count();

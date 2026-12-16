@@ -37,13 +37,24 @@ fn flyer_diagnostics_do_not_become_map_results() {
          sweep: finished 1/2  stuck_max median 2\n",
     )
     .unwrap();
-    std::fs::write(p.join("sweep_s1.err"), "a done (1/2, 0 s)\nb done (2/2, 0 s)\n").unwrap();
-    let names: std::collections::BTreeSet<String> =
-        parse_stdout(&p.join("sweep_s1.txt")).unwrap().into_iter().map(|(k, _)| k).collect();
+    std::fs::write(
+        p.join("sweep_s1.err"),
+        "a done (1/2, 0 s)\nb done (2/2, 0 s)\n",
+    )
+    .unwrap();
+    let names: std::collections::BTreeSet<String> = parse_stdout(&p.join("sweep_s1.txt"))
+        .unwrap()
+        .into_iter()
+        .map(|(k, _)| k)
+        .collect();
     assert_eq!(names, ["a", "b"].iter().map(|s| s.to_string()).collect());
     assert_eq!(completed_artifacts(p, 1, &[], false).unwrap().len(), 2);
     // A missing genuine result still fails the selected-map inventory.
-    std::fs::write(p.join("sweep_s1.txt"), "flyers a: boarded 49\nsweep: finished 0/2  stuck_max median 2\n").unwrap();
+    std::fs::write(
+        p.join("sweep_s1.txt"),
+        "flyers a: boarded 49\nsweep: finished 0/2  stuck_max median 2\n",
+    )
+    .unwrap();
     assert!(completed_artifacts(p, 1, &[], false).is_err());
 }
 
@@ -51,7 +62,11 @@ fn flyer_diagnostics_do_not_become_map_results() {
 fn default_inventory_and_botq() {
     let t = tempfile::tempdir().unwrap();
     let p = t.path();
-    std::fs::write(p.join("sweep_s1.txt"), "a no outcome stuck_max 2\nsweep: finished 0/1  stuck_max median 2\n").unwrap();
+    std::fs::write(
+        p.join("sweep_s1.txt"),
+        "a no outcome stuck_max 2\nsweep: finished 0/1  stuck_max median 2\n",
+    )
+    .unwrap();
     std::fs::write(p.join("sweep_s1.err"), "a done (1/1, 0 s)\n").unwrap();
     assert_eq!(completed_artifacts(p, 1, &[], false).unwrap().len(), 2);
     assert!(completed_artifacts(p, 1, &[], true).is_err());

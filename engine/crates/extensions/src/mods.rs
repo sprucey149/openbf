@@ -456,7 +456,11 @@ impl ModCacheMeta {
         for out in self.replacement_outputs.iter().filter(|o| !o.removed) {
             let rel = &out.path;
             if !is_safe_rel_path(rel)
-                || !cache_dir.join("overrides").join("assets").join(rel).is_file()
+                || !cache_dir
+                    .join("overrides")
+                    .join("assets")
+                    .join(rel)
+                    .is_file()
             {
                 return ModCacheStatus::Stale {
                     reason: format!("missing converted replacement `{rel}`"),
@@ -681,9 +685,7 @@ pub fn shell_icons_dir_name(namespace: &str) -> String {
 /// One file or folder name from untrusted (mod) data that is safe to join
 /// onto an output folder: not empty, no separator, drive or `..`, no NUL.
 pub fn is_safe_rel_token(s: &str) -> bool {
-    !s.is_empty()
-        && !s.contains(['/', '\\', ':', '\0'])
-        && !s.contains("..")
+    !s.is_empty() && !s.contains(['/', '\\', ':', '\0']) && !s.contains("..")
 }
 
 pub fn is_safe_rel_path(s: &str) -> bool {

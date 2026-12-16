@@ -445,12 +445,18 @@ fn place_witness(mut row: Value, world: Vec3, terrain: &Terrain, scene: &Scene) 
         .unwrap_or("")
         .to_ascii_lowercase();
     row.set("in_playable_boundary", Value::Bool(scene.in_play(world)));
-    row.set("instant_action", Value::Bool(!layer_low.contains("campaign")));
+    row.set(
+        "instant_action",
+        Value::Bool(!layer_low.contains("campaign")),
+    );
     let above = heights
         .iter()
         .map(|&h| world[1] - h)
         .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-    row.set("above_ps2_terrain_m", above.map_or(Value::Null, Value::Float));
+    row.set(
+        "above_ps2_terrain_m",
+        above.map_or(Value::Null, Value::Float),
+    );
     let below_all =
         !heights.is_empty() && heights.iter().all(|&h| world[1] < h - 0.05) && !terrain.cutters;
     row.set("below_all_ps2_terrain", Value::Bool(below_all));
@@ -635,7 +641,10 @@ pub fn sweep_objects(
                                 Value::Int(identity.1 as i64),
                             ]),
                         ),
-                        ("layer", Value::Str(reference.layer_names[identity.0].clone())),
+                        (
+                            "layer",
+                            Value::Str(reference.layer_names[identity.0].clone()),
+                        ),
                         ("name", inst.get("name").cloned().unwrap_or(Value::Null)),
                         ("geometry", Value::Str(geometry.clone())),
                         ("state", Value::Str(state.to_string())),
@@ -810,11 +819,7 @@ pub fn sweep_vehicles(
         let doc = read_ron_value(&manifest)?;
         let src_doc = read_ron_value(&other)?;
         let mut geometries: HashMap<String, &Value> = HashMap::new();
-        for g in doc
-            .get("geometries")
-            .and_then(Value::as_arr)
-            .unwrap_or(&[])
-        {
+        for g in doc.get("geometries").and_then(Value::as_arr).unwrap_or(&[]) {
             if let Some(n) = g.get("name").and_then(Value::as_str) {
                 geometries.insert(n.to_ascii_lowercase(), g);
             }

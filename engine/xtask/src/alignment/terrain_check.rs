@@ -1165,16 +1165,12 @@ pub fn terrain_map_typed(reference: &Path, source: &Path, key: &str) -> TerrainR
                 None => false,
             };
             let empty_map: HashMap<CellKey, f64> = HashMap::new();
-            let (control_worst, control_missing, control_overcut, control_cells) =
-                match baseline.get(label) {
-                    Some((ctrl, cc)) => (
-                        ctrl.worst_m,
-                        ctrl.missing_area_m2,
-                        ctrl.overcut_area_m2,
-                        cc,
-                    ),
-                    None => (0.0, 0.0, 0.0, &empty_map),
-                };
+            let (control_worst, control_missing, control_overcut, control_cells) = match baseline
+                .get(label)
+            {
+                Some((ctrl, cc)) => (ctrl.worst_m, ctrl.missing_area_m2, ctrl.overcut_area_m2, cc),
+                None => (0.0, 0.0, 0.0, &empty_map),
+            };
 
             let (result, cells) = if identical {
                 baseline.get(label).unwrap().clone()

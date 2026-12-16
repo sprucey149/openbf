@@ -264,13 +264,11 @@ mod tests {
     #[test]
     fn validate_release_url_enforces_https_and_pinned_hosts() {
         assert!(validate_release_url(DEFAULT_RELEASE_API_URL, false).is_ok());
-        assert!(
-            validate_release_url(
-                "https://objects.githubusercontent.com/some/release.tar.gz",
-                false
-            )
-            .is_ok()
-        );
+        assert!(validate_release_url(
+            "https://objects.githubusercontent.com/some/release.tar.gz",
+            false
+        )
+        .is_ok());
         assert!(validate_release_url("http://github.com/sprucey149/openbf", false).is_err());
         assert!(validate_release_url("https://evil.example.org/payload.zip", false).is_err());
         assert!(validate_release_url("https://custom.local/release.json", true).is_ok());
@@ -279,7 +277,8 @@ mod tests {
 
     #[test]
     fn resolve_redirect_url_enforces_https_and_pinned_hosts_on_every_hop() {
-        let base = "https://github.com/sprucey149/openbf/releases/download/v0.2.0/openbf-linux-x64.tar.gz";
+        let base =
+            "https://github.com/sprucey149/openbf/releases/download/v0.2.0/openbf-linux-x64.tar.gz";
         assert_eq!(
             resolve_redirect_url(
                 base,

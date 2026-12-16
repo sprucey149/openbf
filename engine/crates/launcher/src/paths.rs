@@ -346,15 +346,23 @@ fn install_root_from_exe_dir(exe_dir: &Path) -> PathBuf {
     // Check macOS `.app` bundle (`.../Contents/MacOS`) first, handling both
     // `<root>/versions/<v>/OpenBF.app/Contents/MacOS` and `<parent>/OpenBF.app/Contents/MacOS`.
     if exe_dir.file_name().is_some_and(|n| n == "MacOS") {
-        if let Some(contents) = exe_dir.parent().filter(|c| c.file_name().is_some_and(|n| n == "Contents")) {
-            if let Some(app_root) = contents.parent().filter(|a| a.extension().is_some_and(|e| e == "app")) {
+        if let Some(contents) = exe_dir
+            .parent()
+            .filter(|c| c.file_name().is_some_and(|n| n == "Contents"))
+        {
+            if let Some(app_root) = contents
+                .parent()
+                .filter(|a| a.extension().is_some_and(|e| e == "app"))
+            {
                 if let Some(app_parent) = app_root.parent().filter(|p| !p.as_os_str().is_empty()) {
                     if let Some(versions_dir) = app_parent
                         .parent()
                         .filter(|v| v.file_name().is_some_and(|n| n == "versions"))
                         .filter(|_| is_version_dir_name(app_parent))
                     {
-                        if let Some(root) = versions_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+                        if let Some(root) =
+                            versions_dir.parent().filter(|p| !p.as_os_str().is_empty())
+                        {
                             return root.to_path_buf();
                         }
                     }
@@ -371,7 +379,10 @@ fn install_root_from_exe_dir(exe_dir: &Path) -> PathBuf {
         Some(exe_dir)
     };
     if let Some(vd) = ver_dir.filter(|vd| is_version_dir_name(vd)) {
-        if let Some(versions_dir) = vd.parent().filter(|v| v.file_name().is_some_and(|n| n == "versions")) {
+        if let Some(versions_dir) = vd
+            .parent()
+            .filter(|v| v.file_name().is_some_and(|n| n == "versions"))
+        {
             if let Some(root) = versions_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
                 return root.to_path_buf();
             }
@@ -424,10 +435,7 @@ fn is_macos_bundle_unwritable(exe_dir: &Path, data_dir: &Path) -> bool {
     if !in_app_bundle {
         return false;
     }
-    if exe_dir
-        .to_string_lossy()
-        .contains("/AppTranslocation/")
-    {
+    if exe_dir.to_string_lossy().contains("/AppTranslocation/") {
         return true;
     }
     // Probe whether `data_dir` (or its parent) is writable.
@@ -523,7 +531,9 @@ mod tests {
         assert_eq!(flat_paths.game_out, dir.join(format!("openbf{EXE_SUFFIX}")));
 
         // N4: an unrelated folder named `versions` at arbitrary depth MUST NOT hijack install_root.
-        let stray_exe = PathBuf::from(format!("/opt/versions/OpenBF/x/openbf-launcher{EXE_SUFFIX}"));
+        let stray_exe = PathBuf::from(format!(
+            "/opt/versions/OpenBF/x/openbf-launcher{EXE_SUFFIX}"
+        ));
         let stray_paths = LauncherPaths::from_exe(&stray_exe, None);
         assert_eq!(
             stray_paths.install_root(),
@@ -534,8 +544,14 @@ mod tests {
             install_root_from_exe_dir(Path::new("/opt/versions/OpenBF")),
             PathBuf::from("/opt/versions/OpenBF")
         );
-        assert_eq!(install_root_from_exe_dir(Path::new("/opt/versions/v1.2.0")), PathBuf::from("/opt"));
-        assert_eq!(install_root_from_exe_dir(Path::new("/opt/versions/v1.2.0/bin")), PathBuf::from("/opt"));
+        assert_eq!(
+            install_root_from_exe_dir(Path::new("/opt/versions/v1.2.0")),
+            PathBuf::from("/opt")
+        );
+        assert_eq!(
+            install_root_from_exe_dir(Path::new("/opt/versions/v1.2.0/bin")),
+            PathBuf::from("/opt")
+        );
         assert_eq!(
             install_root_from_exe_dir(Path::new("/opt/versions/tools/bin")),
             PathBuf::from("/opt/versions/tools/bin")

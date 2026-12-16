@@ -449,7 +449,11 @@ mod tests {
         let (mut sim, h) = l_sim();
         sim.units[h.index as usize].soldier.pos = spot;
         sim.collision = CollisionWorld::new(
-            vec![crate::collision::box_mesh(spot + up, Vec3::new(2.5, 3.0, 2.5), false)],
+            vec![crate::collision::box_mesh(
+                spot + up,
+                Vec3::new(2.5, 3.0, 2.5),
+                false,
+            )],
             Vec::new(),
         );
         let mut embedded_at = None;

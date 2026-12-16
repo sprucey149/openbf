@@ -61,7 +61,11 @@ fn gs_vertex_byte(c8: u8, bf2: bool) -> u8 {
 /// each non-`Static` directional light (`c21 * max(0, N·-L1) + c23 * max(0, N·-L2)`),
 /// hue-normalizes by `max(r, g, b, 1.0)`, and encodes to the GS vertex byte
 /// (`0x80 = 1.0`) consumed by `render`'s `LIGHT_TERRAIN` path.
-fn pc_terrain_gs_rgb(c8: [u8; 3], normal: [f32; 3], lighting: &manifest::ManifestLighting) -> [u8; 3] {
+fn pc_terrain_gs_rgb(
+    c8: [u8; 3],
+    normal: [f32; 3],
+    lighting: &manifest::ManifestLighting,
+) -> [u8; 3] {
     let mut r = [
         f32::from(c8[0]) / 255.0,
         f32::from(c8[1]) / 255.0,
@@ -72,7 +76,8 @@ fn pc_terrain_gs_rgb(c8: [u8; 3], normal: [f32; 3], lighting: &manifest::Manifes
         if len <= 1e-6 {
             return;
         }
-        let ndotl = (-(normal[0] * dir[0] + normal[1] * dir[1] + normal[2] * dir[2]) / len).max(0.0);
+        let ndotl =
+            (-(normal[0] * dir[0] + normal[1] * dir[1] + normal[2] * dir[2]) / len).max(0.0);
         if ndotl > 0.0 {
             for ch in 0..3 {
                 acc[ch] += crate::lighting::linear_to_srgb(color_lin[ch]) * ndotl;
@@ -842,7 +847,12 @@ mod tests {
             let (doc, buffers, _) = gltf::import_slice(bytes).unwrap();
             let prim = doc.meshes().next().unwrap().primitives().next().unwrap();
             let reader = prim.reader(|b| buffers.get(b.index()).map(|d| &d.0[..]));
-            reader.read_colors(0).unwrap().into_rgba_u8().next().unwrap()
+            reader
+                .read_colors(0)
+                .unwrap()
+                .into_rgba_u8()
+                .next()
+                .unwrap()
         };
         let lit = read_first(&terrain_to_glb_lit(&t, true, Some(&dyn_sun)).unwrap());
         assert_eq!(lit, [124, 128, 124, 255]);

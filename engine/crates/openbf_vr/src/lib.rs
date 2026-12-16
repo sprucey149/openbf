@@ -45,7 +45,9 @@ impl EngineExtension for VrExtension {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use extensions::{Capability, ExclusiveCapability, ExtensionKind, ExtensionOrigin, OPENBF_VR_ID};
+    use extensions::{
+        Capability, ExclusiveCapability, ExtensionKind, ExtensionOrigin, OPENBF_VR_ID,
+    };
 
     #[test]
     fn vr_extension_declares_expected_manifest_and_exclusive_display_capability() {

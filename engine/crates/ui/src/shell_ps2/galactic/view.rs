@@ -107,7 +107,12 @@ impl BodyAction {
 
 /// The body view's action bar ("< Attack >") under its multi-site list `window`.
 pub(crate) fn body_action(window: [f32; 4]) -> [f32; 4] {
-    [window[0], window[3] + 6.0, window[2], window[3] + 6.0 + ROW_H]
+    [
+        window[0],
+        window[3] + 6.0,
+        window[2],
+        window[3] + 6.0 + ROW_H,
+    ]
 }
 
 /// `[ours]` The space the body view's globe is framed in, in a `size`

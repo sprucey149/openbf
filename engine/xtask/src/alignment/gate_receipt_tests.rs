@@ -4,9 +4,7 @@ use crate::alignment::collision_check::{MARGIN_REASON, METHOD, REQUIRED_MAPS, SC
 use crate::alignment::collision_cli::{report_problems, report_problems_with, Companions};
 use crate::alignment::contact_tests::Ct;
 use crate::alignment::fingerprint::digest_val;
-use crate::alignment::port_fixtures::{
-    arr_mut_val, at_mut_val, remove_key_val, val, TempDir,
-};
+use crate::alignment::port_fixtures::{arr_mut_val, at_mut_val, remove_key_val, val, TempDir};
 use crate::alignment::{gpu_bounds_tests, identity_tests};
 use crate::json::value::Value;
 use std::path::{Path, PathBuf};
@@ -82,7 +80,10 @@ impl Gate {
             ("method", Value::Str(METHOD.into())),
             ("tolerance_m", Value::Float(0.01)),
             ("margin_reason", Value::Str(MARGIN_REASON.into())),
-            ("input_stability", val(r#"{"status":"pass","complete":true}"#)),
+            (
+                "input_stability",
+                val(r#"{"status":"pass","complete":true}"#),
+            ),
             (
                 "reference",
                 Value::Str(tmp.0.join("reference").to_string_lossy().into_owned()),
@@ -215,7 +216,10 @@ fn top_level_report_completeness_and_stability() {
         ("method", Value::Str(METHOD.to_string())),
         ("tolerance_m", Value::Float(0.01)),
         ("margin_reason", Value::Str(MARGIN_REASON.to_string())),
-        ("reference", Value::Str(tmp.0.to_string_lossy().into_owned())),
+        (
+            "reference",
+            Value::Str(tmp.0.to_string_lossy().into_owned()),
+        ),
         ("maps", Value::Arr(Vec::new())),
     ]);
     assert!(!report_problems(
@@ -274,7 +278,10 @@ fn absolute_contact_receipt_domain_and_placement_checks() {
     for cert in g.certs() {
         arr_mut_val(cert, &["body_catalog"])[0].set("ordnance", Value::Bool(false));
         let catalog = cert.get("body_catalog").unwrap().clone();
-        cert.set("body_catalog_sha256", Value::Str(digest_val(&catalog).unwrap()));
+        cert.set(
+            "body_catalog_sha256",
+            Value::Str(digest_val(&catalog).unwrap()),
+        );
     }
     assert_eq!(g.execute(), "FAIL");
 

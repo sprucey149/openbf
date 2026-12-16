@@ -30,9 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod overlay;
 pub use overlay::{
-    clear_overlays, current_overlays, overlay_scope, set_level_scope, set_overlay_scope, set_overlays, OverlayLayer,
-    LEVEL_SCOPE,
-    OverlayRule,
+    clear_overlays, current_overlays, overlay_scope, set_level_scope, set_overlay_scope,
+    set_overlays, OverlayLayer, OverlayRule, LEVEL_SCOPE,
 };
 
 const MAGIC: &[u8; 8] = b"OPENBFPK";
@@ -645,7 +644,10 @@ fn match_mount(path: &Path) -> Option<MountMatch> {
 
 enum Place {
     Disk(PathBuf),
-    Pak { archive: Arc<Archive>, key: String },
+    Pak {
+        archive: Arc<Archive>,
+        key: String,
+    },
     /// Hidden by an override layer ([`overlay::Resolved::Removed`]).
     Removed(String),
 }

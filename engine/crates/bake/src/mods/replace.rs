@@ -110,8 +110,11 @@ pub fn convert_replacements(
         };
         crate::gameplay::exempt_addon(src);
         let Some(stock_lvl) = env.catalogs.lvl(&target) else {
-            r.unsupported
-                .push(format!("{}: {} is not in the stock catalog", op.source, target.label()));
+            r.unsupported.push(format!(
+                "{}: {} is not in the stock catalog",
+                op.source,
+                target.label()
+            ));
             continue;
         };
         let staging = scratch.join(format!("op{i}"));
@@ -156,9 +159,10 @@ pub fn convert_replacements(
             }
         };
         if let Err(e) = result {
-            job.r
-                .warnings
-                .push(format!("{}: conversion failed ({e:#}); the stock version stays", op.source));
+            job.r.warnings.push(format!(
+                "{}: conversion failed ({e:#}); the stock version stays",
+                op.source
+            ));
             let _ = std::fs::remove_dir_all(&staging);
             continue;
         }
@@ -299,20 +303,20 @@ pub(super) fn sibling_sides(
         }
         let src = match mod_sides.get(&(game, s.clone())) {
             Some(p) => p.clone(),
-            None => match env.sources.file(
-                game,
-                SourcePlatform::Pc,
-                &format!("side/{s}.lvl"),
-                scratch,
-            ) {
-                Ok(p) => p,
-                Err(e) => {
-                    warnings.push(format!(
+            None => {
+                match env
+                    .sources
+                    .file(game, SourcePlatform::Pc, &format!("side/{s}.lvl"), scratch)
+                {
+                    Ok(p) => p,
+                    Err(e) => {
+                        warnings.push(format!(
                         "{label}: soldiers load without the stock {s}.lvl beside them ({e:#}); configure the PC copy in the launcher"
                     ));
-                    continue;
+                        continue;
+                    }
                 }
-            },
+            }
         };
         std::fs::copy(&src, &dst)
             .with_context(|| format!("copying {} -> {}", src.display(), dst.display()))?;
@@ -326,9 +330,10 @@ pub(super) fn sibling_sides(
     };
     let anims = anim_lvl(env, scratch, game, own_anims, label, warnings)?
         .ok_or_else(|| anyhow!("no {} animation LVL is configured", game.key()))?;
-    let stock_has_lender = env.stock.as_ref().is_some_and(|stock| {
-        stock.exists(&format!("common_{}/common.ron", lender_game.key()))
-    });
+    let stock_has_lender = env
+        .stock
+        .as_ref()
+        .is_some_and(|stock| stock.exists(&format!("common_{}/common.ron", lender_game.key())));
     let lender = if stock_has_lender {
         let role = match lender_game {
             SourceGame::Bf1 => "bf1_anims",
@@ -497,7 +502,8 @@ impl Job<'_> {
     }
 
     fn side(&mut self, stem: &str) -> Result<()> {
-        let mod_buf = crate::safe_names::read_lvl(self.src).with_context(|| self.src.display().to_string())?;
+        let mod_buf = crate::safe_names::read_lvl(self.src)
+            .with_context(|| self.src.display().to_string())?;
         let mod_classes = crate::classes::read_classes(
             &mod_buf,
             &crate::classes::CLASS_TAGS,
@@ -552,7 +558,11 @@ impl Job<'_> {
             let Some(file) = f.strip_prefix("classes/") else {
                 continue;
             };
-            if file.contains('/') || !file.starts_with(&prefix) || !file.ends_with(".ron") || file.ends_with(".patch.ron") {
+            if file.contains('/')
+                || !file.starts_with(&prefix)
+                || !file.ends_with(".ron")
+                || file.ends_with(".patch.ron")
+            {
                 continue;
             }
             if let Some(defs) = self
@@ -650,7 +660,11 @@ impl Job<'_> {
                 .low_needs_same_sheets(),
             )
         } else if has_weapons {
-            Some(crate::soldier::SideBakeCache::load(&src_s, None, Some(&src_s))?)
+            Some(crate::soldier::SideBakeCache::load(
+                &src_s,
+                None,
+                Some(&src_s),
+            )?)
         } else {
             None
         };
@@ -747,7 +761,10 @@ impl Job<'_> {
         let side_pc = side_cache.and_then(crate::soldier::SideBakeCache::into_pc_textures);
 
         if wanted.values().any(|k| *k == ModelKind::Vehicle)
-            || self.changed("coll").iter().any(|c| vehicle_models.contains(c))
+            || self
+                .changed("coll")
+                .iter()
+                .any(|c| vehicle_models.contains(c))
         {
             self.sub_progress(total_models, total_units, "vehicles");
             let vout = self.staging.join(&vehicle_dir);
@@ -785,10 +802,10 @@ impl Job<'_> {
                         }
                     }
                 }
-                Err(e) => self.r.warnings.push(format!(
-                    "{}: vehicles kept stock ({e:#})",
-                    self.op.source
-                )),
+                Err(e) => self
+                    .r
+                    .warnings
+                    .push(format!("{}: vehicles kept stock ({e:#})", self.op.source)),
             }
         }
 
@@ -801,12 +818,19 @@ impl Job<'_> {
                 self.mark("tex_", &t);
                 continue;
             }
-            if self.stock.exists(&format!("side_{g}/textures/{lower}.ktx2")) {
+            if self
+                .stock
+                .exists(&format!("side_{g}/textures/{lower}.ktx2"))
+            {
                 tex_only.push(lower);
             }
         }
         if !tex_only.is_empty() {
-            self.sub_progress(total_models + 1, total_units, &format!("{} textures", tex_only.len()));
+            self.sub_progress(
+                total_models + 1,
+                total_units,
+                &format!("{} textures", tex_only.len()),
+            );
             let inner = mungefs::open(mod_buf).map_err(|e| anyhow!("{e}"))?;
             for c in mungefs::content_chunks(inner).map_err(|e| anyhow!("{e}"))? {
                 if &c.tag != b"modl" {
@@ -826,7 +850,13 @@ impl Job<'_> {
                     &loaded_pc
                 }
             };
-            let done = crate::soldier::bake_textures_flagged(inner, &tex_only, &flags, &side_out, Some(pc_ref))?;
+            let done = crate::soldier::bake_textures_flagged(
+                inner,
+                &tex_only,
+                &flags,
+                &side_out,
+                Some(pc_ref),
+            )?;
             for t in done {
                 self.mark("tex_", &t);
             }
@@ -846,7 +876,8 @@ impl Job<'_> {
             if d.tag == "CLTH" {
                 for c in d.changed.iter().chain(&d.added) {
                     if c.to_ascii_lowercase().starts_with(m) {
-                        self.handled.insert(format!("CLTH:{}", c.to_ascii_lowercase()));
+                        self.handled
+                            .insert(format!("CLTH:{}", c.to_ascii_lowercase()));
                     }
                 }
             }
@@ -989,7 +1020,9 @@ impl Job<'_> {
                     }
                 }
                 let pc = crate::tier::PcTextures::load(&self.src.to_string_lossy())?;
-                for t in crate::soldier::bake_textures_flagged(inner, &wanted, &flags, &out, Some(&pc))? {
+                for t in
+                    crate::soldier::bake_textures_flagged(inner, &wanted, &flags, &out, Some(&pc))?
+                {
                     self.mark("tex_", &t);
                 }
                 self.both_tiers()?;
@@ -1003,7 +1036,8 @@ impl Job<'_> {
         let anims = self
             .anim_lvl(self.target.game, role)?
             .ok_or_else(|| anyhow!("no {g} animation LVL is configured"))?;
-        let abuf = crate::safe_names::read_lvl(&anims).with_context(|| anims.display().to_string())?;
+        let abuf =
+            crate::safe_names::read_lvl(&anims).with_context(|| anims.display().to_string())?;
         let ainner = mungefs::open(&abuf).map_err(|e| anyhow!("{e}"))?;
         let banks = mungefs::anim::find_banks(ainner).map_err(|e| anyhow!("{e}"))?;
         let bank = banks
@@ -1068,7 +1102,12 @@ impl Job<'_> {
                 .or_else(|| {
                     self.env
                         .sources
-                        .file(SourceGame::Bf2, SourcePlatform::Pc, "side/tur.lvl", self.scratch)
+                        .file(
+                            SourceGame::Bf2,
+                            SourcePlatform::Pc,
+                            "side/tur.lvl",
+                            self.scratch,
+                        )
                         .ok()
                 });
             if let Some(tur) = tur_src {
@@ -1112,9 +1151,9 @@ impl Job<'_> {
         }
 
         const WORLD_TAGS: &[&str] = &[
-            "tex_", "modl", "skel", "gmod", "tern", "wrld", "sky_", "lght", "coll", "prim",
-            "plan", "plnp", "PATH", "path", "WATR", "LOWR", "fx__", "prp_", "entc", "ordc",
-            "wpnc", "expc", "anim", "anmg", "CLTH", "FOLG",
+            "tex_", "modl", "skel", "gmod", "tern", "wrld", "sky_", "lght", "coll", "prim", "plan",
+            "plnp", "PATH", "path", "WATR", "LOWR", "fx__", "prp_", "entc", "ordc", "wpnc", "expc",
+            "anim", "anmg", "CLTH", "FOLG",
         ];
         for d in &self.op.changes {
             if WORLD_TAGS.contains(&d.tag.as_str()) {
@@ -1130,7 +1169,8 @@ impl Job<'_> {
     /// into `<map_dir>/textures/` (and `.tier2.ktx2`), preserving stock
     /// PS2-canonical geometry, terrain, collision, nav and gameplay untouched.
     fn world_textures_only(&mut self, map_dir: &str) -> Result<()> {
-        let buf = crate::safe_names::read_lvl(self.src).with_context(|| self.src.display().to_string())?;
+        let buf = crate::safe_names::read_lvl(self.src)
+            .with_context(|| self.src.display().to_string())?;
         let inner = mungefs::open(&buf).map_err(|e| anyhow!("{e}"))?;
         let expanded = mungefs::content_chunks(inner).map_err(|e| anyhow!("{e}"))?;
         let mut decoded: Vec<mungefs::texture::Texture> = Vec::new();
@@ -1153,9 +1193,11 @@ impl Job<'_> {
             .read(&format!("{map_dir}/manifest.ron"))
             .and_then(|b| String::from_utf8(b).ok())
             .and_then(|s| ron::from_str(&s).ok());
-        let terrain_detail = manifest
-            .as_ref()
-            .and_then(|m| m.terrain_detail.as_ref().map(|(n, _)| n.to_ascii_lowercase()));
+        let terrain_detail = manifest.as_ref().and_then(|m| {
+            m.terrain_detail
+                .as_ref()
+                .map(|(n, _)| n.to_ascii_lowercase())
+        });
         let transparent: BTreeSet<String> = manifest
             .as_ref()
             .map(|m| {
@@ -1230,11 +1272,8 @@ impl Job<'_> {
         }
         let out = self.staging.join(map_dir);
         std::fs::create_dir_all(&out)?;
-        crate::loadscreen::bake_loadscreen(
-            &self.src.to_string_lossy(),
-            &out.to_string_lossy(),
-        )
-        .with_context(|| format!("baking load screen {}", self.op.source))?;
+        crate::loadscreen::bake_loadscreen(&self.src.to_string_lossy(), &out.to_string_lossy())
+            .with_context(|| format!("baking load screen {}", self.op.source))?;
         self.both_tiers()?;
         for tag in ["tex_", "modl", "skel", "gmod", "load"] {
             for name in self.changed(tag) {
@@ -1252,10 +1291,7 @@ fn ktx2_has_non_opaque_alpha(bytes: &[u8]) -> bool {
     let Some(level) = reader.levels().next() else {
         return false;
     };
-    level
-        .data
-        .as_chunks::<4>().0.iter()
-        .any(|px| px[3] < 255)
+    level.data.as_chunks::<4>().0.iter().any(|px| px[3] < 255)
 }
 
 fn describe(dep: &StockDependency) -> String {
@@ -1416,15 +1452,29 @@ mod tests {
     #[test]
     fn a_patch_carries_only_the_keys_the_mod_changed() {
         let stock = facts(vec![
-            res("entc", "imp_inf_rifleman", &[(1, 10), (2, 20), (3, 30)], "imp_inf_default"),
+            res(
+                "entc",
+                "imp_inf_rifleman",
+                &[(1, 10), (2, 20), (3, 30)],
+                "imp_inf_default",
+            ),
             res("entc", "imp_inf_gone", &[(1, 10)], "soldier"),
         ]);
         let modded = facts(vec![
-            res("entc", "imp_inf_rifleman", &[(1, 10), (2, 21)], "imp_inf_default"),
+            res(
+                "entc",
+                "imp_inf_rifleman",
+                &[(1, 10), (2, 21)],
+                "imp_inf_default",
+            ),
             res("entc", "imp_inf_new", &[(1, 10)], "soldier"),
         ]);
         let classes = vec![
-            def("imp_inf_rifleman", "imp_inf_default", &[(1, "a"), (2, "x"), (2, "y")]),
+            def(
+                "imp_inf_rifleman",
+                "imp_inf_default",
+                &[(1, "a"), (2, "x"), (2, "y")],
+            ),
             def("imp_inf_new", "soldier", &[(1, "a")]),
         ];
         let p = class_patch(&modded, &stock, &classes, "test");

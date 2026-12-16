@@ -105,7 +105,13 @@ fn catalog_action(
         _ => crate::mission::pairs_with_index(missions_dir, &mission_files, key, mode.subst()),
     };
     let custom_era_missions = |key: &str, mode: Mode, era: &str| {
-        crate::mission::pairs_for_era_with_index(missions_dir, &mission_files, key, mode.subst(), era)
+        crate::mission::pairs_for_era_with_index(
+            missions_dir,
+            &mission_files,
+            key,
+            mode.subst(),
+            era,
+        )
     };
     let mut maps = ui::shell::catalog_with_mods_and_eras(
         &text,

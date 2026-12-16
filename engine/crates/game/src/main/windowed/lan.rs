@@ -199,8 +199,7 @@ impl Link for GcPollLink<'_> {
         self.inner.request_resync();
     }
     fn desync_hashes(&mut self, tick: u32, first_tick: u32, width: u8, values: Vec<u64>) {
-        self.inner
-            .desync_hashes(tick, first_tick, width, values);
+        self.inner.desync_hashes(tick, first_tick, width, values);
     }
     fn host(&mut self, cmd: HostCommand) {
         self.inner.host(cmd);

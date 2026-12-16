@@ -503,9 +503,8 @@ impl AddonInspection {
                     .custom_era_meta
                     .get(&format!("{legacy_stem}:{addme_code}"))
                     .or_else(|| {
-                        script_prefix.and_then(|p| {
-                            self.custom_era_meta.get(&format!("{p}:{addme_code}"))
-                        })
+                        script_prefix
+                            .and_then(|p| self.custom_era_meta.get(&format!("{p}:{addme_code}")))
                     })
                     .or_else(|| {
                         (!matches!(addme_code, "c" | "g"))
@@ -708,29 +707,31 @@ fn worldless_headers(mut file: impl std::io::Read + std::io::Seek, len: u64) -> 
     // `SoundBankList` is what a bank's samples are listed in
     // ([`crate::soundbank`]).
     let list = crate::fnv1a_lowercase("SoundBankList");
-    let worldless = |tag: &[u8; 4]| matches!(tag, b"snd_" | b"Locl") || u32::from_le_bytes(*tag) == list;
+    let worldless =
+        |tag: &[u8; 4]| matches!(tag, b"snd_" | b"Locl") || u32::from_le_bytes(*tag) == list;
     let mut budget = MAX_WORLDLESS_HEADERS;
     // The chunk headers in `[start, end)`, as `chunks` walks them: a tail
     // shorter than a header ends the walk, a chunk past the end fails it.
-    let mut headers = |file: &mut dyn ReadSeek, start: u64, end: u64| -> Option<Vec<([u8; 4], u64, u64)>> {
-        let mut out = Vec::new();
-        let mut at = start;
-        while end.saturating_sub(at) >= 8 {
-            budget = budget.checked_sub(1)?;
-            file.seek(SeekFrom::Start(at)).ok()?;
-            let mut head = [0u8; 8];
-            file.read_exact(&mut head).ok()?;
-            let tag: [u8; 4] = head[0..4].try_into().ok()?;
-            let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
-            let payload_end = at + 8 + size;
-            if payload_end > end {
-                return None;
+    let mut headers =
+        |file: &mut dyn ReadSeek, start: u64, end: u64| -> Option<Vec<([u8; 4], u64, u64)>> {
+            let mut out = Vec::new();
+            let mut at = start;
+            while end.saturating_sub(at) >= 8 {
+                budget = budget.checked_sub(1)?;
+                file.seek(SeekFrom::Start(at)).ok()?;
+                let mut head = [0u8; 8];
+                file.read_exact(&mut head).ok()?;
+                let tag: [u8; 4] = head[0..4].try_into().ok()?;
+                let size = u64::from(u32::from_le_bytes(head[4..8].try_into().ok()?));
+                let payload_end = at + 8 + size;
+                if payload_end > end {
+                    return None;
+                }
+                out.push((tag, at + 8, payload_end));
+                at = (payload_end.div_ceil(4) * 4).min(end);
             }
-            out.push((tag, at + 8, payload_end));
-            at = (payload_end.div_ceil(4) * 4).min(end);
-        }
-        Some(out)
-    };
+            Some(out)
+        };
     let mut head = [0u8; 8];
     file.read_exact(&mut head).ok()?;
     if &head[0..4] != b"ucfb" {
@@ -1098,7 +1099,11 @@ fn inspect_game_folder(
                 }
             }
         }
-        for (rel_path, abs_path) in facts.all_lvls.iter().filter(|(_, abs)| abs.starts_with(&pc)) {
+        for (rel_path, abs_path) in facts
+            .all_lvls
+            .iter()
+            .filter(|(_, abs)| abs.starts_with(&pc))
+        {
             let low = rel_path.to_ascii_lowercase();
             if (low.ends_with("/shell.lvl") || low == "shell.lvl")
                 && !out.shell_icon_lvls.contains(abs_path)
@@ -1862,14 +1867,17 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
             // `AddDownloadableContent` only makes a script loadable: the menu
             // offers the ones its lists name.
             let listed = &addme_summary.script_eras;
-            if has_addme && !listed.is_empty() && !listed.contains_key(&low_name)
-                && addme_summary.registered_scripts.contains(&low_name) {
-                    out.warnings.push(format!(
+            if has_addme
+                && !listed.is_empty()
+                && !listed.contains_key(&low_name)
+                && addme_summary.registered_scripts.contains(&low_name)
+            {
+                out.warnings.push(format!(
                         "Mission script '{}' is not in the mod's menu lists, so the game offers no way to pick it (skipped).",
                         sc.name
                     ));
-                    continue;
-                }
+                continue;
+            }
             let registered = if has_addme && !addme_summary.registered_scripts.is_empty() {
                 addme_summary.registered_scripts.contains(&low_name)
             } else {
@@ -1990,9 +1998,7 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
                         .world_loads
                         .iter()
                         .find(|load| stock_world_rel(&load.path).is_some());
-                    if let Some(base) = stock
-                        .or(base_world)
-                        .or_else(|| mission.world_loads.last())
+                    if let Some(base) = stock.or(base_world).or_else(|| mission.world_loads.last())
                     {
                         mission.map_lvl_rel = Some(base.rel_path.clone());
                         mission.map_lvl_path = Some(base.path.clone());

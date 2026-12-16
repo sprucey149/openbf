@@ -1221,7 +1221,8 @@ where
         return Ok(2);
     }
     let baseline = read_csv(&base_path)?;
-    let bm = crate::json::num::fsum(baseline.iter().map(|x| x.block)) / baseline.len().max(1) as f64;
+    let bm =
+        crate::json::num::fsum(baseline.iter().map(|x| x.block)) / baseline.len().max(1) as f64;
     let head10: String = r.head.chars().take(10).collect();
     let base10: String = base_path
         .file_name()

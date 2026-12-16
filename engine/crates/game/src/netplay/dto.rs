@@ -355,7 +355,9 @@ impl RoundSetup {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use galactic::{BattleKind, GcBattle, GcDifficulty, GcMutableState, GcSetup, GcSetupKind, SideController};
+    use galactic::{
+        BattleKind, GcBattle, GcDifficulty, GcMutableState, GcSetup, GcSetupKind, SideController,
+    };
     use manifest::galactic::{MapRef, DEFAULT_SKY_WORLD};
 
     use super::*;

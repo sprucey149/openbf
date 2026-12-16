@@ -79,8 +79,7 @@ pub(super) fn flag_timers(
             let core::sim::FlagStatus::Dropped { timer, .. } = flag.status else {
                 return None;
             };
-            let anchor =
-                flag.current_pos + glam::Vec3::Y * (FLAG_SPHERE[1] + 1.2 * FLAG_SPHERE[3]);
+            let anchor = flag.current_pos + glam::Vec3::Y * (FLAG_SPHERE[1] + 1.2 * FLAG_SPHERE[3]);
             let clip = view_proj * anchor.extend(1.0);
             if clip.w <= 0.0 {
                 return None;
@@ -390,41 +389,37 @@ pub(crate) fn upload_world_marker_assets(
     use std::path::PathBuf;
 
     let mut tex_cache: HashMap<(PathBuf, String), Option<render::TextureHandle>> = HashMap::new();
-    let mut upload_style = |style: Option<game::hud_feed::WorldMarkerStyle>| -> Option<UploadedMarkerStyle> {
-        let s = style?;
-        let key = (s.texture_dir.clone(), s.texture_name.clone());
-        let texture = *tex_cache.entry(key).or_insert_with(|| {
-            game::viewer::upload_texture_file(r, &s.texture_dir, &s.texture_name)
-                .ok()
-                .flatten()
-        });
-        let texture = texture?;
-        let [x0, y0, x1, y1] = s.rect;
-        let [u0, v0, u1, v1] = s.uv;
-        let mesh = r
-            .add_mesh(&render::MeshData {
-                positions: &[
-                    [x0, y0, 0.0],
-                    [x1, y0, 0.0],
-                    [x1, y1, 0.0],
-                    [x0, y1, 0.0],
-                ],
-                normals: &[[0.0, 0.0, 1.0]; 4],
-                uvs: &[[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
-                colors: None,
-                indices: &[0, 1, 2, 0, 2, 3],
+    let mut upload_style =
+        |style: Option<game::hud_feed::WorldMarkerStyle>| -> Option<UploadedMarkerStyle> {
+            let s = style?;
+            let key = (s.texture_dir.clone(), s.texture_name.clone());
+            let texture = *tex_cache.entry(key).or_insert_with(|| {
+                game::viewer::upload_texture_file(r, &s.texture_dir, &s.texture_name)
+                    .ok()
+                    .flatten()
+            });
+            let texture = texture?;
+            let [x0, y0, x1, y1] = s.rect;
+            let [u0, v0, u1, v1] = s.uv;
+            let mesh = r
+                .add_mesh(&render::MeshData {
+                    positions: &[[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]],
+                    normals: &[[0.0, 0.0, 1.0]; 4],
+                    uvs: &[[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+                    colors: None,
+                    indices: &[0, 1, 2, 0, 2, 3],
+                })
+                .ok()?;
+            Some(UploadedMarkerStyle {
+                mesh,
+                texture,
+                color: s.color,
+                friendly: s.friendly,
+                alpha: s.alpha,
+                min_scale: s.min_scale,
+                max_scale: s.max_scale,
             })
-            .ok()?;
-        Some(UploadedMarkerStyle {
-            mesh,
-            texture,
-            color: s.color,
-            friendly: s.friendly,
-            alpha: s.alpha,
-            min_scale: s.min_scale,
-            max_scale: s.max_scale,
-        })
-    };
+        };
 
     let (objective, flag) = match hud_view {
         Some(hv) => {
@@ -504,7 +499,10 @@ pub(crate) fn world_objective_draws(
     world_objective_draws_with_fallback(walk, camera, quad, assets, false)
 }
 
-#[allow(clippy::too_many_arguments, reason = "one marker's camera and scale inputs")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one marker's camera and scale inputs"
+)]
 fn baked_marker_model_and_rgba(
     pos: glam::Vec3,
     camera: &render::Camera,
@@ -531,7 +529,8 @@ fn baked_marker_model_and_rgba(
         s = s * (1.0 - pulse) + 0.9;
     }
     let world_scale = 2.0 * dist.clamp(2.5, 400.0) * (DESKTOP_FOV_Y * 0.5).tan() * s;
-    let tint = marker_tint.unwrap_or_else(|| friendly_color.filter(|_| friendly).unwrap_or(base_color));
+    let tint =
+        marker_tint.unwrap_or_else(|| friendly_color.filter(|_| friendly).unwrap_or(base_color));
     let rgba = [
         srgb_to_linear(tint[0]),
         srgb_to_linear(tint[1]),
@@ -572,7 +571,9 @@ fn world_objective_draws_with_fallback(
             let slot = usize::from(!is_visible);
             let dist = (m.pos - camera.position).length().fmax(1.0);
             let style = if m.objective {
-                assets.objective[slot].as_ref().or(assets.objective[0].as_ref())
+                assets.objective[slot]
+                    .as_ref()
+                    .or(assets.objective[0].as_ref())
             } else {
                 assets.flag[slot].as_ref().or(assets.flag[0].as_ref())
             };
@@ -591,7 +592,12 @@ fn world_objective_draws_with_fallback(
                     m.friendly,
                     m.pulse,
                 );
-                return Some(render::DrawCmd::overlay(style.mesh, style.texture, rgba, model));
+                return Some(render::DrawCmd::overlay(
+                    style.mesh,
+                    style.texture,
+                    rgba,
+                    model,
+                ));
             }
 
             let tex = match assets.fallback {
@@ -707,7 +713,10 @@ mod tests {
         let own = &ctf.flags[usize::from(team)];
         let enemy = &ctf.flags[usize::from(1 - team)];
         assert_eq!(two_flag_marker(&ctf, own, team), None);
-        assert_eq!(two_flag_marker(&ctf, enemy, team), Some((enemy_home, false)));
+        assert_eq!(
+            two_flag_marker(&ctf, enemy, team),
+            Some((enemy_home, false))
+        );
         let mate = walk
             .sim
             .spawn(&core::unit::UnitSpec::trooper(team, enemy_home))

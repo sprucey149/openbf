@@ -584,7 +584,11 @@
 //! columns): reversals, path / net, spacing, team kills, contact, map use.
 //! `BOT_SAMPLES_SECS=<n>` stops the rows after n seconds of the round (the
 //! PS2's samples are 3 to 9 minutes long). It only READS the sim.
-#![allow(clippy::disallowed_methods, clippy::type_complexity, clippy::unnecessary_unwrap)] // a harness, not the LAN sim: f32::max/min allowed (LAN_MULTIPLAYER.md §7)
+#![allow(
+    clippy::disallowed_methods,
+    clippy::type_complexity,
+    clippy::unnecessary_unwrap
+)] // a harness, not the LAN sim: f32::max/min allowed (LAN_MULTIPLAYER.md §7)
 
 use core::sim::PadState;
 use game::walk::WalkSim;
@@ -6336,7 +6340,24 @@ fn run_map(
         // `SWEEP_CTF_TRACE=1`: each post's name by the census's index.
         if std::env::var("SWEEP_CTF_TRACE").as_deref() == Ok("1") {
             for (i, c) in layout.cps.iter().enumerate() {
-                eprintln!("ctftrace {} post cp{i} {} team {} at {:.0},{:.0},{:.0} w {} path {:?}", m.map, c.name, c.team, c.pos.x, c.pos.y, c.pos.z, c.ai_spawn_weight, c.spawn_path.as_ref().and_then(|n| layout.paths.iter().find(|p| p.name.eq_ignore_ascii_case(n))).map(|p| p.nodes.iter().map(|q| (q.pos.x as i32, q.pos.z as i32)).collect::<Vec<_>>()));
+                eprintln!(
+                    "ctftrace {} post cp{i} {} team {} at {:.0},{:.0},{:.0} w {} path {:?}",
+                    m.map,
+                    c.name,
+                    c.team,
+                    c.pos.x,
+                    c.pos.y,
+                    c.pos.z,
+                    c.ai_spawn_weight,
+                    c.spawn_path
+                        .as_ref()
+                        .and_then(|n| layout.paths.iter().find(|p| p.name.eq_ignore_ascii_case(n)))
+                        .map(|p| p
+                            .nodes
+                            .iter()
+                            .map(|q| (q.pos.x as i32, q.pos.z as i32))
+                            .collect::<Vec<_>>())
+                );
             }
         }
     }
@@ -7160,7 +7181,10 @@ fn run_map(
                         }
                         if u.team > 1 {
                             let p = u.soldier.pos;
-                            eprintln!("ctfnative {key} t {t} unit {i} team {} at {:.0},{:.0},{:.0} {:?}", u.team, p.x, p.y, p.z, u.ai.behaviour);
+                            eprintln!(
+                                "ctfnative {key} t {t} unit {i} team {} at {:.0},{:.0},{:.0} {:?}",
+                                u.team, p.x, p.y, p.z, u.ai.behaviour
+                            );
                             continue;
                         }
                         let h = w.sim.handle(i);

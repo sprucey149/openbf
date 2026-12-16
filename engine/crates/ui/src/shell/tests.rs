@@ -1179,7 +1179,11 @@ fn hunt_queues_the_native_matchup_from_the_selected_map() {
         let map = &shell.maps[index];
         assert!(map.runnable(&Mode::Hunt, &side));
         assert!(!map.runnable(&Mode::Hunt, &Side::Era(Era::Cw)));
-        shell.add(MapPick::One(index), mode.clone(), SidePick::One(side.clone()));
+        shell.add(
+            MapPick::One(index),
+            mode.clone(),
+            SidePick::One(side.clone()),
+        );
     }
     shell.focus_command(Cmd::Launch);
     let Some(IaCommand::Launch(playlist)) = shell.step(cross(), 0.0) else {
@@ -1502,13 +1506,18 @@ fn custom_eras_display_expand_and_launch() {
         (Mode::Con, "y" | "q9") => vec![["all".to_owned(), "imp".to_owned()]],
         _ => Vec::new(),
     };
-    let maps = catalog_with_mods_and_eras(&text, &bakes, &missions, &custom_era_missions, &mod_maps);
+    let maps =
+        catalog_with_mods_and_eras(&text, &bakes, &missions, &custom_era_missions, &mod_maps);
     let mut ia = InstantAction::new(
         maps,
         IaTexts::new(&|_, e| e.to_owned()),
         SessionOptions::default(),
     );
-    let idx = ia.maps.iter().position(|m| m.key == "mod_tst__tst").unwrap();
+    let idx = ia
+        .maps
+        .iter()
+        .position(|m| m.key == "mod_tst__tst")
+        .unwrap();
     ia.picked_map = MapPick::One(idx);
     ia.picked_mode = ModePick::One(Mode::Con);
     ia.state = State::Era;
@@ -1530,7 +1539,11 @@ fn custom_eras_display_expand_and_launch() {
     );
 
     // Selecting All Eras expands every era of the map, including custom eras.
-    ia.add(MapPick::One(idx), ModePick::One(Mode::Con), SidePick::AllEras);
+    ia.add(
+        MapPick::One(idx),
+        ModePick::One(Mode::Con),
+        SidePick::AllEras,
+    );
     let launched = ia.launch();
     assert_eq!(launched.len(), 4);
     assert_eq!(

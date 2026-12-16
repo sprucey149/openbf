@@ -38,7 +38,10 @@ fn main() {
                 panic!("OPENBF_EMBED_FFMPEG={}: {e}", path.display());
             });
             println!("cargo:rerun-if-changed={}", canon.display());
-            let lit = canon.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+            let lit = canon
+                .to_string_lossy()
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"");
             format!("pub const EMBEDDED_FFMPEG: Option<&[u8]> = Some(include_bytes!(\"{lit}\"));\n")
         }
         None => "pub const EMBEDDED_FFMPEG: Option<&[u8]> = None;\n".to_owned(),

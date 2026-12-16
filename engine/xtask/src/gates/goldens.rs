@@ -58,7 +58,10 @@ pub fn golden_report(tree: &Path, moved: &[String], outdir: &Path) -> Result<Vec
         if (old.width, old.height) != (new.width, new.height) {
             rows.push([
                 rel.clone(),
-                format!("SIZE ({}, {}) -> ({}, {})", old.width, old.height, new.width, new.height),
+                format!(
+                    "SIZE ({}, {}) -> ({}, {})",
+                    old.width, old.height, new.width, new.height
+                ),
                 e(),
                 e(),
                 e(),
@@ -129,7 +132,12 @@ const GOLDEN_TESTS: [(&str, &str); 7] = [
 
 /// (wrong, note) after a golden run: which core modules the golden tests
 /// link, and whether deps.toml skips any of them (card GSKIP).
-pub fn core_link_check(tree: &Path, target: &Path, groups: &[String], out_file: &Path) -> (Vec<String>, String) {
+pub fn core_link_check(
+    tree: &Path,
+    target: &Path,
+    groups: &[String],
+    out_file: &Path,
+) -> (Vec<String>, String) {
     let Ok(d) = super::toml::load(&tree.join("engine/goldens/deps.toml")) else {
         return (Vec::new(), "deps.toml unreadable".into());
     };
@@ -154,10 +162,17 @@ pub fn core_link_check(tree: &Path, target: &Path, groups: &[String], out_file: 
             .unwrap_or_default();
         bins.sort();
         let Some((_, bin)) = bins.last() else {
-            lines.push(format!("{g}: no test binary under {}/debug/deps", target.display()));
+            lines.push(format!(
+                "{g}: no test binary under {}/debug/deps",
+                target.display()
+            ));
             continue;
         };
-        let out = match Command::new("nm").args(["-C", "--defined-only"]).arg(bin).output() {
+        let out = match Command::new("nm")
+            .args(["-C", "--defined-only"])
+            .arg(bin)
+            .output()
+        {
             Ok(o) => o,
             Err(e) => return (Vec::new(), format!("nm unavailable ({e})")),
         };
@@ -169,7 +184,11 @@ pub fn core_link_check(tree: &Path, target: &Path, groups: &[String], out_file: 
         let shown: Vec<String> = got.iter().map(|(m, n)| format!("{m} {n}")).collect();
         lines.push(format!(
             "{g}: {}",
-            if shown.is_empty() { "none".into() } else { shown.join(", ") }
+            if shown.is_empty() {
+                "none".into()
+            } else {
+                shown.join(", ")
+            }
         ));
         for (m, n) in got {
             *linked.entry(m).or_insert(0) += n;
@@ -179,9 +198,17 @@ pub fn core_link_check(tree: &Path, target: &Path, groups: &[String], out_file: 
     let wrong = skipped_but_linked(&names, &d);
     lines.push(format!(
         "skipped by deps.toml but linked: {}",
-        if wrong.is_empty() { "none".into() } else { wrong.join(", ") }
+        if wrong.is_empty() {
+            "none".into()
+        } else {
+            wrong.join(", ")
+        }
     ));
     let _ = std::fs::write(out_file, lines.join("\n") + "\n");
-    let note = if names.is_empty() { "none".into() } else { names.join(", ") };
+    let note = if names.is_empty() {
+        "none".into()
+    } else {
+        names.join(", ")
+    };
     (wrong, format!("core linked: {note}"))
 }
