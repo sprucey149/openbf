@@ -180,6 +180,7 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
     // far pass and the frame behind it is black, and neither Kamino draws a
     // seabed. A stepped ocean ends on whole cells (`water_anim`); this still
     // plane, which has no eye to pick cells by, is cut per fragment.
+    r.set_water_foam(None);
     let mut water_motion = None;
     let mut speckle = None;
     if let (Some(info), Some(mesh)) = (&scene.manifest.water, &scene.water) {
@@ -237,6 +238,8 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
             }
             None => None,
         };
+        // Enhanced water draws the foam without absorbing a second time.
+        r.set_water_foam(foam);
         let normal_cfg = super::look::normal_water_config(info);
         let mut normals = Vec::new();
         if let Some(n) = normal_cfg {

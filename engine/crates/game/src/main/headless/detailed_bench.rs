@@ -682,7 +682,7 @@ fn price_states(
     // with two pipelined runs, --graphics-tier low against medium.
     let base_look = drawn_look(r, gpu);
     let base_bias = frame.fx.tier_lod_bias;
-    // An `aniso:`, `aa:`, `msaa:`, `soft:`, `px:`, `csm:` or `pcf:` state draws the tier's
+    // An `aniso:`, `aa:`, `msaa:`, `soft:`, `px:`, `csm:`, `pcf:` or `water:` state draws the tier's
     // look, or the run's, at that anisotropy, edge smoothing, sample count,
     // or with soft particles or point lights per pixel on or off.
     let tier_looks: Vec<Option<render::Look>> = states
@@ -728,6 +728,12 @@ fn price_states(
             if let Some(shadow_pcf) = s.1.shadow_pcf {
                 look = Some(render::Look {
                     shadow_pcf,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(water) = s.1.water {
+                look = Some(render::Look {
+                    water,
                     ..look.unwrap_or(base_look)
                 });
             }

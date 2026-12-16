@@ -78,6 +78,21 @@ pub struct Look {
     /// The sun shadow's PCF filter width in texels: 1 (one filtered
     /// compare, Medium's), 3 (2x2 compares) or 5 (4x4 compares).
     pub shadow_pcf: u8,
+    /// How the map's water draws (`water_enhanced.rs`).
+    pub water: Water,
+}
+
+/// A look's water ([`Look::water`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Water {
+    /// As it always has: the PC reflection at half size, the authored
+    /// Fresnel curve, a hard shoreline.
+    #[default]
+    Classic,
+    /// The PC reflection at full size, Schlick Fresnel, a soft shoreline and
+    /// depth absorption from the scene depth (`water_enhanced.rs`). Off on
+    /// OpenGL, where it draws Classic.
+    Enhanced,
 }
 
 /// A look's edge smoothing ([`Look::aa`]).
@@ -121,6 +136,8 @@ impl Default for Look {
             // The near map alone, one filtered tap: cascades are High's and Ultra's.
             shadow_cascades: 1,
             shadow_pcf: 1,
+            // Enhanced water is High's and Ultra's.
+            water: Water::Classic,
         }
     }
 }
@@ -216,6 +233,7 @@ impl Renderer {
         self.prepare_msaa();
         self.prepare_pixel_lights();
         self.prepare_cascades();
+        self.prepare_water();
     }
 
     /// The anisotropy textures are sampled at: the look's, or 1 where the
@@ -262,6 +280,7 @@ impl Renderer {
             msaa: self.msaa(),
             soft_particles: self.soft_particles(),
             pixel_lights: self.pixel_lights(),
+            water: self.water(),
             ..self.look
         }
     }

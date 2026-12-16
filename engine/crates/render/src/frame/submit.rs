@@ -878,10 +878,18 @@ impl Renderer {
         if softness {
             self.prepare_softness(width, height);
         }
+        let full = self.water() == crate::Water::Enhanced;
         let water_targets = reflect_setup.as_ref().map(|_| {
             self.water_reflect
-                .prepare_targets(&self.device, self.format, [width, height])
+                .prepare_targets(&self.device, self.format, [width, height], full)
         });
+        let has_water = (0..draws.len()).any(|i| keep[i] && draws[i].layer == DrawLayer::Water);
+        let mut water_hi = self.water_hi_frame(
+            has_water,
+            view_proj,
+            [width, height],
+            water_targets.as_ref(),
+        );
 
         // Acquire the frame's color view.
         let acquire = std::time::Instant::now();
@@ -1335,11 +1343,20 @@ impl Renderer {
                     );
                 let need_refract_copy =
                     is_water_normal && !water_scene_copied && water_targets.is_some();
-                if water_display != water_display_active || need_refract_copy {
+                let need_depth_copy =
+                    d.layer == DrawLayer::Water && Self::water_hi_needs_copy(water_hi.as_ref());
+                if water_display != water_display_active || need_refract_copy || need_depth_copy {
                     if let Some(l) = section.take() {
                         mark(&mut timer, &mut pass, l);
                     }
                     drop(pass);
+                    if let Some(hi) = water_hi.as_mut().filter(|_| need_depth_copy) {
+                        if self.water_hi_copy(&mut encoder, hi, depth_view) {
+                            if let Some(t) = &mut timer {
+                                t.mark(&mut encoder, "water depth copy");
+                            }
+                        }
+                    }
                     if need_refract_copy {
                         if let Some(wt) = &water_targets {
                             let src = Self::msaa_copy_source(
@@ -1410,12 +1427,19 @@ impl Renderer {
                         bound_layer = Some((DrawLayer::Spec, false, may_discard));
                     }
                 } else if bound_layer != Some((d.layer, is_water_normal, may_discard)) {
-                    if is_water_normal {
+                    let hi_normal = water_hi.as_ref().and_then(|h| h.normal(samples));
+                    if let (true, Some((pipe, group))) = (is_water_normal, hi_normal) {
+                        pass.set_pipeline(pipe);
+                        pass.set_bind_group(2, &self.palette_bg, &[0]);
+                        pass.set_bind_group(3, group, &[]);
+                    } else if is_water_normal {
                         if let Some(wt) = &water_targets {
                             pass.set_pipeline(self.water_reflect.pipeline_for(samples));
                             pass.set_bind_group(2, &self.palette_bg, &[0]);
                             pass.set_bind_group(3, &wt.bg, &[]);
                         }
+                    } else if let (DrawLayer::Water, Some(hi)) = (d.layer, &water_hi) {
+                        pass.set_pipeline(hi.flat(samples, may_discard));
                     } else {
                         let clean = &self.world.no_discard;
                         pass.set_pipeline(match (d.layer, fade) {
@@ -1445,6 +1469,10 @@ impl Renderer {
                         });
                     }
                     bound_layer = Some((d.layer, is_water_normal, may_discard));
+                }
+                // Enhanced flat water: the foam layer's group absorbs nothing.
+                if let (DrawLayer::Water, false, Some(hi)) = (d.layer, is_water_normal, &water_hi) {
+                    pass.set_bind_group(2, hi.flat_group(self.is_water_foam(d.texture)), &[]);
                 }
                 pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
                 draw_mesh(

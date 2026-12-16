@@ -115,6 +115,7 @@ pub enum Step {
     PixelLights(bool),
     ShadowCascades(u8),
     ShadowPcf(u8),
+    Water(render::Water),
 }
 
 impl Step {
@@ -133,6 +134,7 @@ impl Step {
             Step::PixelLights(on) => look.pixel_lights = on,
             Step::ShadowCascades(n) => look.shadow_cascades = n,
             Step::ShadowPcf(n) => look.shadow_pcf = n,
+            Step::Water(w) => look.water = w,
         }
     }
 }
@@ -221,6 +223,10 @@ pub const SHIPPED: &str = r#"
                 // tier:high~pcf:1 on the couch PC, kas2 XL 1 and 4 views.
                 shadow_cascades: 2,
                 shadow_pcf: 3,
+                // Full-size reflection, Schlick Fresnel, soft shoreline and depth
+                // absorption. OURS, PROVISIONAL, measure: tier:high against
+                // tier:high~water:classic on the couch PC, bf2_nab2 Xbox bake.
+                water: Enhanced,
             ),
             // Its own extras first, the costliest first (MSAA), then Medium's
             // steps down to Low's look. Point lights per pixel go next: about
@@ -228,12 +234,16 @@ pub const SHIPPED: &str = r#"
             // when it clocks down), as much as FXAA there. Soft particles go after
             // FXAA: they cost only where sprites cover the screen. Then PCF 3
             // (about 1.3 ms on the iGPU) and then the far cascade (about 0.75
-            // ms) go after point lights (issue #198 card: cost).
+            // ms) go after point lights. Then Enhanced water, before FXAA: 0.4
+            // to 1.6 ms on the iGPU at 1 sample on a water map (the full-size
+            // reflection is most of it), nothing on a map without water
+            // (issue #198 card: cost).
             ladder: [
                 Msaa(1),
                 PixelLights(false),
                 ShadowPcf(1),
                 ShadowCascades(1),
+                Water(Classic),
                 Aa(Off),
                 SoftParticles(false),
                 Anisotropy(4),
@@ -259,6 +269,7 @@ pub const SHIPPED: &str = r#"
                 // measure: tier:ultra against tier:ultra~csm:2 at 1440p.
                 shadow_cascades: 3,
                 shadow_pcf: 5,
+                water: Enhanced,
             ),
             ladder: [
                 Msaa(1),
@@ -267,6 +278,7 @@ pub const SHIPPED: &str = r#"
                 ShadowPcf(3),
                 ShadowPcf(1),
                 ShadowCascades(1),
+                Water(Classic),
                 Aa(Off),
                 SoftParticles(false),
                 Anisotropy(8),
@@ -551,6 +563,7 @@ mod tests {
                 pixel_lights: false,
                 shadow_cascades: 1,
                 shadow_pcf: 1,
+                water: render::Water::Classic,
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
@@ -609,6 +622,7 @@ mod tests {
                     pixel_lights: true,
                     shadow_cascades: t.base(tier).shadow_cascades,
                     shadow_pcf: t.base(tier).shadow_pcf,
+                    water: render::Water::Enhanced,
                     ..Look::default()
                 },
                 "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades"
@@ -631,13 +645,15 @@ mod tests {
         assert!(!high(2).pixel_lights, "then point lights per pixel");
         assert_eq!(high(3).shadow_pcf, 1, "then the shadow filter");
         assert_eq!(high(4).shadow_cascades, 1, "then the far cascade");
-        assert_eq!(high(5).aa, render::Aa::Off, "then FXAA");
-        assert!(!high(6).soft_particles, "then soft particles");
+        assert_eq!(high(4).water, render::Water::Enhanced);
+        assert_eq!(high(5).water, render::Water::Classic, "then Enhanced water");
+        assert_eq!(high(6).aa, render::Aa::Off, "then FXAA");
+        assert!(!high(7).soft_particles, "then soft particles");
         let medium_one = t.look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 1);
         assert_eq!(
-            high(7),
+            high(8),
             medium_one,
-            "High seven steps down is Medium one down"
+            "High eight steps down is Medium one down"
         );
         let ultra = |down| {
             t.look(
@@ -646,12 +662,13 @@ mod tests {
                 down,
             )
         };
-        let a: Vec<_> = (0..11)
+        let a: Vec<_> = (0..12)
             .map(|d| {
                 let l = ultra(d);
                 let shadows = (l.shadow_cascades, l.shadow_pcf);
                 (
                     l.msaa,
+                    l.water == render::Water::Enhanced,
                     l.aa,
                     l.soft_particles,
                     l.pixel_lights,
@@ -664,17 +681,18 @@ mod tests {
         assert_eq!(
             a,
             [
-                (4, Fxaa, true, true, (3, 5), 16),
-                (1, Fxaa, true, true, (3, 5), 16),
-                (1, Fxaa, true, false, (3, 5), 16),
-                (1, Fxaa, true, false, (2, 5), 16),
-                (1, Fxaa, true, false, (2, 3), 16),
-                (1, Fxaa, true, false, (2, 1), 16),
-                (1, Fxaa, true, false, (1, 1), 16),
-                (1, Off, true, false, (1, 1), 16),
-                (1, Off, false, false, (1, 1), 16),
-                (1, Off, false, false, (1, 1), 8),
-                (1, Off, false, false, (1, 1), 4)
+                (4, true, Fxaa, true, true, (3, 5), 16),
+                (1, true, Fxaa, true, true, (3, 5), 16),
+                (1, true, Fxaa, true, false, (3, 5), 16),
+                (1, true, Fxaa, true, false, (2, 5), 16),
+                (1, true, Fxaa, true, false, (2, 3), 16),
+                (1, true, Fxaa, true, false, (2, 1), 16),
+                (1, true, Fxaa, true, false, (1, 1), 16),
+                (1, false, Fxaa, true, false, (1, 1), 16),
+                (1, false, Off, true, false, (1, 1), 16),
+                (1, false, Off, false, false, (1, 1), 16),
+                (1, false, Off, false, false, (1, 1), 8),
+                (1, false, Off, false, false, (1, 1), 4)
             ]
         );
     }
@@ -699,8 +717,8 @@ mod tests {
             // cascade and filter steps before.
             let down = match tier {
                 GraphicsTier::Medium => 1,
-                GraphicsTier::High => 5,
-                _ => 7,
+                GraphicsTier::High => 6,
+                _ => 8,
             };
             assert_eq!(
                 t.look(tier, Overrides::of(tier), down - 1).aa,
@@ -727,7 +745,7 @@ mod tests {
     }
 
     /// Soft particles on High and Ultra only, dropped after FXAA (which goes
-    /// after MSAA and point lights per pixel).
+    /// after MSAA, point lights per pixel, the shadow steps and the water).
     #[test]
     fn soft_particles_on_high_and_ultra_only() {
         let t = TierTable::shipped();
@@ -736,10 +754,38 @@ mod tests {
             .map(|&tier| t.base(tier).soft_particles)
             .collect();
         assert_eq!(s, [false, false, true, true]);
-        for (tier, at) in [(GraphicsTier::High, 6), (GraphicsTier::Ultra, 8)] {
+        for (tier, at) in [(GraphicsTier::High, 7), (GraphicsTier::Ultra, 9)] {
             let o = Overrides::of(tier);
             assert!(t.look(tier, o, at - 1).soft_particles, "{tier:?}");
             assert!(!t.look(tier, o, at).soft_particles, "{tier:?}");
+        }
+    }
+
+    /// Enhanced water on High and Ultra only, dropped after the shadow steps
+    /// and before FXAA.
+    #[test]
+    fn enhanced_water_on_high_and_ultra_only() {
+        use render::Water::{Classic, Enhanced};
+        let t = TierTable::shipped();
+        let w: Vec<render::Water> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).water)
+            .collect();
+        assert_eq!(w, [Classic, Classic, Enhanced, Enhanced]);
+        for (tier, at) in [(GraphicsTier::High, 5), (GraphicsTier::Ultra, 7)] {
+            let o = Overrides::of(tier);
+            let before = t.look(tier, o, at - 1);
+            let after = t.look(tier, o, at);
+            assert_eq!(
+                (before.water, before.shadow_cascades),
+                (Enhanced, 1),
+                "{tier:?}"
+            );
+            assert_eq!(
+                (after.water, after.aa),
+                (Classic, render::Aa::Fxaa),
+                "{tier:?}"
+            );
         }
     }
 

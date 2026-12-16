@@ -108,6 +108,7 @@ mod terrain_light;
 mod texture;
 mod underwater;
 mod visor;
+mod water_enhanced;
 mod water_reflect;
 mod world_pipelines;
 mod world_scale;
@@ -137,7 +138,7 @@ pub use lighting::{
     decode as srgb_decode, encode as srgb_encode, light_sum, CharacterLightRegion,
     CharacterLightVolume, DirLight, FarFade, Fog, Lighting, WaterDiffuse, WaterShading,
 };
-pub use look::{Aa, Look};
+pub use look::{Aa, Look, Water};
 pub use mesh::{
     MeshData, MeshHandle, SkinnedMeshData, SkinnedMeshHandle, SkinnedVertex, Vertex, MAX_JOINTS,
 };
@@ -411,6 +412,13 @@ pub struct Renderer {
     soft_refused: bool,
     /// The globals layout, kept for the soft particle pipelines.
     globals_bgl_soft: wgpu::BindGroupLayout,
+    /// Enhanced water's pipelines and targets, made when a look first asks
+    /// for it (`water_enhanced.rs`); refused once where it cannot draw.
+    water_hi: Option<water_enhanced::State>,
+    water_hi_refused: bool,
+    /// The texture of the ocean foam layer drawn over the water, which
+    /// Enhanced water draws without absorption ([`Renderer::set_water_foam`]).
+    water_foam: Option<TextureHandle>,
     /// PC BF2's underwater tint (`underwater.rs`): its pipelines and this
     /// frame's level and colour ([`Renderer::set_underwater`]).
     underwater: underwater::UnderwaterState,
@@ -521,6 +529,7 @@ impl Renderer {
         self.sun_shadow = None;
         self.atmosphere_time = None;
         self.lightning = None;
+        self.water_foam = None;
         self.set_sky(Vec::new());
         self.set_stars(None, 0);
         self.set_grass(Vec::new(), Vec::new());

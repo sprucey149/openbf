@@ -868,3 +868,145 @@ fn look_high_pixel_lights_differ_and_medium_is_exact_after() {
     );
     assert!(best.1 > 0, "point lights per pixel draw differently");
 }
+
+/// Issue #198: Enhanced water on a real map, High against Medium, at a steep
+/// and a grazing eye over the first water triangle. High's water draws
+/// differently from High with Classic water, the frames raise no validation
+/// error (wgpu panics on one), and Medium after High is byte-exact. Returns
+/// whether the map drew the PC reflection. `OPENBF_WATER_CAPTURE=<dir>` keeps
+/// the frames.
+fn enhanced_water_on(dir: &std::path::Path) -> bool {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let scene = crate::assets::load_scene(dir).unwrap();
+    let mesh = scene.water.as_ref().expect("a water map");
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let tris = mesh.indices.len() / 3;
+    let camera_at = |centre: Vec3, offset: Vec3| render::Camera {
+        position: centre + offset,
+        yaw: offset.x.atan2(offset.z),
+        pitch: (-offset.y / offset.length()).asin(),
+        ..Default::default()
+    };
+    // The water triangle (of 32 spread over the mesh) whose steep view shows
+    // the most water: water over terrain, not under it.
+    let mut best = (0usize, Vec3::ZERO);
+    for k in 0..32 {
+        let t = k * tris / 32;
+        let centre = mesh.indices[t * 3..t * 3 + 3]
+            .iter()
+            .map(|&i| Vec3::from(mesh.positions[i as usize]))
+            .sum::<Vec3>()
+            / 3.0;
+        gpu.animate_water(&mut r, 0.0, centre).unwrap();
+        let camera = camera_at(centre, Vec3::new(0.0, 6.0, 4.0));
+        let dry: Vec<_> = gpu
+            .draws
+            .iter()
+            .filter(|d| d.layer != render::DrawLayer::Water)
+            .copied()
+            .collect();
+        let mut shot = |draws: &[render::DrawCmd]| {
+            r.render_frame(&camera, draws, &[], gpu.clear, None)
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let (wet, dry) = (shot(&gpu.draws), shot(&dry));
+        let shown = wet
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dry.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        if shown > best.0 {
+            best = (shown, centre);
+        }
+    }
+    let centre = best.1;
+    eprintln!("water view at {centre}: {} pixels show water", best.0);
+    assert!(best.0 > 640 * 480 / 10, "a view with water ({})", best.0);
+    gpu.animate_water(&mut r, 0.0, centre).unwrap();
+    let normal = gpu
+        .draws
+        .iter()
+        .any(|d| d.light == render::LightPath::WaterNormal);
+    let high = table().look(GraphicsTier::High, Overrides::of(GraphicsTier::High), 0);
+    let medium = table().look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 0);
+    assert_eq!(high.water, render::Water::Enhanced);
+    let classic = render::Look {
+        water: render::Water::Classic,
+        ..high
+    };
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    for (view, offset) in [
+        ("steep", Vec3::new(0.0, 6.0, 4.0)),
+        ("grazing", Vec3::new(0.0, 1.5, 14.0)),
+    ] {
+        let camera = camera_at(centre, offset);
+        let mut frame = |r: &mut Renderer, look: &render::Look| {
+            gpu.apply_look(r, look);
+            r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let before = frame(&mut r, &medium);
+        let enhanced = frame(&mut r, &high);
+        assert_eq!(r.water(), render::Water::Enhanced, "{name}: drawn");
+        let full = r.water_reflect_size();
+        let plain = frame(&mut r, &classic);
+        let back = frame(&mut r, &medium);
+        assert!(before == back, "{name} {view}: Medium is exact after High");
+        if let Some(out) = std::env::var_os("OPENBF_WATER_CAPTURE") {
+            for (tag, rgba) in [
+                ("medium", &before),
+                ("high", &enhanced),
+                ("high-classic", &plain),
+            ] {
+                let png = render::encode_png(rgba, 640, 480).unwrap();
+                let path = std::path::Path::new(&out).join(format!("{name}-{view}-{tag}.png"));
+                std::fs::write(path, png).unwrap();
+            }
+        }
+        let moved = enhanced
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(plain.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!(
+            "{name} {view}: Enhanced against Classic water at High: {moved} of {} pixels; \
+             PC reflection {normal}, its size at High {full:?}",
+            640 * 480
+        );
+        assert!(moved > 0, "{name} {view}: Enhanced water draws differently");
+        if normal {
+            assert_eq!(full, Some([640, 480]), "{name}: full-size reflection");
+        }
+    }
+    normal
+}
+
+/// PS2 bakes: flat water without the PC reflection.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Dagobah, BF2 Naboo and BF1 Kashyyyk bakes"]
+fn look_high_enhanced_water_on_ps2_bakes() {
+    let root = crate::assets::baked_root();
+    for map in ["bf2_dag1", "bf2_nab2", "bf1_kas2"] {
+        assert!(!enhanced_water_on(&root.join(map)), "{map}: flat water");
+    }
+}
+
+/// An Xbox bake with the normal-mapped water and its planar reflection (the
+/// PC path): `OPENBF_WATER_REFLECT_BAKE=<map dir>`, for example
+/// `bake xbox <data root> <out> --maps bf2_dag1 --allow-gameplay-drift`.
+#[test]
+#[ignore = "requires a GPU adapter and OPENBF_WATER_REFLECT_BAKE"]
+fn look_high_enhanced_water_on_a_reflection_bake() {
+    let dir = std::env::var_os("OPENBF_WATER_REFLECT_BAKE").expect("OPENBF_WATER_REFLECT_BAKE");
+    assert!(
+        enhanced_water_on(std::path::Path::new(&dir)),
+        "the PC reflection drew"
+    );
+}

@@ -18,14 +18,21 @@ use crate::mesh::Instance;
 use crate::pipelines::PipelineDesc;
 use crate::{Camera, DrawCmd, DrawLayer, Globals, LightPath, Renderer, SkyShell};
 
-/// Non-sRGB `@group(3)` targets plus cached per-size render/copy views.
+/// Non-sRGB `@group(3)` targets plus cached per-size render/copy views. The
+/// reflection is half the view's size, or the full size for Enhanced water
+/// (`water_enhanced.rs`).
 #[derive(Clone)]
 pub(crate) struct WaterTargets {
     pub size: [u32; 2],
+    /// The reflection target's size.
+    pub reflect_size: [u32; 2],
     pub scene_tex: wgpu::Texture,
     reflect_tex: wgpu::Texture,
     pub reflect_view: wgpu::TextureView,
     pub reflect_depth: wgpu::TextureView,
+    /// The non-sRGB views the surface samples (bindings 3 and 4).
+    pub scene_view: wgpu::TextureView,
+    pub reflect_sample_view: wgpu::TextureView,
     pub bg: wgpu::BindGroup,
 }
 
@@ -47,6 +54,8 @@ pub(crate) struct WaterReflectState {
     pub reflect_globals_bg: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     targets: Vec<WaterTargets>,
+    /// The reflection size the last frame drew (tests read it).
+    pub last_reflect_size: Option<[u32; 2]>,
 }
 
 /// Prepared planar reflection draw list and mirrored GPU instances for one frame.
@@ -156,6 +165,7 @@ impl WaterReflectState {
             reflect_globals_bg,
             sampler,
             targets: Vec::new(),
+            last_reflect_size: None,
         }
     }
 
@@ -184,13 +194,40 @@ impl WaterReflectState {
         self.targets.clear();
     }
 
+    /// What the surface pipeline draws into: its colour format and whether
+    /// it takes the display entry point.
+    pub fn surface_target(&self) -> (wgpu::TextureFormat, bool) {
+        (self.source.3, self.source.2 == "fs_water_normal_display")
+    }
+
+    /// The surface's sampler (binding 5).
+    pub fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
+    /// The reflection's size for a view of `size`: half, or the full size
+    /// when `full` (Enhanced water).
+    pub fn reflect_size(size: [u32; 2], full: bool) -> [u32; 2] {
+        match full {
+            true => [size[0].max(1), size[1].max(1)],
+            false => [(size[0] / 2).max(1), (size[1] / 2).max(1)],
+        }
+    }
+
     pub fn prepare_targets(
         &mut self,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         size: [u32; 2],
+        full: bool,
     ) -> WaterTargets {
-        if let Some(t) = self.targets.iter().find(|t| t.size == size) {
+        let [rw, rh] = Self::reflect_size(size, full);
+        self.last_reflect_size = Some([rw, rh]);
+        if let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| t.size == size && t.reflect_size == [rw, rh])
+        {
             return t.clone();
         }
         if self.targets.len() >= 4 {
@@ -210,8 +247,6 @@ impl WaterReflectState {
             ..Default::default()
         });
 
-        let rw = (size[0] / 2).max(1);
-        let rh = (size[1] / 2).max(1);
         let reflect_tex = crate::resources::texture_2d(
             device,
             "water reflection",
@@ -240,10 +275,13 @@ impl WaterReflectState {
         );
         let target = WaterTargets {
             size,
+            reflect_size: [rw, rh],
             scene_tex,
             reflect_tex,
             reflect_view,
             reflect_depth,
+            scene_view,
+            reflect_sample_view,
             bg,
         };
         let _ = &target.reflect_tex;

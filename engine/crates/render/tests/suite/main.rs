@@ -33,5 +33,6 @@ mod sun_flare;
 mod underwater;
 mod uv_scroll;
 mod views;
+mod water_enhanced;
 mod water_pass;
 mod world_scale;

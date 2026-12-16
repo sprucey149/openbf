@@ -64,6 +64,9 @@ pub struct FrameAb {
     pub shadow_cascades: Option<u8>,
     /// The sun shadow's PCF width this frame (`pcf:1`, `pcf:3`, `pcf:5`).
     pub shadow_pcf: Option<u8>,
+    /// The water this frame (`water:classic`, `water:enhanced`), over the
+    /// tier's look or the run's own. Applied by the bench like `tier`.
+    pub water: Option<crate::Water>,
 }
 
 /// The graphics tiers a `tier:` state can name (issue #198), lower case. The
@@ -72,8 +75,8 @@ pub const TIER_NAMES: [&str; 4] = ["low", "medium", "high", "ultra"];
 
 impl FrameAb {
     /// A state by name: `base`, `no:<section>`, `order:<order>`, `discard:on`,
-    /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, `aniso:<n>`, `aa:<off|fxaa>`, `msaa:<1|4>`, `soft:<on|off>`, `px:<on|off>`, `csm:<1-3>`, `pcf:<1|3|5>`, or several
-    /// joined by `~`.
+    /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, `aniso:<n>`, `aa:<off|fxaa>`, `msaa:<1|4>`, `soft:<on|off>`, `px:<on|off>`, `csm:<1-3>`, `pcf:<1|3|5>`,
+    /// `water:<classic|enhanced>`, or several joined by `~`.
     ///
     /// `tier:<name>` (low, medium, high, ultra; any case) draws the frame in
     /// that graphics tier's look, with the tier's own values for the
@@ -164,6 +167,13 @@ impl FrameAb {
                     "3" => 3,
                     "5" => 5,
                     _ => return Err(format!("no PCF width {n:?}")),
+                });
+            }
+            Some(("water", w)) => {
+                ab.water = Some(match w {
+                    "classic" => crate::Water::Classic,
+                    "enhanced" => crate::Water::Enhanced,
+                    _ => return Err(format!("no water look {w:?}")),
                 });
             }
             Some(("scale", fraction)) => {
@@ -262,6 +272,16 @@ mod tests {
         assert_eq!((c.shadow_cascades, c.shadow_pcf), (Some(1), Some(1)));
         assert!(FrameAb::parse("csm:4").is_err());
         assert!(FrameAb::parse("pcf:2").is_err());
+        let w = FrameAb::parse("tier:high~water:classic").unwrap();
+        assert_eq!(
+            (w.tier, w.water),
+            (Some("high"), Some(crate::Water::Classic))
+        );
+        assert_eq!(
+            FrameAb::parse("water:enhanced").unwrap().water,
+            Some(crate::Water::Enhanced)
+        );
+        assert!(FrameAb::parse("water:on").is_err());
         let own = FrameAb::parse("scale:0.5~tier:low").unwrap().or_scale(0.75);
         assert_eq!(own.world_scale, Some(0.5));
         for bad in [
