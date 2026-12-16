@@ -746,6 +746,7 @@ impl Sim {
             &pad,
             None,
             if space { at } else { wanted },
+            None,
         );
         if !unlimited {
             p.shots += self.events[before..]

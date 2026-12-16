@@ -33,7 +33,7 @@ fn flyer_salvo_uses_each_authored_muzzle() {
     vehicle.kind = VehicleKind::Flyer;
     vehicle.flyer.phase = crate::vehicle::flyer::FlightPhase::Flying;
     assert!(sim.seat_unit(pilot, h, 0));
-    sim.seat_gun(pilot.index as usize, &pad(buttons::FIRE));
+    sim.seat_gun(pilot.index as usize, &pad(buttons::FIRE), &sim.skill_rows());
     let origins: Vec<_> = sim
         .events
         .iter()
@@ -80,7 +80,7 @@ fn flyer_region_overlap_distinguishes_firing_from_landing() {
             sim.flyer_region_coverage(sim.vehicle(h).unwrap()),
             (overlap, inside)
         );
-        sim.seat_gun(pilot.index as usize, &pad(buttons::FIRE));
+        sim.seat_gun(pilot.index as usize, &pad(buttons::FIRE), &sim.skill_rows());
         assert_eq!(
             sim.events.iter().any(|e| matches!(e, Event::Shot { .. })),
             !overlap
@@ -103,7 +103,7 @@ fn flyer_pilot_looks_along_untilted_body_without_accumulating_stick_or_mouse_pit
         ..PadState::default()
     };
     for _ in 0..10 {
-        sim.seat_gun(pilot.index as usize, &pad);
+        sim.seat_gun(pilot.index as usize, &pad, &sim.skill_rows());
     }
     let v = sim.vehicle(h).unwrap();
     let look = v.guns[0].as_ref().unwrap().look;
@@ -138,7 +138,7 @@ fn flyer_pilot_and_gunner_fire_only_in_flight_outside_bf2_landing_regions() {
                             .push(crate::region::Region::sphere(Vec3::ZERO, 50.0));
                     }
                     assert!(sim.seat_unit(pilot, h, seat));
-                    sim.seat_gun(pilot.index as usize, &pad(buttons::FIRE));
+                    sim.seat_gun(pilot.index as usize, &pad(buttons::FIRE), &sim.skill_rows());
                     let fired = sim.events.iter().any(|e| matches!(e, Event::Shot { .. }));
                     assert_eq!(
                         fired,
@@ -1145,7 +1145,11 @@ fn a_mounted_harpoon_latches_and_releases_on_range_or_owner_loss() {
         (sim, player, craft, target)
     };
     let (mut sim, player, craft, target) = setup();
-    sim.seat_gun(player.index as usize, &pad(buttons::FIRE));
+    sim.seat_gun(
+        player.index as usize,
+        &pad(buttons::FIRE),
+        &sim.skill_rows(),
+    );
     assert_eq!(sim.tow_cables.len(), 1);
     assert!(sim.bolts.is_empty());
     sim.fly_tow_cables(crate::TICK_DT);
@@ -1166,13 +1170,21 @@ fn a_mounted_harpoon_latches_and_releases_on_range_or_owner_loss() {
     assert_eq!(sim.vehicle(target).unwrap().health.cur, 1000.0);
 
     let (mut sim, player, _, _) = setup();
-    sim.seat_gun(player.index as usize, &pad(buttons::FIRE));
+    sim.seat_gun(
+        player.index as usize,
+        &pad(buttons::FIRE),
+        &sim.skill_rows(),
+    );
     sim.unseat_unit(player);
     sim.fly_tow_cables(crate::TICK_DT);
     assert!(sim.tow_cables.is_empty(), "the firing seat was left");
 
     let (mut sim, player, _, target) = setup();
-    sim.seat_gun(player.index as usize, &pad(buttons::FIRE));
+    sim.seat_gun(
+        player.index as usize,
+        &pad(buttons::FIRE),
+        &sim.skill_rows(),
+    );
     for _ in 0..2 {
         sim.fly_tow_cables(crate::TICK_DT);
     }
@@ -1252,7 +1264,11 @@ fn live_tow_holds_its_firing_seat_until_the_cable_leaves() {
         initial_length: 60.0,
         length: 60.0,
     });
-    sim.seat_gun(player.index as usize, &pad(buttons::FIRE));
+    sim.seat_gun(
+        player.index as usize,
+        &pad(buttons::FIRE),
+        &sim.skill_rows(),
+    );
     assert_eq!(sim.tow_cables.len(), 1);
     sim.switch_pass(&[pad(buttons::SWITCH_WEAPON)]);
     assert_eq!(sim.unit(player).unwrap().mount.unwrap().seat, 1);

@@ -376,7 +376,13 @@ impl Sim {
     /// Step 4, for a rider: move its seat's look and aimer and fire the
     /// seat's weapons (FIRE the first, SECONDARY_FIRE the second). A bot's
     /// pad is its think's (`ai::gunner`).
-    pub(super) fn seat_gun(&mut self, i: usize, p: &PadState) {
+    /// `rows` are the teams' tiers ([`Sim::skill_rows`]), read once per pass.
+    pub(super) fn seat_gun(
+        &mut self,
+        i: usize,
+        p: &PadState,
+        rows: &[crate::skill::Difficulty; 4],
+    ) {
         let ai = match self.units[i].controller {
             Controller::Player { .. } => false,
             Controller::Ai => true,
@@ -401,11 +407,14 @@ impl Sim {
             let tow = self.weapon_classes.get(class)?.ordnance.tow?;
             self.tow_leg_aim(h, &self.seat_look(h)?, tow)
         });
-        self.drive_seat_gun(m, g, p, Some(i), bot_aim);
+        // On foot's D9 spread multiplier for a bot (step 4).
+        let spread = ai.then(|| self.skill_with(&self.units[i], rows).spread_mult);
+        self.drive_seat_gun(m, g, p, Some(i), bot_aim, spread);
     }
 
     /// Shared mounted weapon path: an occupied seat or a self-piloted building.
     /// An autonomous gun has no soldier and credits no fabricated player.
+    /// `ai_spread_mult` is a bot driver's skill spread, None for anyone else.
     pub(super) fn drive_seat_gun(
         &mut self,
         m: crate::vehicle::Mount,
@@ -413,6 +422,7 @@ impl Sim {
         p: &PadState,
         driver: Option<usize>,
         bot_aim: Option<Vec3>,
+        ai_spread_mult: Option<f32>,
     ) {
         let h = driver.map_or(
             UnitHandle {
@@ -563,10 +573,6 @@ impl Sim {
         });
         let (infinite_cheat, no_reload_cheat) =
             driver.map_or((false, false), |i| self.ammo_cheats(i));
-        // On foot's D9 spread multiplier and the fairness record (step 4).
-        let ai_spread_mult = driver
-            .filter(|_| ai)
-            .map(|i| self.skill_of(&self.units[i]).spread_mult);
         let free_burst = g.pilot && self.vehicles[vi].flyer.ai.fire_held;
         let armed_target = g
             .pilot

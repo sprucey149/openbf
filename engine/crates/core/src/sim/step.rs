@@ -1,11 +1,13 @@
 //! [`Sim::step`] itself — one fixed tick, in the order `sim.rs`'s module
 //! header lists — and `separate_units`, its step 3b. The helpers the other
 //! stages call live with the feature they serve (`spawn`, `input`, `combat`,
-//! `round`). WGCAL/WGOUT publish BF1 wait-start and first routed departure calls after all
-//! AI write-backs, before use/entry and movement. The movement (unit separation, the A.4 step, the wall pass),
-//! stamina cheat, AI fire (D9's spread multiplier, the fairness rule) and a
-//! human's shot (card AIMA, `re-aim-assist.md` §10.2: from the fire point at
-//! what the aim ray hits, `Sim::aim_hit`) live here. Their tests are in
+//! `round`). The tick's larger phases are in sibling files, called in the
+//! same order: the thinks and their write-back (`step/think.rs`; WGCAL/WGOUT
+//! publish BF1 wait-start and departure calls after all AI write-backs), each
+//! unit's movement and wall pass (`step/movement.rs`), and the fire with the
+//! AI's spread multiplier and the fairness rule (`step/fire.rs`). A human's
+//! shot (card AIMA, `re-aim-assist.md` §10.2: from the fire point at what the
+//! aim ray hits, `Sim::aim_hit`) is in `step/aim.rs`. Their tests are in
 //! `step/tests.rs` and `step/tests/`.
 
 use super::input::{buttons, PadState};
@@ -13,36 +15,20 @@ use super::state::{Call, DeathCause, Event, Sim};
 use crate::ai;
 use crate::collision::{Capsule, AIR_STEP, STEP_HEIGHT};
 use crate::fmath::FloatExt;
-use crate::soldier::{GroundRules, Stance};
+use crate::soldier::Stance;
 use crate::unit::Controller;
-use crate::weapon::FireInput;
 use crate::{TICK_DT, TICK_HZ};
 use glam::Vec3;
 
 mod aim;
+mod fire;
+mod movement;
+mod think;
 #[cfg(test)]
 pub use aim::SCOPE_AIM_LENGTH;
+pub(super) use think::TickScratch;
 
 const FLYER_OWN_DECAY: f32 = 0.5;
-
-/// The Endurance award on a soldier's constants for this tick: every
-/// refill rate x1.5, a drain as it was (B2:160231 multiplies only a rate of
-/// 0 or more; the sprint drain is negative there).
-fn endurance(c: &mut crate::soldier::SoldierConstants) {
-    let up = super::awards::endurance_rate;
-    c.energy_restore = up(c.energy_restore);
-    c.energy_restore_idle = up(c.energy_restore_idle);
-    c.energy_override = c.energy_override.map(up);
-}
-
-/// Scale positive stamina refill rates by `scale` (`energy_boost` team bonus);
-/// negative drains (sprint) stay untouched.
-fn scale_energy_restore(c: &mut crate::soldier::SoldierConstants, scale: f32) {
-    let up = |rate: f32| if rate >= 0.0 { rate * scale } else { rate };
-    c.energy_restore = up(c.energy_restore);
-    c.energy_restore_idle = up(c.energy_restore_idle);
-    c.energy_override = c.energy_override.map(up);
-}
 
 fn resolve_soldier_walls(
     collision: &crate::collision::CollisionWorld,
@@ -383,24 +369,26 @@ impl Sim {
     fn separate_units(&mut self) {
         let separation_wall = self.nav.as_ref().and_then(|g| g.separation_wall);
         let separation_sweep = self.nav.as_ref().and_then(|g| g.separation_sweep);
-        let n = self.units.len();
-        for i in 0..n {
-            if !self.units[i].alive || self.units[i].mount.is_some() {
-                continue;
-            }
-            for j in i + 1..n {
-                if !self.units[j].alive || self.units[j].mount.is_some() {
-                    continue;
-                }
-                let (pi, pj) = (self.units[i].soldier.pos, self.units[j].soldier.pos);
-                let min_d = self.units[i].separation_radius() + self.units[j].separation_radius();
+        // The pushable units in index order, read once: (index, position,
+        // radius, unpushed). A push writes its position here and to the unit.
+        let mut near: Vec<(usize, Vec3, f32, bool)> = self
+            .units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.alive && u.mount.is_none())
+            .map(|(i, u)| (i, u.soldier.pos, u.separation_radius(), u.unpushed()))
+            .collect();
+        for a in 0..near.len() {
+            for b in a + 1..near.len() {
+                let (i, pi, ri, bi) = near[a];
+                let (j, pj, rj, bj) = near[b];
+                let min_d = ri + rj;
                 let d = Vec3::new(pj.x - pi.x, 0.0, pj.z - pi.z);
                 let len = d.length();
                 if len >= min_d {
                     continue;
                 }
                 let axis = if len > 1e-4 { d / len } else { Vec3::X };
-                let (bi, bj) = (self.units[i].unpushed(), self.units[j].unpushed());
                 let (si, sj) = match (bi, bj) {
                     (true, false) => (0.0, 1.0),
                     (false, true) => (1.0, 0.0),
@@ -418,7 +406,7 @@ impl Sim {
                 // and every one went 15 -> -300 in a single tick, grounded,
                 // never landing, so no fall could ever kill it. Airborne
                 // units keep their y as before.
-                for (k, n) in [(i, ni), (j, nj)] {
+                for (slot, k, n) in [(a, i, ni), (b, j, nj)] {
                     // OURS: clip a separation push that crosses the marked wall.
                     // measure: BF2 Yavin courtyard at tick 3377 (#108).
                     if let Some(instance) = separation_wall {
@@ -445,7 +433,9 @@ impl Sim {
                             y = g;
                         }
                     }
-                    self.units[k].soldier.pos = Vec3::new(n.x, y, n.z);
+                    let to = Vec3::new(n.x, y, n.z);
+                    self.units[k].soldier.pos = to;
+                    near[slot].1 = to;
                 }
             }
         }
@@ -702,325 +692,14 @@ impl Sim {
 
         // 1b. Controllers → per-unit pads (AI think reads the sim, writes back
         //    its scratch state afterwards).
-        let mut unit_pads: Vec<PadState> = self
-            .units
-            .iter()
-            .map(|u| match u.controller {
-                Controller::Player { slot } => {
-                    pads.get(usize::from(slot)).copied().unwrap_or_default()
-                }
-                _ => PadState::default(),
-            })
-            .collect();
-        // 1a. Every BF2 unit's own aim-error block (card CLSE2), before the
-        //     think that reads it.
-        self.aim_blocks();
-        let mut ai_updates = std::mem::take(&mut self.ai_updates);
-        ai_updates.clear();
-        // Issue #168: the bots a predicted step replays (index, generation,
-        // seat), for the seat check below; `ai_updates` serves a real step.
-        let mut replayed: Vec<(usize, u32, Option<crate::vehicle::Mount>)> = Vec::new();
-        if predicted {
-            self.ai_pads.resize(self.units.len(), PadState::default());
-            for (i, u) in self.units.iter().enumerate() {
-                if u.alive && u.controller == Controller::Ai {
-                    unit_pads[i] = self.ai_pads[i];
-                    replayed.push((i, u.gen, u.mount));
-                }
-            }
-        } else {
-            // 1a''. Card TEAM: the team board's roles, before the thinks.
-            crate::ai::team::board(self);
-            // 1a'''. Card TOKN: the human players' hit tokens, before the thinks.
-            crate::ai::tokn::deal(self);
-            // Card TEAM: the unit grid answers "who is near" for the thinks, which
-            // read a sim no one moves until the write-back.
-            self.unit_grid.build(&self.units);
-            // The bot that took longest, and the rays it cast (the slow-frame log).
-            let mut worst_think: Option<crate::sim::UnitCost> = None;
-            let space = self.space_round();
-            // Issue #168 (§8b): the thinks run on `think_threads` threads in
-            // fixed partitions (`think_pool`); each reads only this unmoved
-            // sim, and the results come back in unit-index order, so the
-            // write-back below is the serial pass's for any thread count.
-            let jobs: Vec<usize> = (0..self.units.len())
-                .filter(|&i| {
-                    let u = &self.units[i];
-                    u.alive && u.controller == Controller::Ai
-                })
-                .collect();
-            let threads = super::think_pool::threads_for(self.think_threads, jobs.len());
-            // The thinks read the DTEAM rows about a thousand times a tick
-            // on a large map; held for the pass (`with_team_rows_cached`).
-            let thought = self.with_team_rows_cached(|sim| {
-                super::think_pool::run(&jobs, threads, |&i| {
-                    let u = &sim.units[i];
-                    let mut st = u.ai;
-                    let think_t0 = std::time::Instant::now();
-                    let queries_before = crate::collision::cost::queries();
-                    let (p, mut nt) = ai::think(sim, sim.handle(i), &mut st);
-                    let elapsed = think_t0.elapsed();
-                    // Bot census: the call's wall time (a measurement of the
-                    // machine, read only by `think_hist` below).
-                    nt.think_ns = u32::try_from(elapsed.as_nanos()).unwrap_or(u32::MAX);
-                    let cost = crate::sim::UnitCost {
-                        unit: i as u32,
-                        ms: elapsed.as_secs_f32() * 1000.0,
-                        ray_queries: crate::collision::cost::queries() - queries_before,
-                    };
-                    ((i, u.gen, u.mount, st, p, nt), cost)
-                })
-            });
-            for (update, cost) in thought {
-                if worst_think.is_none_or(|w| cost.ms > w.ms) {
-                    worst_think = Some(cost);
-                }
-                ai_updates.push(update);
-            }
-            self.unit_grid.clear();
-            let live_ai_elapsed = ai_t0.map(|t| t.elapsed()).unwrap_or_default();
-            self.ai_wall_ms = live_ai_elapsed.as_secs_f32() * 1000.0;
-            self.tick_cost.worst_think = worst_think;
-            let mut recycled: Vec<(usize, DeathCause)> = Vec::new();
-            // Card UNSN: the bots moved on unseen this tick, and where to.
-            let mut relocated: Vec<(usize, Vec3)> = Vec::new();
-            // Card TPOS: positions taken this tick, granted in unit-index order.
-            let mut granted: Vec<glam::Vec3> = Vec::new();
-            // WGCAL/WGOUT/WGNXT: wait-start, first and later post departures.
-            // Sources publish in unit order after every write-back.
-            // Publish only after every scratch AiState has been written back, so
-            // neither index ordering can erase a receiver's pending target.
-            let mut wait_calls = Vec::new();
-            // Bot census: the humans each team has and the rows teams 0..3
-            // play, for its groups (below).
-            let (census_humans, census_rows) = if space {
-                ([0; 2], [self.difficulty; 4])
-            } else {
-                (
-                    self.humans_per_team(),
-                    [0u8, 1, 2, 3].map(|t| self.difficulty_of(t)),
-                )
-            };
-            for (i, _, mount, mut st, p, nt) in ai_updates.iter().copied() {
-                // Bot census (diagnostic OUTPUT, not hashed): think cost always,
-                // the target and lever counts on ground rounds, by the unit's
-                // row and whether a hostile team has a human.
-                let proxy = self.units[i].proxy_human.is_some();
-                self.think_hist.add(&nt, proxy);
-                if !space {
-                    let team = self.units[i].team;
-                    let vs_human = (0..2u8)
-                        .any(|t| census_humans[usize::from(t)] > 0 && self.hostile(team, t));
-                    let row = census_rows
-                        .get(usize::from(team))
-                        .copied()
-                        .unwrap_or_else(|| self.difficulty_of(team));
-                    self.bot_census
-                        .add(row, vs_human, proxy, mount.is_none(), &nt);
-                }
-                if self.ground_rules == GroundRules::Bf1 {
-                    if let Some(w) = st.ride.and_then(|r| r.pickup) {
-                        let previous = self.units[i].ai.ride.and_then(|r| r.pickup);
-                        if w.started == Some(self.tick)
-                            && previous.is_some_and(|old| {
-                                old.vehicle == w.vehicle
-                                    && old.seated == w.seated
-                                    && old.started.is_none()
-                            })
-                        {
-                            wait_calls.push((self.handle(i), w.vehicle, w.seated));
-                        }
-                        if w.post_departure == Some(self.tick)
-                            && previous.is_some_and(|old| {
-                                old.vehicle == w.vehicle
-                                    && old.seated == w.seated
-                                    && old.post_departure != w.post_departure
-                            })
-                        {
-                            wait_calls.push((self.handle(i), w.vehicle, w.seated));
-                        }
-                        if w.departed
-                            && previous.is_some_and(|old| {
-                                old.vehicle == w.vehicle && old.seated == w.seated && !old.departed
-                            })
-                        {
-                            wait_calls.push((self.handle(i), w.vehicle, w.seated));
-                        }
-                    }
-                }
-                ai::tactic::grant(&self.positions, self.tick, &mut st, &mut granted);
-                self.nav_stats.cover_ticks += u64::from(st.role.post.is_some());
-                self.nav_stats.flank_ticks += u64::from(st.flank.route.is_some());
-                self.nav_stats.overwatch_ticks +=
-                    u64::from(st.behaviour == ai::Behaviour::Overwatch);
-                self.units[i].ai = st;
-                // Card BNDS: a bot off the level with no way back is given up
-                // here, in the write-back's fixed order — and (card RCYC) one
-                // on it that made no net progress.
-                if nt.recycle != 0 {
-                    recycled.push((i, DeathCause::Lost));
-                } else if nt.stalled != 0 {
-                    recycled.push((i, DeathCause::Stalled));
-                    self.nav_stats.flank_stalled +=
-                        u64::from(self.units[i].ai.flank.route.is_some());
-                } else if let Some(b) = nt.relocate {
-                    relocated.push((i, Vec3::from_array(b.map(f32::from_bits))));
-                }
-                if self.units[i].mount.is_some() {
-                    self.nav_stats.ai_drive_ticks += 1;
-                }
-                unit_pads[i] = p;
-                // Issue #168: kept for `step_predicted` (not hashed: the next
-                // think replaces it).
-                if self.ai_pads.len() <= i {
-                    self.ai_pads.resize(i + 1, PadState::default());
-                }
-                self.ai_pads[i] = p;
-                self.nav_stats.bfs_fallbacks += u64::from(nt.bfs);
-                self.nav_stats.straight_fallbacks += u64::from(nt.straight);
-                self.nav_stats.flank_legs += u64::from(nt.flank);
-                self.nav_stats.stuck_max = self.nav_stats.stuck_max.max(nt.stuck_run);
-                // Card ARCM: a closing counts against the arc for the team.
-                if let Some(a) = nt.closed_arc {
-                    self.nav_stats.arcs_closed += 1;
-                    let team = self.units[i].team;
-                    if self.note_arc_closed(team, a, i as u32) {
-                        self.nav_stats.arcs_shunned += 1;
-                    }
-                }
-                self.nav_stats.shun_round += u64::from(nt.shun_round);
-                self.nav_stats.tokn_aimed_off += u64::from(nt.tokn_off);
-                self.nav_stats.shun_kept += u64::from(nt.shun_kept);
-                for w in ai::why::fail_codes(&nt) {
-                    if let Some(n) = w.fail_index().and_then(|i| self.nav_stats.fails.get_mut(i)) {
-                        *n += 1;
-                    }
-                }
-                self.nav_stats.detoured_legs += u64::from(nt.detoured);
-                self.nav_stats.blocked_ticks += u64::from(nt.blocked);
-                self.nav_stats.level_rejected += u64::from(nt.level_rejected);
-                self.nav_stats.level_unrouted += u64::from(nt.level_unrouted);
-                self.nav_stats.sweep_hits += u64::from(nt.sweep_hits);
-                self.nav_stats.unroutable_objectives += u64::from(nt.unroutable);
-                self.nav_stats.unreachable_dwell_max =
-                    self.nav_stats.unreachable_dwell_max.max(nt.dwell);
-                self.nav_stats.contacts_max = self.nav_stats.contacts_max.max(nt.contacts);
-                self.nav_stats.heard_contacts += u64::from(nt.heard);
-                self.nav_stats.told_contacts += u64::from(nt.told);
-                self.nav_stats.line_held += u64::from(nt.line_held);
-                self.nav_stats.wall_held += u64::from(nt.wall_held);
-                self.nav_stats.dome_held += u64::from(nt.dome_held);
-                self.nav_stats.tpos_queries += u64::from(nt.tpos_query != 0);
-                self.nav_stats.tpos_ceiling += u64::from(nt.tpos_query == 2);
-                for (b, n) in self.nav_stats.tpos_ev.iter_mut().take(16).enumerate() {
-                    *n += u64::from(nt.tpos_ev >> b & 1);
-                }
-                for (n, f) in self.nav_stats.tpos_funnel.iter_mut().zip(nt.tpos_funnel) {
-                    *n += u64::from(f);
-                }
-                self.nav_stats.tpos_flips += u64::from(nt.tpos_hyst & ai::tactic::HY_FLIP != 0);
-                self.nav_stats.tpos_kept += u64::from(nt.tpos_hyst & ai::tactic::HY_KEPT != 0);
-                // Card HYST: the early thinks, and what they changed (the WHY
-                // log's row of this tick, if the think wrote one).
-                if nt.wake != 0 {
-                    for (b, n) in self.nav_stats.wakes.iter_mut().enumerate() {
-                        *n += u64::from(nt.wake >> b & 1);
-                    }
-                    if let Some(r) = self.units[i]
-                        .ai
-                        .why
-                        .last()
-                        .filter(|r| r.tick == self.tick && !r.failed)
-                    {
-                        if let Some(n) = self.nav_stats.wake_why.get_mut(r.why as usize) {
-                            *n += 1;
-                        }
-                    }
-                }
-                self.nav_stats.tpos_ev[16] += u64::from(
-                    nt.tpos_query == 2 && nt.tpos_ev & crate::ai::tactic::EV_PICK_COVERED == 0,
-                );
-                // Card UCALL: the think's combat calls; on BF2 only the
-                // tracker's take, BF2's AcquiredTarget line (card UVO2,
-                // `FUN_002cde30` B2:255580).
-                if nt.acquired != 0 {
-                    self.events.push(Event::Call {
-                        unit: self.handle(i),
-                        call: Call::Acquired,
-                    });
-                }
-                if self.ground_rules != crate::soldier::GroundRules::Bf2 {
-                    let unit = self.handle(i);
-                    if nt.heard_turn != 0 {
-                        self.events.push(Event::Call {
-                            unit,
-                            call: Call::Heard,
-                        });
-                    }
-                    // Card UTALK: the trooper's "follow me" (issued with chance
-                    // 0.3) as it sets out, "move out" as it arrives.
-                    let issued = match nt.trooper {
-                        crate::ai::NavTick::SET_OUT => {
-                            let draw = crate::ai::unit_unit(
-                                unit.index,
-                                self.tick,
-                                0,
-                                crate::ai::SALT_FOLLOW,
-                            );
-                            (draw < super::state::FOLLOW_CHANCE).then_some(Call::Follow)
-                        }
-                        crate::ai::NavTick::ARRIVED => Some(Call::MoveOut),
-                        _ => None,
-                    };
-                    if let Some(call) = issued.filter(|_| self.units[i].mount.is_none()) {
-                        self.events.push(Event::Call { unit, call });
-                    }
-                }
-                if let Some(n) = self.nav_stats.man_codes.get_mut(usize::from(nt.man)) {
-                    *n += u64::from(nt.man != 0);
-                }
-                match nt.claim {
-                    crate::ai::NavTick::CLAIM_NEW => self.nav_stats.ai_claims += 1,
-                    crate::ai::NavTick::CLAIM_GIVEUP => self.nav_stats.ai_claim_giveups += 1,
-                    crate::ai::NavTick::CLAIM_LOST => self.nav_stats.ai_claim_lost += 1,
-                    _ => {}
-                }
-                // `think` takes `&Sim`, so a unit whose order is over — a follower
-                // or a holder whose leader is gone, or has been beyond LEAVE_DIST
-                // for LEAVE_TICKS of thinks — reports it and the ORDER IS ENDED HERE, inside
-                // `Sim::step`'s fixed order, like every other write-back, so a
-                // release is replay-exact.
-                if nt.released != 0 {
-                    self.units[i].command = None;
-                    self.units[i].ai.cmd = None;
-                    self.nav_stats.releases += 1;
-                }
-            }
-            for (i, cause) in recycled {
-                let h = self.handle(i);
-                self.kill_environment(h, cause);
-            }
-            self.relocate_unseen(relocated);
-            for (pilot, vehicle, seated) in wait_calls {
-                // Recycled units and stale seating tenures cannot issue a call.
-                if self.unit(pilot).is_some_and(|u| {
-                    u.alive
-                        && u.controller == Controller::Ai
-                        && u.mount.is_some_and(|m| m.vehicle == vehicle && m.seat == 0)
-                        && u.ai
-                            .ride
-                            .and_then(|r| r.pickup)
-                            .is_some_and(|w| w.vehicle == vehicle && w.seated == seated)
-                }) && self.vehicle(vehicle).is_some_and(|v| {
-                    matches!(
-                        v.kind,
-                        crate::vehicle::VehicleKind::Hover | crate::vehicle::VehicleKind::Walker
-                    ) && v.seats.first().is_some_and(|s| s.occupant == Some(pilot))
-                }) {
-                    self.need_gunner_call(pilot, vehicle);
-                }
-            }
-        }
+        let mut unit_pads = std::mem::take(&mut self.scratch.unit_pads);
+        unit_pads.clear();
+        unit_pads.extend(self.units.iter().map(|u| match u.controller {
+            Controller::Player { slot } => pads.get(usize::from(slot)).copied().unwrap_or_default(),
+            _ => PadState::default(),
+        }));
+        // Steps 1a and 1b (`step/think.rs`).
+        let replayed = self.think_pass(&mut unit_pads, predicted, ai_t0);
 
         self.force_locks(&mut unit_pads);
         self.prop_locks(&mut unit_pads);
@@ -1039,22 +718,7 @@ impl Sim {
             self.switch_pass(&unit_pads);
             self.ai_use_pass();
         }
-        // A pad belongs to the controller/seat that computed it. Boarding
-        // happens after the thinks: a foot cloak/repair press must not become
-        // a new seat's gun trigger (nor its movement become driving input).
-        // Same-seat updates still reach the weapon's ordinary carry state.
-        let seated = ai_updates
-            .iter()
-            .map(|&(i, gen, mount, _, _, _)| (i, gen, mount))
-            .chain(replayed);
-        for (i, gen, mount) in seated {
-            let u = &self.units[i];
-            if u.gen != gen || u.controller != Controller::Ai || u.mount != mount {
-                unit_pads[i] = PadState::default();
-            }
-        }
-        ai_updates.clear();
-        self.ai_updates = ai_updates;
+        self.drop_reseated_pads(&mut unit_pads, replayed);
 
         // 2. BF1 aim assist on each player slot's sticks (FUN_0025fea8 via
         //    core::aim_assist) toward LAST tick's magnet, then this tick's
@@ -1167,306 +831,9 @@ impl Sim {
         // 3. Movement.
         let tracked_targets = self.saber_target_starts(pads);
         let floor_seam = self.nav.as_ref().and_then(|g| g.floor_seam);
+        // Each unit's update, wall pass and floor (`step/movement.rs`).
         for (i, pad_i) in unit_pads.iter_mut().enumerate() {
-            if let Some(floor) = self.embedded_floor(&self.units[i]) {
-                let u = &mut self.units[i];
-                u.soldier.pos = floor;
-                u.ai.lost = None;
-                if let Some(stall) = &mut u.ai.stall {
-                    stall.ticks = 0;
-                    stall.fails = 0;
-                }
-                u.ai.mv.round.end();
-                u.ai.slide = 0;
-            }
-            // The contact accumulator is per TICK, so it is cleared for every
-            // unit — dead ones included — before anything can set it, and the
-            // wall pass below is the only writer.
-            self.units[i].wall_push = Vec3::ZERO;
-            if !self.units[i].alive || self.units[i].mount.is_some() {
-                // Death and a seat end the zoom (`re-zoom.md` §4).
-                self.units[i].zoom = None;
-                self.units[i].first_person = false;
-            }
-            // Card KNOCK (re-knockback §3): a dead unit's body still moves -
-            // the death block first, then the soldier's own update with no
-            // stick, the wall pass and the floor.
-            let corpse = !self.units[i].alive && self.units[i].body;
-            if self.units[i].deck.is_some()
-                && (!self.units[i].alive
-                    || self.units[i].mount.is_some()
-                    || self.units[i].droideka.is_some())
-            {
-                self.leave_deck(i);
-            }
-            if !self.units[i].alive && !corpse {
-                continue;
-            }
-            if corpse {
-                self.death_block(i);
-                // A droid's burst took the body out of the world (DROIDDEATH).
-                if !self.units[i].body {
-                    continue;
-                }
-            }
-            if self.units[i].mount.is_some() {
-                self.ride(i, pad_i);
-                continue;
-            }
-            if self.units[i].droideka.is_some() {
-                if self.units[i].alive {
-                    self.step_droideka(i, pad_i, dt);
-                }
-                continue;
-            }
-            // Where the tick's move starts: the wall pass tests the move, not
-            // only its end (card WPSH).
-            let from = self.units[i].capsule();
-            let carried = self.units[i].deck.is_some();
-            if self.units[i].alive {
-                self.carry_on_deck(i);
-            }
-            // Some(was_grounded) when the soldier stepped: his floor contact
-            // resolves AFTER the wall pass (card STHOP).
-            let mut stepped: Option<bool> = None;
-            // A choke caught him off the floor: the hold keeps him still in
-            // the air (no gravity, no floor) until it lets go (issue #173).
-            let air_hold = self.units[i]
-                .choked
-                .and_then(|c| c.hold)
-                .or_else(|| self.prop_hold(i))
-                .filter(|_| self.units[i].alive);
-            match self.units[i].controller {
-                _ if corpse => {
-                    stepped = Some(self.units[i].soldier.grounded);
-                    let mut consts = self.units[i].consts;
-                    consts.hero =
-                        self.hero_class(self.units[i].team) == Some(self.units[i].spec.class);
-                    let rules = self.ground_rules;
-                    self.units[i]
-                        .soldier
-                        .step(dt, &PadState::default(), &consts, rules);
-                }
-                _ if air_hold.is_some() => {
-                    let u = &mut self.units[i];
-                    u.soldier.pos = air_hold.unwrap_or(u.soldier.pos);
-                    u.soldier.vel = Vec3::ZERO;
-                }
-                Controller::Pacer { vel, period } => {
-                    let next = self.units[i].soldier.pos + vel * dt;
-                    let g = self.ground_under(next, false);
-                    let reverse =
-                        period > 0 && self.tick % u64::from(period) == u64::from(period) - 1;
-                    let u = &mut self.units[i];
-                    u.soldier.vel = vel;
-                    u.soldier.pos = Vec3::new(next.x, g, next.z);
-                    if reverse {
-                        u.controller = Controller::Pacer { vel: -vel, period };
-                    }
-                }
-                _ => {
-                    // Firearms cancel sprint. The human melee combo owns
-                    // its attack's movement and input locks.
-                    let human_saber = self.units[i].is_player
-                        && self.weapon_classes[self.units[i].weapon_class]
-                            .saber
-                            .is_some();
-                    if pad_i.pressed(buttons::FIRE) && !human_saber {
-                        pad_i.buttons &= !buttons::SPRINT;
-                    }
-                    let stamina_cheat = self.unit_cheats(i).infinite_stamina;
-                    let mut consts = self.units[i].consts;
-                    consts.hero =
-                        self.hero_class(self.units[i].team) == Some(self.units[i].spec.class);
-                    self.saber_constants(i, &mut consts);
-                    self.force_constants(i, &mut consts);
-                    if self.medal_effect(&self.units[i], super::awards::ENDURANCE_MEDAL) {
-                        endurance(&mut consts);
-                    }
-                    if let Some(scale) = self.team_bonuses.stamina_regen_scale(self.units[i].team) {
-                        scale_energy_restore(&mut consts, scale);
-                    }
-                    // The zoom press and its cancels, then the turn: zoomed,
-                    // the yaw and pitch rates are divided by the weapon's
-                    // turn divisor (`re-zoom.md` §4, §6).
-                    // A melee weapon holds the view in third person; tracked
-                    // VR, which has no third person, is exempt [ours].
-                    self.units[i].first_person =
-                        matches!(self.units[i].controller, Controller::Player { .. })
-                            && pad_i.pressed(buttons::FIRST_PERSON)
-                            && (pad_i.tracked_combat.is_some() || !self.holds_melee(i));
-                    self.tick_zoom(i, pad_i);
-                    if let Some(z) = self.units[i].zoom {
-                        consts.max_turn_speed /= z.divisor;
-                        consts.max_pitch_speed /= z.divisor;
-                    }
-                    stepped = Some(self.units[i].soldier.grounded);
-                    let rules = self.ground_rules;
-                    let look = self.units[i].look_scale();
-                    // Human taps and the AI mover have separate jet commands.
-                    let env = crate::soldier::AirEnv {
-                        ceiling: self.fly_ceiling,
-                        human: self.units[i].is_player,
-                        bot_jet: self.units[i].ai.jet.command(),
-                        no_jet: self.carries_flag(self.handle(i)),
-                    };
-                    self.saber_gravity(i);
-                    let before = self.units[i].soldier.stance_snap();
-                    let prone_allowed = !self.prone_off;
-                    self.units[i].soldier.step_looking_with_prone(
-                        dt,
-                        pad_i,
-                        &consts,
-                        rules,
-                        look,
-                        env,
-                        prone_allowed,
-                    );
-                    // Issue #182 B1: no growing into a stance with no room.
-                    self.keep_headroom(i, &before, dt);
-                    let u = &mut self.units[i];
-                    if stamina_cheat && u.is_player {
-                        u.soldier.energy = consts.energy_bar;
-                        u.soldier.energy_depleted = false;
-                    }
-                    // The stamina cheat also keeps a player's jet tank full - a
-                    // class with a jet only, so it gives no rifleman a jet.
-                    if stamina_cheat && u.is_player && consts.has_jet() {
-                        u.soldier.fuel = 1.0;
-                    }
-                }
-            }
-            // 3a. Wall pass (PROVISIONAL, ours — core::collision): push the
-            // capsule out of anything it walked into. The push is horizontal,
-            // so it never fights the floor contact. EVERY alive unit, player or
-            // AI (Phase A design decision 5): the AI follows the authored
-            // corridors now, so it no longer needs to walk through buildings
-            // to get anywhere.
-            //
-            // The capsule asked is the STEPPED one (`Capsule::stepped`, A.4) —
-            // the very shape the AI's forward probe uses. A kerb lower than
-            // STEP_HEIGHT is something a soldier walks up, so the pass must
-            // not push him off it: he walks his feet into the riser and the
-            // ground query (3a', below) puts him on top, which is what climbing a
-            // step IS. A wall whose top is above STEP_HEIGHT is untouched.
-            // A LEDGE (the stepped capsule's floor-like contact with something
-            // taller than the step) is a wall too: `push_out_soldier`, card JWAL.
-            // The pass runs along the tick's move from `from`, in sub-steps of
-            // half a radius, and never pushes a soldier to the far side of a
-            // mesh face he came at from the near one (`push_out_soldier_from`,
-            // card WPSH): a BF2 sprint-jump no longer tunnels a sheet.
-            //
-            // The push then takes the velocity's INTO-wall part off and keeps
-            // the along-wall part. The PS2 does exactly that on a wall contact
-            // (`analysis/re-soldier-walls.md` §5.1, PCSX2 BF1 KAS2: −8.50 → 0.00
-            // m/s in one frame, and a slide along a curved wall). So a jump
-            // pressed against a wall goes straight up, as on the PS2, instead
-            // of carrying the run's speed into it.
-            //
-            // In the AIR (the jump and fall stances, off the floor) this
-            // pass's step is `AIR_STEP` (card JARC): the capsule is asked
-            // that much lower, so the stepped one's bottom is `AIR_STEP` over
-            // the feet. With the whole step a jump mantled a ledge 0.6 m over
-            // its apex.
-            let s0 = &self.units[i].soldier;
-            // (The jets too, card JETP: `Stance::airborne`.)
-            let in_air = !s0.grounded && s0.stance.airborne();
-            let to = self.units[i].capsule();
-            self.vehicle_impacts(i, &to);
-            self.units[i].wall_push = resolve_soldier_walls(
-                &self.collision,
-                &mut self.units[i].soldier,
-                from,
-                to,
-                in_air,
-            );
-            self.keep_jet_landing_side(i, from);
-            self.keep_solid_approach_side(i, from);
-            if let Some(seam) = floor_seam.filter(|_| stepped == Some(true)) {
-                self.keep_floor_seam_side(i, from, seam);
-            }
-            if carried && self.units[i].alive {
-                self.hold_at_walls(i, &from);
-            }
-            self.push_turrets(i, from);
-            // Issue #182 B2: no axis through a face (`sim/axis_clamp.rs`).
-            if stepped.is_some() && !corpse {
-                self.keep_axis_side(i, &from);
-            }
-            // 3a'. The floor under the NEW feet, where the wall pass left them
-            // (card STHOP, analysis/re-soldier-ground.md §3: the PS2 finds the
-            // contact after the move; resolving before the wall pass judged a
-            // soldier pressed on an edge railing at his pre-push position,
-            // over the pit, and he sank through the edge). The impact speed
-            // is read before it resolves. `rising` = a JUMP going up:
-            // plane-following gives a walking soldier vel.y > 0 uphill, and
-            // probing from the feet then misses the ramp above them.
-            if let Some(was_grounded) = stepped {
-                let s1 = &self.units[i].soldier;
-                // A jet going up rises too (card JETP): a hover over a deck
-                // does not snap onto it while it climbs.
-                let rising = matches!(
-                    s1.stance,
-                    crate::soldier::Stance::Jump
-                        | crate::soldier::Stance::Jet
-                        | crate::soldier::Stance::Hover
-                ) && s1.vel.y > 0.0;
-                // The ground query keeps the whole step in the air (a
-                // floor the feet dipped under within the tick's move is
-                // still found), except for a face too steep to stand on
-                // over the air's step: the wall pass has just called it
-                // a wall, and lifting him onto it hangs him there.
-                let (mut fy, mut fnrm, mut floor_owner) =
-                    self.ground_contact(s1.pos, rising, from.base.y, STEP_HEIGHT);
-                if in_air
-                    && !rising
-                    && fnrm.y <= crate::soldier::FLOOR_MIN_NY
-                    && fy > s1.pos.y + AIR_STEP
-                {
-                    (fy, fnrm, floor_owner) =
-                        self.ground_contact(s1.pos, false, from.base.y, AIR_STEP);
-                }
-                let velocity_before = s1.vel;
-                let vy_before = velocity_before.y;
-                let rules = self.ground_rules;
-                let before = self.units[i].soldier.stance_snap();
-                self.units[i]
-                    .soldier
-                    .resolve_ground(dt, fy, fnrm, from.base.y, rules);
-                // Issue #182 B1: the air's stance changes grow him too.
-                self.keep_headroom_on_ground(i, &before);
-                // Issue #182 B2: no axis up through a deck (`sim/axis_clamp.rs`).
-                if !corpse {
-                    self.keep_head_under(i, &from);
-                }
-                if self.units[i].soldier.grounded {
-                    self.units[i].stood_on = floor_owner;
-                }
-                if rules == GroundRules::Bf2
-                    && self.units[i].alive
-                    && (carried || floor_owner.is_some())
-                {
-                    self.touch_deck(i, floor_owner);
-                }
-                let landed = self.units[i].alive && !was_grounded && self.units[i].soldier.grounded;
-                if landed && self.lands_under_the_map(self.units[i].soldier.pos, vy_before) {
-                    let h = self.handle(i);
-                    self.kill_environment(h, DeathCause::UnderMap);
-                } else if landed {
-                    self.landing_damage(i, velocity_before, fnrm);
-                }
-            }
-            if corpse {
-                // BF2's get-up ends straight in the dead state (no standing
-                // update, §4); a corpse leaves the world after its 4 s.
-                if self.ground_rules == GroundRules::Bf2 {
-                    self.death_block(i);
-                }
-                let s = &self.units[i].soldier;
-                if s.stance == Stance::Dead && s.time_in_stance > crate::soldier::CORPSE_SECS {
-                    self.units[i].body = false;
-                }
-            }
+            self.move_unit(i, pad_i, floor_seam, dt);
         }
 
         // 3a, after the soldiers' wall pass. Hovers (HOVR): drive, springs,
@@ -1553,221 +920,8 @@ impl Sim {
         // deaths, the forced moves that no longer count are dropped.
         self.expire_forced_moves();
         self.saber_hits_with(&unit_pads, &tracked_targets);
-        // 4. Weapons → bolts. Each player's view lag first (issue #168).
-        self.take_view_lags(&unit_pads);
-        let first_bolt = self.bolts.len();
-        let mut shots = Vec::new();
-        // A lagged press: its unit and the turned aim, put back after it fires.
-        let mut turned: Option<(usize, (f32, f32))> = None;
-        for (i, &p) in unit_pads.iter().enumerate() {
-            if let Some((j, aim)) = turned.take() {
-                self.put_aim(j, aim);
-            }
-            if let Some(&(_, from)) = lagged.iter().find(|(j, _)| *j == i) {
-                // Turn the share drawn, fire, then the rest of the turn.
-                let s = &self.units[i].soldier;
-                let to = (s.yaw, s.pitch);
-                let k = p.fire_share();
-                self.put_aim(
-                    i,
-                    (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k),
-                );
-                turned = Some((i, to));
-            }
-            if !self.units[i].alive || matches!(self.units[i].controller, Controller::Pacer { .. })
-            {
-                continue;
-            }
-            // A rider fires its seat's guns, not its own weapon (card VTUR).
-            if self.units[i].mount.is_some() {
-                self.seat_gun(i, &p);
-                continue;
-            }
-            // Both channels lose their triggers below the fire point, including
-            // a latched salvo or charge. Seat guns keep their own rules.
-            let submerged = self.water_blocks_fire(i);
-            let mut p = p;
-            if submerged {
-                p.buttons &= !(buttons::FIRE | buttons::SECONDARY_FIRE);
-                // WeaponState's blocked gate prevents a new cycle, but an
-                // already latched salvo can still emit. Discard those shots.
-                self.units[i].weapon.salvo_counter = 0;
-                for w in &mut self.units[i].held {
-                    w.state.salvo_counter = 0;
-                }
-            }
-            let move_mag = PadState::axis(p.ly).abs().fmax(PadState::axis(p.lx).abs());
-            let stance_idx = match self.units[i].soldier.stance {
-                Stance::Stand => 0,
-                Stance::Crouch => 1,
-                Stance::Prone => 2,
-                _ => 0,
-            };
-            // BF1 skips fire processing in the roll states (re-stance-roll
-            // §3.4); BF2 rolls believed to block too. A throw, its tumble and
-            // get-up and the lock after it hold the trigger off too (card
-            // KNOCK, re-knockback §2: the PS2 zeroes the trigger bytes;
-            // PROVISIONAL: the port skips the fire processing, so a held
-            // charge is neither fired nor lost). So does a jump: B1
-            // FUN_00205cc8 sends states 4-6 (jump, thrown, fall) through
-            // 0x532980 to 0x207980, which zeroes both channels' trigger
-            // bytes; B2 FUN_00240bf8 cases 4 / 8 / 9 likewise. (The fall
-            // state is not blocked here yet.)
-            let blocked = submerged
-                || matches!(self.units[i].soldier.stance, Stance::Roll | Stance::Jump)
-                || self.units[i].soldier.no_fire()
-                || self.units[i].choked.is_some()
-                || self.prop_hold(i).is_some()
-                || self.units[i].droideka.as_ref().is_some_and(|d| d.no_fire());
-            // A soldier with more slots than the one in its hands (GREN):
-            // the channels decide whether FIRE reaches the primary.
-            let mut fire_held = if self.units[i].held.is_empty() {
-                p.pressed(buttons::FIRE)
-            } else {
-                self.held_weapons(i, &p, blocked, dt)
-            };
-            // Card RKSLF (OURS): a bot's exploding shot that this update
-            // could release - a salvo latched in the cycle, a held trigger,
-            // or a charge weapon's trigger coming up (it fires on the
-            // release, `fire_predicate`) - whose blast would come back on its
-            // own side is not let go: the salvo is cancelled as the PS2's
-            // put-away cancels one, and the trigger stays as it was before
-            // the shot (up, or a charge still held).
-            if self.units[i].controller == Controller::Ai {
-                let w = &self.units[i].weapon;
-                let charge = self.weapon_classes[self.units[i].weapon_class].max_pressed_time > 0.0;
-                let releasing = w.salvo_counter >= 1
-                    || if charge {
-                        !fire_held && w.fire_cmd > 0
-                    } else {
-                        fire_held
-                    };
-                if releasing && crate::ai::release_blasts_own_side(self, i) {
-                    fire_held = charge && self.units[i].weapon.fire_cmd > 0;
-                    self.units[i].weapon.salvo_counter = 0;
-                    self.nav_stats.blast_holds += 1;
-                }
-            }
-            let remote = self.remote_input(i, None, fire_held, blocked);
-            fire_held &= !remote;
-            if self.weapon_classes[self.units[i].weapon_class]
-                .saber
-                .is_some()
-            {
-                continue;
-            }
-            if self.force_input(i, None, fire_held, blocked) {
-                continue;
-            }
-            if self.tick_repair_weapon(i, None, fire_held, blocked, dt) {
-                continue;
-            }
-            if self.cloak_input(i, None, fire_held, blocked) {
-                continue;
-            }
-            let (infinite_ammo, no_reload) = self.ammo_cheats(i);
-            let input = FireInput {
-                held: fire_held,
-                blocked,
-                infinite_ammo,
-                no_reload,
-                // Phase C D9: the AI sniper distance table's yaw term, chosen
-                // by this unit's own `think` this tick from its range to its
-                // target (`analysis/re-ai-sniper.md` §2). A player's is
-                // always `None` — nothing writes `AiState` for one.
-                ai_dispersion: self.units[i].ai.dispersion,
-            };
-            let wc_idx = self.units[i].weapon_class;
-            shots.clear();
-            // Phase C D9: the skill's SPREAD multiplier is the PS2's
-            // `weapon+0x134`, written by the AI every aim tick (RE §4.2 step
-            // 2). Ours is written once per fire tick, which has the same
-            // effect — `spread_mult` is only read when a shot adds spread
-            // (`weapon.rs`, `spread_per_shot`). A player keeps 1.0.
-            let ai_spread_mult = (self.units[i].controller == Controller::Ai)
-                .then(|| self.skill_of(&self.units[i]).spread_mult);
-            // An eased Hunt bot's weapon that needs no aim runs slower
-            // (`Sim::hunt_weapon_dt`); everyone else's keeps `dt`.
-            let wdt = self.hunt_weapon_dt(&self.units[i], &self.weapon_classes[wc_idx], dt);
-            let fire_empty;
-            let reload_started = {
-                let wc = &self.weapon_classes[wc_idx];
-                let u = &mut self.units[i];
-                if let Some(m) = ai_spread_mult {
-                    u.weapon.spread_mult = m;
-                }
-                u.weapon
-                    .set_posture(wc, stance_idx, move_mag, u.zoom.is_some());
-                let was_reloading = u.weapon.reloading();
-                if p.pressed(buttons::RELOAD) {
-                    u.weapon.start_reload_as(wc, infinite_ammo);
-                }
-                u.weapon.update(wdt, wc, input, &mut self.lcg, &mut shots);
-                // The empty click: a human's trigger press on a weapon that
-                // refuses it (PS2: the owner's player index >= 0,
-                // re-weapon-sounds.md §7.3).
-                fire_empty = u.is_player && u.weapon.press_clicks(wc, input, !shots.is_empty());
-                !was_reloading && u.weapon.reloading()
-            };
-            if fire_empty {
-                self.push_fire_empty(i, wc_idx);
-            }
-            if reload_started {
-                let h = self.handle(i);
-                self.events.push(Event::Reload {
-                    unit: h,
-                    weapon_class: wc_idx as u32,
-                });
-            }
-            if shots.is_empty() {
-                continue;
-            }
-            // Design decision 2's fairness rule, asserted where the shot is
-            // made: an AI unit may only fire at a contact its own perception
-            // holds. The think of this same tick has already written `ai`
-            // back, so the record is this tick's.
-            let ai_shooter = self.units[i].controller == Controller::Ai;
-            let perceived = !ai_shooter || {
-                let st = &self.units[i].ai;
-                st.target
-                    .is_some_and(|t| st.contacts.iter().flatten().any(|c| c.handle == t))
-            };
-            for _ in &shots {
-                if ai_shooter {
-                    self.nav_stats.ai_shots += 1;
-                    // The rule is about the AI's DECISION, so it is checked
-                    // where the decision is: the tick's own FIRE press. A
-                    // weapon whose cycle is already running emits its last
-                    // bolt after the trigger comes up (`WeaponState::update`
-                    // stays in `FireState::Firing` until `cycle_finished`),
-                    // and MEASURED over the 32-map sweep that is the only way
-                    // a shot ever leaves an AI with no target: 1-7 per map,
-                    // every one of them `fire_pressed false, target None,
-                    // contacts 0, state Firing` (the probe is in the phase-c2
-                    // report). Those are counted apart, not asserted on.
-                    if p.pressed(buttons::FIRE) {
-                        debug_assert!(
-                            perceived,
-                            "AI unit {i} fired at an unperceived target at tick {}",
-                            self.tick
-                        );
-                        if !perceived {
-                            self.nav_stats.unperceived_shots += 1;
-                        }
-                    } else {
-                        self.nav_stats.carry_shots += 1;
-                    }
-                }
-            }
-            self.soldier_shots(i, None, &shots, p.tracked_shots[0]);
-        }
-
-        if let Some((j, aim)) = turned.take() {
-            self.put_aim(j, aim);
-        }
-        // 4'. Lag compensation (issue #168): a lagged player's new bolts fly
-        //     their first ticks through the volumes he saw. No lag: nothing.
-        self.compensate_new_bolts(first_bolt, dt);
+        // 4. Weapons → bolts, then their lag compensation (`step/fire.rs`).
+        self.fire_pass(&unit_pads, &lagged, dt);
 
         // Regenerate station shields before combat so linked shields zeroing this tick reach HUD and script dispatch intact.
         self.tick_station_shields(dt);
@@ -1830,6 +984,7 @@ impl Sim {
         // Issue #168: this tick's hit volumes, for lag compensation (not
         // hashed; read by no step without a lagged pad).
         self.record_hit_frame();
+        self.scratch.unit_pads = unit_pads;
     }
 }
 

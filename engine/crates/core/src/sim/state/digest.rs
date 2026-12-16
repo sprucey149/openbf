@@ -136,7 +136,7 @@ impl Sim {
             shot_flights: _,
             target_hints: _,
             unit_grid: _,
-            ai_updates: _,
+            scratch: _,
             ai_pads: _,
             hit_history: _,
             view_lags: _,

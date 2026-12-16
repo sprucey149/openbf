@@ -699,16 +699,8 @@ pub struct Sim {
     /// Card TEAM: the unit grid, live only inside the think loop
     /// (`ai::team`). DERIVED, not hashed.
     pub unit_grid: crate::ai::team::UnitGrid,
-    /// Deferred AI write-backs, drained after each think pass. Owned by this
-    /// sim and reused between ticks; derived scratch, never hashed.
-    pub(super) ai_updates: Vec<(
-        usize,
-        u32,
-        Option<crate::vehicle::Mount>,
-        crate::ai::AiState,
-        super::input::PadState,
-        crate::ai::NavTick,
-    )>,
+    /// The step's per-tick lists, reused between ticks; never hashed.
+    pub(super) scratch: super::step::TickScratch,
     /// Issue #168: the pad each AI unit's last think made, by unit index,
     /// which [`Sim::step_predicted`] replays in place of a think. Derived
     /// from hashed state (the think is a function of it), so NOT hashed.
@@ -1426,7 +1418,7 @@ impl Sim {
             nav_trapped: Vec::new(),
             positions: Default::default(),
             unit_grid: Default::default(),
-            ai_updates: Vec::new(),
+            scratch: Default::default(),
             ai_pads: Vec::new(),
             hit_history: Default::default(),
             view_lags: Vec::new(),

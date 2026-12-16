@@ -354,7 +354,7 @@ fn a_fully_locked_shot_keeps_its_target_when_its_tilt_leaves_the_lock_cone() {
         ..Default::default()
     };
     for _ in 0..4 {
-        s.seat_gun(p.index as usize, &fire);
+        s.seat_gun(p.index as usize, &fire, &s.skill_rows());
         if !s.bolts.is_empty() {
             break;
         }
@@ -399,7 +399,7 @@ fn a_bot_pilots_missile_homes_only_after_the_dwell_and_spends_it() {
     let shoot = |s: &mut Sim| {
         s.bolts.clear();
         for _ in 0..(10.0 / STEP) as usize {
-            s.seat_gun(bot.index as usize, &fire);
+            s.seat_gun(bot.index as usize, &fire, &s.skill_rows());
             if let Some(b) = s.bolts.first() {
                 return b.missile.unwrap().target;
             }
@@ -408,7 +408,7 @@ fn a_bot_pilots_missile_homes_only_after_the_dwell_and_spends_it() {
     };
     assert_eq!(shoot(&mut s), None, "fired before the dwell: unguided");
     for _ in 0..(3.1 / STEP) as usize {
-        s.seat_gun(bot.index as usize, &idle);
+        s.seat_gun(bot.index as usize, &idle, &s.skill_rows());
     }
     assert_eq!(
         shoot(&mut s),

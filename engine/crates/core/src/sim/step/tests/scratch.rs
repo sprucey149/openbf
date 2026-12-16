@@ -22,7 +22,7 @@ fn retained_ai_scratch_matches_fresh_allocations_and_keeps_no_pending_writes() {
     let mut storage = None;
     for tick in 0..120 {
         // The original lifetime: no buffer survives a tick in the control.
-        fresh.ai_updates = Vec::new();
+        fresh.scratch = Default::default();
         retained.step(&[]);
         fresh.step(&[]);
         assert_eq!(retained.hash(), fresh.hash(), "tick {tick}");
@@ -30,16 +30,19 @@ fn retained_ai_scratch_matches_fresh_allocations_and_keeps_no_pending_writes() {
             format!("{:?}", retained.events),
             format!("{:?}", fresh.events)
         );
-        assert!(retained.ai_updates.is_empty());
-        if let Some(ptr) = storage {
-            assert_eq!(retained.ai_updates.as_ptr(), ptr);
+        let s = &retained.scratch;
+        assert!(s.ai_updates.is_empty());
+        let ptrs = (s.ai_updates.as_ptr(), s.jobs.as_ptr(), s.unit_pads.as_ptr());
+        if let Some(old) = storage {
+            assert_eq!(ptrs, old);
         }
-        storage = Some(retained.ai_updates.as_ptr());
-        assert!(retained.ai_updates.capacity() >= 16);
+        storage = Some(ptrs);
+        assert!(s.ai_updates.capacity() >= 16);
+        assert!(s.jobs.capacity() >= 16 && s.unit_pads.capacity() >= 16);
         // Capacity and allocation identity never enter a replay hash.
         let hash = retained.hash();
-        let cache = std::mem::take(&mut retained.ai_updates);
+        let cache = std::mem::take(&mut retained.scratch);
         assert_eq!(retained.hash(), hash);
-        retained.ai_updates = cache;
+        retained.scratch = cache;
     }
 }

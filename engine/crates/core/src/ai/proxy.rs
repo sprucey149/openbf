@@ -679,6 +679,27 @@ impl Sim {
         }
     }
 
+    /// The tiers of teams 0 to 3, read once for a pass that asks
+    /// [`Sim::skill_with`] per unit (each fresh read scans every unit).
+    pub(crate) fn skill_rows(&self) -> [crate::skill::Difficulty; 4] {
+        [0u8, 1, 2, 3].map(|t| self.difficulty_of(t))
+    }
+
+    /// [`Sim::skill_of`] with the tiers held in `rows` ([`Sim::skill_rows`]).
+    /// The caller keeps the rows only while nothing changes a team or a slot.
+    pub(crate) fn skill_with(&self, u: &Unit, rows: &[crate::skill::Difficulty; 4]) -> Skill {
+        let skill = match &u.proxy_human {
+            Some(p) => p.skill(),
+            None => rows
+                .get(usize::from(u.team))
+                .copied()
+                .unwrap_or_else(|| self.difficulty_of(u.team))
+                .skill_at(u.skill),
+        };
+        debug_assert_eq!(skill, self.skill_of(u));
+        skill
+    }
+
     /// Make the unit `h` a proxy (`None`: an ordinary bot again). It keeps
     /// the flag through its respawns. Returns whether `h` was a live AI.
     pub fn set_proxy(&mut self, h: crate::unit::UnitHandle, profile: Option<Profile>) -> bool {

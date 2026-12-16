@@ -106,17 +106,20 @@ fn pool(threads: usize) -> Vec<std::sync::mpsc::Sender<Task>> {
 type PartResult<R> = std::thread::Result<(Vec<R>, crate::collision::cost::RayCost)>;
 
 /// Run `think` on every job, on `threads` threads in fixed interleaved
-/// partitions, each inside its own open think memo; the results in `jobs`
-/// order. One thread is the serial pass: the caller, one memo, in order.
-/// A think's panic reaches the caller, after every partition has finished.
+/// partitions, each inside its own open think memo, and hand each result to
+/// `each` in `jobs` order on the caller's thread. One thread is the serial
+/// pass: the caller, one memo, in order. A think's panic reaches the
+/// caller, after every partition has finished.
 pub(crate) fn run<J: Sync, R: Send>(
     jobs: &[J],
     threads: usize,
     think: impl Fn(&J) -> R + Sync,
-) -> Vec<R> {
+    mut each: impl FnMut(R),
+) {
     let n = threads.clamp(1, jobs.len().max(1));
     if n == 1 {
-        return crate::ai::think_memo::during_thinks(|| jobs.iter().map(&think).collect());
+        crate::ai::think_memo::during_thinks(|| jobs.iter().map(&think).for_each(&mut each));
+        return;
     }
     let think = &think;
     let part = move |w: usize| -> Vec<R> {
@@ -187,11 +190,11 @@ pub(crate) fn run<J: Sync, R: Send>(
         .enumerate()
         .map(|(w, p)| p.unwrap_or_else(|| part(w)).into_iter())
         .collect();
-    let mut out = Vec::with_capacity(jobs.len());
     for k in 0..jobs.len() {
-        out.extend(iters[k % n].next());
+        if let Some(r) = iters[k % n].next() {
+            each(r);
+        }
     }
-    out
 }
 
 #[cfg(test)]
@@ -221,20 +224,28 @@ mod tests {
         let jobs: Vec<u32> = (0..37).collect();
         let want: Vec<u64> = jobs.iter().map(|&j| u64::from(j) * 7 + 1).collect();
         for n in [1, 2, 3, 4, 8, 37, 50] {
-            let got = run(&jobs, n, |&j| u64::from(j) * 7 + 1);
+            let mut got = Vec::new();
+            run(&jobs, n, |&j| u64::from(j) * 7 + 1, |r| got.push(r));
             assert_eq!(got, want, "{n} threads");
         }
-        assert!(run(&[] as &[u32], 4, |&j| j).is_empty());
+        let mut none = 0;
+        run(&[] as &[u32], 4, |&j| j, |_| none += 1);
+        assert_eq!(none, 0);
     }
 
     #[test]
     fn a_worker_panic_reaches_the_caller() {
         let jobs: Vec<u32> = (0..8).collect();
         let caught = std::panic::catch_unwind(|| {
-            run(&jobs, 4, |&j| {
-                assert!(j != 5, "think 5");
-                j
-            })
+            run(
+                &jobs,
+                4,
+                |&j| {
+                    assert!(j != 5, "think 5");
+                    j
+                },
+                |_| {},
+            )
         });
         let msg = caught.expect_err("the panic");
         let text = msg

@@ -925,6 +925,10 @@ mod tests {
             "`ai_wall_ms`, `tick_cost`, `think_hist` (via `NavTick::think_ns`): diagnostic timing, never hashed or read by the sim",
         ),
         (
+            "sim/step/think.rs",
+            "the same AI timers, in the think pass: diagnostic timing, never hashed or read by the sim",
+        ),
+        (
             "ai/tactic.rs",
             "`TableStats.secs`: diagnostic timing, never hashed or read by the sim",
         ),
@@ -971,7 +975,7 @@ mod tests {
     }
 
     /// `core` is deterministic: its non-test code reads no wall clock, bar
-    /// the two diagnostic timers in [`WALL_CLOCK_ALLOWED`]. An allowlisted
+    /// the diagnostic timers in [`WALL_CLOCK_ALLOWED`]. An allowlisted
     /// file that no longer reads the clock is a stale entry and fails too.
     #[test]
     fn no_wall_clock_in_core() {

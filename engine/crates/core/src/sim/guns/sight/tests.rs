@@ -63,7 +63,7 @@ fn the_sight_runs_between_parallel_barrels_and_holds_still_as_they_alternate() {
     s.vehicle_mut(v).unwrap().kind = crate::vehicle::VehicleKind::Flyer;
     s.vehicle_mut(v).unwrap().flyer.phase = crate::vehicle::flyer::FlightPhase::Flying;
     assert!(s.seat_unit(p, v, 0));
-    s.seat_gun(p.index as usize, &pad(0));
+    s.seat_gun(p.index as usize, &pad(0), &s.skill_rows());
     let veh = s.vehicle(v).unwrap();
     let middle = veh.pos + veh.rot * ((points[0] + points[1]) / 2.0);
     let first = s.seat_sight_ray(p).unwrap();
