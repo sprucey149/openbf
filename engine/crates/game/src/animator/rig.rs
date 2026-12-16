@@ -151,6 +151,11 @@ impl Rig {
         self.throw.iter().any(Option::is_some)
     }
 
+    /// Per skeleton bone: (posed by the upper layer, posed by the lower).
+    pub fn layer_masks(&self) -> (&[bool], &[bool]) {
+        (&self.upper, &self.lower)
+    }
+
     /// Is asset clip `clip` a borrowed BF2 throw ([`Rig::throw`])?
     pub fn is_borrowed_throw(&self, clip: usize) -> bool {
         self.throw.contains(&Some(clip))

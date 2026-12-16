@@ -902,6 +902,7 @@ pub use water::WaterFeet;
 mod saber;
 mod saber_trail;
 pub mod shell;
+pub mod shell_anim;
 mod tracked;
 pub use tracked::TrackedGun;
 

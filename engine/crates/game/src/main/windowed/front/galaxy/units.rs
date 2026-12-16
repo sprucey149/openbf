@@ -1,13 +1,14 @@
 //! The Units screen's soldier carousel (`ifs_freeform_purchase_unit`): the
 //! side's classes standing on a ring in camera space, the selected one in
-//! front. Models stand in one frame of their idle (the turning and the idle
-//! loop are the next step); unowned ones are dark (colour 75 of 255).
+//! front. Every soldier plays his anim set ([`game::soldier_vis::shell_anim`]);
+//! unowned ones are dark (colour 75 of 255).
 
 use std::collections::{HashMap, HashSet};
 
 use core::fmath::FloatExt;
 use galactic::GcState;
 use game::soldier_vis::shell::ShellSoldier;
+use game::soldier_vis::shell_anim::{Layers, ShellAnim, ShellAnimSet};
 use glam::{Mat3, Mat4, Vec3};
 use render::{DrawCmd, Renderer, SkinnedDrawCmd};
 
@@ -51,24 +52,58 @@ pub(in super::super) struct ShowcaseUnit {
     pub owned: bool,
 }
 
-/// A shell soldier's body, the weapon in his hand and the clip he stands in.
+/// A shell soldier's body, the weapon in his hand and his anim set.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(in super::super) struct ShellModel {
     pub body: &'static str,
     pub weapon: Option<&'static str>,
-    pub idle: &'static str,
+    pub anim: ShellAnimSet,
 }
 
-const RIFLE: &str = "human_rifle_stand_idle_emote_full";
-const BAZOOKA: &str = "human_bazooka_stand_idle_emote";
-const SBDROID: &str = "sbdroid_rifle_stand_idle_emote";
+const RIFLE_EMOTE: &str = "human_rifle_stand_idle_emote_full";
+const RIFLE_LOOK: &str = "human_rifle_stand_idle_lookaround_full";
+const BAZOOKA_EMOTE: &str = "human_bazooka_stand_idle_emote";
+const SBDROID_EMOTE: &str = "sbdroid_rifle_stand_idle_emote";
+
+/// An upper clip over the rifle idle's legs.
+const fn over_rifle(upper: &'static str) -> Layers {
+    Layers::Split {
+        upper,
+        lower: RIFLE_EMOTE,
+    }
+}
+
+// The script's anim sets (purchase_unit main pc 39-160). The rifle set
+// stands for its marksperson, wookiee and magnaguard copies (the same
+// clips; their banks only say where the PS2 looks them up), the bazooka
+// set for the battle droid's.
+pub(super) const RIFLE: ShellAnimSet = ShellAnimSet {
+    unselected: over_rifle(RIFLE_EMOTE),
+    select_start: Layers::Full(RIFLE_LOOK),
+    select_loop: over_rifle(RIFLE_EMOTE),
+};
+pub(super) const BAZOOKA: ShellAnimSet = ShellAnimSet {
+    unselected: over_rifle(BAZOOKA_EMOTE),
+    select_start: Layers::Full("human_bazooka_stand_idle_lookaround"),
+    select_loop: over_rifle(BAZOOKA_EMOTE),
+};
+pub(super) const BDROID_RIFLE: ShellAnimSet = ShellAnimSet {
+    unselected: Layers::Full(RIFLE_EMOTE),
+    select_start: Layers::Full(RIFLE_LOOK),
+    select_loop: Layers::Full(RIFLE_EMOTE),
+};
+pub(super) const SBDROID: ShellAnimSet = ShellAnimSet {
+    unselected: over_rifle(SBDROID_EMOTE),
+    select_start: Layers::Full("sbdroid_rifle_standalert_idle_emote"),
+    select_loop: over_rifle(SBDROID_EMOTE),
+};
 
 /// The PS2's shell soldier per side and unit (purchase_unit main,
-/// `ifs_purchase_team_table`; each class's body, weapon and the upper clip
-/// of its anim set). Only BF2's four sides have one; the droideka is a
+/// `ifs_purchase_team_table`; each class's body, weapon and anim set).
+/// Only BF2's four sides have one; the droideka is a
 /// walker the side bake does not hold as a soldier.
 pub(super) fn shell_model(side: &str, unit: &str) -> Option<ShellModel> {
-    let (body, weapon, idle) = match (side, unit) {
+    let (body, weapon, anim) = match (side, unit) {
         ("all", "soldier") => ("all_inf_soldier", Some("all_weap_inf_rifle"), RIFLE),
         ("all", "pilot") => ("all_inf_pilot", Some("all_weap_inf_pistol"), RIFLE),
         ("all", "assault") => ("all_inf_vanguard", Some("all_weap_inf_launcher"), BAZOOKA),
@@ -110,15 +145,19 @@ pub(super) fn shell_model(side: &str, unit: &str) -> Option<ShellModel> {
         ),
         ("rep", "special") => ("rep_inf_ep3jettrooper", Some("com_weap_inf_torpedo"), RIFLE),
         ("cis", "soldier") => ("cis_inf_sbdroid", None, SBDROID),
-        ("cis", "pilot") => ("cis_inf_bdroid", Some("cis_weap_inf_pistol"), RIFLE),
+        ("cis", "pilot") => ("cis_inf_bdroid", Some("cis_weap_inf_pistol"), BDROID_RIFLE),
         ("cis", "assault") => ("cis_inf_bdroid", Some("cis_weap_inf_launcher"), BAZOOKA),
-        ("cis", "sniper") => ("cis_inf_bdroid", Some("cis_weap_inf_sniperrifle"), RIFLE),
-        ("cis", "marine") => ("cis_inf_bdroid", Some("cis_weap_inf_rifle"), RIFLE),
-        ("cis", "engineer") => ("cis_inf_bdroid", Some("cis_weap_inf_pistol"), RIFLE),
+        ("cis", "sniper") => (
+            "cis_inf_bdroid",
+            Some("cis_weap_inf_sniperrifle"),
+            BDROID_RIFLE,
+        ),
+        ("cis", "marine") => ("cis_inf_bdroid", Some("cis_weap_inf_rifle"), BDROID_RIFLE),
+        ("cis", "engineer") => ("cis_inf_bdroid", Some("cis_weap_inf_pistol"), BDROID_RIFLE),
         ("cis", "officer") => ("cis_inf_magnaguard", Some("com_weap_inf_torpedo"), RIFLE),
         _ => return None,
     };
-    Some(ShellModel { body, weapon, idle })
+    Some(ShellModel { body, weapon, anim })
 }
 
 /// One soldier placed on the ring, in shell space (before the depth push).
@@ -247,6 +286,50 @@ pub(super) struct UnitShowcase {
     /// The sides whose soldiers are all loaded.
     preloaded: HashSet<String>,
     pub(super) carousel: Carousel,
+    pub(super) anims: UnitAnims,
+}
+
+/// Every unit's player and which one is selected.
+#[derive(Default)]
+pub(super) struct UnitAnims {
+    pub(super) players: Vec<Option<ShellAnim>>,
+    selected: Option<usize>,
+}
+
+impl UnitAnims {
+    /// Follow `selected` of `sets`: a new screen (or list) enters, every
+    /// unit unselected from time 0 and then the selected one selected
+    /// (Enter, f4); a new selection unselects the old one and selects it
+    /// (SetSelected, f20).
+    pub(super) fn follow(&mut self, sets: &[Option<ShellAnimSet>], selected: usize) {
+        let same = self.players.len() == sets.len()
+            && self
+                .players
+                .iter()
+                .zip(sets)
+                .all(|(p, s)| p.as_ref().map(|p| p.set) == *s);
+        if !same || self.selected.is_none() {
+            self.players = sets.iter().map(|s| s.map(ShellAnim::new)).collect();
+            self.selected = None;
+        }
+        if self.selected == Some(selected) {
+            return;
+        }
+        if let Some(p) = self
+            .selected
+            .and_then(|i| self.players.get_mut(i)?.as_mut())
+        {
+            p.unselect();
+        }
+        if let Some(p) = self.players.get_mut(selected).and_then(Option::as_mut) {
+            p.select();
+        }
+        self.selected = Some(selected);
+    }
+
+    pub(super) fn reset(&mut self) {
+        *self = Self::default();
+    }
 }
 
 impl GalaxyView {
@@ -263,7 +346,7 @@ impl GalaxyView {
                 continue;
             };
             if !self.units.models.contains_key(&m) {
-                let s = ShellSoldier::load(r, &self.assets_dir, "bf2", m.body, m.weapon, m.idle);
+                let s = ShellSoldier::load(r, &self.assets_dir, "bf2", m.body, m.weapon, &m.anim);
                 self.units.models.insert(m, s);
             }
         }
@@ -285,11 +368,12 @@ impl GalaxyView {
     pub(super) fn load_unit_models(&mut self, r: &mut Renderer) {
         let GalaxyShowcase::PurchaseUnits { units, .. } = &self.showcase else {
             self.units.carousel.reset();
+            self.units.anims.reset();
             return;
         };
         for m in units.iter().filter_map(|u| u.model.as_ref()) {
             if !self.units.models.contains_key(m) {
-                let s = ShellSoldier::load(r, &self.assets_dir, "bf2", m.body, m.weapon, m.idle);
+                let s = ShellSoldier::load(r, &self.assets_dir, "bf2", m.body, m.weapon, &m.anim);
                 self.units.models.insert(m.clone(), s);
             }
         }
@@ -298,6 +382,22 @@ impl GalaxyView {
     pub(super) fn step_units(&mut self, dt: f32) {
         if let GalaxyShowcase::PurchaseUnits { units, selected } = &self.showcase {
             self.units.carousel.step(units.len(), *selected, dt);
+            let sets: Vec<Option<ShellAnimSet>> = units
+                .iter()
+                .map(|u| u.model.as_ref().map(|m| m.anim))
+                .collect();
+            let anims = &mut self.units.anims;
+            anims.follow(&sets, *selected);
+            // Every unit animates each frame (Update, f6 pc 15-29).
+            for (u, p) in units.iter().zip(&mut anims.players) {
+                let soldier = u
+                    .model
+                    .as_ref()
+                    .and_then(|m| self.units.models.get(m)?.as_ref());
+                if let (Some(s), Some(p)) = (soldier, p.as_mut()) {
+                    p.step(s, dt);
+                }
+            }
         }
     }
 
@@ -359,7 +459,14 @@ impl GalaxyView {
                 UNOWNED_COLOUR
             };
             let tint = game::spawn_preview::colour_unit(colour);
-            let (body, gun) = soldier.draws(rot * unit_model(self.camera.fov_y, &p), tint);
+            let palette = self
+                .units
+                .anims
+                .players
+                .get(p.index)
+                .and_then(|a| a.as_ref()?.palette());
+            let model = rot * unit_model(self.camera.fov_y, &p);
+            let (body, gun) = soldier.draws(model, tint, palette);
             skinned.extend(body);
             draws.extend(gun);
         }

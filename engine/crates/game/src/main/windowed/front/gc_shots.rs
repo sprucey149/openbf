@@ -395,6 +395,8 @@ fn gc_shared_renderer_shots() {
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Units;
     session.sync_ui(&mut m.galactic);
     s.gc("15_gc_purchase", &mut m, &session);
+    // The same screen 31 frames (0.52 s) on: the soldiers' idles move.
+    s.gc("15f_gc_purchase_later", &mut m, &session);
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Cards;
     m.galactic.cursor = 0;
     s.gc("15b_gc_purchase_cards", &mut m, &session);

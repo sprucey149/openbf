@@ -157,3 +157,28 @@ fn the_stock_sides_have_their_shell_soldiers() {
     assert_eq!(rifle.body, "rep_inf_ep3trooper");
     assert_eq!(rifle.weapon, Some("rep_weap_inf_rifle"));
 }
+
+/// Enter starts every unit on its unselected clip and selects one; a new
+/// selection unselects the old one and selects the new one. A unit with no
+/// soldier has no player.
+#[test]
+fn the_players_follow_the_selection() {
+    let sets = [Some(RIFLE), Some(BDROID_RIFLE), None];
+    let mut a = UnitAnims::default();
+    a.follow(&sets, 1);
+    let clip = |a: &UnitAnims, i: usize| a.players[i].as_ref().unwrap().clock.now;
+    assert_eq!(clip(&a, 0), RIFLE.unselected);
+    assert_eq!(clip(&a, 1), BDROID_RIFLE.select_start);
+    assert!(a.players[2].is_none());
+    a.follow(&sets, 0);
+    assert_eq!(clip(&a, 0), RIFLE.select_loop);
+    assert_eq!(clip(&a, 1), BDROID_RIFLE.unselected);
+    // The same selection again changes nothing.
+    let before = a.players[1].as_ref().unwrap().clock.clone();
+    a.follow(&sets, 0);
+    assert_eq!(a.players[1].as_ref().unwrap().clock, before);
+    // A new screen enters afresh.
+    a.reset();
+    a.follow(&sets, 0);
+    assert_eq!(a.players[1].as_ref().unwrap().clock.time, 0.0);
+}
