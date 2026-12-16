@@ -189,6 +189,11 @@ impl Drop for Fixture {
     }
 }
 
+/// A cancel flag that stays clear.
+pub(super) fn no() -> AtomicBool {
+    AtomicBool::new(false)
+}
+
 fn err_text<T>(r: Result<T>) -> String {
     match r {
         Ok(_) => panic!("expected an error"),
@@ -608,7 +613,7 @@ fn companion_model_needs_both_stock_and_placement_hashes() {
 
 // ---------- the built game ----------
 
-fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     pak::collect(dir, "x")
         .unwrap()
         .into_iter()
@@ -617,7 +622,12 @@ fn files(dir: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// What `game --write-pack` does for textures: mounts plus replacements.
-fn write_game(stub: &Path, out: &Path, mounts: &[(String, PathBuf)], list: Option<&Path>) {
+pub(super) fn write_game(
+    stub: &Path,
+    out: &Path,
+    mounts: &[(String, PathBuf)],
+    list: Option<&Path>,
+) {
     let mut entries = Vec::new();
     for (name, dir) in mounts {
         entries.extend(pak::collect(dir, name).unwrap());
@@ -649,14 +659,32 @@ fn archive_round_trip_restores_the_byte_identical_stock_game() {
     // With no packs, setup adds nothing at all.
     let (packs, mut report) = discover(&f.root.join("none"), false, &|_| false).unwrap();
     let none = resolve(&packs, &mut report, &DirStock(f.baked.clone()), true).unwrap();
-    let extras = apply::stage(&none, &report, &f.baked, &f.root.join("t0")).unwrap();
+    let extras = apply::stage(
+        &none,
+        &report,
+        &f.baked,
+        &f.root.join("t0"),
+        &f.root.join("c"),
+        &|_| {},
+        &no(),
+    )
+    .unwrap();
     assert!(extras.replacements.is_none() && extras.mounts.is_empty());
 
     // Apply the pack: the stock original rides along under visual_stock/.
     let (mapping, report) = f.resolve().unwrap();
     let temp = f.root.join("t1");
     std::fs::create_dir_all(&temp).unwrap();
-    let extras = apply::stage(&mapping, &report, &f.baked, &temp).unwrap();
+    let extras = apply::stage(
+        &mapping,
+        &report,
+        &f.baked,
+        &temp,
+        &f.root.join("c"),
+        &|_| {},
+        &no(),
+    )
+    .unwrap();
     let mut mounts = stock_mounts.clone();
     mounts.extend(extras.mounts);
     write_game(&stub, &game, &mounts, extras.replacements.as_deref());
@@ -932,11 +960,13 @@ fn apply_end_to_end_with_the_game_writer() {
     let applied = apply::applied(&archive).unwrap();
     assert!(!applied.is_empty());
     for (name, payload) in &applied {
-        assert_eq!(
-            &digest_bytes(&archive.read_entry(name).unwrap()),
-            payload,
-            "{name}"
-        );
+        let entry = archive.read_entry(name).unwrap();
+        if entry.get(12..16) == Some(&super::hd::VK_BC7_SRGB.to_le_bytes()[..]) {
+            // An HD replacement, stored as BC7: still a valid pack texture.
+            ktx2(&entry).unwrap();
+        } else {
+            assert_eq!(&digest_bytes(&entry), payload, "{name}");
+        }
         if let Some(rel) = name.strip_prefix("assets_baked/") {
             if !presentation_models().contains_key(rel) {
                 let original = archive.read_entry(&format!("visual_stock/{name}")).unwrap();

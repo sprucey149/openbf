@@ -1,5 +1,6 @@
 //! Payload checks for texture packs: strict JSON, native KTX2 textures and
-//! rigid GLB meshes. Same rules as scripts/visual_pack_formats.py.
+//! rigid GLB meshes. Same rules as the old scripts/visual_pack_formats.py,
+//! plus the BC7 KTX2 the launcher writes for HD packs (see hd.rs).
 //!
 //! JSON values compare the way the Python checker compares them (1 == 1.0,
 //! true == 1), so a pack accepted there is accepted here.
@@ -190,6 +191,8 @@ pub struct Ktx2 {
     /// Every alpha sample of every mip, level by level.
     pub alpha: Vec<Vec<u8>>,
     pub dfd: Vec<u8>,
+    /// BC7 blocks (written by the launcher for HD packs), not RGBA8.
+    pub bc7: bool,
 }
 
 fn u32_at(raw: &[u8], at: usize) -> u32 {
@@ -209,7 +212,26 @@ fn channel(i: usize, channel: u8) -> [u8; 16] {
     out
 }
 
-/// Accept only the runtime's RGBA8 sRGB, 2D, full mip chain bake format.
+/// Check the RGBA8 sRGB descriptor the bake writes.
+fn rgba8_dfd(dfd: &[u8]) -> Result<()> {
+    let head_ok = u32_at(dfd, 0) == 92
+        && u32_at(dfd, 4) == 0
+        && u16::from_le_bytes([dfd[8], dfd[9]]) == 2
+        && u16::from_le_bytes([dfd[10], dfd[11]]) == 88;
+    if !head_ok || dfd[12..28] != [1, 1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0] {
+        bail!("KTX2 must describe straight-alpha RGBA8 sRGB / BT709");
+    }
+    for (i, c) in [0u8, 1, 2, 15].into_iter().enumerate() {
+        if dfd[28 + i * 16..44 + i * 16] != channel(i, c) {
+            bail!("unsupported KTX2 channel descriptor");
+        }
+    }
+    Ok(())
+}
+
+/// Accept the runtime's RGBA8 sRGB, 2D, full mip chain bake format, or
+/// BC7 sRGB in the layout the launcher writes for HD packs (whole 4x4
+/// blocks at the top level, the same full chain).
 pub fn ktx2(raw: &[u8]) -> Result<Ktx2> {
     if raw.len() < 80 || &raw[..12] != KTX_MAGIC {
         bail!("invalid KTX2 header");
@@ -217,11 +239,15 @@ pub fn ktx2(raw: &[u8]) -> Result<Ktx2> {
     let h: Vec<u32> = (0..9).map(|i| u32_at(raw, 12 + i * 4)).collect();
     let (fmt, unit, w, hgt, depth, layers, faces, levels, compression) =
         (h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], h[8]);
-    if (fmt, unit, depth, layers, faces, compression) != (43, 1, 0, 0, 1, 0) {
-        bail!("KTX2 must be uncompressed 2D RGBA8 sRGB (vkFormat 43), one face, no layers");
+    let bc7 = fmt == super::hd::VK_BC7_SRGB;
+    if !(fmt == 43 || bc7) || (unit, depth, layers, faces, compression) != (1, 0, 0, 1, 0) {
+        bail!("KTX2 must be uncompressed 2D RGBA8 sRGB (vkFormat 43) or BC7 sRGB (vkFormat 146), one face, no layers");
     }
     if !(0 < w && w <= MAX_KTX_EDGE && 0 < hgt && hgt <= MAX_KTX_EDGE) {
         bail!("KTX2 dimensions must be between 1 and {MAX_KTX_EDGE} pixels");
+    }
+    if bc7 && !(w % 4 == 0 && hgt % 4 == 0) {
+        bail!("BC7 KTX2 must be whole 4x4 blocks at the top level");
     }
     if levels != 32 - w.max(hgt).leading_zeros() {
         bail!("KTX2 needs a complete mip chain");
@@ -235,21 +261,17 @@ pub fn ktx2(raw: &[u8]) -> Result<Ktx2> {
     let (soff, slen) = (u64_at(raw, 64) as u128, u64_at(raw, 72) as u128);
     let len = raw.len() as u128;
     let end = 80 + levels as u128 * 24;
-    if end > len || dlen != 92 || doff < end || doff + dlen > len {
+    let want_dlen = if bc7 { 44 } else { 92 };
+    if end > len || dlen != want_dlen || doff < end || doff + dlen > len {
         bail!("invalid KTX2 data format descriptor");
     }
     let dfd = &raw[doff as usize..(doff + dlen) as usize];
-    let head_ok = u32_at(dfd, 0) == 92
-        && u32_at(dfd, 4) == 0
-        && u16::from_le_bytes([dfd[8], dfd[9]]) == 2
-        && u16::from_le_bytes([dfd[10], dfd[11]]) == 88;
-    if !head_ok || dfd[12..28] != [1, 1, 2, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0] {
-        bail!("KTX2 must describe straight-alpha RGBA8 sRGB / BT709");
-    }
-    for (i, c) in [0u8, 1, 2, 15].into_iter().enumerate() {
-        if dfd[28 + i * 16..44 + i * 16] != channel(i, c) {
-            bail!("unsupported KTX2 channel descriptor");
+    if bc7 {
+        if dfd != super::hd::bc7_dfd() {
+            bail!("KTX2 must describe straight-alpha BC7 sRGB / BT709");
         }
+    } else {
+        rgba8_dfd(dfd)?;
     }
     if klen != 0 || slen != 0 || soff != 0 || !(koff == 0 || koff == doff + dlen) {
         bail!("KTX2 orientation/swizzle metadata or supercompression is unsupported; use native bake layout");
@@ -263,13 +285,23 @@ pub fn ktx2(raw: &[u8]) -> Result<Ktx2> {
             u64_at(raw, at + 8) as u128,
             u64_at(raw, at + 16) as u128,
         );
-        let expected = (w >> level).max(1) as u128 * (hgt >> level).max(1) as u128 * 4;
-        if length != expected || unpacked != expected || off % 4 != 0 || off + length > len {
-            bail!("invalid KTX2 mip {level}: expected {expected} RGBA8 bytes");
+        let (lw, lh) = ((w >> level).max(1), (hgt >> level).max(1));
+        let (expected, align, what) = if bc7 {
+            (super::hd::level_bytes(lw, lh) as u128, 16, "BC7")
+        } else {
+            (lw as u128 * lh as u128 * 4, 4, "RGBA8")
+        };
+        if length != expected || unpacked != expected || off % align != 0 || off + length > len {
+            bail!("invalid KTX2 mip {level}: expected {expected} {what} bytes");
         }
         spans.push((off, off + length));
         let bytes = &raw[off as usize..(off + length) as usize];
-        alpha.push(bytes.iter().skip(3).step_by(4).copied().collect());
+        let pixels = if bc7 {
+            std::borrow::Cow::Owned(super::hd::decode_level(bytes, lw, lh))
+        } else {
+            std::borrow::Cow::Borrowed(bytes)
+        };
+        alpha.push(pixels.iter().skip(3).step_by(4).copied().collect());
     }
     spans.sort();
     if spans.windows(2).any(|p| p[0].1 > p[1].0) {
@@ -279,7 +311,14 @@ pub fn ktx2(raw: &[u8]) -> Result<Ktx2> {
         size: (w, hgt),
         alpha,
         dfd: dfd.to_vec(),
+        bc7,
     })
+}
+
+/// Primaries, transfer and alpha flags: what the colours mean, whatever
+/// the storage (RGBA8 or BC7).
+fn colour(t: &Ktx2) -> &[u8] {
+    &t.dfd[13..16]
 }
 
 /// A replacement keeps aspect and color meaning; an alpha texture keeps its
@@ -287,7 +326,7 @@ pub fn ktx2(raw: &[u8]) -> Result<Ktx2> {
 pub fn compatible_texture(stock: &Ktx2, replacement: &Ktx2) -> Result<()> {
     let (w, h) = stock.size;
     let (rw, rh) = replacement.size;
-    if w as u64 * rh as u64 != rw as u64 * h as u64 || stock.dfd != replacement.dfd {
+    if w as u64 * rh as u64 != rw as u64 * h as u64 || colour(stock) != colour(replacement) {
         bail!("KTX2 replacement must preserve aspect ratio and color/alpha interpretation");
     }
     let opaque = |t: &Ktx2| t.alpha.iter().all(|a| a.iter().all(|&x| x == 255));

@@ -664,6 +664,7 @@ pub fn run_setup_with(
         &trees.out_dir,
         &temp.dir,
         &log,
+        &ctx.cancel,
     );
     let mut mounts = vec![
         ("assets_baked".to_owned(), trees.out_dir.clone()),

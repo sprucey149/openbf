@@ -10,6 +10,7 @@
 
 pub mod apply;
 pub mod formats;
+pub mod hd;
 #[cfg(test)]
 mod tests;
 

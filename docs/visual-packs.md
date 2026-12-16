@@ -33,6 +33,32 @@ Applying unpacks the built game into `openbf_data` and writes the new archive
 beside the old one before swapping them, so it needs free space of about one and
 a half times the size of the unpacked game.
 
+### HD textures are compressed
+
+When a pack's texture is larger than the original (an HD pack), the launcher
+stores it in the game as BC7, a compressed format graphics cards read directly.
+It takes a quarter of the video memory of the uncompressed file and loses
+little detail. Original textures, and pack textures the same size as
+the original, are stored unchanged, and so is an HD texture whose width or
+height is not a multiple of 4. Only the copy inside the game is compressed:
+your pack folder is not touched.
+
+Compressing takes time the first time a texture goes in: about half a second to
+one second for each 2048 by 2048 texture on a 32-thread processor, and roughly 5
+to 15 seconds on one core. The log shows how far it has got. The compressed
+copies are kept in `openbf_data/visual_hd_cache`, so applying packs again, or
+running setup again, reuses them and only compresses new or changed pack files.
+Each copy takes about 5 MB for a 2048 by 2048 texture. Copies unused for 30
+days are removed the next time packs are applied or setup runs, and the folder
+can be deleted at any time. A game that got HD packs from an older
+launcher, before they were compressed, is rebuilt once the next time you use
+Apply packs. Switching every pack off still gives back the original game
+exactly.
+
+On graphics cards without BC7 support (the OpenGL path), the game unpacks these
+textures when it loads them, about 0.05 seconds of one core for each 2048 by
+2048 texture, and they then take the same video memory as before.
+
 ## From a source checkout
 
 Unzip a prepared pack under `visual_packs/` in the repository root, then run the
@@ -136,13 +162,17 @@ ignored. Only files explicitly named in the manifest are installed.
 ## Texture author requirements
 
 Use the native KTX2 container, under an existing `textures/` path or a map's
-`load/` path. The runtime currently reads raw RGBA8 as sRGB. Pack validation
-therefore accepts only uncompressed, straight-alpha, 2D RGBA8 sRGB (vkFormat 43,
-BT709), one face, no array layers, the bake's basic RGBA descriptor, no extra
-orientation/swizzle metadata and a complete correctly sized mip chain down to
-1 by 1. Dimensions must preserve the original aspect ratio and be at most 8192
-on either axis. Compressed GPU blocks, Basis, linear/normal-map reinterpretations
-and renamed PNG/JPEG files are refused. Alpha-bearing textures must preserve the
+`load/` path. Pack validation accepts uncompressed, straight-alpha, 2D RGBA8
+sRGB (vkFormat 43, BT709), one face, no array layers, the bake's basic RGBA
+descriptor, no extra orientation/swizzle metadata and a complete correctly sized
+mip chain down to 1 by 1. It also accepts BC7 sRGB (vkFormat 146) in the layout
+the launcher itself writes for HD textures: the basic BC7 descriptor, a top level
+that is a whole number of 4 by 4 blocks, the same complete mip chain, and each
+level starting on a 16-byte boundary. Ship RGBA8 unless you have a reason not
+to; the launcher compresses larger textures itself. Dimensions must preserve the
+original aspect ratio and be at most 8192 on either axis. Other compressed GPU
+formats, Basis, linear/normal-map reinterpretations and renamed PNG/JPEG files
+are refused. Alpha-bearing textures must preserve the
 original dimensions and **every alpha sample at every mip**; opaque textures may
 change resolution while remaining fully opaque at every mip.
 
