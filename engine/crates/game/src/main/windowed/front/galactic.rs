@@ -1408,15 +1408,10 @@ impl GcSession {
 
         let legal_moves = move_actions(state);
 
+        let texts = planet_text::texts(&self.assets_dir, &self.active_mod_ids);
         let mut bodies = Vec::with_capacity(state.galaxy.bodies.len());
         for (body_id, body) in &state.galaxy.bodies {
-            let kind = match body.kind {
-                BodyKind::Planet => "Planet",
-                BodyKind::Station => "Station",
-                BodyKind::Star => "Star",
-            }
-            .to_owned();
-
+            let kind = planet_text::kind_label(body.kind).to_owned();
             let held_by = if state.side_holds_body(body_id, 0) {
                 Some(0)
             } else if state.side_holds_body(body_id, 1) {
@@ -1530,6 +1525,7 @@ impl GcSession {
                 can_build_fleet: can_build_here,
                 neighbors,
                 sites,
+                description: planet_text::description(&texts, body_id),
             });
         }
 
@@ -3027,6 +3023,8 @@ impl GcSession {
     }
 }
 
+#[path = "gc_planet_text.rs"]
+mod planet_text;
 #[path = "gc_voice.rs"]
 mod voice;
 

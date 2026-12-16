@@ -66,6 +66,7 @@ pub(super) fn sample_bodies() -> Vec<GcBodySummary> {
                     can_push_from: None,
                 },
             ],
+            description: String::new(),
         },
         GcBodySummary {
             id: "nab".into(),
@@ -80,6 +81,7 @@ pub(super) fn sample_bodies() -> Vec<GcBodySummary> {
             can_build_fleet: false,
             neighbors: vec!["tat".into()],
             sites: vec![],
+            description: String::new(),
         },
     ]
 }
@@ -778,6 +780,7 @@ fn overview_arrows_follow_lanes_by_screen_direction() {
         can_build_fleet: false,
         neighbors: neighbors.iter().map(|&n| n.to_owned()).collect(),
         sites: Vec::new(),
+        description: String::new(),
     };
     let marker = |id: &str, pos: [f32; 2]| GcProjectedBody {
         id: id.into(),

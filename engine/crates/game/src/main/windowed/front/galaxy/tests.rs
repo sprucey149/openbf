@@ -692,6 +692,7 @@ fn zoom1_tracks_selected_planet_and_mode_for_ui_maps_zoom_toggle() {
             can_build_fleet: false,
             neighbors: Vec::new(),
             sites: Vec::new(),
+            description: String::new(),
         }],
         selected_body: 0,
         galaxy_zoom_out: false,

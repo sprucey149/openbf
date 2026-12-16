@@ -361,6 +361,10 @@ fn gc_shared_renderer_shots() {
         ("14b_gc_body_one_site", one),
         ("14c_gc_body_most_sites", most),
         ("14d_gc_body_yavin4", yavin),
+        // Hoth matches the original frame of this screen; Bespin has no
+        // description in any table.
+        ("14e_gc_body_hoth", Some("hot".to_owned())),
+        ("14f_gc_body_bespin", Some("bes".to_owned())),
     ] {
         let Some(body) = body else {
             missing.push(format!("{name} (no such body)"));

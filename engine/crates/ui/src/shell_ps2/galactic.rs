@@ -169,49 +169,6 @@ pub struct GcSeatAssignment {
     pub editable: bool,
 }
 
-/// Display snapshot for one battle site on a body (`GcScreen::BodyView`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GcSiteSummary {
-    pub id: String,
-    pub map_key: String,
-    pub name: String,
-    /// e.g. `"(BF1)"`, `"(BF2)"`, or mod label.
-    pub source_label: String,
-    /// `"Ground"`, `"Orbital"`, or `"Space"`.
-    pub role: String,
-    pub owner_label: String,
-    pub owner_side: Option<u8>,
-    pub dormant: bool,
-    pub out_of_play: bool,
-    pub is_base: bool,
-    pub victory_credits: u32,
-    pub defeat_credits: u32,
-    pub turn_income: u32,
-    pub links: Vec<String>,
-    pub can_attack: bool,
-    pub can_land: bool,
-    /// Source site id if a ground push along site links is legal.
-    pub can_push_from: Option<String>,
-}
-
-/// Display snapshot for one body/star node on the galaxy map.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GcBodySummary {
-    pub id: String,
-    pub name: String,
-    /// `"Planet"`, `"Station"`, or `"Star"`.
-    pub kind: String,
-    pub owner_label: String,
-    pub owner_side: Option<u8>,
-    pub held_by: Option<u8>,
-    pub has_own_fleet: bool,
-    pub has_enemy_fleet: bool,
-    pub can_move_here: bool,
-    pub can_build_fleet: bool,
-    pub neighbors: Vec<String>,
-    pub sites: Vec<GcSiteSummary>,
-}
-
 /// One purchasable unit or bonus card in `GcScreen::Purchase`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GcShopItem {
@@ -1568,6 +1525,8 @@ impl ShellMenus {
     }
 }
 
+mod bodies;
+pub use bodies::{planet_desc_key, planet_description, GcBodySummary, GcSiteSummary};
 mod chrome;
 pub mod custom;
 pub use chrome::GC_FIXED_SHEETS;
@@ -1584,6 +1543,8 @@ pub use shop::{sort_units, UNIT_ORDER};
 use shop::{step_card_pick, step_purchase};
 pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
 
+#[cfg(test)]
+mod bodies_tests;
 #[cfg(test)]
 mod shop_tests;
 #[cfg(test)]

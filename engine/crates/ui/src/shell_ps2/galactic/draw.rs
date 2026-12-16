@@ -8,7 +8,7 @@ use super::chrome::{
     SAFE_TOP,
 };
 use super::view::{
-    self, beacon_label_boxes, gc_credit_amount, gc_credits, result_panel, sides_half,
+    self, beacon_label_boxes, gc_credits, result_panel, sides_half,
     sides_seat_rect, site_list_name, waiting_line, GcPage, SIDES_CONFIRM_BAR, SIDES_NAME_Y, SIDES_SHOWN,
 };
 use super::{GcProjectedBody, GcResultPanel, GcScreen, GcUiState};
@@ -229,46 +229,14 @@ impl Ctx<'_> {
     }
 
     /// The planet screen's chrome (`ifs_freeform_focus` main.f0): the bars
-    /// and the info window only, no title, tabs or player strip; the caption
-    /// is the planet's name in its team colour at alpha 0.6, and a planet
-    /// with no team entry (a junction) gets no window.
+    /// and the info window only, no title, tabs or player strip; the window
+    /// is [`super::bodies::focus_info_box`].
     ///
-    /// `[ours]` The PS2's info text is the planet's description; this shows
-    /// the selected site's line instead (the site list and the action bar
-    /// are openbf's: a planet can hold several maps), and the prompts for
-    /// them. trace: `ifs.freeform.planetdesc.<planet>` text from the bake.
+    /// `[ours]` The site list, the action bar and their prompts (a planet
+    /// can hold several maps). trace: focus main.f0 has no prompts.
     fn body_focus_chrome(&mut self, gc: &GcUiState, size: [f32; 2], back: &str, select: &str) {
         let icons = self.art.icons;
-        let info_box = gc.current_body().filter(|b| !b.sites.is_empty()).map(|body| {
-            let mut lines: Vec<(String, Tint)> = Vec::new();
-            if let Some(site) = body.sites.get(gc.selected_site).or_else(|| body.sites.first()) {
-                let credits = format!(
-                    "+{}/{}/{} Credits",
-                    gc_credit_amount(site.victory_credits),
-                    gc_credit_amount(site.defeat_credits),
-                    gc_credit_amount(site.turn_income)
-                );
-                let owner = if site.out_of_play {
-                    "Captured Base".to_owned()
-                } else {
-                    site.owner_label.clone()
-                };
-                let line = format!("{}  |  {}  |  {}", site_list_name(site), owner, credits);
-                lines.push((line, tint::UNSELECTED));
-            }
-            if let Some(line) = waiting_line(gc) {
-                lines.push((line, tint::OBJECTIVE));
-            } else if let Some(note) = &gc.status_message {
-                lines.push((note.clone(), tint::WARNING));
-            }
-            GcInfoBox {
-                caption: body.name.clone(),
-                caption_tint: (gc_team_rgb(body.owner_side), 0.6),
-                subcaption: String::new(),
-                subcaption_tint: tint::UNSELECTED,
-                lines,
-            }
-        });
+        let info_box = super::bodies::focus_info_box(gc);
         let chrome = GcChrome {
             title: String::new(),
             left_tab: None,
