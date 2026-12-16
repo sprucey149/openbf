@@ -28,6 +28,9 @@ pub(crate) struct WaterTargets {
     pub reflect_size: [u32; 2],
     pub scene_tex: wgpu::Texture,
     reflect_tex: wgpu::Texture,
+    /// Without texture view formats (OpenGL) the reflection is read from
+    /// a plain copy, made after its pass (copy_reflection).
+    reflect_copy: Option<wgpu::Texture>,
     pub reflect_view: wgpu::TextureView,
     pub reflect_depth: wgpu::TextureView,
     /// The non-sRGB views the surface samples (bindings 3 and 4).
@@ -56,6 +59,8 @@ pub(crate) struct WaterReflectState {
     pub reflect_globals_bg: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     targets: Vec<WaterTargets>,
+    /// The adapter takes texture view formats (resources::display_copy).
+    view_formats: bool,
     /// The reflection size the last frame drew (tests read it).
     pub last_reflect_size: Option<[u32; 2]>,
 }
@@ -98,6 +103,7 @@ impl WaterReflectState {
         _format: wgpu::TextureFormat,
         display_target: wgpu::TextureFormat,
         use_display_fs: bool,
+        view_formats: bool,
     ) -> Self {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water normal bgl"),
@@ -168,6 +174,7 @@ impl WaterReflectState {
             reflect_globals_bg,
             sampler,
             targets: Vec::new(),
+            view_formats,
             last_reflect_size: None,
         }
     }
@@ -243,7 +250,7 @@ impl WaterReflectState {
         let [rw, rh] = Self::reflect_size(size, full);
         self.last_reflect_size = Some([rw, rh]);
         if let Some(t) = self.targets.iter().find(|t| {
-            t.size == size && t.reflect_size == [rw, rh] && t.scene_tex.format() == format
+            t.size == size && t.reflect_size == [rw, rh] && t.reflect_tex.format() == format
         }) {
             return t.clone();
         }
@@ -251,32 +258,48 @@ impl WaterReflectState {
             self.targets.remove(0);
         }
         let non_srgb = format.remove_srgb_suffix();
-        let scene_tex = crate::resources::texture_2d(
+        // The reflection is read in display bytes through a second view, or
+        // through a plain copy without texture view formats (OpenGL). The
+        // HDR format has no sRGB twin: its own view serves.
+        let twin = self.view_formats && format.is_srgb();
+        let copy_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let (scene_tex, scene_view) = crate::resources::display_copy(
             device,
             "water scene copy",
             size,
             format,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            &[non_srgb],
+            copy_usage,
+            self.view_formats,
         );
-        let scene_view = scene_tex.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(non_srgb),
-            ..Default::default()
-        });
 
         let reflect_tex = crate::resources::texture_2d(
             device,
             "water reflection",
             [rw, rh],
             format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[non_srgb],
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            twin.then_some(non_srgb).as_slice(),
         );
         let reflect_view = reflect_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let reflect_sample_view = reflect_tex.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(non_srgb),
-            ..Default::default()
-        });
+        let (reflect_copy, reflect_sample_view) = if twin || !format.is_srgb() {
+            let view = reflect_tex.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(non_srgb),
+                ..Default::default()
+            });
+            (None, view)
+        } else {
+            let (tex, view) = crate::resources::display_copy(
+                device,
+                "water reflection copy",
+                [rw, rh],
+                format,
+                copy_usage,
+                false,
+            );
+            (Some(tex), view)
+        };
         let reflect_depth = create_depth_texture(device, rw, rh);
         let bg = crate::made::bind_group(
             device,
@@ -295,6 +318,7 @@ impl WaterReflectState {
             reflect_size: [rw, rh],
             scene_tex,
             reflect_tex,
+            reflect_copy,
             reflect_view,
             reflect_depth,
             scene_view,
@@ -488,6 +512,8 @@ impl Renderer {
             occlusion_query_set: None,
         });
         if camera_y <= setup.water_y {
+            drop(pass);
+            target.copy_reflection(encoder);
             return 0;
         }
         let mut draw_calls = 0u32;
@@ -549,6 +575,22 @@ impl Renderer {
             draw_calls += 1;
             run_start = run_end;
         }
+        drop(pass);
+        target.copy_reflection(encoder);
         draw_calls
+    }
+}
+
+impl WaterTargets {
+    /// Copy the drawn reflection to the plain copy it is read from, where
+    /// there is one (no texture view formats).
+    fn copy_reflection(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(copy) = &self.reflect_copy {
+            encoder.copy_texture_to_texture(
+                self.reflect_tex.as_image_copy(),
+                copy.as_image_copy(),
+                self.reflect_tex.size(),
+            );
+        }
     }
 }

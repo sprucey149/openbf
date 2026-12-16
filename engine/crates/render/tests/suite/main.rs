@@ -11,6 +11,7 @@ mod anisotropy;
 mod bc_upload;
 mod cascades;
 mod detail_map;
+mod downlevel;
 mod frame_filter;
 mod fxaa;
 mod gpu_smoke;

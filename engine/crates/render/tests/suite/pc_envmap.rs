@@ -44,6 +44,11 @@ fn shot(r: &mut render::Renderer, draws: &[DrawCmd]) -> [u8; 4] {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn a_pc_env_pass_adds_the_reflected_face_above_the_alpha_reference() {
+    if common::skipped_without_display_blends(
+        "a_pc_env_pass_adds_the_reflected_face_above_the_alpha_reference",
+    ) {
+        return;
+    }
     let mut r = headless();
     let table = [128u8, 128, 128, 255].repeat(4);
     r.set_specular_table(Some((2, 2, &table))).expect("table");

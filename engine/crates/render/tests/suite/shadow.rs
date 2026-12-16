@@ -4,6 +4,12 @@ use render::{Camera, DrawCmd, LightPath, MeshData, Renderer, ShadowMesh};
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn sun_shadows_project_rigid_and_posed_meshes() {
+    if crate::common::skipped_without("sun_shadows_project_rigid_and_posed_meshes", |r| {
+        r.set_sun_shadows(true);
+        r.current_look().sun_shadows
+    }) {
+        return;
+    }
     use render::{DrawLayer, SkinnedDrawCmd, SkinnedMeshData};
 
     let size = 256;

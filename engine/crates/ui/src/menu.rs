@@ -179,6 +179,9 @@ pub struct MenuModel {
     /// Graphics Quality (issue #198): the tier and whether its overrides
     /// were changed ([`GraphicsQuality`]).
     pub graphics_quality: GraphicsQuality,
+    /// The chosen tier's features this GPU cannot draw, by name; they draw
+    /// their lower setting. Empty on most GPUs (OpenGL leaves several out).
+    pub graphics_left_out: Vec<&'static str>,
     pub terrain_lod: bool,
     pub hard_shadows: bool,
     pub scene_softness: bool,
@@ -707,7 +710,7 @@ pub fn row_help(m: &MenuModel, row: Row) -> Option<String> {
 }
 
 /// The Graphics Quality row's help: what the tier draws, and Custom's base.
-fn graphics_quality_help(q: GraphicsQuality) -> String {
+fn graphics_quality_help(q: GraphicsQuality, left_out: &[&str]) -> String {
     let what = match q.tier {
         0 => {
             "Low: lighter on the GPU, for shared screens and small PCs. No sun shadows, \
@@ -724,13 +727,21 @@ fn graphics_quality_help(q: GraphicsQuality) -> String {
              modern lighting and effects are coming."
         }
     };
-    match q.custom {
+    let help = match q.custom {
         true => format!(
             "Custom: {} with your own Hard Shadows, Scene Softness or Distant Terrain. \
              Choose a tier to reset them.\n{what}",
             q.name()
         ),
         false => what.to_owned(),
+    };
+    match left_out {
+        [] => help,
+        [one] => format!("{help}\nThis GPU cannot draw {one}: it is off."),
+        _ => format!(
+            "{help}\nThis GPU cannot draw {}: they are off.",
+            left_out.join(", ")
+        ),
     }
 }
 
@@ -782,7 +793,10 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
              up; it sharpens again when there is time. Menus and the HUD stay sharp."
                 .to_owned(),
         ),
-        Row::GraphicsQuality => Some(graphics_quality_help(m.graphics_quality)),
+        Row::GraphicsQuality => Some(graphics_quality_help(
+            m.graphics_quality,
+            &m.graphics_left_out,
+        )),
         Row::Fov(kind) => fov::help(kind),
         Row::CareerAwards => Some(
             "Use earned weapons and stat bonuses. Medals and career stats still count when off."

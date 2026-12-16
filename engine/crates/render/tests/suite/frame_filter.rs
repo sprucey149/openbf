@@ -321,7 +321,7 @@ fn airborne_leaf_draw_and_scene_clear() {
     use glam::Vec3;
     use render::{Camera, LeafEmitter, LeafObject};
     let mut r = Renderer::new_headless(128, 128).unwrap();
-    let texture = upload_tex(&mut r, 1, 1, &[50, 170, 20, 255], "leaf control");
+    let texture = common::upload_ground_tex(&mut r, 1, 1, &[50, 170, 20, 255], "leaf control");
     r.set_leaves(
         Vec::new(),
         vec![LeafObject {

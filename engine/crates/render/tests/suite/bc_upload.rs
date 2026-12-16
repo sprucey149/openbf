@@ -79,6 +79,7 @@ fn frame(format: BcFormat, levels: &[Vec<u8>], cpu_decode: bool) -> (Vec<u8>, bo
     let mips: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
     let desc = TextureDesc {
         blocks: Some(format),
+        display_bytes: false,
         ..tex_desc(SIDE, SIDE, &mips, "bc")
     };
     let tex = r.add_texture(&desc).expect("bc upload");

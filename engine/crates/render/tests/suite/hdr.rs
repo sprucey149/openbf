@@ -66,7 +66,12 @@ fn identity_grade_is_a_no_op() {
     // A whole frame with and without the grade stage.
     let (_, d) = lit_scene(&mut r);
     set_hdr(&mut r, true);
-    assert!(r.hdr(), "HDR refused on this adapter");
+    // The row above left a tone map behind; a refused HDR still reports off.
+    let gl = r.adapter_info().backend == wgpu::Backend::Gl;
+    assert!(!(gl && r.hdr()), "HDR reported on after OpenGL refused it");
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
     let frame = |r: &mut Renderer| {
         r.render(&Camera::default(), &[d], BACK).expect("frame");
         r.capture_rgba().expect("capture").0
@@ -97,7 +102,9 @@ fn hdr_unclamped() {
     let quad = view_quad(&mut r, -3.0);
     let d = DrawCmd::textured(quad, tex, Mat4::IDENTITY).with_light(LightPath::Unscaled);
     set_hdr(&mut r, true);
-    assert!(r.hdr(), "HDR refused on this adapter");
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
     r.render(&Camera::default(), &[d], BACK).expect("frame");
     let (px, w, h) = r.read_hdr_world().expect("an HDR world target");
     let c = px[((h / 2) * w + w / 2) as usize];
@@ -124,7 +131,9 @@ fn medium_after_high_is_exact() {
         crate::common::pixel(&before, N, N / 2, N * 3 / 4)
     );
     set_hdr(&mut r, true);
-    assert!(r.hdr(), "HDR refused on this adapter");
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
     let high = frame(&mut r);
     set_hdr(&mut r, false);
     let after = frame(&mut r);
@@ -204,7 +213,9 @@ fn pc_water_draws_in_hdr_and_medium_after_is_exact() {
         crate::common::pixel(&before, N, N / 2, N * 3 / 4)
     );
     set_hdr(&mut r, true);
-    assert!(r.hdr(), "HDR refused on this adapter");
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
     let high = frame(&mut r);
     let px = crate::common::pixel(&high, N, N / 2, N * 3 / 4);
     println!("pc water in HDR: {px:?}");

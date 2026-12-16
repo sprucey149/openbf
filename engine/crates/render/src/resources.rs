@@ -68,3 +68,49 @@ pub(crate) fn texture_2d(
         },
     )
 }
+
+/// A texture that copies of a frame of format land in, and its view in
+/// display bytes (the format without its sRGB suffix). Where the adapter
+/// takes texture view formats (view_formats) that is a plain view of an
+/// sRGB texture. Where it does not (OpenGL), the texture is made plain: a
+/// copy between the two keeps the stored bytes, so the reads are the same.
+pub(crate) fn display_copy(
+    device: &wgpu::Device,
+    label: &str,
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+    view_formats: bool,
+) -> (wgpu::Texture, wgpu::TextureView) {
+    let made = display_copy_format(format, view_formats);
+    let display = format.remove_srgb_suffix();
+    // A second view format only on an sRGB texture: the HDR format
+    // (Rgba16Float) has no sRGB twin.
+    let views = [display];
+    let texture = texture_2d(
+        device,
+        label,
+        size,
+        made,
+        usage,
+        &views[..usize::from(made != display)],
+    );
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        format: Some(display),
+        ..Default::default()
+    });
+    (texture, view)
+}
+
+/// The format display_copy makes its texture in: format, or without
+/// texture view formats its plain twin.
+pub(crate) fn display_copy_format(
+    format: wgpu::TextureFormat,
+    view_formats: bool,
+) -> wgpu::TextureFormat {
+    if view_formats {
+        format
+    } else {
+        format.remove_srgb_suffix()
+    }
+}

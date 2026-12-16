@@ -42,6 +42,7 @@ pub mod frame_profile;
 pub mod fx;
 pub mod gallery;
 pub mod gc_battle;
+pub mod graphics_left_out;
 pub mod graphics_tier;
 pub mod hero_blades;
 mod hero_riders;

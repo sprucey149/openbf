@@ -67,6 +67,7 @@ mod capture;
 mod character_shadow;
 mod device;
 mod draw;
+mod drawable;
 mod dust;
 mod energy_dome;
 mod falling;
@@ -292,6 +293,9 @@ enum Target {
         view: wgpu::TextureView,
         width: u32,
         height: u32,
+        /// The non-sRGB view format the texture lists, where the adapter
+        /// takes texture view formats (Target::display_format).
+        display: Option<wgpu::TextureFormat>,
     },
 }
 
@@ -480,6 +484,10 @@ pub struct Renderer {
     /// The adapter allows texture view formats, which FXAA needs
     /// ([`Renderer::aa`]).
     view_formats_ok: bool,
+    /// Shaders may load texels of a depth texture, which the sun shadow
+    /// map, the sun flare and the energy dome's soft contact need
+    /// (AdapterCaps::depth_load).
+    depth_load_ok: bool,
     /// MSAA's depth resolve and 4-sample targets, made when a look first
     /// asks for 4 samples and the adapter can (`msaa.rs`).
     msaa: Option<msaa::MsaaState>,

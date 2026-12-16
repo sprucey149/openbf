@@ -7,8 +7,9 @@
 //! FXAA ([`crate::Aa::Fxaa`]) also draws the world here, at any scale: the one
 //! full-screen pass that writes the frame upscales and smooths edges together
 //! (`fs_fxaa`), and the HUD draws after it, unsmoothed. With it off the frame
-//! takes the plain path above. The world target lists a non-sRGB view, which
-//! OpenGL cannot, so there FXAA is off (`Renderer::aa`).
+//! takes the plain path above. The world target lists a non-sRGB view where
+//! the adapter takes texture view formats; OpenGL cannot, so there FXAA is
+//! off (Renderer::aa) and the target has no display view.
 //!
 //! The scale comes from the game (`game::dyn_res`). The projection keeps the
 //! window's shape whatever the scale.
@@ -22,7 +23,23 @@ pub(crate) struct WorldTarget {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub depth: wgpu::TextureView,
+    /// The non-sRGB view of an sRGB target; None without texture view
+    /// formats (OpenGL) and for a format with no sRGB twin (HDR).
+    pub display: Option<wgpu::TextureView>,
     bind_group: wgpu::BindGroup,
+}
+
+impl WorldTarget {
+    /// The view passes drawing display values use: the non-sRGB view, or
+    /// the plain view of a target with no sRGB twin (HDR). None for an
+    /// sRGB target without texture view formats (OpenGL).
+    pub fn display_view(&self) -> Option<wgpu::TextureView> {
+        if self.texture.format().is_srgb() {
+            self.display.clone()
+        } else {
+            Some(self.view.clone())
+        }
+    }
 }
 
 /// The size the world draws at: the window's times `scale`, at least a pixel.
@@ -43,10 +60,12 @@ pub(crate) struct WorldScale {
     /// The split views' second colour target per size, sharing the first's depth
     /// ([`WorldScale::bloom_out`]).
     outs: Vec<WorldTarget>,
+    /// The adapter takes texture view formats.
+    view_formats: bool,
 }
 
 impl WorldScale {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, view_formats: bool) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world upscale layout"),
             entries: &[
@@ -99,6 +118,7 @@ impl WorldScale {
             sampler,
             targets: Vec::new(),
             outs: Vec::new(),
+            view_formats,
         }
     }
 
@@ -160,7 +180,9 @@ impl WorldScale {
         size: [u32; 2],
         depth: wgpu::TextureView,
     ) -> WorldTarget {
-        let views = [format.remove_srgb_suffix()];
+        let display_format = format.remove_srgb_suffix();
+        // The HDR target (Rgba16Float) has no sRGB twin to list.
+        let twin = self.view_formats && format.is_srgb();
         let texture = crate::resources::texture_2d(
             device,
             "world target",
@@ -169,16 +191,22 @@ impl WorldScale {
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
-            // The HDR target (Rgba16Float) has no sRGB twin to list.
-            &views[..usize::from(format.is_srgb())],
+            twin.then_some(display_format).as_slice(),
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let display = twin.then(|| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(display_format),
+                ..Default::default()
+            })
+        });
         let bind_group = self.group_for_view(device, &view);
         WorldTarget {
             size,
             texture,
             view,
             depth,
+            display,
             bind_group,
         }
     }

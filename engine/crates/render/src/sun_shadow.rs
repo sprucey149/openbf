@@ -576,6 +576,8 @@ impl SunShadow {
 impl Renderer {
     /// Use hard directional shadows in place of the authored vehicle volume pass.
     pub fn set_sun_shadows(&mut self, enabled: bool) {
+        // Off where the composite cannot load the scene depth (OpenGL).
+        let enabled = enabled && self.depth_load_ok;
         if self.sun_shadow.is_some() != enabled {
             self.sun_shadow = enabled.then(|| SunShadow::new(self));
             // Under MSAA, build the 4-sample receivers now, not mid-frame.

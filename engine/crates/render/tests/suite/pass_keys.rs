@@ -106,6 +106,11 @@ fn pipelines_made<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn the_frames_key_builds_the_same_pipelines_as_before() {
+    if crate::common::skipped_without_display_blends(
+        "the_frames_key_builds_the_same_pipelines_as_before",
+    ) {
+        return;
+    }
     let (mut r, made) = pipelines_made(headless);
     assert_eq!(made, BEFORE_KEYS, "start-up pipelines");
     let key = r.pass_key();

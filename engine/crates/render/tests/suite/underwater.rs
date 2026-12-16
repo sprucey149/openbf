@@ -22,6 +22,11 @@ fn frame(level: f32) -> Vec<u8> {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn the_tint_covers_the_view_under_the_level_only() {
+    if crate::common::skipped_without_display_blends(
+        "the_tint_covers_the_view_under_the_level_only",
+    ) {
+        return;
+    }
     let rgba = frame(0.0);
     let half = 128.0 / 255.0;
     let want = [61.0 * half, 124.0 * half, 144.0 * half];

@@ -59,6 +59,7 @@ pub fn tex_desc<'a>(
         uv_scale: [1.0, 1.0],
         label: Some(label),
         blocks: None,
+        display_bytes: false,
     }
 }
 
@@ -72,6 +73,22 @@ pub fn upload_tex(
 ) -> TextureHandle {
     r.add_texture(&tex_desc(width, height, &[texels], label))
         .expect("texture upload")
+}
+
+/// [`upload_tex`] for terrain, grass and leaves, which read the stored
+/// bytes (TextureDesc::display_bytes).
+pub fn upload_ground_tex(
+    r: &mut Renderer,
+    width: u32,
+    height: u32,
+    texels: &[u8],
+    label: &str,
+) -> TextureHandle {
+    r.add_texture(&TextureDesc {
+        display_bytes: true,
+        ..tex_desc(width, height, &[texels], label)
+    })
+    .expect("texture upload")
 }
 
 /// The quad the pass fixtures draw: 8x8 at `z`, facing the camera, uv 0..1
@@ -120,4 +137,43 @@ pub fn no_fxaa(r: &mut Renderer) {
         aa: render::Aa::Off,
         ..r.current_look()
     });
+}
+
+/// Whether a referee of what is skipped because the renderer reports it
+/// not drawn (drawn false). Only OpenGL may leave a feature out; on any
+/// other backend that fails the test.
+pub fn skipped(r: &Renderer, drawn: bool, what: &str) -> bool {
+    skipped_as(r, drawn, what, "OpenGL leaves it out")
+}
+
+/// [skipped], saying why.
+fn skipped_as(r: &Renderer, drawn: bool, what: &str, why: &str) -> bool {
+    if drawn {
+        return false;
+    }
+    let backend = r.adapter_info().backend;
+    assert_eq!(
+        backend,
+        wgpu::Backend::Gl,
+        "{what}: left out on {backend:?}"
+    );
+    eprintln!("{what}: SKIPPED, {why}");
+    true
+}
+
+/// Whether a referee of blending in display values is skipped: the frame
+/// has no non-sRGB view on OpenGL (no texture view formats), so OpenGL
+/// blends in linear values there.
+pub fn skipped_without_display_blends(what: &str) -> bool {
+    let r = headless();
+    let drawn = r.display_view_format().is_some();
+    skipped_as(&r, drawn, what, "OpenGL blends in linear")
+}
+
+/// Whether a referee of what is skipped: a fresh renderer, set up by
+/// drawn, reports it not drawn ([skipped]).
+pub fn skipped_without(what: &str, drawn: impl FnOnce(&mut Renderer) -> bool) -> bool {
+    let mut r = headless();
+    let drawn = drawn(&mut r);
+    skipped(&r, drawn, what)
 }

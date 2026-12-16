@@ -26,8 +26,16 @@ fn flare() -> SunFlare {
 #[ignore = "GPU referee: scripts/gpu_tests.sh"]
 fn sun_and_halo_are_hidden_by_world_depth_and_clear_with_the_scene() {
     let mut r = headless();
-    let cam = Camera::default();
+    // The flare loads the scene depth, which OpenGL cannot.
     r.set_sun_flare(Some(flare()));
+    if crate::common::skipped(
+        &r,
+        r.sun_flare_on(),
+        "sun_and_halo_are_hidden_by_world_depth_and_clear_with_the_scene",
+    ) {
+        return;
+    }
+    let cam = Camera::default();
     r.render(&cam, &[], [0.0, 0.0, 0.0, 1.0]).unwrap();
     assert!(capture_pixel(&mut r, 32, 32)[0] > 240);
     assert!(capture_pixel(&mut r, 38, 32)[0] > 10);
@@ -58,6 +66,16 @@ fn sun_and_halo_are_hidden_by_world_depth_and_clear_with_the_scene() {
 #[test]
 #[ignore = "GPU referee: scripts/gpu_tests.sh"]
 fn alignment_glare_lifts_bright_foreground_and_a_visible_sun_edge_keeps_its_flare() {
+    // The flare loads the scene depth, which OpenGL cannot.
+    if crate::common::skipped_without(
+        "alignment_glare_lifts_bright_foreground_and_a_visible_sun_edge_keeps_its_flare",
+        |r| {
+            r.set_sun_flare(Some(flare()));
+            r.sun_flare_on()
+        },
+    ) {
+        return;
+    }
     let mut r = headless();
     let cam = Camera::default();
     let gray = upload_tex(&mut r, 1, 1, &[180, 180, 180, 255], "snow");

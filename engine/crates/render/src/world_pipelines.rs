@@ -493,6 +493,9 @@ impl WorldPipelines {
             skinned("skinned fade blend pipeline", "fs_blend_fade", alpha, false);
 
         // The same depth-writing passes without `far_cull`'s discards.
+        // On GL the twin reuses the CULLS=true program (wgpu 27 caches GL
+        // programs without the constants), so the normal pipelines above must
+        // be built first. Drop this when wgpu keys that cache on constants.
         let no_cull: &[(&str, f64)] = &[("CULLS", 0.0)];
         let clean = |desc: PipelineDesc<'_>| desc.build_key_with(device, shader, key, no_cull);
         let no_discard = NoDiscard {

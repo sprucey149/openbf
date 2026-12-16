@@ -22,7 +22,7 @@ fn terrain_light_groups_match_the_linear_shader_exactly() {
     use render::{LitPatch, TerrainLight, TerrainLights};
     let mut r = headless();
     let quad = common::view_quad(&mut r, -3.0);
-    let tex = upload_tex(&mut r, 1, 1, &[40, 40, 40, 255], "terrain");
+    let tex = common::upload_ground_tex(&mut r, 1, 1, &[40, 40, 40, 255], "terrain");
     let draws = [DrawCmd::textured(quad, tex, Mat4::IDENTITY).with_light(LightPath::Terrain)];
     r.set_omniproj(Some((1, 1, &[255; 4]))).unwrap();
     r.render(&Camera::default(), &draws, [0.0; 4]).unwrap();

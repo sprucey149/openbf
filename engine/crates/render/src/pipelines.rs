@@ -121,10 +121,7 @@ impl Renderer {
             &spec_bgl,
             &terrain_light_bgl,
         );
-        let display_format = match &target {
-            Target::Window { config, .. } => config.view_formats.first().copied(),
-            Target::Headless { .. } => Some(crate::device::HEADLESS_FORMAT.remove_srgb_suffix()),
-        };
+        let display_format = target.display_format();
         let display_target = display_format.unwrap_or(format);
         let world = crate::world_pipelines::WorldPipelines::build(
             &device,
@@ -151,7 +148,7 @@ impl Renderer {
             },
         };
 
-        let world_scale = crate::world_scale::WorldScale::new(&device, format);
+        let world_scale = crate::world_scale::WorldScale::new(&device, format, caps.view_formats);
         let spec_buf = crate::resources::buffer(
             &device,
             "specular params",
@@ -172,14 +169,20 @@ impl Renderer {
             format,
             display_target,
             display_format.is_some(),
+            caps.view_formats,
         );
         // The DomeInfo frame filter (card BFLT, `filter.rs`): its own
         // full-screen pipeline over a copy of the finished 3D frame.
         let filter = crate::filter::FilterState::new(&device, format, copyable);
         let softness = crate::filter::FilterState::new(&device, format, copyable);
         let underwater = crate::underwater::UnderwaterState::new(&device, format);
-        let particle_blur =
-            crate::particle_blur::ParticleBlur::new(&device, format, &globals_bgl, &texture_bgl);
+        let particle_blur = crate::particle_blur::ParticleBlur::new(
+            &device,
+            format,
+            &globals_bgl,
+            &texture_bgl,
+            caps.view_formats,
+        );
         let gather_world = |fs, blend| {
             crate::bloom::gather(
                 &device,
@@ -246,8 +249,12 @@ impl Renderer {
                 uv_scale: [1.0, 1.0],
                 label: Some("white"),
                 blocks: None,
+                display_bytes: false,
             },
-            false,
+            crate::texture::UploadCaps {
+                bc_gpu: false,
+                view_formats: caps.view_formats,
+            },
             1,
         )?;
 
@@ -262,14 +269,7 @@ impl Renderer {
 
         Ok(Self {
             sun_shadow: None,
-            shadows: crate::shadow::ShadowState::new(
-                &device,
-                format,
-                match &target {
-                    Target::Window { config, .. } => config.view_formats.first().copied(),
-                    Target::Headless { .. } => Some(format.remove_srgb_suffix()),
-                },
-            ),
+            shadows: crate::shadow::ShadowState::new(&device, format, display_format),
 
             format,
             device: Arc::new(device),
@@ -357,6 +357,7 @@ impl Renderer {
             adapter,
             aniso_ok: caps.aniso,
             view_formats_ok: caps.view_formats,
+            depth_load_ok: caps.depth_load,
             msaa: None,
             msaa_refused: false,
             pixel_lights_refused: false,

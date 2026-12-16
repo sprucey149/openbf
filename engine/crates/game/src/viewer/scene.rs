@@ -1169,7 +1169,7 @@ fn get_terrain_texture(
     let Some(((detail_name, patch), detail)) =
         detail.and_then(|row| scene.textures.get(&row.0).map(|texture| (row, texture)))
     else {
-        return get_texture(r, scene, cache, name, render::WrapV::Repeat);
+        return get_ground_texture(r, scene, cache, name);
     };
     let key = format!("\u{3}terrain:{name}:{detail_name}");
     if let Some(&binding) = cache.get(&key) {
@@ -1216,6 +1216,7 @@ fn get_terrain_texture(
             uv_scale: [1.0; 2],
             label: Some(name),
             blocks: base.blocks,
+            display_bytes: true,
         })
         .map_err(|error| anyhow!("terrain texture {name}: {error}"))?;
     let binding = BoundTexture { handle };
@@ -1233,7 +1234,18 @@ fn get_texture(
     name: &str,
     wrap_v: render::WrapV,
 ) -> Result<Option<BoundTexture>> {
-    get_material_texture(r, scene, cache, name, wrap_v, [0.0; 2])
+    get_material_texture(r, scene, cache, name, wrap_v, [0.0; 2], false)
+}
+
+/// As [`get_texture`], for terrain, grass and leaves, which read the stored
+/// bytes (`render::TextureDesc::display_bytes`).
+fn get_ground_texture(
+    r: &mut Renderer,
+    scene: &Scene,
+    cache: &mut HashMap<String, BoundTexture>,
+    name: &str,
+) -> Result<Option<BoundTexture>> {
+    get_material_texture(r, scene, cache, name, render::WrapV::Repeat, [0.0; 2], true)
 }
 
 fn get_material_texture(
@@ -1243,6 +1255,7 @@ fn get_material_texture(
     name: &str,
     wrap_v: render::WrapV,
     scroll: [f32; 2],
+    display_bytes: bool,
 ) -> Result<Option<BoundTexture>> {
     // `Scene::textures` is keyed lowercase: a `modl` segment spells its
     // texture with whatever case the artist typed, and the `tex_` chunk that
@@ -1259,6 +1272,13 @@ fn get_material_texture(
     };
     // Material rates belong to the binding, not the shared image.
     let key = scrolling_key(key, scroll);
+    // Where only ground textures keep a plain copy (no view formats), a
+    // model's upload of the same image has none: a separate entry.
+    let key = if display_bytes && r.copies_display_bytes() {
+        format!("\u{4}display:{key}")
+    } else {
+        key
+    };
     if let Some(&h) = cache.get(&key) {
         return Ok(Some(h));
     }
@@ -1273,7 +1293,7 @@ fn get_material_texture(
         return Ok(None);
     }
     let bt = BoundTexture {
-        handle: upload_cpu_texture_inner(r, t, name, scroll, [1.0, 1.0], wrap_v)?,
+        handle: upload_cpu_texture_inner(r, t, name, scroll, [1.0, 1.0], wrap_v, display_bytes)?,
     };
     cache.insert(key, bt);
     Ok(Some(bt))

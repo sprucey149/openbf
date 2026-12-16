@@ -23,7 +23,9 @@
 //! The HDR world (High and Ultra, `hdr.rs`, `tonemap.rs`) needs Rgba16Float
 //! to render, blend and filter, and its pipelines to build cleanly. Where it
 //! cannot, the world draws as Medium does, and the renderer says why once.
-//! The Mesa GL adapter probed so far accepts Rgba16Float for all three.
+//! The Mesa GL adapter probed so far accepts Rgba16Float for all three, but
+//! OpenGL refuses HDR anyway: wgpu 27's GL program cache ignores override
+//! constants, so the HDR pipelines would run the plain programs (`hdr.rs`).
 //!
 //! Some fields are applied by the game where it builds the lists they change
 //! (terrain LOD and softness on the scene, the particle LOD bias in the

@@ -4,7 +4,9 @@ use render::{
     Camera, DrawCmd, DrawLayer, LightPath, ParticleDraw, ParticleShape, Renderer, SkinnedDrawCmd,
 };
 
-use crate::common::{capture_pixel, headless, skinned_quad, upload_tex, view_quad, N};
+use crate::common::{
+    capture_pixel, headless, skinned_quad, upload_ground_tex, upload_tex, view_quad, N,
+};
 
 fn linear(display: u8) -> f64 {
     let c = f64::from(display) / 255.0;
@@ -91,6 +93,11 @@ fn grass_fixture(texture: render::TextureHandle) -> (render::GrassClass, render:
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn grass_modulates_and_blends_display_bytes_over_dark_ground() {
+    if crate::common::skipped_without_display_blends(
+        "grass_modulates_and_blends_display_bytes_over_dark_ground",
+    ) {
+        return;
+    }
     let mut r = headless();
     r.lighting = render::Lighting {
         sun_color: [0.0; 3],
@@ -98,7 +105,7 @@ fn grass_modulates_and_blends_display_bytes_over_dark_ground() {
         ambient_ground: [1.0; 3],
         ..Default::default()
     };
-    let texture = upload_tex(&mut r, 1, 1, &[255, 255, 255, 128], "grass display blend");
+    let texture = upload_ground_tex(&mut r, 1, 1, &[255, 255, 255, 128], "grass display blend");
     let (class, mut patch) = grass_fixture(texture);
     patch.color = [0.8, 0.6, 0.5, 1.0];
     let clear = linear(60);
@@ -124,7 +131,7 @@ fn grass_modulates_and_blends_display_bytes_over_dark_ground() {
 #[ignore = "requires a GPU adapter"]
 fn grass_uses_the_patch_up_normal_and_global_display_light_sum() {
     let mut r = headless();
-    let texture = upload_tex(&mut r, 1, 1, &[255; 4], "grass lighting");
+    let texture = upload_ground_tex(&mut r, 1, 1, &[255; 4], "grass lighting");
     let (class, mut patch) = grass_fixture(texture);
     r.lighting = render::Lighting {
         sun_dir: Vec3::NEG_Y,
@@ -179,6 +186,7 @@ fn grass_filters_texture_display_bytes_before_decoding() {
     let texture = r
         .add_texture(&render::TextureDesc {
             sampler: render::SamplerMode::Linear,
+            display_bytes: true,
             ..desc
         })
         .unwrap();
@@ -192,8 +200,13 @@ fn grass_filters_texture_display_bytes_before_decoding() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn terrain_layers_blend_one_and_two_layers_in_display_bytes() {
+    if crate::common::skipped_without_display_blends(
+        "terrain_layers_blend_one_and_two_layers_in_display_bytes",
+    ) {
+        return;
+    }
     let mut r = headless();
-    let texture = upload_tex(&mut r, 1, 1, &[0, 0, 0, 128], "terrain layer blend");
+    let texture = upload_ground_tex(&mut r, 1, 1, &[0, 0, 0, 128], "terrain layer blend");
     let mesh = view_quad(&mut r, -3.0);
     let layer = DrawCmd::terrain_layer(mesh, texture, Mat4::IDENTITY);
     let c = linear(200);
@@ -222,6 +235,11 @@ fn terrain_layers_blend_one_and_two_layers_in_display_bytes() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn blur_softens_scene_edges_in_place_through_alpha_and_respects_depth() {
+    if crate::common::skipped_without_display_blends(
+        "blur_softens_scene_edges_in_place_through_alpha_and_respects_depth",
+    ) {
+        return;
+    }
     let (width, height) = (512, 448);
     let mut r = Renderer::new_headless(width, height).expect("headless renderer");
     let stripes = upload_tex(
@@ -315,6 +333,9 @@ fn blur_softens_scene_edges_in_place_through_alpha_and_respects_depth() {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn a_normal_particle_blends_in_display_bytes() {
+    if crate::common::skipped_without_display_blends("a_normal_particle_blends_in_display_bytes") {
+        return;
+    }
     close(
         shot([0, 0, 0, 255], [255, 255, 255, 0], false, 200),
         200,
@@ -350,6 +371,11 @@ fn a_normal_particle_blends_in_display_bytes() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn dust_keeps_its_unscaled_hdr_color_and_authored_alpha() {
+    if crate::common::skipped_without_display_blends(
+        "dust_keeps_its_unscaled_hdr_color_and_authored_alpha",
+    ) {
+        return;
+    }
     let quad = |gain| ParticleShape::AtmosphereQuad {
         pos: Vec3::new(0.0, 0.0, -3.0),
         a: Vec3::X * 20.0,
@@ -371,6 +397,9 @@ fn dust_keeps_its_unscaled_hdr_color_and_authored_alpha() {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn an_additive_particle_adds_in_display_bytes() {
+    if crate::common::skipped_without_display_blends("an_additive_particle_adds_in_display_bytes") {
+        return;
+    }
     close(
         shot([255, 255, 255, 255], [255, 255, 255, 128], true, 60),
         188,
@@ -386,6 +415,11 @@ fn an_additive_particle_adds_in_display_bytes() {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn a_falling_leaf_drops_texels_at_or_below_a_quarter_alpha() {
+    if crate::common::skipped_without_display_blends(
+        "a_falling_leaf_drops_texels_at_or_below_a_quarter_alpha",
+    ) {
+        return;
+    }
     let leaf = || ParticleShape::CutoutQuad {
         pos: Vec3::new(0.0, 0.0, -3.0),
         a: Vec3::X * 20.0,
@@ -416,6 +450,11 @@ fn a_falling_leaf_drops_texels_at_or_below_a_quarter_alpha() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn forest_mesh_uses_the_leaf_cutout_without_changing_normal_particles() {
+    if crate::common::skipped_without_display_blends(
+        "forest_mesh_uses_the_leaf_cutout_without_changing_normal_particles",
+    ) {
+        return;
+    }
     let mesh = || ParticleShape::CutoutMesh {
         tris: [0, 1, 2, 2, 1, 3]
             .map(|i| {

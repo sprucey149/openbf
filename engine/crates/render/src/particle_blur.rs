@@ -29,6 +29,8 @@ pub(crate) struct ParticleBlur {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     scenes: Vec<BlurScene>,
+    /// The adapter takes texture view formats (resources::display_copy).
+    view_formats: bool,
 }
 
 struct BlurScene {
@@ -108,6 +110,7 @@ impl ParticleBlur {
         format: wgpu::TextureFormat,
         globals: &wgpu::BindGroupLayout,
         mask: &wgpu::BindGroupLayout,
+        view_formats: bool,
     ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("particle blur scene layout"),
@@ -166,6 +169,7 @@ impl ParticleBlur {
             layout,
             sampler,
             scenes: Vec::new(),
+            view_formats,
         }
     }
 
@@ -182,24 +186,21 @@ impl ParticleBlur {
         if self.hdr && self.hdr_pipes.is_none() {
             self.hdr_pipes = Some(self.source.pipes(device, format));
         }
+        let made = crate::resources::display_copy_format(format, self.view_formats);
         if crate::resources::touch_cached(&mut self.scenes, |scene| {
-            [scene.copy.width(), scene.copy.height()] == size && scene.copy.format() == format
+            [scene.copy.width(), scene.copy.height()] == size && scene.copy.format() == made
         }) {
             return;
         }
         let display_format = format.remove_srgb_suffix();
-        let copy = crate::resources::texture_2d(
+        let (copy, view) = crate::resources::display_copy(
             device,
             "particle blur scene copy",
             size,
             format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[display_format][..usize::from(format.is_srgb())],
+            self.view_formats,
         );
-        let view = copy.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(display_format),
-            ..Default::default()
-        });
         let [width, height] = size;
         let reduced_size = [
             ((96.0 * width as f32 / height as f32).round() as u32).clamp(1, width),

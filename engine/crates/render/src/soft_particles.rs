@@ -13,8 +13,8 @@
 //!   attachment is read-only in the particle pass and sampled at the pixel.
 //!   With 4x MSAA the particles draw after the depth resolve (`msaa.rs`), so
 //!   they read the resolved one-sample depth.
-//! - Off on OpenGL: reading a depth attachment while it is bound read-only
-//!   is not checked there yet (no map loads on GL here, issue #198 card).
+//! - Off on OpenGL: maps load there, but reading a depth attachment while
+//!   it is bound read-only is not checked on GL yet (issue #198 card).
 //!
 //! - Solid runs (debris meshes) write depth, so in a soft view they draw
 //!   first, in a pass before the soft one (opened only when one exists).

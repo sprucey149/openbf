@@ -106,6 +106,40 @@ fn fps_counter_draws_on_one_line() {
     }));
 }
 
+/// The Graphics Quality help names the tier's features this GPU cannot
+/// draw, and says nothing more when it draws them all.
+#[test]
+fn graphics_quality_help_names_what_this_gpu_leaves_out() {
+    let mut menu = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Graphics)),
+        graphics_quality: GraphicsQuality {
+            tier: 3,
+            custom: false,
+        },
+        ..Default::default()
+    };
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(!help.contains("cannot draw"), "{help}");
+    menu.graphics_left_out = vec!["4x MSAA", "sun shadows"];
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(
+        help.ends_with("This GPU cannot draw 4x MSAA, sun shadows: they are off."),
+        "{help}"
+    );
+    menu.graphics_left_out = vec!["FXAA"];
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(
+        help.ends_with("This GPU cannot draw FXAA: it is off."),
+        "{help}"
+    );
+    menu.graphics_left_out = vec!["the sun flare"];
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(
+        help.ends_with("This GPU cannot draw the sun flare: it is off."),
+        "{help}"
+    );
+}
+
 /// Issue #198: Graphics Quality cycles Low / Medium / High / Ultra in the
 /// shell and the pause menu, by step, confirm and both directions; it reads
 /// Custom when an override differs, and High and Ultra say they are being

@@ -1,13 +1,14 @@
 //! Build the uploaded world draw list and its source census.
 
 use super::{
-    anyhow, apply_lighting, clear_color, draw_in, far_cull, foam_uv_scale, get_material_texture,
-    get_terrain_texture, get_texture, install_omniproj, install_spec_table, instance_matrix,
-    lod_bands, lod_mode, lowres_enabled, lowres_range, spec_cull, speckle_look, star_field,
-    terrain_drawn, texture_has_alpha, upload_atmosphere, upload_cpu_texture_scrolling, upload_sky,
-    upload_submeshes, upload_terrain_chunks, upload_terrain_layer_chunks, water_look, BoundTexture,
-    Census, DoorDraw, DrawCmd, HashMap, Mat4, ModelPart, PlacedModel, Renderer, Result, Scene,
-    SceneGpu, SpeckleAnim, TextureHandle, Untextured, Vec3, CLAMP_V_KEY_PREFIX, WATER_TINT,
+    anyhow, apply_lighting, clear_color, draw_in, far_cull, foam_uv_scale, get_ground_texture,
+    get_material_texture, get_terrain_texture, get_texture, install_omniproj, install_spec_table,
+    instance_matrix, lod_bands, lod_mode, lowres_enabled, lowres_range, spec_cull, speckle_look,
+    star_field, terrain_drawn, texture_has_alpha, upload_atmosphere, upload_cpu_texture_scrolling,
+    upload_sky, upload_submeshes, upload_terrain_chunks, upload_terrain_layer_chunks, water_look,
+    BoundTexture, Census, DoorDraw, DrawCmd, HashMap, Mat4, ModelPart, PlacedModel, Renderer,
+    Result, Scene, SceneGpu, SpeckleAnim, TextureHandle, Untextured, Vec3, CLAMP_V_KEY_PREFIX,
+    WATER_TINT,
 };
 
 /// OURS (maintainer, 2026-11-16: myg1c's `enemyspawn` and `tankspawn` pads
@@ -264,6 +265,7 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
                         uv_scale: [1.0, 1.0],
                         label: Some(name),
                         blocks: t.blocks,
+                        display_bytes: false,
                     })
                     .map_err(|e| anyhow!("normal water {name}: {e}"))?,
                 );
@@ -616,6 +618,7 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
                         m,
                         render::WrapV::Repeat,
                         cpu.uv_scroll(k),
+                        false,
                     )?,
                     None => None,
                 };
@@ -781,14 +784,14 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
     // renderer's own pass every frame. Set on every upload, so a map
     // without grass clears the last map's.
     let (grass_classes, grass_patches) = super::grass::build(scene, &foliage_records, |name| {
-        Ok(get_texture(r, scene, &mut textures, name, render::WrapV::Repeat)?.map(|t| t.handle))
+        Ok(get_ground_texture(r, scene, &mut textures, name)?.map(|t| t.handle))
     })?;
     r.set_grass(grass_classes, grass_patches);
     // The leaf patches (card LEAF, `super::leaf`): the props' attached
     // clusters, the world and FOLG ones; they ride the grass pass and fade
     // by NearSceneRange (b, c). Set on every upload, as the grass.
     let (leaf_classes, leaf_objects) = super::leaf::build(scene, &foliage_records, |name| {
-        Ok(get_texture(r, scene, &mut textures, name, render::WrapV::Repeat)?.map(|t| t.handle))
+        Ok(get_ground_texture(r, scene, &mut textures, name)?.map(|t| t.handle))
     })?;
     let near = scene
         .manifest

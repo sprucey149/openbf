@@ -22,6 +22,11 @@
 //! ([`Renderer::render_scene`]), so every draw reads the frame's world
 //! format from `self.world.key`.
 //!
+//! OpenGL refuses HDR: wgpu 27's GL backend caches one program per shader
+//! and entry point, whatever the override constants, so an HDR twin would
+//! run the program of its non-HDR pipeline (its clamps at white). Allow
+//! it again once wgpu keys that cache on the constants.
+//!
 //! An adapter that cannot render to, blend or filter Rgba16Float, or whose
 //! HDR world pipelines or tone map fail, draws without HDR and says so once.
 //! The twins of the later passes (bloom composite, filter, particle blur,
@@ -50,11 +55,17 @@ pub(crate) fn refusal(features: wgpu::TextureFormatFeatures) -> Option<&'static 
     }
 }
 
+/// Why OpenGL cannot draw the HDR world (the module notes), or none.
+pub(crate) fn gl_refusal(gl: bool) -> Option<&'static str> {
+    gl.then_some("OpenGL: its shader programs ignore the HDR constant")
+}
+
 impl Renderer {
-    /// Whether the world draws in HDR: the look asks and the HDR pipelines
-    /// and tone map were built.
+    /// Whether the world draws in HDR: the look asks, the HDR pipelines and
+    /// tone map were built, and HDR was not refused (a test's tone map,
+    /// tonemap_row, can exist without it).
     pub fn hdr(&self) -> bool {
-        self.look.hdr && self.tonemap.is_some()
+        self.look.hdr && self.tonemap.is_some() && !self.hdr_refused
     }
 
     /// The frame's world key in HDR. Outside a frame `self.world` is the
@@ -75,7 +86,9 @@ impl Renderer {
         let map = base
             .with_samples(self.msaa())
             .with_pixel_lights(self.pixel_lights());
-        let why = refusal(features)
+        let gl = self.adapter_info.backend == wgpu::Backend::Gl;
+        let why = gl_refusal(gl)
+            .or_else(|| refusal(features))
             .map(str::to_string)
             .or_else(|| (!self.supports(map)).then(|| format!("cannot draw {map:?}")));
         let why = why.or_else(|| {

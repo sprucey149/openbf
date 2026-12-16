@@ -125,6 +125,12 @@ fn set_aa(r: &mut Renderer, aa: Aa) {
 
 /// The world at `scale`, plain then with FXAA then plain again.
 fn check_at(scale: f32, reach: u32) {
+    if crate::common::skipped_without("fxaa", |r| {
+        set_aa(r, Aa::Fxaa);
+        r.aa() == Aa::Fxaa
+    }) {
+        return;
+    }
     let (mut r, d) = scene();
     r.set_world_scale(scale);
     set_aa(&mut r, Aa::Off);

@@ -1089,6 +1089,10 @@ impl winit::application::ApplicationHandler for App {
                             graphics_quality: game::graphics_tier::menu_quality(
                                 &self.profile.settings,
                             ),
+                            graphics_left_out: game::graphics_left_out::left_out(
+                                &self.profile.settings,
+                                self.renderer.as_ref(),
+                            ),
                             terrain_lod: self.profile.settings.terrain_lod,
                             hard_shadows: self.profile.settings.hard_shadows,
                             scene_softness: self.profile.settings.scene_softness,
@@ -1418,6 +1422,10 @@ impl winit::application::ApplicationHandler for App {
                                 invert_y: self.profile.settings.invert_y,
                                 graphics_quality: game::graphics_tier::menu_quality(
                                     &self.profile.settings,
+                                ),
+                                graphics_left_out: game::graphics_left_out::left_out(
+                                    &self.profile.settings,
+                                    self.renderer.as_ref(),
                                 ),
                                 terrain_lod: self.profile.settings.terrain_lod,
                                 hard_shadows: self.profile.settings.hard_shadows,

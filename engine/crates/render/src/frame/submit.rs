@@ -1009,7 +1009,7 @@ impl Renderer {
         // copying the frame first (`bloom.rs`); the passes after it draw there.
         let bloom_on = bloom && !ab.skips("bloom");
         let bloom_out = match (&world_target, slot) {
-            (Some(t), Some(_)) if bloom_on => {
+            (Some(t), Some(_)) if bloom_on && t.display_view().is_some() => {
                 let out = self.world_scale.bloom_out(&self.device, world_format, t);
                 self.bloom
                     .prepare_direct(&self.device, world_format, &t.texture);
@@ -1646,19 +1646,19 @@ impl Renderer {
             draw_calls += calls;
             mark(&mut timer, &mut pass, "bolts+particles");
         }
-        // The particle blur and the sun flare draw in display values. The
-        // world target always carries the non-sRGB view; a surface carries
-        // it only where the backend allows, and without it both are left out
-        // rather than making an illegal view.
-        let frame_display_view = (world_target.is_some()
-            || external.is_some()
-            || display_view_allowed(self.format, self.display_view_format()))
-        .then(|| {
-            frame_texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(world_format.remove_srgb_suffix()),
-                ..Default::default()
-            })
-        });
+        // The particle blur and the sun flare draw in display values. A world
+        // or external target carries that view (the HDR world its plain
+        // view), and a surface where the backend allows; without it both are
+        // left out rather than making an illegal view.
+        let frame_display_view = match world_target.as_ref().or(external.map(|t| &t.0)) {
+            Some(t) => t.display_view(),
+            None => display_view_allowed(self.format, self.display_view_format()).then(|| {
+                frame_texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.format.remove_srgb_suffix()),
+                    ..Default::default()
+                })
+            }),
+        };
         if let (true, Some(frame_display_view)) = (particle_blur, &frame_display_view) {
             let mut pass = self.particle_blur.pass(
                 &mut encoder,
@@ -1729,15 +1729,7 @@ impl Renderer {
         }
         // A split view carries on in the bloom's own target.
         let (frame_texture, view, frame_display_view, world_target) = match &bloom_out {
-            Some(o) => (
-                &o.texture,
-                o.view.clone(),
-                Some(o.texture.create_view(&wgpu::TextureViewDescriptor {
-                    format: Some(world_format.remove_srgb_suffix()),
-                    ..Default::default()
-                })),
-                Some(o),
-            ),
+            Some(o) => (&o.texture, o.view.clone(), o.display_view(), Some(o)),
             None => (
                 frame_texture,
                 view,

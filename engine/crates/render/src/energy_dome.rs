@@ -208,15 +208,18 @@ pub(crate) struct State {
     hdr: std::sync::OnceLock<wgpu::RenderPipeline>,
     source: (wgpu::PipelineLayout, wgpu::ShaderModule),
     layout: wgpu::BindGroupLayout,
+    /// The scene depth is bound and loaded (AdapterCaps::depth_load).
+    depth_load: bool,
     params: wgpu::Buffer,
     /// The uploaded mesh and its vertex and index buffers.
     mesh: Option<(Arc<EnergyDomeMesh>, wgpu::Buffer, wgpu::Buffer)>,
 }
 
 impl State {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, depth_load: bool) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("energy dome layout"),
+            // Without depth loads (OpenGL) the depth is not bound at all.
             entries: &[
                 bindings::uniform_layout(0, wgpu::ShaderStages::VERTEX_FRAGMENT, false, None),
                 wgpu::BindGroupLayoutEntry {
@@ -229,7 +232,7 @@ impl State {
                     },
                     count: None,
                 },
-            ],
+            ][..1 + usize::from(depth_load)],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("energy dome pipeline layout"),
@@ -243,7 +246,7 @@ impl State {
                 source: wgpu::ShaderSource::Wgsl(include_str!("energy_dome.wgsl").into()),
             },
         );
-        let pipeline = shell_pipeline(device, &pipeline_layout, &shader, format);
+        let pipeline = shell_pipeline(device, &pipeline_layout, &shader, format, depth_load);
         let params = crate::resources::buffer(
             device,
             "energy dome params",
@@ -255,6 +258,7 @@ impl State {
             hdr: std::sync::OnceLock::new(),
             source: (pipeline_layout, shader),
             layout,
+            depth_load,
             params,
             mesh: None,
         }
@@ -275,7 +279,7 @@ impl Renderer {
         };
         let state = self
             .energy_dome_state
-            .get_or_insert_with(|| State::new(&self.device, self.format));
+            .get_or_insert_with(|| State::new(&self.device, self.format, self.depth_load_ok));
         if !state
             .mesh
             .as_ref()
@@ -342,7 +346,7 @@ impl Renderer {
                 entries: &[
                     bindings::entire_buffer(0, &state.params),
                     bindings::texture_view(1, &depth),
-                ],
+                ][..1 + usize::from(state.depth_load)],
             },
         );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -369,7 +373,13 @@ impl Renderer {
             match view.texture().format() == crate::tonemap::HDR_FORMAT {
                 true => state.hdr.get_or_init(|| {
                     let (layout, shader) = &state.source;
-                    shell_pipeline(&self.device, layout, shader, crate::tonemap::HDR_FORMAT)
+                    shell_pipeline(
+                        &self.device,
+                        layout,
+                        shader,
+                        crate::tonemap::HDR_FORMAT,
+                        state.depth_load,
+                    )
                 }),
                 false => &state.pipeline,
             },
@@ -388,6 +398,7 @@ fn shell_pipeline(
     layout: &wgpu::PipelineLayout,
     shader: &wgpu::ShaderModule,
     format: wgpu::TextureFormat,
+    depth_load: bool,
 ) -> wgpu::RenderPipeline {
     let vertex = wgpu::VertexBufferLayout {
         array_stride: std::mem::size_of::<EnergyDomeVertex>() as u64,
@@ -398,7 +409,8 @@ fn shell_pipeline(
         label: "energy dome pipeline",
         layout,
         vs: "vs_main",
-        fs: "fs_main",
+        // A hard edge on the ground where depth texels cannot load.
+        fs: if depth_load { "fs_main" } else { "fs_hard" },
         buffers: &[vertex],
         blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
         depth_write: false,

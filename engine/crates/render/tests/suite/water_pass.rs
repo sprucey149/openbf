@@ -80,6 +80,11 @@ fn diffuse_vertex_colours_do_not_tint_the_separate_speckle_layer() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn water_modulates_and_composites_display_colours_with_texture_alpha() {
+    if common::skipped_without_display_blends(
+        "water_modulates_and_composites_display_colours_with_texture_alpha",
+    ) {
+        return;
+    }
     let mut r = unlit();
     let bed = upload_tex(&mut r, 1, 1, &[120, 100, 80, 255], "bed");
     let surface = upload_tex(&mut r, 1, 1, &[80, 160, 120, 128], "surface");
@@ -135,6 +140,11 @@ fn far_water_colour_grid_changes_with_position_and_only_beyond_the_crossover() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn water_only_fog_covers_the_composite_even_with_a_transparent_surface() {
+    if common::skipped_without_display_blends(
+        "water_only_fog_covers_the_composite_even_with_a_transparent_surface",
+    ) {
+        return;
+    }
     let mut r = unlit();
     r.lighting.water_gain = 255.0 / 128.0;
     r.lighting.water_fog_begin = Some(1.0);
@@ -161,6 +171,11 @@ fn water_only_fog_covers_the_composite_even_with_a_transparent_surface() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn water_hdr_gain_amplifies_surface_and_speckle_without_changing_opacity_or_the_bed() {
+    if common::skipped_without_display_blends(
+        "water_hdr_gain_amplifies_surface_and_speckle_without_changing_opacity_or_the_bed",
+    ) {
+        return;
+    }
     let mut r = unlit();
     r.lighting.water_gain = 255.0 / 128.0;
     r.lighting.water.speckle_ambient = [0.5; 4];
@@ -187,6 +202,11 @@ fn water_hdr_gain_amplifies_surface_and_speckle_without_changing_opacity_or_the_
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn far_speckle_uses_the_current_frames_texture_alpha_and_keeps_the_near_crossfade() {
+    if common::skipped_without_display_blends(
+        "far_speckle_uses_the_current_frames_texture_alpha_and_keeps_the_near_crossfade",
+    ) {
+        return;
+    }
     let mut r = unlit();
     r.lighting.water.speckle_ambient = [0.5; 4];
     let bed = upload_tex(&mut r, 1, 1, &[40, 60, 80, 255], "bed");
@@ -224,6 +244,11 @@ fn far_speckle_uses_the_current_frames_texture_alpha_and_keeps_the_near_crossfad
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn far_speckle_rounds_weak_highlights_with_the_ps2_dither_pattern() {
+    if common::skipped_without_display_blends(
+        "far_speckle_rounds_weak_highlights_with_the_ps2_dither_pattern",
+    ) {
+        return;
+    }
     let mut r = unlit();
     common::no_fxaa(&mut r);
     r.lighting.water_gain = 255.0 / 128.0;
@@ -243,6 +268,11 @@ fn far_speckle_rounds_weak_highlights_with_the_ps2_dither_pattern() {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn speckle_adds_display_colours_and_crossfades_without_reading_texture_alpha() {
+    if common::skipped_without_display_blends(
+        "speckle_adds_display_colours_and_crossfades_without_reading_texture_alpha",
+    ) {
+        return;
+    }
     let mut r = unlit();
     r.lighting.water.speckle_ambient = [0.5, 0.5, 0.5, 0.5];
     let bed = upload_tex(&mut r, 1, 1, &[40, 60, 80, 255], "bed");
@@ -268,6 +298,9 @@ fn speckle_adds_display_colours_and_crossfades_without_reading_texture_alpha() {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn the_water_composites_over_the_world_it_covers() {
+    if common::skipped_without_display_blends("the_water_composites_over_the_world_it_covers") {
+        return;
+    }
     let mut r = unlit();
     let red = upload_tex(&mut r, 1, 1, &[255, 0, 0, 255], "floor");
     let white = upload_tex(&mut r, 1, 1, &[255, 255, 255, 255], "water");

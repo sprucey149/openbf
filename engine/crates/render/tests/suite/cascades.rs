@@ -136,6 +136,12 @@ fn hash(img: &[u8]) -> u64 {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn a_caster_60_m_out_shadows_at_high_and_not_at_medium() {
+    if crate::common::skipped_without("a_caster_60_m_out_shadows_at_high_and_not_at_medium", |r| {
+        r.set_sun_shadows(true);
+        r.current_look().sun_shadows
+    }) {
+        return;
+    }
     let mut s = Scene::new(Vec3::new(1.0, -1.0, 0.3));
     let bare_medium = s.shot(&medium(), None, 0.0);
     let med = s.shot(&medium(), Some(60.0), 0.0);

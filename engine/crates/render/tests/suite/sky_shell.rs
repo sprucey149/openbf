@@ -34,6 +34,11 @@ fn centre(r: &mut Renderer) -> [u8; 4] {
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn hdr_cloud_keeps_its_full_brightness_without_changing_ordinary_particles() {
+    if common::skipped_without_display_blends(
+        "hdr_cloud_keeps_its_full_brightness_without_changing_ordinary_particles",
+    ) {
+        return;
+    }
     let mut r = headless();
     let tex = upload_tex(&mut r, 1, 1, &[135, 97, 66, 255], "brownmist sample");
     let pos = glam::Vec3::new(0.0, 0.0, -2.0);

@@ -74,6 +74,9 @@ const ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 /// The frame's copy and the earlier passes' targets for one target size.
 struct FilterDest {
     copy: wgpu::Texture,
+    /// Where the copy is made plain (no texture view formats, OpenGL), a
+    /// second copy in the frame's own format for the sRGB reads.
+    frame_copy: Option<wgpu::Texture>,
     /// The passes before the last, each its target and bind group: the row
     /// means, or at half size the half rows and the half columns. The first
     /// reads the copy's display bytes, the next the one before.
@@ -380,6 +383,7 @@ impl Renderer {
             &self.device,
             &self.queue,
             self.world.key.color,
+            self.view_formats_ok,
             &mut self.filter,
             w,
             h,
@@ -391,6 +395,7 @@ impl Renderer {
             &self.device,
             &self.queue,
             self.world.key.color,
+            self.view_formats_ok,
             &mut self.softness,
             w,
             h,
@@ -401,6 +406,7 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         format: wgpu::TextureFormat,
+        view_formats: bool,
         f: &mut FilterState,
         w: u32,
         h: u32,
@@ -424,26 +430,40 @@ impl Renderer {
             f.hdr_pipelines(device);
         }
         if crate::resources::touch_cached(&mut f.dests, |d| {
-            (d.w, d.h, d.half, d.copy.format()) == (w, h, half, format)
+            let made = d.frame_copy.as_ref().unwrap_or(&d.copy).format();
+            (d.w, d.h, d.half, made) == (w, h, half, format)
         }) {
             return;
         }
-        // The copy carries a view without the sRGB suffix: `textureLoad`
-        // through it returns the display bytes as stored.
-        let display = format.remove_srgb_suffix();
-        let copy = crate::resources::texture_2d(
+        // The copy is read in display bytes: textureLoad through
+        // disp_view returns them as stored.
+        let usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING;
+        let (copy, disp_view) = crate::resources::display_copy(
             device,
             "frame filter source",
             [w, h],
             format,
-            wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[display][..usize::from(format.is_srgb())],
+            usage,
+            view_formats,
         );
-        let frame_view = copy.create_view(&wgpu::TextureViewDescriptor::default());
-        let disp_view = copy.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(display),
-            ..Default::default()
+        let frame_copy = (copy.format() != format).then(|| {
+            crate::resources::texture_2d(
+                device,
+                "frame filter source sRGB",
+                [w, h],
+                format,
+                usage,
+                &[],
+            )
         });
+        let frame_view =
+            frame_copy
+                .as_ref()
+                .unwrap_or(&copy)
+                .create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(format),
+                    ..Default::default()
+                });
         // The earlier passes: the row means at full size, or the half rows
         // and the half columns. Each reads the one before (the first the
         // copy's display bytes) through binding 2.
@@ -503,6 +523,7 @@ impl Renderer {
             &mut f.dests,
             FilterDest {
                 copy,
+                frame_copy,
                 mids: built,
                 bg,
                 w,
@@ -570,15 +591,14 @@ impl Renderer {
             };
             (vec![rows], out, &["frame filter rows pass"])
         };
-        encoder.copy_texture_to_texture(
-            src.as_image_copy(),
-            d.copy.as_image_copy(),
-            wgpu::Extent3d {
-                width: d.w,
-                height: d.h,
-                depth_or_array_layers: 1,
-            },
-        );
+        let size = wgpu::Extent3d {
+            width: d.w,
+            height: d.h,
+            depth_or_array_layers: 1,
+        };
+        for copy in std::iter::once(&d.copy).chain(&d.frame_copy) {
+            encoder.copy_texture_to_texture(src.as_image_copy(), copy.as_image_copy(), size);
+        }
         let passes = d
             .mids
             .iter()

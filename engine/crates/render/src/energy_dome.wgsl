@@ -115,6 +115,20 @@ fn tiling(uv: vec2<f32>, cell_px: f32, t: f32) -> vec2<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Soft contact with the scene behind the shell, in view depth.
+    let d = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
+    let scene_w = p.depth.y / max(d - p.depth.x, 1e-7);
+    let gap = select(scene_w - in.view_w, 1e9, d <= 0.0);
+    return shade(in, smoothstep(0.0, 1.0, clamp(gap / p.shape.w, 0.0, 1.0)));
+}
+
+// No soft contact: for adapters that cannot load depth texels (OpenGL).
+@fragment
+fn fs_hard(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in, 1.0);
+}
+
+fn shade(in: VsOut, soft: f32) -> vec4<f32> {
     let grow = p.half_grow.w;
     let inside = p.eye.w > 0.5;
 
@@ -128,12 +142,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // From outside the far wall is seen through the near one; from inside
     // every ray meets one wall.
     let face = select(p.shape.z, 1.0, inside || ndv > 0.0);
-
-    // Soft contact with the scene behind the shell, in view depth.
-    let d = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
-    let scene_w = p.depth.y / max(d - p.depth.x, 1e-7);
-    let gap = select(scene_w - in.view_w, 1e9, d <= 0.0);
-    let soft = smoothstep(0.0, 1.0, clamp(gap / p.shape.w, 0.0, 1.0));
 
     // The hexagon tiling on the shell's own chart (one plane for the whole
     // shell, laid out by the game so cells keep their size and shape).

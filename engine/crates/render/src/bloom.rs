@@ -217,6 +217,7 @@ impl Renderer {
     }
     pub(crate) fn prepare_bloom(&mut self, w: u32, h: u32) -> bool {
         let format = self.world.key.color;
+        let made = crate::resources::display_copy_format(format, self.view_formats_ok);
         let b = &mut self.bloom;
         let Some(settings) = b.settings.filter(|_| b.copyable) else {
             return false;
@@ -226,12 +227,12 @@ impl Renderer {
             b.composite_hdr = Some(composite_hdr(&self.device, layout, shader));
         }
         if crate::resources::touch_cached(&mut b.dests, |d| {
-            d.size == [w, h] && d.settings == settings && d.copy.format() == format
+            d.size == [w, h] && d.settings == settings && d.copy.format() == made
         }) {
             return true;
         }
         b.dests
-            .retain(|d| d.size != [w, h] || d.copy.format() != format);
+            .retain(|d| d.size != [w, h] || d.copy.format() != made);
         let texture = |label, size, format, usage, views: &[wgpu::TextureFormat]| {
             crate::resources::texture_2d(&self.device, label, size, format, usage, views)
         };
@@ -242,18 +243,14 @@ impl Renderer {
         let ping = [0, 1].map(|_| {
             texture("bloom ping", small, FORMAT, usage, &[]).create_view(&Default::default())
         });
-        let display = format.remove_srgb_suffix();
-        let copy = texture(
+        let (copy, view) = crate::resources::display_copy(
+            &self.device,
             "bloom frame",
             [w, h],
             format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[display][..usize::from(format.is_srgb())],
+            self.view_formats_ok,
         );
-        let view = copy.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(display),
-            ..Default::default()
-        });
         let group = |source: &wgpu::TextureView, offset: f32| {
             inputs(&self.device, b, settings, source, offset, &view)
         };

@@ -151,6 +151,8 @@ impl State {
 
 impl Renderer {
     pub fn set_sun_flare(&mut self, config: Option<SunFlare>) {
+        // None where the pass cannot load the scene depth (OpenGL).
+        let config = config.filter(|_| self.depth_load_ok);
         self.sun_flare = config.map(|c| State::new(&self.device, self.format, c));
     }
 

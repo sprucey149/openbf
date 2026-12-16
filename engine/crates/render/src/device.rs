@@ -262,14 +262,18 @@ impl Renderer {
         }
         let info = adapter.get_info();
 
+        // For the HUD pass (Renderer::display_view_format), where the
+        // adapter takes view formats; OpenGL draws it as a window does there.
+        let display = AdapterCaps::of(&adapter)
+            .view_formats
+            .then(|| HEADLESS_FORMAT.remove_srgb_suffix());
         let texture = crate::resources::texture_2d(
             &device,
             "headless color",
             [width, height],
             HEADLESS_FORMAT,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            // For the HUD pass (`Renderer::display_view_format`).
-            &[HEADLESS_FORMAT.remove_srgb_suffix()],
+            display.as_slice(),
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -281,6 +285,7 @@ impl Renderer {
                 view,
                 width,
                 height,
+                display,
             },
             HEADLESS_FORMAT,
             info,
@@ -318,11 +323,20 @@ impl Renderer {
             &self.texture_bgl,
             &self.no_env,
             desc,
-            self.bc_upload,
+            crate::texture::UploadCaps {
+                bc_gpu: self.bc_upload,
+                view_formats: self.view_formats_ok,
+            },
             u16::from(self.anisotropy()),
         )?;
         self.textures.push(tex);
         Ok(TextureHandle(self.textures.len() as u32 - 1))
+    }
+
+    /// True where a texture read as stored bytes (TextureDesc::display_bytes)
+    /// keeps a second, plain copy: the adapter takes no texture view formats.
+    pub fn copies_display_bytes(&self) -> bool {
+        !self.view_formats_ok
     }
 
     /// True when BC textures upload as blocks rather than decoded RGBA8.
@@ -416,10 +430,7 @@ impl Renderer {
     /// and blends DISPLAY values (the HUD pass, `crate::hud`). `None` where
     /// the window surface cannot carry the second view format.
     pub fn display_view_format(&self) -> Option<wgpu::TextureFormat> {
-        match &self.target {
-            Target::Window { config, .. } => config.view_formats.first().copied(),
-            Target::Headless { .. } => Some(HEADLESS_FORMAT.remove_srgb_suffix()),
-        }
+        self.target.display_format()
     }
 
     /// Escape hatch for the egui overlay, which builds its own renderer.
@@ -693,6 +704,22 @@ fn pick_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMo
     }
 }
 
+/// Whether shaders on backend may load texels of a depth texture.
+pub(crate) fn depth_load(backend: wgpu::Backend) -> bool {
+    backend != wgpu::Backend::Gl
+}
+
+impl Target {
+    /// The non-sRGB view format the target lists, if any
+    /// ([Renderer::display_view_format]).
+    pub(crate) fn display_format(&self) -> Option<wgpu::TextureFormat> {
+        match self {
+            Target::Window { config, .. } => config.view_formats.first().copied(),
+            Target::Headless { display, .. } => *display,
+        }
+    }
+}
+
 /// What the adapter can do that a look asks for (`look.rs`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AdapterCaps {
@@ -700,8 +727,14 @@ pub(crate) struct AdapterCaps {
     /// texture draws at 1x whatever the look asks.
     pub aniso: bool,
     /// A texture may list other view formats. OpenGL never can; there FXAA
-    /// is left out, as its world target needs a non-sRGB view.
+    /// and MSAA are left out, frame copies read in display bytes use a plain
+    /// copy (resources::display_copy), and passes that draw in display
+    /// values are left out.
     pub view_formats: bool,
+    /// A shader may load texels of a depth texture. OpenGL cannot (its
+    /// shading language has no such load); there the sun shadow map and the
+    /// sun flare are left out, and the energy dome has a hard ground edge.
+    pub depth_load: bool,
 }
 
 impl AdapterCaps {
@@ -722,15 +755,41 @@ impl AdapterCaps {
                 eprintln!("render: this adapter has no texture view formats; FXAA is off");
             });
         }
+        let depth_load = depth_load(adapter.get_info().backend);
+        if !depth_load {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                eprintln!("render: this adapter cannot load depth texels; sun shadows and sun flare are off");
+            });
+        }
         Self {
             aniso,
             view_formats,
+            depth_load,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_opengl_lacks_depth_texel_loads() {
+        use wgpu::Backend::*;
+        for b in [Vulkan, Metal, Dx12, BrowserWebGpu] {
+            assert!(super::depth_load(b), "{b:?}");
+        }
+        assert!(!super::depth_load(Gl));
+    }
+
+    #[test]
+    fn only_a_texture_read_as_display_bytes_is_copied_without_view_formats() {
+        use crate::texture::Display;
+        assert_eq!(Display::for_adapter(true, false), Display::View);
+        assert_eq!(Display::for_adapter(true, true), Display::View);
+        assert_eq!(Display::for_adapter(false, true), Display::Copy);
+        assert_eq!(Display::for_adapter(false, false), Display::Unused);
+    }
+
     #[test]
     fn only_one_thread_holds_a_gpu_turn_and_that_thread_may_take_another() {
         use super::GpuTurn;

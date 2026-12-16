@@ -105,6 +105,7 @@ pub fn upload_fx_sprite(r: &mut Renderer) -> Result<TextureHandle> {
         uv_scale: [1.0, 1.0],
         label: Some("fx sprite"),
         blocks: None,
+        display_bytes: false,
     })
     .map_err(|e| anyhow!("fx sprite upload: {e}"))
 }
@@ -119,7 +120,15 @@ pub const DETAIL_UV_SCALE: f32 = 1.0;
 /// Upload one decoded texture (+ its detail and PC normal-map companions,
 /// when the bake wrote them) and return its handle.
 pub fn upload_cpu_texture(r: &mut Renderer, t: &CpuTexture, label: &str) -> Result<TextureHandle> {
-    upload_cpu_texture_inner(r, t, label, [0.0, 0.0], [1.0, 1.0], render::WrapV::Repeat)
+    upload_cpu_texture_inner(
+        r,
+        t,
+        label,
+        [0.0, 0.0],
+        [1.0, 1.0],
+        render::WrapV::Repeat,
+        false,
+    )
 }
 
 /// As [`upload_cpu_texture`], but the material scrolls its UVs — a map's
@@ -135,7 +144,7 @@ pub fn upload_cpu_texture_scrolling(
     scroll: [f32; 2],
     uv_scale: [f32; 2],
 ) -> Result<TextureHandle> {
-    upload_cpu_texture_inner(r, t, label, scroll, uv_scale, render::WrapV::Repeat)
+    upload_cpu_texture_inner(r, t, label, scroll, uv_scale, render::WrapV::Repeat, false)
 }
 
 pub(super) fn upload_flat_water_texture(
@@ -160,12 +169,14 @@ pub(super) fn upload_flat_water_texture(
         uv_scale,
         label: Some(label),
         blocks: t.blocks,
+        display_bytes: false,
     })
     .map_err(|e| anyhow!("water texture {label}: {e}"))
 }
 
 /// `wrap_v` is [`render::WrapV::Repeat`] for every caller but a clamped sky
-/// shell (see [`super::scene::sky_wrap_v`]).
+/// shell (see [`super::scene::sky_wrap_v`]). `display_bytes` is true for
+/// terrain, grass and leaves (`render::TextureDesc::display_bytes`).
 pub(super) fn upload_cpu_texture_inner(
     r: &mut Renderer,
     t: &CpuTexture,
@@ -173,6 +184,7 @@ pub(super) fn upload_cpu_texture_inner(
     scroll: [f32; 2],
     uv_scale: [f32; 2],
     wrap_v: render::WrapV,
+    display_bytes: bool,
 ) -> Result<TextureHandle> {
     let mips = t.mips();
     let detail_mips = t.detail.as_ref().map(|d| d.mips()).unwrap_or_default();
@@ -215,6 +227,7 @@ pub(super) fn upload_cpu_texture_inner(
         uv_scale,
         label: Some(label),
         blocks: t.blocks,
+        display_bytes,
     })
     .map_err(|e| anyhow!("texture {label}: {e}"))
 }

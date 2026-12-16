@@ -24,7 +24,8 @@
 //! - OpenGL: the twins pass 16 varyings, 37 components (wgpu allows 60);
 //!   GL 3.3 only promises 15 varying vectors, but Mesa and the desktop
 //!   drivers give 32. A set that fails to build turns pixel lights off with
-//!   one line. Not run live on GL (no map loads on GL here, issue #198 card).
+//!   one line. Ran in a headless OpenGL capture of a map at Ultra (issue
+//!   #198 card).
 //!
 //! Cost: the point sum (up to 4 lights) per pixel of a lit draw. A draw
 //! without lights skips it.
