@@ -6,26 +6,38 @@
 # The test steps name their targets (card WEARC, SSD wear): left to its default, `cargo test` / nextest links every
 # example as a full engine binary (31 of them) that no test runs. Examples stay compile-checked by clippy's
 # --all-targets; `arena` is the one example with tests of its own (`test = true` in game/Cargo.toml) and is named.
-set -euo pipefail
-cd "$(dirname "$0")"
-# No Python tracked or run by a script, workflow, hook or skill. First, so a
-# fmt failure cannot hide it.
-cargo xtask check-no-python
-cargo fmt --all -- --check
+# Every step runs even when an earlier one fails, so a fmt or clippy failure
+# cannot hide a red test; the script fails at the end and names each failed step.
+set -uo pipefail
+cd "$(dirname "$0")" || exit 1
+failed=()
+step() {
+  echo "ci.sh: $*"
+  "$@" && return 0
+  failed+=("$*")
+  return 1
+}
+step cargo xtask check-no-python
+step cargo fmt --all -- --check
 # A new provisional value must name the measurement that replaces it.
-cargo xtask check-provisional --selftest
+step cargo xtask check-provisional --selftest
 if base="$(git merge-base origin/main HEAD 2>/dev/null)"; then
-  cargo xtask check-provisional "$base"..HEAD
+  step cargo xtask check-provisional "$base"..HEAD
 fi
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build --workspace
-TEST_TARGETS=(--lib --bins --tests --example arena)
-if cargo nextest --version >/dev/null 2>&1; then
-  cargo nextest run --workspace --profile ci "${TEST_TARGETS[@]}"
-  cargo test --workspace --doc
-else
-  echo "ci.sh: cargo-nextest not installed - falling back to cargo test (slower, same counts)"
-  cargo test --workspace "${TEST_TARGETS[@]}"
-  cargo test --workspace --doc
+step cargo clippy --workspace --all-targets -- -D warnings
+if step cargo build --workspace; then
+  TEST_TARGETS=(--lib --bins --tests --example arena)
+  if cargo nextest --version >/dev/null 2>&1; then
+    step cargo nextest run --workspace --profile ci "${TEST_TARGETS[@]}"
+  else
+    echo "ci.sh: cargo-nextest not installed - falling back to cargo test (slower, same counts)"
+    step cargo test --workspace --no-fail-fast "${TEST_TARGETS[@]}"
+  fi
+  step cargo test --workspace --no-fail-fast --doc
+fi
+if [ ${#failed[@]} -ne 0 ]; then
+  echo "ci.sh: FAILED steps:"
+  printf '  %s\n' "${failed[@]}"
+  exit 1
 fi
 echo "CI green (Tier 0 + Tier 1)"
