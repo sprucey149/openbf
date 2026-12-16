@@ -58,6 +58,7 @@
 //! plus `RenderError` and `TIME_WRAP`.
 
 pub mod affine;
+pub mod bc;
 mod bindings;
 mod bloom;
 mod bolt;
@@ -105,6 +106,7 @@ mod visor;
 mod water_reflect;
 mod world_scale;
 
+pub use bc::BcFormat;
 pub use bloom::Bloom;
 pub use bolt::{BeamRibbons, BoltDraw, RibbonVertex};
 pub use camera::Camera;
@@ -394,6 +396,10 @@ pub struct Renderer {
     texture_bgl: wgpu::BindGroupLayout,
     /// The cube bound for a texture without one ([`EnvDesc`]).
     no_env: wgpu::TextureView,
+    /// Upload BC textures as blocks: the device has
+    /// TEXTURE_COMPRESSION_BC and decoding is not forced
+    /// ([`Renderer::set_bc_cpu_decode`]).
+    bc_upload: bool,
     meshes: Vec<GpuMesh>,
     textures: Vec<GpuTexture>,
     /// 1x1 white texture serving `DrawCmd { texture: None, .. }`.

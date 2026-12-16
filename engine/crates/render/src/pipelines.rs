@@ -766,9 +766,12 @@ impl Renderer {
                 scroll: [0.0, 0.0],
                 uv_scale: [1.0, 1.0],
                 label: Some("white"),
+                blocks: None,
             },
+            false,
         )?;
 
+        let bc_upload = crate::device::bc_upload_wanted(&device);
         let instance_capacity = 256;
         let instance_buf = create_instance_buffer(&device, instance_capacity);
         let palette_capacity = 16;
@@ -803,6 +806,7 @@ impl Renderer {
             point_table_clear: true,
             texture_bgl,
             no_env,
+            bc_upload,
             meshes: Vec::new(),
             textures: Vec::new(),
             white,

@@ -316,9 +316,26 @@ impl Renderer {
             &self.texture_bgl,
             &self.no_env,
             desc,
+            self.bc_upload,
         )?;
         self.textures.push(tex);
         Ok(TextureHandle(self.textures.len() as u32 - 1))
+    }
+
+    /// True when BC textures upload as blocks rather than decoded RGBA8.
+    pub fn bc_upload(&self) -> bool {
+        self.bc_upload
+    }
+
+    /// Force the CPU decode of BC textures (true), or go back to block
+    /// uploads where the device has TEXTURE_COMPRESSION_BC (false). Only
+    /// textures added afterwards follow it.
+    pub fn set_bc_cpu_decode(&mut self, decode: bool) {
+        self.bc_upload = !decode
+            && self
+                .device
+                .features()
+                .contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
     }
 
     /// A new handle on `base`'s pixels with params of its own, for a draw
@@ -469,7 +486,9 @@ fn request_device(
 
     let required_features = crate::gpu_timer::wanted_features(&adapter)
         | (adapter.features()
-            & (wgpu::Features::DEPTH32FLOAT_STENCIL8 | wgpu::Features::DEPTH_CLIP_CONTROL));
+            & (wgpu::Features::DEPTH32FLOAT_STENCIL8
+                | wgpu::Features::DEPTH_CLIP_CONTROL
+                | wgpu::Features::TEXTURE_COMPRESSION_BC));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("swbf render device"),
         // Timestamp queries only for `OPENBF_GPU_TIMING=1` (`gpu_timer.rs`).
@@ -481,6 +500,16 @@ fn request_device(
     }))
     .map_err(|e| RenderError::Device(e.to_string()))?;
     Ok((adapter, device, queue))
+}
+
+/// BC textures upload as blocks when the device has the feature, unless
+/// `OPENBF_BC_DECODE=1` forces the CPU decode (the path an adapter without
+/// it takes).
+pub(crate) fn bc_upload_wanted(device: &wgpu::Device) -> bool {
+    device
+        .features()
+        .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        && std::env::var("OPENBF_BC_DECODE").map_or(true, |v| v != "1")
 }
 
 /// The graphics APIs to try in order: `WGPU_BACKEND` (`vulkan`, `dx12`,

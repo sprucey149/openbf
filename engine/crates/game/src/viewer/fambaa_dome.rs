@@ -519,7 +519,7 @@ fn sheet_mean(dirs: &[PathBuf], name: &str) -> Option<[u8; 3]> {
         return None;
     };
     crate::assets::load_texture(dir, name)
-        .map(|t| mean_colour(&t.rgba))
+        .map(|t| mean_colour(&t.level0_rgba8()))
         .map_err(|e| eprintln!("fambaa dome sheet {name}: {e:#}"))
         .ok()
         .flatten()

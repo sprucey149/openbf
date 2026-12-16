@@ -7,6 +7,7 @@
 mod common;
 
 mod alpha_blend;
+mod bc_upload;
 mod detail_map;
 mod frame_filter;
 mod gpu_smoke;

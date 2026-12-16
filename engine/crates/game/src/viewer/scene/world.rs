@@ -260,6 +260,7 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
                         scroll: info.uv_velocity,
                         uv_scale: [1.0, 1.0],
                         label: Some(name),
+                        blocks: t.blocks,
                     })
                     .map_err(|e| anyhow!("normal water {name}: {e}"))?,
                 );

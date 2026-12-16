@@ -58,6 +58,7 @@ pub fn tex_desc<'a>(
         scroll: [0.0, 0.0],
         uv_scale: [1.0, 1.0],
         label: Some(label),
+        blocks: None,
     }
 }
 

@@ -1,10 +1,12 @@
-//! Texture registry: raw RGBA8 (+ optional pre-built mip chain) in, bind group out.
+//! Texture registry: raw RGBA8 or BC blocks (+ optional pre-built mip chain) in,
+//! bind group out.
 //!
-//! The bake pipeline stores KTX2; the loader decodes to RGBA8 levels and hands them
+//! The bake pipeline stores KTX2; the loader hands its RGBA8 or BC levels
 //! here — this crate deliberately knows nothing about KTX2. Sampler descriptor
 //! adapted from an earlier project's terrain sampler (`create_terrain_sampler`), with Repeat
 //! addressing because game textures tile.
 
+use crate::bc::{self, BcFormat};
 use crate::bindings;
 use crate::RenderError;
 
@@ -110,6 +112,10 @@ pub struct TextureDesc<'a> {
     /// entry point reads it.
     pub uv_scale: [f32; 2],
     pub label: Option<&'a str>,
+    /// `Some` when `mips` are BC blocks of this format (HD packs), each level
+    /// `format.level_bytes` long; `None` for RGBA8. Blocks upload as they
+    /// are where the device takes them, else they are decoded to RGBA8.
+    pub blocks: Option<BcFormat>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,7 +151,7 @@ const PARAMS_LEN: usize = 16;
 const OFFSET_AT: u64 = 32;
 
 pub(crate) fn mip_extent(base: u32, level: u32) -> u32 {
-    (base >> level).max(1)
+    base.checked_shr(level).unwrap_or(0).max(1)
 }
 
 impl GpuTexture {
@@ -155,16 +161,28 @@ impl GpuTexture {
         layout: &wgpu::BindGroupLayout,
         no_env: &wgpu::TextureView,
         desc: &TextureDesc<'_>,
+        bc_gpu: bool,
     ) -> Result<Self, RenderError> {
-        let (view, display_view) = upload_level_views(
-            device,
-            queue,
-            desc.width,
-            desc.height,
-            desc.mips,
-            desc.srgb,
-            desc.label,
-        )?;
+        let (view, display_view) = match desc.blocks {
+            Some(format) => upload_block_views(
+                device,
+                queue,
+                desc,
+                Blocks {
+                    format,
+                    gpu: bc_gpu,
+                },
+            )?,
+            None => upload_level_views(
+                device,
+                queue,
+                desc.width,
+                desc.height,
+                desc.mips,
+                desc.srgb,
+                desc.label,
+            )?,
+        };
         // A detail map is a multiplier, never colour: upload it linear.
         let detail_view = match &desc.detail {
             Some(d) => Some(upload_levels(
@@ -479,6 +497,105 @@ fn upload_level_views(
     ))
 }
 
+/// How a texture's `mips` are block-compressed, and whether this device
+/// takes them as they are.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Blocks {
+    pub format: BcFormat,
+    /// The adapter has TEXTURE_COMPRESSION_BC and decoding is not forced.
+    pub gpu: bool,
+}
+
+/// Upload a block-compressed chain: as blocks when the device takes them
+/// and level 0 is whole blocks, else decoded to RGBA8 on the CPU. The
+/// texture and display views pair the same way as the RGBA8 ones: the
+/// sRGB format for sampling, its plain twin for the raw bytes.
+fn upload_block_views(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    desc: &TextureDesc<'_>,
+    blocks: Blocks,
+) -> Result<(wgpu::TextureView, wgpu::TextureView), RenderError> {
+    let (width, height, mips, format) = (desc.width, desc.height, desc.mips, blocks.format);
+    if width == 0 || height == 0 || mips.is_empty() {
+        return Err(RenderError::BadTexture(
+            "zero-sized texture or empty mip chain".into(),
+        ));
+    }
+    for (i, level) in mips.iter().enumerate() {
+        let (w, h) = (mip_extent(width, i as u32), mip_extent(height, i as u32));
+        let expected = format.level_bytes(w, h);
+        if level.len() != expected {
+            return Err(RenderError::BadTexture(format!(
+                "mip {i}: got {} bytes, expected {expected} ({w}x{h} {format:?})",
+                level.len()
+            )));
+        }
+    }
+    if !blocks.gpu || !bc::gpu_size_ok(width, height) {
+        let decoded: Vec<Vec<u8>> = mips
+            .iter()
+            .enumerate()
+            .map(|(i, level)| {
+                let (w, h) = (mip_extent(width, i as u32), mip_extent(height, i as u32));
+                bc::decode_level(format, w, h, level).unwrap_or_default()
+            })
+            .collect();
+        let levels: Vec<&[u8]> = decoded.iter().map(Vec::as_slice).collect();
+        return upload_level_views(device, queue, width, height, &levels, desc.srgb, desc.label);
+    }
+
+    let plain = format.wgpu(false);
+    let texture = crate::made::texture(
+        device,
+        &wgpu::TextureDescriptor {
+            label: desc.label,
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: mips.len() as u32,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: format.wgpu(desc.srgb),
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[plain],
+        },
+    );
+    for (i, level) in mips.iter().enumerate() {
+        let (w, h) = (mip_extent(width, i as u32), mip_extent(height, i as u32));
+        // A level smaller than a block still copies whole blocks.
+        let (pw, ph) = bc::physical_extent(w, h);
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: i as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            level,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pw / bc::BLOCK * format.block_bytes() as u32),
+                rows_per_image: Some(ph / bc::BLOCK),
+            },
+            wgpu::Extent3d {
+                width: pw,
+                height: ph,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+    Ok((
+        texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(plain),
+            ..Default::default()
+        }),
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::mip_extent;
@@ -488,6 +605,7 @@ mod tests {
         assert_eq!(mip_extent(256, 0), 256);
         assert_eq!(mip_extent(256, 3), 32);
         assert_eq!(mip_extent(256, 10), 1); // past the chain end
+        assert_eq!(mip_extent(256, 40), 1); // past the shift width
         assert_eq!(mip_extent(100, 1), 50);
     }
 }

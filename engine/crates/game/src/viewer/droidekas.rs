@@ -233,6 +233,7 @@ impl DroidekaVisuals {
                 height: 1,
                 rgba: vec![255; 4],
                 extra_mips: Vec::new(),
+                blocks: None,
                 detail: None,
                 bump: None,
                 env: None,

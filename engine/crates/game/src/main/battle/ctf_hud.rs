@@ -359,6 +359,7 @@ pub(crate) fn objective_marker_texture(r: &mut render::Renderer) -> Option<rende
         scroll: [0.0, 0.0],
         uv_scale: [1.0, 1.0],
         label: Some("objective marker fallback"),
+        blocks: None,
     })
     .ok()
 }

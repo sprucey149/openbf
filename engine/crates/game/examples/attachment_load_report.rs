@@ -116,7 +116,8 @@ fn alpha_semantics(t: &CpuTexture) -> Result<Value> {
         bail!("zero-size loaded texture");
     }
     let mut alphas = Vec::new();
-    for (i, rgba) in std::iter::once(&t.rgba).chain(&t.extra_mips).enumerate() {
+    // An HD pack keeps BC blocks: read the pixels as RGBA8.
+    for (i, rgba) in t.mips_rgba8().iter().enumerate() {
         let w = t.width.checked_shr(i as u32).unwrap_or(0).max(1);
         let h = t.height.checked_shr(i as u32).unwrap_or(0).max(1);
         if rgba.len() != w as usize * h as usize * 4 {
@@ -475,6 +476,7 @@ mod tests {
             height: 1,
             rgba: vec![rgb, 0, 0, 255],
             extra_mips: vec![],
+            blocks: None,
             detail: None,
             bump: None,
             env: None,
@@ -491,6 +493,7 @@ mod tests {
             height: 2,
             rgba: vec![255; 15],
             extra_mips: vec![],
+            blocks: None,
             detail: None,
             bump: None,
             env: None,

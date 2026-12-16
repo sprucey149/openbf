@@ -421,6 +421,7 @@ fn a_droideka_bubble_inside_the_dome_stacks_on_it() {
             height: 1,
             rgba: vec![255; 4],
             extra_mips: Vec::new(),
+            blocks: None,
             detail: None,
             bump: None,
             env: None,

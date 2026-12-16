@@ -104,6 +104,7 @@ pub fn upload_fx_sprite(r: &mut Renderer) -> Result<TextureHandle> {
         scroll: [0.0, 0.0],
         uv_scale: [1.0, 1.0],
         label: Some("fx sprite"),
+        blocks: None,
     })
     .map_err(|e| anyhow!("fx sprite upload: {e}"))
 }
@@ -158,6 +159,7 @@ pub(super) fn upload_flat_water_texture(
         scroll,
         uv_scale,
         label: Some(label),
+        blocks: t.blocks,
     })
     .map_err(|e| anyhow!("water texture {label}: {e}"))
 }
@@ -212,6 +214,7 @@ pub(super) fn upload_cpu_texture_inner(
         scroll,
         uv_scale,
         label: Some(label),
+        blocks: t.blocks,
     })
     .map_err(|e| anyhow!("texture {label}: {e}"))
 }

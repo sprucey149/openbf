@@ -78,14 +78,27 @@ fn volumes(scene: &Scene) -> Result<Vec<Volume>> {
             continue;
         };
         let tex = scene.textures.get(&name.to_ascii_lowercase());
-        if tex.is_some_and(|t| t.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255)) {
+        if tex.is_some_and(|t| {
+            t.level0_rgba8()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| p[3] == 255)
+        }) {
             eprintln!(
                 "dust texture {name}: opaque legacy sheet; rebake the map to restore its alpha"
             );
             continue;
         }
         let max_tex_alpha = tex
-            .and_then(|t| t.rgba.as_chunks::<4>().0.iter().map(|p| p[3]).max())
+            .and_then(|t| {
+                t.level0_rgba8()
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|p| p[3])
+                    .max()
+            })
             .unwrap_or(0);
         let alpha = dust_alpha(
             &scene.manifest.source_game,

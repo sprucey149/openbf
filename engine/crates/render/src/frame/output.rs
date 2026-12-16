@@ -661,6 +661,7 @@ mod tests {
             scroll: [0.0; 2],
             uv_scale: [1.0; 2],
             label: Some(label),
+            blocks: None,
         })
         .unwrap()
     }
@@ -1037,6 +1038,7 @@ mod tests {
                 scroll: [0.0, 0.0],
                 uv_scale: [1.0, 1.0],
                 label: Some("overlay white"),
+                blocks: None,
             })
             .unwrap();
         let camera = Camera::default();

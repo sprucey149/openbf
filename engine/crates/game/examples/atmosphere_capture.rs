@@ -116,7 +116,7 @@ fn main() -> Result<()> {
             let dir = Path::new(path).parent().unwrap().join("textures");
             let texture = game::assets::load_texture(&dir, name)?;
             let alpha = texture
-                .rgba
+                .level0_rgba8()
                 .as_chunks::<4>()
                 .0
                 .iter()

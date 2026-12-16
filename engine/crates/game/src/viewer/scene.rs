@@ -596,7 +596,7 @@ pub(super) fn spec_cull(scene: &Scene, base: Option<f32>) -> Option<f32> {
 /// which is only worth a second draw of the whole surface if it can let the
 /// base show through — see [`upload_scene`].
 fn texture_has_alpha(t: &CpuTexture) -> bool {
-    t.rgba.iter().skip(3).step_by(4).any(|&a| a < 255)
+    t.level0_rgba8().iter().skip(3).step_by(4).any(|&a| a < 255)
 }
 
 /// A texture bound to a draw. It carries NO alpha mode: under ALPHA RULE v2
@@ -1177,7 +1177,9 @@ fn get_terrain_texture(
         return Ok(None);
     };
     let mips = base.mips();
-    let detail_mips = detail.mips();
+    // The detail is reworked on the CPU: RGBA8 even from an HD pack.
+    let detail_rgba = detail.mips_rgba8();
+    let detail_mips: Vec<&[u8]> = detail_rgba.iter().map(AsRef::as_ref).collect();
     let promoted = terrain_detail_mips(&detail_mips);
     let promoted_refs: Vec<&[u8]> = promoted
         .as_ref()
@@ -1208,6 +1210,7 @@ fn get_terrain_texture(
             scroll: [0.0; 2],
             uv_scale: [1.0; 2],
             label: Some(name),
+            blocks: base.blocks,
         })
         .map_err(|error| anyhow!("terrain texture {name}: {error}"))?;
     let binding = BoundTexture { handle };

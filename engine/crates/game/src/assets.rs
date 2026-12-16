@@ -1,6 +1,7 @@
 //! Load a baked map directory (bake's manifest.ron + GLB + KTX2) into
 //! CPU-side scene data for the renderer. Runtime never touches LVL.
 
+pub mod blocks;
 mod mesh;
 pub mod prefetch;
 pub mod presentation;
@@ -368,11 +369,14 @@ impl CpuMesh {
 pub struct CpuTexture {
     pub width: u32,
     pub height: u32,
-    /// Mip 0 RGBA8.
+    /// Mip 0 RGBA8, or BC blocks when `blocks` is set.
     pub rgba: Vec<u8>,
     /// Further mip levels (1..), tightly packed RGBA8, as baked from the
-    /// PS2 source mips.
+    /// PS2 source mips; BC blocks when `blocks` is set.
     pub extra_mips: Vec<Vec<u8>>,
+    /// BC blocks kept for the GPU (an HD pack, [`blocks`]); CPU readers use
+    /// [`CpuTexture::level0_rgba8`].
+    pub blocks: Option<render::BcFormat>,
     /// PS2 detail companion (`<base>.dtl.ktx2`), modulated x2 over the base
     /// at the same UVs — see `bake::detail` / RE_LOG "BF1 detail textures".
     pub detail: Option<Box<CpuTexture>>,
@@ -2007,16 +2011,21 @@ pub fn load_battle_scene_with_layers(
     Ok((scene, BattleLoad { layer, common }))
 }
 
+/// Read a KTX2 as RGBA8: the bake's RGBA8 as it is, BC blocks decoded.
 pub fn load_ktx2(bytes: &[u8]) -> Result<CpuTexture> {
+    if let Some(tex) = blocks::read(bytes, false)? {
+        return Ok(tex);
+    }
     let reader = ktx2::Reader::new(bytes).map_err(|e| anyhow!("{e:?}"))?;
     let hdr = reader.header();
     let (w, h) = (hdr.pixel_width, hdr.pixel_height);
     let mut levels = reader.levels();
     let level0 = levels.next().ok_or_else(|| anyhow!("no levels"))?;
-    // Keep only levels whose size matches a proper RGBA8 chain — guards
-    // against malformed bakes feeding the GPU short rows.
+    // Keep only levels of a proper RGBA8 chain, none past 1x1 (guards the
+    // shift and against malformed bakes feeding the GPU short rows).
     let mut extra_mips = Vec::new();
-    for (i, level) in levels.enumerate() {
+    let extras = 31usize.saturating_sub(w.max(h).leading_zeros() as usize);
+    for (i, level) in levels.take(extras).enumerate() {
         let lw = (w >> (i + 1)).max(1) as usize;
         let lh = (h >> (i + 1)).max(1) as usize;
         if level.data.len() != lw * lh * 4 {
@@ -2029,6 +2038,7 @@ pub fn load_ktx2(bytes: &[u8]) -> Result<CpuTexture> {
         height: h,
         rgba: level0.data.to_vec(),
         extra_mips,
+        blocks: None,
         detail: None,
         bump: None,
         env: None,
@@ -2053,8 +2063,8 @@ fn decode_texture(dir: &Path, name: &str) -> Result<CpuTexture> {
         .then(|| dir.join(format!("{name}.tier2.ktx2")))
         .filter(|p| pak::is_file(p));
     let mut tex = match &tier2 {
-        Some(p) => load_ktx2(&pak::read(p)?).with_context(|| format!("{name}.tier2"))?,
-        None => load_ktx2(&pak::read(dir.join(format!("{name}.ktx2")))?)
+        Some(p) => blocks::load_kept(&pak::read(p)?).with_context(|| format!("{name}.tier2"))?,
+        None => blocks::load_kept(&pak::read(dir.join(format!("{name}.ktx2")))?)
             .with_context(|| name.to_owned())?,
     };
     if let Ok(bytes) = pak::read(dir.join(format!("{name}.dtl.ktx2"))) {

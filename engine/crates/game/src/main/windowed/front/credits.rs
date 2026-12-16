@@ -144,10 +144,12 @@ impl Backdrop {
         let textures = assets_dir.join("bf2_gal1").join("textures");
         let surface = game::assets::load_texture(&textures, "gal_prp_kamino_hi_land")
             .ok()
+            .map(game::assets::CpuTexture::into_rgba8)
             .filter(|t| t.rgba.len() == t.width as usize * t.height as usize * 4)
             .map(|mut t| {
                 if let Ok(clouds) =
                     game::assets::load_texture(&textures, "gal_prp_kamino_hi_clouds")
+                        .map(game::assets::CpuTexture::into_rgba8)
                 {
                     if (clouds.width, clouds.height) == (t.width, t.height) {
                         for (ground, cloud) in
