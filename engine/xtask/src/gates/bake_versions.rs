@@ -24,11 +24,11 @@
 //! bake/src/xbox.rs. Test-only files and versions.rs itself are left out.
 
 use crate::json::{self, Style};
+use crate::util::sha256_hex as sha;
 use crate::util::{repo_root, usage};
 use anyhow::{bail, Context, Result};
 use regex::Regex;
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -72,14 +72,6 @@ const EXTRA: [(&str, &[&str]); 3] = [
     ("extract-iso", &["engine/crates/bake/src/xbox.rs"]),
     ("common", &["engine/crates/missiongen/src/shell_credits.rs"]),
 ];
-
-fn hex(d: impl AsRef<[u8]>) -> String {
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn sha(data: &[u8]) -> String {
-    hex(Sha256::digest(data))
-}
 
 fn test_only(relative: &str) -> bool {
     let parts: Vec<&str> = relative.split('/').collect();

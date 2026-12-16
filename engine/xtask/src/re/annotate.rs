@@ -40,14 +40,8 @@ pub fn non_hash_set() -> HashSet<u32> {
     NON_HASH_WORDS.iter().copied().collect()
 }
 
-/// Same byte OR 0x20 operation as mungefs::fnv1a_lowercase.
-pub fn fnv(name: &str) -> u32 {
-    let mut value: u32 = 2_166_136_261;
-    for &byte in name.as_bytes() {
-        value = (value ^ u32::from(byte | 0x20)).wrapping_mul(16_777_619);
-    }
-    value
-}
+/// The game's name hash (FNV-1a with the byte OR 0x20 fold).
+pub use mungefs::fnv1a_lowercase as fnv;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollisionStats {

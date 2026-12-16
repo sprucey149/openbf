@@ -5,6 +5,7 @@
 //! validating dependencies/conflicts, and surfacing startup failures) and the
 //! `game` runtime (with `--features runtime` enabled).
 
+pub mod digest;
 pub mod mods;
 pub mod profile;
 pub mod registry;

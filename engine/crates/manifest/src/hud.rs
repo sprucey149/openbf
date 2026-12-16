@@ -121,16 +121,8 @@ pub struct HudLocl {
     pub entries: Vec<(u32, String)>,
 }
 
-/// The hash a Locl key path is stored under (FNV-1a over the lower-cased
-/// bytes — `mungefs::fnv1a_lowercase`).
-pub fn locl_key(path: &str) -> u32 {
-    let mut h: u32 = 2_166_136_261;
-    for b in path.bytes() {
-        h ^= u32::from(b | 0x20);
-        h = h.wrapping_mul(16_777_619);
-    }
-    h
-}
+/// The hash a Locl key path is stored under.
+pub use crate::name_hash::fnv1a_lowercase as locl_key;
 
 impl HudLocl {
     /// The text under `hash`.

@@ -17,9 +17,7 @@ mod tests;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -264,26 +262,10 @@ pub fn child(root: &Path, name: &str, missing: bool) -> Result<Option<PathBuf>> 
 
 /// SHA256 of a file, lowercase hex.
 pub fn digest_file(path: &Path) -> Result<String> {
-    let mut file = std::fs::File::open(path).with_context(|| path.display().to_string())?;
-    let mut hash = Sha256::new();
-    let mut buf = vec![0u8; 1 << 20];
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&buf[..n]);
-    }
-    Ok(hex(&hash.finalize()))
+    extensions::digest::sha256_file(path).with_context(|| path.display().to_string())
 }
 
-pub fn digest_bytes(raw: &[u8]) -> String {
-    hex(&Sha256::digest(raw))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+pub use extensions::digest::sha256_hex as digest_bytes;
 
 /// What a baked path may be replaced with.
 pub fn target_kind(name: &str) -> Result<Kind> {

@@ -16,7 +16,6 @@
 //!   `POSI` / `STRP` / `_PS2` children. The majority vote wins.
 
 use extensions::mods::catalog::{LvlFacts, LvlResource, SourceGame, SourcePlatform};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -287,15 +286,7 @@ pub fn scan_file(path: &Path) -> std::io::Result<LvlFacts> {
     Ok(scan_bytes(&bytes))
 }
 
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write;
-        let _ = write!(hex, "{b:02x}");
-    }
-    hex
-}
+pub use extensions::digest::sha256_hex;
 
 #[cfg(test)]
 mod tests {

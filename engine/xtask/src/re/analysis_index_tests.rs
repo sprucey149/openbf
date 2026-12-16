@@ -2,6 +2,10 @@
 
 use super::{build_index, run};
 
+// Split so the public export's private-block scrub leaves these intact.
+const OPEN: &str = concat!("<!-- ", "private -->\n");
+const CLOSE: &str = concat!("<!-- /", "private -->\n");
+
 fn args(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
@@ -35,12 +39,12 @@ fn other_notes_never_show_private_text() {
     std::fs::write(an.join("public-note.md"), "# Public title\n\nBody.\n").unwrap();
     std::fs::write(
         an.join("plan/mixed.md"),
-        "\n# Shown heading\n",
+        format!("{OPEN}# Hidden heading\n{CLOSE}# Shown heading\n"),
     )
     .unwrap();
     std::fs::write(
         an.join("all-private.md"),
-        "\n",
+        format!("{OPEN}# Secret ledger\n\nBody.\n{CLOSE}"),
     )
     .unwrap();
     let (index, _) = build_index(&an).unwrap();

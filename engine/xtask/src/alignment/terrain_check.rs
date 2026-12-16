@@ -11,9 +11,9 @@ pub use crate::alignment::terrain_deps_validate::terrain_problems_val;
 use crate::json::num::fsum;
 use crate::json::{self, Style, Value};
 use crate::util;
+use crate::util::sha256_file;
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::Path;
@@ -1013,13 +1013,6 @@ pub fn measure_typed(
         coverage_reason,
     };
     Ok((report, cells))
-}
-
-fn sha256_file(path: &Path) -> Result<[u8; 32]> {
-    let bytes = fs::read(path)?;
-    let mut h = Sha256::new();
-    h.update(&bytes);
-    Ok(h.finalize().into())
 }
 
 pub fn terrain_map_typed(reference: &Path, source: &Path, key: &str) -> TerrainReceipt {

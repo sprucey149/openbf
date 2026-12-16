@@ -31,8 +31,6 @@ pub use environment::{
     ManifestWetMask, ManifestWind,
 };
 
-pub mod shadow;
-
 pub mod anim_sets;
 pub mod animated_prop;
 pub mod class_patch;
@@ -41,7 +39,9 @@ pub mod combo;
 pub mod fpm;
 pub mod galactic;
 pub mod hud;
+pub mod name_hash;
 pub mod script_ir;
+pub mod shadow;
 pub mod shell;
 pub mod world_anim;
 pub mod world_events;

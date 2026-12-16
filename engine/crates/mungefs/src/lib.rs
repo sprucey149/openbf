@@ -74,14 +74,7 @@ pub type Tag = [u8; 4];
 
 /// FNV-1a-32 with the game's byte fold (`b | 0x20`) — the hash used for
 /// non-ASCII chunk tags, `lvl_` sub-level names, and PROP keys (A2 §1).
-pub fn fnv1a_lowercase(name: &str) -> u32 {
-    let mut h: u32 = 2_166_136_261;
-    for b in name.bytes() {
-        h ^= (b | 0x20) as u32;
-        h = h.wrapping_mul(16_777_619);
-    }
-    h
-}
+pub use manifest::name_hash::fnv1a_lowercase;
 
 /// A single chunk view into a buffer.
 pub struct Chunk<'a> {

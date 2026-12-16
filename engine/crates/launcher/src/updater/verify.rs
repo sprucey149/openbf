@@ -5,9 +5,6 @@ use super::ReleaseManifest;
 use anyhow::{anyhow, bail, Context, Result};
 use base64::Engine as _;
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
-use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::{BufReader, Read};
 use std::path::Path;
 
 /// Embedded minisign Ed25519 public keys trusted to sign `SHA256SUMS.txt`.
@@ -42,32 +39,12 @@ pub fn parse_sha256sums(text: &str, filename: &str) -> Option<String> {
     None
 }
 
-/// Compute lowercase hex SHA-256 of a file on disk by streaming in 64 KiB chunks.
+/// Lower-case hex SHA-256 of a file on disk, streamed.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = reader
-            .read(&mut buf)
-            .with_context(|| format!("reading {}", path.display()))?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    Ok(hex_encode(&hasher.finalize()))
+    extensions::digest::sha256_file(path).with_context(|| format!("reading {}", path.display()))
 }
 
-pub(crate) fn hex_encode(bytes: &[u8]) -> String {
-    let mut hex = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write as _;
-        let _ = write!(&mut hex, "{b:02x}");
-    }
-    hex
-}
+pub(crate) use extensions::digest::hex as hex_encode;
 
 /// Parse `release-manifest.json` text and verify its `version` exact-matches
 /// `expected_tag` (no SemVer coercion so prereleases cannot masquerade as finals).

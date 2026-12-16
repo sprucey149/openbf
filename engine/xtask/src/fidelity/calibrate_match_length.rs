@@ -2,9 +2,9 @@
 //! (engine/crates/ui/src/match_length.rs).
 
 use crate::util;
+use crate::util::sha256_file;
 use anyhow::{bail, Context, Result};
 use regex::Regex;
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -147,18 +147,6 @@ fn build_binary(engine: &Path, heavy: Option<&Path>) -> Result<PathBuf> {
         bail!("cargo build round_to_outcome failed with {status}");
     }
     Ok(engine.join("target/release/examples/round_to_outcome"))
-}
-
-pub fn sha256_file(path: &Path) -> Result<String> {
-    let data = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    hasher.update(&data);
-    let digest = hasher.finalize();
-    let mut hex = String::with_capacity(64);
-    for b in digest {
-        hex.push_str(&format!("{b:02x}"));
-    }
-    Ok(hex)
 }
 
 pub struct ExecOutput {

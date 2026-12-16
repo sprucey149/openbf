@@ -340,7 +340,7 @@ fn cal_supplied_binary_copies_and_hashes_in_scope() {
         fs::read_to_string(out.join("binary_sha256.txt"))
             .unwrap()
             .trim(),
-        cal::sha256_file(&binary).unwrap()
+        crate::util::sha256_file(&binary).unwrap()
     );
 }
 

@@ -17,7 +17,6 @@ const MAX_FILES: usize = 10_000;
 /// A stock side LVL reaches 1.03 GB (BF2 PC `side/rep.lvl`); a mod's
 /// replacement of it can be larger.
 const MAX_SINGLE_FILE_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const READ_BUF_BYTES: usize = 1024 * 1024;
 
 pub const FILE_HASH_CACHE: &str = "cache/file_hashes.ron";
 
@@ -94,30 +93,9 @@ impl FileHashCache {
     }
 }
 
+/// SHA-256 of the first len bytes of a file.
 fn sha256_file(path: &Path, len: u64) -> io::Result<String> {
-    let mut f = File::open(path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; READ_BUF_BYTES];
-    let mut remaining = len;
-    while remaining > 0 {
-        let n = f.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        let take = (n as u64).min(remaining) as usize;
-        hasher.update(&buf[..take]);
-        remaining -= take as u64;
-    }
-    Ok(hex(&hasher.finalize()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        use std::fmt::Write;
-        let _ = write!(s, "{b:02x}");
-    }
-    s
+    crate::digest::sha256_read(File::open(path)?.take(len))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -223,7 +201,7 @@ pub fn compute_mod_fingerprint_cached(
         hasher.update(meta.len().to_le_bytes());
         hasher.update(cache.sha256_of(&path, &meta)?.as_bytes());
     }
-    let hex = hex(&hasher.finalize());
+    let hex = crate::digest::hex(&hasher.finalize());
     Ok(FingerprintResult {
         digest: hex,
         warnings,

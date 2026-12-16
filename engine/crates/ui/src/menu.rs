@@ -2092,11 +2092,7 @@ pub const CHEAT_WORDS: [(&str, u32); 7] = [
 pub const OUR_WORDS: [&str; 4] = ["clip", "run", "all", "cheat"];
 
 /// FNV-1a-32 with the engine's `| 0x20` fold (`FUN_00539308`).
-pub fn fnv1a_lower(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0x811c_9dc5u32, |h, &b| {
-        (h ^ u32::from(b | 0x20)).wrapping_mul(0x0100_0193)
-    })
-}
+pub use manifest::name_hash::fnv1a_lowercase_bytes as fnv1a_lower;
 
 fn cstr(buf: &[u8]) -> &[u8] {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());

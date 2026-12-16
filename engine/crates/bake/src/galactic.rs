@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use extensions::digest::sha256_hex;
 use manifest::galactic::{
     apply_layer_bodies, union_lanes, AiTuning, Anchor, Body, Card, CardHint, EraDef, GalaxyDef,
     GalaxyLayer, Lane, LaneEras, Retired, Scenario, SideDef, SiteMarker, SiteRole, SiteValues,
@@ -307,13 +308,6 @@ pub fn lanes_text(def: &GalaxyDef) -> String {
             };
             format!("{}-{}:{eras}\n", l.a, l.b)
         })
-        .collect()
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
         .collect()
 }
 

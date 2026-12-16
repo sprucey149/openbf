@@ -22,9 +22,7 @@ const SAMPLES: u64 = 16;
 /// Bytes per sampled block.
 const BLOCK: u64 = 64 << 10;
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
+pub(crate) use extensions::digest::hex;
 
 /// Length-prefixed parts into one SHA-256.
 pub(crate) fn digest_parts<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> String {

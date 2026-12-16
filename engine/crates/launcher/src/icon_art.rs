@@ -300,7 +300,7 @@ pub fn decode_square_rgba(bytes: &[u8]) -> Option<(Vec<u8>, u32)> {
     let mut dec = png::Decoder::new(std::io::Cursor::new(bytes));
     dec.set_transformations(png::Transformations::EXPAND);
     let mut reader = dec.read_info().ok()?;
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let mut buf = vec![0u8; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut buf).ok()?;
     let ok = info.width == info.height
         && info.color_type == png::ColorType::Rgba

@@ -8,6 +8,8 @@ use super::sky::{self, SkyVal};
 use crate::json::{self, Style, Value};
 use crate::util::{usage, Args};
 use anyhow::{bail, Context, Result};
+pub use missiongen::census::{canonical_path, cstr, iter_chunks};
+use missiongen::census::{collect_lvl_files, has_addon_component};
 use missiongen::vm::{TableKey, Val};
 use mungefs::fnv1a_lowercase;
 use regex::Regex;
@@ -249,32 +251,6 @@ fn token_properties() -> &'static BTreeSet<u32> {
     })
 }
 
-pub type RawChunk<'a> = ([u8; 4], &'a [u8], usize);
-
-pub fn iter_chunks(buf: &[u8]) -> Result<Vec<RawChunk<'_>>> {
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    let end = buf.len();
-    while pos < end {
-        if end - pos < 8 {
-            if buf[pos..end].iter().any(|&b| b != 0) {
-                bail!("trailing chunk bytes at {pos}");
-            }
-            return Ok(out);
-        }
-        let tag: [u8; 4] = buf[pos..pos + 4].try_into().unwrap();
-        let size = u32::from_le_bytes(buf[pos + 4..pos + 8].try_into().unwrap()) as usize;
-        let stop = pos + 8 + size;
-        if stop > end {
-            bail!("truncated {:?} chunk at {pos}", tag);
-        }
-        out.push((tag, &buf[pos + 8..stop], pos));
-        let pad = (4 - (size % 4)) % 4;
-        pos = stop + pad;
-    }
-    Ok(out)
-}
-
 pub struct Resource<'a> {
     pub scope: Vec<u32>,
     pub tag: [u8; 4],
@@ -325,17 +301,6 @@ pub fn walk_resources(buf: &[u8]) -> Result<Vec<Resource<'_>>> {
     }
     walk(buf, &[], 0, &mut out)?;
     Ok(out)
-}
-
-pub fn cstr(value: &[u8]) -> Result<String> {
-    let raw = match value.iter().position(|&b| b == 0) {
-        Some(i) => &value[..i],
-        None => value,
-    };
-    if !raw.is_ascii() {
-        bail!("non-ascii cstr");
-    }
-    Ok(std::str::from_utf8(raw)?.to_string())
 }
 
 pub fn safe_str(value: &str) -> Value {
@@ -420,18 +385,6 @@ pub fn resource_name(value: &[u8]) -> Result<String> {
         bail!("invalid resource name");
     }
     Ok(name)
-}
-
-pub fn canonical_path(path: &str) -> String {
-    let norm = path.replace('\\', "/").to_ascii_lowercase();
-    let mut parts: Vec<&str> = norm.split('/').collect();
-    for marker in ["_lvl_ps2", "_lvl_xbox", "_lvl_pc"] {
-        if let Some(idx) = parts.iter().position(|&p| p == marker) {
-            parts = parts[idx + 1..].to_vec();
-            break;
-        }
-    }
-    parts.join("/")
 }
 
 fn read_at(file: &mut File, offset: u64, size: u64) -> Result<Vec<u8>> {
@@ -574,30 +527,6 @@ pub fn disc_entries(path: &Path) -> Result<Vec<(String, u64, u64)>> {
         }
     }
     Ok(out)
-}
-
-fn collect_lvl_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
-    for entry in std::fs::read_dir(dir)? {
-        let p = entry?.path();
-        if p.is_dir() {
-            collect_lvl_files(&p, out)?;
-        } else if p.is_file()
-            && p.extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("lvl"))
-        {
-            out.push(p);
-        }
-    }
-    Ok(())
-}
-
-fn has_addon_component(rel: &Path) -> bool {
-    rel.components().any(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(|s| s.eq_ignore_ascii_case("addon"))
-    })
 }
 
 pub fn input_files(path: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<(String, Vec<u8>)>> {

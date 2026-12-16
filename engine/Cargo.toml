@@ -53,7 +53,7 @@ serde_json = "1"
 ron = "0.10"
 gltf = { version = "1", default-features = false, features = ["extras", "names", "utils"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
-png = "0.17"
+png = "0.18"
 ktx2 = "0.4"
 # `enhanced-determinism` = `simba/libm_force` + `indexmap`: parry's scalar math
 # goes through the `libm` crate instead of the host libm, and its internal maps

@@ -269,19 +269,11 @@ pub fn copy_exe(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
-/// SHA-256 of bytes, lower-case hex.
-pub fn sha256_hex(data: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(data))
-}
+pub use extensions::digest::sha256_hex;
 
 /// SHA-256 of a file, lower-case hex.
 pub fn sha256_file(path: &Path) -> Result<String> {
-    use sha2::{Digest, Sha256};
-    let mut f = std::fs::File::open(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut h = Sha256::new();
-    std::io::copy(&mut f, &mut h)?;
-    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    extensions::digest::sha256_file(path).with_context(|| format!("reading {}", path.display()))
 }
 
 /// Whitespace check including ASCII file/group/record/unit separators.

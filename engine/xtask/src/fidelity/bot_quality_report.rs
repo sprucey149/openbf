@@ -4,14 +4,12 @@ use super::bot_quality::{
     load_events, load_port, load_ps2_bf1, load_ps2_bf2, m_get, measure, resample, window_stats,
     HeatData, Measures, Sample, PIN_PATH, PIN_REV, STAY_NET, WIN,
 };
+use crate::parity::png_io::write_rgb_png;
 use crate::util;
 use anyhow::{Context, Result};
-use flate2::write::ZlibEncoder;
-use flate2::Compression;
 use serde_json::{Map, Number, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const ROWS: &[(&str, &str, usize)] = &[
@@ -234,54 +232,6 @@ pub fn seeds_section(sample_dir: &Path, t_to: f64) -> Result<Vec<String>> {
     } else {
         Ok(out)
     }
-}
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffffu32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if (crc & 1) != 0 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
-fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let start = out.len();
-    out.extend_from_slice(kind);
-    out.extend_from_slice(data);
-    let crc = crc32(&out[start..]);
-    out.extend_from_slice(&crc.to_be_bytes());
-}
-
-fn write_rgb_png(path: &Path, width: usize, height: usize, rgb: &[u8]) -> Result<()> {
-    let mut raw = Vec::with_capacity(height * (1 + width * 3));
-    for y in 0..height {
-        raw.push(0);
-        let row_start = y * width * 3;
-        raw.extend_from_slice(&rgb[row_start..row_start + width * 3]);
-    }
-    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
-    enc.write_all(&raw)?;
-    let idat = enc.finish()?;
-
-    let mut png = Vec::new();
-    png.extend_from_slice(&[137, 80, 78, 71, 13, 10, 26, 10]);
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&(width as u32).to_be_bytes());
-    ihdr.extend_from_slice(&(height as u32).to_be_bytes());
-    ihdr.extend_from_slice(&[8, 2, 0, 0, 0]);
-    png_chunk(&mut png, b"IHDR", &ihdr);
-    png_chunk(&mut png, b"IDAT", &idat);
-    png_chunk(&mut png, b"IEND", &[]);
-    fs::write(path, png)?;
-    Ok(())
 }
 
 pub fn write_heat(path: &Path, ps2h: Option<&HeatData>, porth: Option<&HeatData>) -> Result<bool> {

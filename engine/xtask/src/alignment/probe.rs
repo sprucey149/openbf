@@ -25,10 +25,6 @@ use std::sync::Arc;
 pub const MARGIN_M: f64 = 0.01;
 pub const PROBE_METHOD: &str = "ordinary_float_active_contact_samples";
 
-fn file_sha256(path: &Path) -> Result<String> {
-    crate::util::sha256_file(path)
-}
-
 pub(crate) fn vec3_val(p: Vec3) -> Value {
     Value::Arr(vec![
         Value::Float(p[0]),
@@ -544,11 +540,11 @@ pub fn measure_map(
                     }
                     let mut r_shas = Vec::new();
                     for p in &ap {
-                        r_shas.push(file_sha256(p)?);
+                        r_shas.push(crate::util::sha256_file(p)?);
                     }
                     let mut s_shas = Vec::new();
                     for p in &bp {
-                        s_shas.push(file_sha256(p)?);
+                        s_shas.push(crate::util::sha256_file(p)?);
                     }
                     cache.insert(
                         ckey.clone(),

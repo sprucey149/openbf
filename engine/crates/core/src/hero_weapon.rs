@@ -20,11 +20,7 @@ pub fn blade_visible(hidden: u8, edge: usize) -> bool {
 /// Shipped BF2 throw classes need four, leaving 16 times that contact budget.
 pub const MAX_THROW_SUBSTEPS: usize = 64;
 
-pub fn sound_hash(name: &str) -> u32 {
-    name.bytes().fold(0x811c_9dc5u32, |hash, byte| {
-        (hash ^ u32::from(byte | 0x20)).wrapping_mul(0x0100_0193)
-    })
-}
+pub use manifest::name_hash::fnv1a_lowercase as sound_hash;
 
 fn hash_target(target: &crate::projectile::Target, eat: &mut impl FnMut(&[u8])) {
     use crate::projectile::Target;

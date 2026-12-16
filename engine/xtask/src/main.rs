@@ -17,8 +17,6 @@ mod guarded_commands;
 mod json;
 mod pack;
 mod parity;
-#[cfg(xtask_private)]
-mod private;
 mod re;
 mod rebake;
 mod release;
@@ -29,10 +27,10 @@ mod version;
 
 use std::process::ExitCode;
 
-// Only the private commands use these; the public build names them so cargo
+// Only the private commands use this; the public build names it so cargo
 // does not warn of unused dependencies.
 #[cfg(not(xtask_private))]
-use {fancy_regex as _, sha1 as _};
+use fancy_regex as _;
 
 const HELP: &str = "\
 cargo xtask <command> [args]

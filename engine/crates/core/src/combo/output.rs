@@ -103,11 +103,7 @@ pub struct ComboOutput<'a> {
     pub play_explosion: bool,
 }
 
-pub(super) fn hash(name: &str) -> u32 {
-    name.bytes().fold(2_166_136_261u32, |h, c| {
-        (h ^ u32::from(c | 0x20)).wrapping_mul(16_777_619)
-    })
-}
+pub(super) use manifest::name_hash::fnv1a_lowercase as hash;
 
 fn animated_velocity(field: Option<&Field>, animation_speed: f32) -> f32 {
     // 307a80 initializes both axes to packed50 + FromAnim. Explicit axis

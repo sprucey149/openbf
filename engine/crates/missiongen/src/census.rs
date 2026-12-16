@@ -5,7 +5,6 @@ use anyhow::{anyhow, bail, Context, Result};
 use mungefs::iso::Iso;
 use mungefs::xdvdfs::Xdvdfs;
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -137,7 +136,8 @@ fn collect_scr(payload: &[u8], out: &mut BTreeMap<String, Vec<u8>>) -> Result<()
     Ok(())
 }
 
-fn has_addon_component(rel: &Path) -> bool {
+/// True if any path component is an addon folder (any case).
+pub fn has_addon_component(rel: &Path) -> bool {
     rel.components().any(|c| {
         c.as_os_str()
             .to_string_lossy()
@@ -145,7 +145,8 @@ fn has_addon_component(rel: &Path) -> bool {
     })
 }
 
-fn collect_lvl_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+/// Every .lvl file under dir, each folder in name order.
+pub fn collect_lvl_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
         .with_context(|| format!("reading directory {}", dir.display()))?
         .collect::<std::io::Result<Vec<_>>>()?
@@ -294,18 +295,8 @@ pub fn read_mission_lvl(source: &Path) -> Result<Vec<u8>> {
     bail!("input does not exist: {}", source.display());
 }
 
-/// Compute lowercase hex SHA-256 of bytes.
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    let digest = h.finalize();
-    let mut out = String::with_capacity(64);
-    for b in digest {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{b:02x}");
-    }
-    out
-}
+/// Lower-case hex SHA-256 of bytes.
+pub use mungefs::inventory::sha256_hex;
 
 /// Load and fingerprint gameplay correction tables matching gameplay_missions.load.
 pub fn load_gameplay_references(

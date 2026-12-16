@@ -9,6 +9,7 @@ publish = false
 # Tool-only dependencies stay here, out of the crates that ship to players.
 [dependencies]
 anyhow = { workspace = true }
+extensions = { path = "../crates/extensions" }
 flate2 = { workspace = true }
 # The private export: Python-compatible patterns (lookaround).
 fancy-regex = "0.21"
@@ -17,6 +18,7 @@ lzma-rs = "0.3"
 missiongen = { path = "../crates/missiongen" }
 mungefs = { path = "../crates/mungefs" }
 num-bigint = "0.4"
+png = { workspace = true }
 num-rational = "0.4"
 num-traits = "0.2"
 regex = "1"
