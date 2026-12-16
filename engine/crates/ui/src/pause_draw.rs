@@ -137,6 +137,14 @@ pub struct StackView {
     pub prompt: Option<String>,
     /// The paragraph when the focused row has no help (an empty tab).
     pub empty_note: Option<String>,
+    /// The bar's least width in menu units, for a page whose original
+    /// sets its own (the stack still grows to fit its text). None: the
+    /// viewport share every other page uses.
+    pub width: Option<f32>,
+    /// The title bar's top in menu units, for a page whose original
+    /// places its stack lower than the centre. None: centred. A stack too
+    /// long to fit under it rises.
+    pub top: Option<f32>,
 }
 
 /// The whole window as a rect.
@@ -157,8 +165,9 @@ fn safe_x(s: &Screen, rect: Rect) -> [f32; 2] {
 
 /// The stack's widths for its rows: as wide as its widest name and value
 /// need at the role's own size, at least the original's share of the
-/// viewport, at most the safe area.
-fn measure(font: &HudFont, title: &str, rows: &[ViewRow], s: &Screen, rect: Rect) -> Widths {
+/// viewport (or the page's own least width), at most the safe area.
+fn measure(font: &HudFont, v: &StackView, s: &Screen, rect: Rect) -> Widths {
+    let (title, rows) = (v.title.as_str(), v.rows.as_slice());
     let size = rect_size(rect);
     let w = |t: &str| typography::width(font, &ITEM, t);
     let name = rows.iter().map(|r| w(&r.name)).fold(0.0, f32::max);
@@ -176,7 +185,7 @@ fn measure(font: &HudFont, title: &str, rows: &[ViewRow], s: &Screen, rect: Rect
         name + BAR_PAD
     });
     let [l, r] = safe_x(s, rect);
-    let least = (size[0] / s.scale[0] * STACK_VIEWPORT_WIDTH).min(FRAME_W);
+    let least = least_width(v, s, size);
     let bar = need.max(least).min(r - l);
     Widths {
         bar,
@@ -186,6 +195,14 @@ fn measure(font: &HudFont, title: &str, rows: &[ViewRow], s: &Screen, rect: Rect
             0.0
         },
     }
+}
+
+/// The bar's least width: the page's own, else the original's share of
+/// the viewport.
+fn least_width(v: &StackView, s: &Screen, size: [f32; 2]) -> f32 {
+    v.width
+        .unwrap_or(size[0] / s.scale[0] * STACK_VIEWPORT_WIDTH)
+        .min(FRAME_W)
 }
 
 struct Layout {
@@ -227,18 +244,20 @@ impl Layout {
             .max(1.0) as usize;
         let shown = rows.min(capacity).max(1);
         let span = head + shown as f32 * ROW_PITCH - gap;
-        let top = (STACK_Y - span * 0.5).min(bottom - span).max(STACK_TOP_MIN);
+        let top = v
+            .top
+            .unwrap_or(STACK_Y - span * 0.5)
+            .min(bottom - span)
+            .max(STACK_TOP_MIN);
         let id = v.id;
         let cursor = v.cursor.min(rows.saturating_sub(1));
+        let least = least_width(v, s, size);
         let mut v = anim.view.get();
         let widths = widths
             .or_else(|| v.widths.filter(|(k, _)| *k == id).map(|(_, w)| w))
-            .unwrap_or_else(|| {
-                let bar = (size[0] / s.scale[0] * STACK_VIEWPORT_WIDTH).min(FRAME_W);
-                Widths {
-                    bar,
-                    value: bar * VALUE_WIDTH_RATIO,
-                }
+            .unwrap_or_else(|| Widths {
+                bar: least,
+                value: least * VALUE_WIDTH_RATIO,
             });
         v.widths = Some((id, widths));
         // Keep the selection in view: a new list starts with it shown, a
@@ -547,7 +566,7 @@ pub(crate) fn draw_stack_in(ctx: &mut Ctx<'_>, v: &StackView, anim: &Animation, 
     };
     // Every row of the page at the role's own size: the bar makes room for
     // the widest, so no row is ever drawn smaller.
-    let widths = measure(font, &v.title, &v.rows, &s, rect);
+    let widths = measure(font, v, &s, rect);
     let layout = Layout::new(v, anim, Some(widths), &s, size);
     let title_age = if layout.main { anim.age } else { 2.0 };
     let title = FlashyRow {

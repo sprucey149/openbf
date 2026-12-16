@@ -232,8 +232,9 @@ const FORBIDDEN: [(&str, &str); 14] = [
 /// The HUD (BF2's tree and the code-drawn pieces beside it) keeps the
 /// layouts' own fonts; the renderer and this module define text. The campaign
 /// objective browser is a code-drawn HUD piece on the same whole-map pass;
-/// `hud.rs` holds the layouts' own font-name data, not menu text styling.
-const EXEMPT: [&str; 17] = [
+/// `hud.rs` holds the layouts' own font-name data, not menu text styling;
+/// `hud_frame_identity.rs` is a test module whose fixture names the fonts.
+const EXEMPT: [&str; 18] = [
     "typography.rs",
     "typography/",
     "hud.rs",
@@ -249,6 +250,7 @@ const EXEMPT: [&str; 17] = [
     "hud_capture.rs",
     "hud_ambush.rs",
     "hud_flag.rs",
+    "hud_frame_identity.rs",
     "tests.rs",
     "_tests.rs",
 ];

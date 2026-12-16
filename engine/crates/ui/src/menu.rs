@@ -1855,6 +1855,7 @@ pub fn stack_view(m: &MenuModel) -> crate::pause_draw::StackView {
             .as_ref()
             .filter(|p| p.choices.is_empty())
             .map(|_| "No supported characters in this tab.".into()),
+        ..Default::default()
     }
 }
 

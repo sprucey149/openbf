@@ -601,7 +601,7 @@ impl ShellMenus {
             ),
             players: Default::default(),
             players_texts: players::Texts::new(text),
-            galactic: galactic::GcUiState::default(),
+            galactic: galactic::GcUiState::with_texts(text),
             campaign_unlocked: 1,
             campaign_selected: 0,
             campaign_view_all: false,

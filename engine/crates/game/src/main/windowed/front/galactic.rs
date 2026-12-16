@@ -30,7 +30,7 @@ use game::netplay::gc::{
 };
 use ui::shell_ps2::galactic::{
     GcBodySummary, GcCardChoice, GcCustomSetup, GcEndSummary, GcExtraInput, GcResultPanel,
-    GcResultSummary, GcSaveSummary, GcScenarioOption, GcScreen, GcShopItem, GcSiteSummary,
+    GcResultSummary, GcSaveSummary, GcScreen, GcShopItem, GcSiteSummary,
     GcUiCommand, GcUiState, GcVictoryType,
 };
 
@@ -108,6 +108,8 @@ pub(in super::super) struct GcSession {
     era_mod_map: BTreeMap<String, String>,
     /// Optional custom era display names from mod `era_overrides`.
     era_display_names: BTreeMap<String, String>,
+    /// Scenario id -> its title text (`gc_scenarios.rs`).
+    scenario_titles: BTreeMap<String, String>,
     pub state: Option<GcState>,
     /// The manual save last written or loaded. Autosave never writes it: it
     /// has the campaign's own slot ([`autosave_id`]).
@@ -972,7 +974,7 @@ fn side_display_name(code: &str) -> String {
         "cis" => "CIS".into(),
         "all" => "Rebels".into(),
         "imp" => "Empire".into(),
-        other => other.to_uppercase(),
+        other => other.to_uppercase(), // typography: an unknown code shown as is
     }
 }
 
@@ -1075,6 +1077,7 @@ impl GcSession {
             splitscreen,
         );
         session.assets_dir = assets_dir.to_path_buf();
+        session.scenario_titles = scenarios::titles_from_assets(&session.def, assets_dir);
         Ok(session)
     }
 
@@ -1149,6 +1152,7 @@ impl GcSession {
             active_mod_stamps: active_mod_stamps_runtime(),
             era_mod_map: BTreeMap::new(),
             era_display_names: BTreeMap::new(),
+            scenario_titles: BTreeMap::new(),
             state: None,
             save_id: None,
             last_result: None,
@@ -1292,49 +1296,8 @@ impl GcSession {
 
     /// Populate all display fields of `ui` from the current `GcSession` state.
     pub(in super::super) fn sync_ui(&self, ui: &mut GcUiState) {
-        // Scenarios list in PS2 `ifs_sp_campaign` (`ifs.meta.Configs.1..4`,
-        // main pc 23-48) order: Rebels GCW, CIS CW, Republic CW, Empire GCW,
-        // then any extra/mod scenarios in deterministic key order.
-        const PS2_SCENARIO_ORDER: &[&str] = &[
-            "all", "gcw_all", "cis", "cw_cis", "rep", "cw_rep", "imp", "gcw_imp",
-        ];
-        let mut scenarios = Vec::new();
-        let stock = ui::shell_ps2::galactic::stock_scenarios();
-        let push_scenario = |scenarios: &mut Vec<GcScenarioOption>, id: &str| {
-            let Some(scen) = self.def.scenarios.get(id) else {
-                return;
-            };
-            if scenarios.iter().any(|s| s.id == id) {
-                return;
-            }
-            if let Some(s) = stock.iter().find(|s| s.id == id) {
-                scenarios.push(s.clone());
-                return;
-            }
-            // A mod era shows the name its mod gives it.
-            let era_name = self
-                .era_display_names
-                .get(&scen.era)
-                .cloned()
-                .unwrap_or_else(|| era_display_name(&scen.era));
-            scenarios.push(GcScenarioOption {
-                id: id.to_owned(),
-                label: format!("{} - {}", side_display_name(&scen.human_side), era_name),
-                era: era_name.clone(),
-                human_side: side_display_name(&scen.human_side),
-                description: format!(
-                    "Command {} in {}.",
-                    side_display_name(&scen.human_side),
-                    era_name
-                ),
-            });
-        };
-        for &id in PS2_SCENARIO_ORDER {
-            push_scenario(&mut scenarios, id);
-        }
-        for id in self.def.scenarios.keys() {
-            push_scenario(&mut scenarios, id);
-        }
+        let scenarios =
+            scenarios::scenario_options(&self.def, &self.scenario_titles, &self.era_display_names);
         if !scenarios.is_empty() {
             ui.scenarios = scenarios;
         }
@@ -3027,6 +2990,9 @@ impl GcSession {
 mod planet_text;
 #[path = "gc_voice.rs"]
 mod voice;
+
+#[path = "gc_scenarios.rs"]
+mod scenarios;
 
 #[path = "gc_replay.rs"]
 mod replay;

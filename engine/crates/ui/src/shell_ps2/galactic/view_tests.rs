@@ -110,7 +110,8 @@ fn every_screen_is_a_shared_component_view() {
         panic!("scenarios");
     };
     assert!(stack.left);
-    assert!((stack.y_add - -44.8).abs() < 1.0e-3 && stack.y_add == SCENARIO_Y_ADD);
+    assert!((SCENARIO_Y_ADD - -40.32).abs() < 1.0e-3);
+    assert!((stack.y_add - (SCENARIO_Y_ADD + 16.0)).abs() < 1.0e-3);
     let labels: Vec<&str> = stack.rows.iter().map(|r| r.label.as_str()).collect();
     assert_eq!(
         labels,
@@ -1001,4 +1002,95 @@ fn the_units_shop_with_key_caps_draws_inside_the_window() {
             assert!((-60.0..=size[1] + 1.0).contains(&y), "{size:?} y {y}");
         }
     }
+}
+
+#[test]
+fn the_gc_menu_box_sits_where_the_original_draws_it() {
+    // At 640x480 a shell unit is 1.25 x 1.0714 px. The original's box
+    // spans x 109.6..405.6 units, its first row's top at 198.3 (title
+    // bar 166.1 plus one row pitch).
+    let size = [640.0, 480.0];
+    let m = menus_on(GcScreen::GcPause);
+    let a = settled(&m);
+    frame(&m, &a, size);
+    let hits = |x: f32, y: f32| target(&m, &a, [x, y], size) == Some(GcTarget::Row(0));
+    let y = 225.0;
+    let left = (0..640)
+        .map(|x| x as f32)
+        .find(|&x| hits(x, y))
+        .expect("row 0");
+    let right = (0..640)
+        .rev()
+        .map(|x| x as f32)
+        .find(|&x| hits(x, y))
+        .unwrap();
+    let top = (0..480)
+        .map(|y| y as f32)
+        .find(|&y| hits(320.0, y))
+        .unwrap();
+    let [left, right, top] = [left * 0.8, right * 0.8, top * 448.0 / 480.0];
+    assert!((left - 109.6).abs() <= 3.0, "left {left}");
+    assert!((right - 405.6).abs() <= 3.0, "right {right}");
+    assert!((top - 198.3).abs() <= 3.0, "first row top {top}");
+    // The view-only menu in a 640x480 quarter: at least as wide, its top
+    // raised from 166 only as far as its help room needs (centred, it
+    // would sit 10 px higher).
+    let size = [1280.0, 960.0];
+    let mut m = menus_on(GcScreen::GalaxyOverview);
+    open_view_menu(&mut m.galactic, 2, 3, "P2".into());
+    let a = settled(&m);
+    frame(&m, &a, size);
+    let want = Some(GcTarget::ViewMenu { seat: 2, row: 0 });
+    let hits = |x: f32, y: f32| target(&m, &a, [640.0 + x, 480.0 + y], size) == want;
+    let top = (0..480)
+        .map(|y| y as f32)
+        .find(|&y| hits(320.0, y))
+        .expect("seat row 0");
+    let xs: Vec<f32> = (0..640)
+        .map(|x| x as f32)
+        .filter(|&x| hits(x, top + 4.0))
+        .collect();
+    let width = (xs[xs.len() - 1] - xs[0]) * 0.8;
+    let top = top * 448.0 / 480.0;
+    assert!(width >= 296.0 - 3.0, "seat width {width}");
+    assert!((top - 153.1).abs() <= 3.0, "seat first row top {top}");
+}
+
+#[test]
+fn scenario_rows_sit_where_the_original_frame_puts_them() {
+    // Bar centres in shell units on the one-pad PCSX2 Scenario Select frame
+    // (box edges at x 60 px of 640x480, 1 px = 0.9333 units): title, then
+    // the four scenarios. Their y does not depend on the font.
+    const FRAME: [f32; 5] = [141.4, 171.7, 203.9, 236.1, 267.9];
+    let font = manifest::hud::HudFont {
+        name: "t".into(),
+        line_height: 22,
+        pages: Vec::new(),
+        glyphs: Vec::new(),
+    };
+    let centre = |b: [f32; 4]| (b[1] + b[3]) * 0.5;
+    let m = menus_on(GcScreen::ScenarioSelect);
+    let GcPage::Scenarios(stack) = gc_page(&m.galactic, "Back", "Select") else {
+        panic!("scenarios");
+    };
+    let lay = crate::shell_ps2::stack_layout(&font, &stack);
+    let ours: Vec<f32> = std::iter::once(lay.title)
+        .chain(lay.rows.iter().copied())
+        .map(centre)
+        .collect();
+    for (k, (o, f)) in ours.iter().zip(FRAME).enumerate() {
+        assert!((o - f).abs() <= 2.0, "bar {k}: ours {o}, frame {f}");
+    }
+    // Custom hangs below the fourth scenario and Load below it.
+    assert_eq!(ours.len(), 7);
+    assert!((ours[6] - ours[4] - 64.0).abs() < 1.0e-3);
+
+    // In splitscreen the original shows Versus too and centres all seven bars.
+    let mut split = menus_on(GcScreen::ScenarioSelect);
+    split.galactic.from_split = true;
+    let GcPage::Scenarios(stack) = gc_page(&split.galactic, "Back", "Select") else {
+        panic!("scenarios");
+    };
+    let title = centre(crate::shell_ps2::stack_layout(&font, &stack).title);
+    assert!((title - (ours[0] - 16.0)).abs() < 1.0e-3);
 }

@@ -14,12 +14,27 @@ use crate::shell_ps2::campaign_saves::{
     YESNO,
 };
 use crate::shell_ps2::{RowId, Stack, StackRow};
-use crate::spawn_draw::{screen_at, Anchor, ROW_H, SAFE_X};
+use crate::spawn_draw::{screen_at, Anchor, ROW_H, ROW_PITCH, SAFE_X};
 
 /// The scenario list's container sits at screen-relative Y 0.5, not the
 /// shell's 0.6 (`ifs_sp_campaign` main pc 119-125, re-bf2-menus.md): its
-/// extra y in shell units.
-pub(crate) const SCENARIO_Y_ADD: f32 = (0.5 - 0.6) * 448.0;
+/// extra y in shell units. Screen-relative y runs over the safe height, not
+/// the whole screen (frame 01 rows within 2 units).
+pub(crate) const SCENARIO_Y_ADD: f32 = (0.5 - 0.6) * SAFE_H;
+
+/// [ours] With one pad the original hides Versus and centres the rest
+/// (`ifs_sp_campaign_fnUpdateButtonVis`, ShowHideVerticalButtons). The
+/// Custom row we always show hangs below that centred stack, so the title
+/// and the four scenarios sit where the original's do. In splitscreen the
+/// original shows Versus too: the stack centres as is. trace: a splitscreen
+/// Scenario Select frame.
+pub(crate) fn scenario_y_add(gc: &GcUiState) -> f32 {
+    if gc.from_split {
+        SCENARIO_Y_ADD
+    } else {
+        SCENARIO_Y_ADD + ROW_PITCH * 0.5
+    }
+}
 
 /// A GC credits amount as the PS2 prints it: "%s0 Credits", a literal
 /// trailing 0, so 100 shows "1000 Credits" (CORE Locl; PCSX2 frames 02, 06,
@@ -329,7 +344,7 @@ fn scenarios(gc: &GcUiState) -> GcPage {
         rows,
         focus: gc.cursor,
         left: true,
-        y_add: SCENARIO_Y_ADD,
+        y_add: scenario_y_add(gc),
         note: None,
     })
 }
@@ -429,8 +444,18 @@ fn custom_setup(gc: &GcUiState) -> StackView {
     }
 }
 
-/// GC pause menu (`ifs_freeform_menu` main pc 39-78): a centred flashy
-/// stack titled "Game Menu"; a status line (a read-only reason) over it.
+/// The GC menu's box as the original draws it (measured at 640x480, 1 px
+/// = 0.8 x / 0.9333 y units): outer width 296 (x 109.6..405.6) and the
+/// title bar's top at 166, below the shell's centred stacks
+/// (`ifs_freeform_menu` main pc 39-78: ScreenRelativeY 0.6, width 260 for
+/// the buttons' text). The extra Save As New row lengthens it at the
+/// bottom. measure: the box at other aspects on the PS2.
+pub(crate) const GC_MENU_WIDTH: f32 = 296.0;
+pub(crate) const GC_MENU_TOP: f32 = 166.0;
+
+/// GC pause menu (`ifs_freeform_menu` main pc 39-78): a flashy stack
+/// titled "Game Menu" at the original's width and height; a status line
+/// (a read-only reason) over it.
 fn gc_menu(gc: &GcUiState) -> StackView {
     StackView {
         id: stack_id(GcScreen::GcPause, 0),
@@ -439,6 +464,8 @@ fn gc_menu(gc: &GcUiState) -> StackView {
         rows: GC_MENU_ROWS.iter().map(|r| row(*r)).collect(),
         cursor: gc.cursor,
         flashy: true,
+        width: Some(GC_MENU_WIDTH),
+        top: Some(GC_MENU_TOP),
         ..Default::default()
     }
 }
@@ -461,6 +488,8 @@ pub(crate) fn view_menu_view(gc: &GcUiState, menu: &GcViewMenu) -> StackView {
         cursor: menu.cursor,
         detail_room: true,
         empty_note: Some(gc_view_menu_reason(gc)),
+        width: Some(GC_MENU_WIDTH),
+        top: Some(GC_MENU_TOP),
         ..Default::default()
     }
 }

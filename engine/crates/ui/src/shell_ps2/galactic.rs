@@ -615,43 +615,6 @@ impl Default for GcUiState {
     }
 }
 
-/// The four stock BF2 Galactic Conquest scenarios in PS2 `ifs_sp_campaign`
-/// (`ifs.meta.Configs.1..4`, main pc 23-48) order: Rebels GCW, CIS CW,
-/// Republic CW, Empire GCW.
-pub fn stock_scenarios() -> Vec<GcScenarioOption> {
-    vec![
-        GcScenarioOption {
-            id: "gcw_all".into(),
-            label: "Rebels - Galactic Civil War".into(),
-            era: "Galactic Civil War".into(),
-            human_side: "Rebels".into(),
-            description: "Rally the Rebel Alliance to free the galaxy from Imperial rule.".into(),
-        },
-        GcScenarioOption {
-            id: "cw_cis".into(),
-            label: "CIS - Clone Wars".into(),
-            era: "Clone Wars".into(),
-            human_side: "CIS".into(),
-            description: "Command the Separatist droid armies to overthrow the Republic.".into(),
-        },
-        GcScenarioOption {
-            id: "cw_rep".into(),
-            label: "Republic - Clone Wars".into(),
-            era: "Clone Wars".into(),
-            human_side: "Republic".into(),
-            description: "Lead the Grand Army of the Republic against the Separatist Alliance."
-                .into(),
-        },
-        GcScenarioOption {
-            id: "gcw_imp".into(),
-            label: "Empire - Galactic Civil War".into(),
-            era: "Galactic Civil War".into(),
-            human_side: "Empire".into(),
-            description: "Crush the Rebellion and secure Imperial order across the galaxy.".into(),
-        },
-    ]
-}
-
 impl GcUiState {
     /// Whether the current screen renders over the 3D galaxy scene (`bf2_gal1`)
     /// rather than the shell background movie.
@@ -1533,11 +1496,13 @@ pub use chrome::GC_FIXED_SHEETS;
 mod draw;
 mod hit;
 mod saves;
+mod scenarios;
 mod shop;
 mod view;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
 pub use saves::{SaveAsk, SaveAskKind};
+pub use scenarios::{scenario_label, stock_scenarios};
 use saves::step_saves;
 pub use shop::{sort_units, UNIT_ORDER};
 use shop::{step_card_pick, step_purchase};
