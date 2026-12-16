@@ -1,86 +1,90 @@
 //! Attachment receipt validator and CLI runner (split from attachment_check.rs).
 
 use crate::alignment::attachment_check::{
-    attachment_map, LOAD_CONSUMERS, METHOD, REQUIRED_CATEGORIES,
+    attachment_map_typed, AttachRow, LOAD_CONSUMERS, METHOD, REQUIRED_CATEGORIES,
 };
-use crate::alignment::fingerprint::obj_entries;
+use crate::alignment::terrain_deps::to_value;
+use crate::alignment::terrain_deps_validate::parse_align_map_args;
+use crate::json::{self, Style, Value};
 use crate::util;
-use crate::version::py_json::PyJson;
 use anyhow::Result;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
-fn is_dict(v: &PyJson) -> bool {
-    matches!(v, PyJson::Obj(_) | PyJson::ObjOrd(_))
-}
-
-pub fn attachment_problems(receipt: &PyJson) -> Vec<String> {
-    if !is_dict(receipt) {
+pub fn attachment_problems_val(receipt: &Value) -> Vec<String> {
+    if receipt.as_obj().is_none() {
         return vec!["attachment receipt missing or not an object".to_string()];
     }
     let mut errors = Vec::new();
-    if receipt.get("method").and_then(|v| v.as_str()) != Some(METHOD) {
+    if receipt.get("method").and_then(Value::as_str) != Some(METHOD) {
         errors.push("attachment method missing or unsupported".to_string());
     }
-    let status = receipt.get("status").and_then(|v| v.as_str());
-    if !matches!(receipt.get("complete"), Some(PyJson::Bool(_)))
+    let status = receipt.get("status").and_then(Value::as_str);
+    if !matches!(receipt.get("complete"), Some(Value::Bool(_)))
         || !matches!(status, Some("pass" | "offender" | "unmeasured"))
     {
         errors.push("attachment completeness or status invalid".to_string());
     }
     let categories = receipt.get("categories");
     let objects = receipt.get("objects");
-    if !categories.is_some_and(is_dict) || !objects.is_some_and(|v| v.as_arr().is_some()) {
+    if !categories.is_some_and(|v| v.as_obj().is_some())
+        || !objects.is_some_and(|v| v.as_arr().is_some())
+    {
         errors.push("invalid attachment categories or objects".to_string());
         return errors;
     }
     let categories = categories.unwrap();
     let objects = objects.unwrap().as_arr().unwrap();
-    let cat_keys: BTreeSet<&str> = obj_entries(categories)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(k, _)| k)
+    let cat_keys: BTreeSet<&str> = categories
+        .as_obj()
+        .unwrap_or(&[])
+        .iter()
+        .map(|(k, _)| k.as_str())
         .collect();
     let req_keys: BTreeSet<&str> = REQUIRED_CATEGORIES.iter().copied().collect();
     if cat_keys != req_keys {
         errors.push("attachment categories incomplete or unknown".to_string());
     }
     for &cat in REQUIRED_CATEGORIES {
-        let rows: Vec<&PyJson> = objects
+        let rows: Vec<&Value> = objects
             .iter()
-            .filter(|r| is_dict(r) && r.get("category").and_then(|v| v.as_str()) == Some(cat))
+            .filter(|r| {
+                r.as_obj().is_some() && r.get("category").and_then(Value::as_str) == Some(cat)
+            })
             .collect();
-        let value = categories.get(cat).unwrap_or(&PyJson::Null);
-        let vst = value.get("status").and_then(|v| v.as_str());
-        let vitems = value.get("items").and_then(|v| v.as_i64());
+        let value = categories.get(cat).unwrap_or(&Value::Null);
+        let vst = value.get("status").and_then(Value::as_str);
+        let vitems = value.get("items").and_then(Value::as_i64);
         if !matches!(vst, Some("pass" | "offender" | "unmeasured"))
             || vitems != Some(rows.len() as i64)
         {
             errors.push(format!("{cat}: incomplete or inconsistent inventory"));
         }
-        let mut expected_counts: BTreeMap<String, PyJson> = BTreeMap::new();
+        let mut expected_counts: BTreeMap<String, Value> = BTreeMap::new();
         for r in &rows {
-            if let Some(st) = r.get("status").and_then(|v| v.as_str()) {
+            if let Some(st) = r.get("status").and_then(Value::as_str) {
                 let cur = expected_counts
                     .get(st)
-                    .and_then(|v| v.as_i64())
+                    .and_then(Value::as_i64)
                     .unwrap_or(0);
-                expected_counts.insert(st.to_string(), PyJson::Int(cur + 1));
+                expected_counts.insert(st.to_string(), Value::Int(cur + 1));
             }
         }
-        if value.get("counts") != Some(&PyJson::Obj(expected_counts)) {
+        let expected_obj = Value::Obj(expected_counts.into_iter().collect());
+        if value.get("counts") != Some(&expected_obj) {
             errors.push(format!("{cat}: status counts differ from objects"));
         }
         if let Some(&(_, expected_consumer)) = LOAD_CONSUMERS.iter().find(|&&(c, _)| c == cat) {
-            let loads: Vec<&&PyJson> = rows
+            let loads: Vec<&&Value> = rows
                 .iter()
                 .filter(|r| {
-                    r.get("name").and_then(|v| v.as_str()) == Some("texture_load_candidates")
+                    r.get("name").and_then(Value::as_str) == Some("texture_load_candidates")
                 })
                 .collect();
             if loads.len() != 1
-                || loads[0].get("consumer").and_then(|v| v.as_str()) != Some(expected_consumer)
+                || loads[0].get("consumer").and_then(Value::as_str) != Some(expected_consumer)
             {
                 errors.push(format!(
                     "{cat}: required texture load candidates missing or invalid"
@@ -88,25 +92,25 @@ pub fn attachment_problems(receipt: &PyJson) -> Vec<String> {
             }
         }
     }
-    if receipt.get("errors").and_then(|v| v.as_arr()).is_none() {
+    if receipt.get("errors").and_then(Value::as_arr).is_none() {
         errors.push("attachment errors must be a list".to_string());
     }
     for row in objects {
-        let cat = row.get("category").and_then(|v| v.as_str());
-        let rst = row.get("status").and_then(|v| v.as_str());
-        if !is_dict(row)
+        let cat = row.get("category").and_then(Value::as_str);
+        let rst = row.get("status").and_then(Value::as_str);
+        if row.as_obj().is_none()
             || !cat.is_some_and(|c| REQUIRED_CATEGORIES.contains(&c))
             || !matches!(rst, Some("pass" | "offender" | "unmeasured"))
         {
             errors.push("invalid attachment object".to_string());
             continue;
         }
-        let ev = row.get("evidence").and_then(|v| v.as_str());
+        let ev = row.get("evidence").and_then(Value::as_str);
         let reb = row.get("residual_excess_bound_m");
         match rst.unwrap() {
             "unmeasured" => {
                 if ev != Some("different_shape_or_motion_requires_measurement")
-                    || !matches!(reb, None | Some(PyJson::Null))
+                    || !matches!(reb, None | Some(Value::Null))
                 {
                     errors.push("unmeasured attachment claims a bound".to_string());
                 }
@@ -120,7 +124,7 @@ pub fn attachment_problems(receipt: &PyJson) -> Vec<String> {
             _ => {
                 if ev == Some("exact_shape_and_motion") {
                     let same_sha = row.get("reference_sha256") == row.get("source_sha256");
-                    let zero_bound = reb.and_then(|v| v.as_f64()) == Some(0.0);
+                    let zero_bound = reb.and_then(Value::as_f64) == Some(0.0);
                     if !same_sha || !zero_bound {
                         errors.push("attachment identity proof inconsistent".to_string());
                     }
@@ -133,78 +137,55 @@ pub fn attachment_problems(receipt: &PyJson) -> Vec<String> {
     errors
 }
 
+#[derive(Serialize)]
+struct AttachmentSummary<'a> {
+    map: &'a str,
+    status: &'a str,
+    categories: &'a Value,
+    errors: &'a [String],
+}
+
 pub fn run(args: Vec<String>) -> Result<i32> {
-    let mut reference: Option<PathBuf> = None;
-    let mut case: Option<PathBuf> = None;
-    let mut map: Option<String> = None;
-    let mut out: Option<PathBuf> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                println!(
-                    "usage: cargo xtask alignment attachments --reference DIR --case DIR --map MAP --out FILE"
-                );
-                return Ok(0);
-            }
-            "--reference" if i + 1 < args.len() => {
-                reference = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--case" if i + 1 < args.len() => {
-                case = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--map" if i + 1 < args.len() => {
-                map = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--out" if i + 1 < args.len() => {
-                out = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            other => return util::usage(format!("unknown argument {other}")),
-        }
-    }
-    let (Some(r), Some(c), Some(m), Some(out_path)) = (reference, case, map, out) else {
-        return util::usage("--reference, --case, --map, and --out are required");
+    let parsed = match parse_align_map_args(
+        &args,
+        "usage: cargo xtask alignment attachments --reference DIR --case DIR --map MAP --out FILE",
+        true,
+    ) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Ok(0),
+        Err(e) => return util::usage(e.to_string()),
     };
-    let result = attachment_map(&r, &c, &m);
+    let out_path = parsed.out.unwrap();
+    let result = attachment_map_typed(&parsed.reference, &parsed.case, &parsed.map);
     if let Some(p) = out_path.parent() {
         if !p.as_os_str().is_empty() {
             fs::create_dir_all(p)?;
         }
     }
-    fs::write(&out_path, format!("{}\n", result.dumps_indent(2)?))?;
-    let summary = PyJson::obj_ord([
-        ("map", PyJson::Str(m)),
-        (
-            "status",
-            result.get("status").cloned().unwrap_or(PyJson::Null),
-        ),
-        (
-            "categories",
-            result.get("categories").cloned().unwrap_or(PyJson::Null),
-        ),
-        (
-            "errors",
-            result.get("errors").cloned().unwrap_or(PyJson::Null),
-        ),
-    ]);
-    println!("{}", summary.dumps_default()?);
-    let ok = attachment_problems(&result).is_empty()
-        && result.get("status").and_then(|v| v.as_str()) == Some("pass")
-        && result.get("complete").and_then(|v| v.as_bool()) == Some(true);
+    fs::write(
+        &out_path,
+        format!("{}\n", json::to_string(&result, Style::indent(2))?),
+    )?;
+    let summary = AttachmentSummary {
+        map: &parsed.map,
+        status: &result.status,
+        categories: &result.categories,
+        errors: &result.errors,
+    };
+    println!("{}", json::to_string(&summary, Style::line())?);
+    let ok = attachment_problems_val(&to_value(&result)).is_empty()
+        && result.status == "pass"
+        && result.complete;
     Ok(i32::from(!ok))
 }
 
-pub(crate) fn py_str(v: &PyJson) -> String {
+pub(crate) fn scalar_str_val(v: &Value) -> String {
     match v {
-        PyJson::Str(s) => s.clone(),
-        PyJson::Int(i) => i.to_string(),
-        PyJson::Float(f) => format!("{f}"),
-        PyJson::Bool(b) => if *b { "True" } else { "False" }.to_string(),
-        PyJson::Null => "None".to_string(),
+        Value::Str(s) => s.clone(),
+        Value::Int(i) => i.to_string(),
+        Value::Float(f) => format!("{f}"),
+        Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
+        Value::Null => "None".to_string(),
         _ => String::new(),
     }
 }
@@ -257,56 +238,32 @@ pub(crate) fn glob_files(root: &std::path::Path, pattern: &str) -> Result<Vec<Pa
     Ok(current)
 }
 
-pub(crate) fn make_row(
+pub(crate) fn make_row_typed(
     category: &str,
     name: &str,
     reference: Option<&str>,
     source: Option<&str>,
-) -> PyJson {
+) -> AttachRow {
     let equal = reference == source;
-    PyJson::obj_ord([
-        ("category", PyJson::Str(category.to_string())),
-        ("name", PyJson::Str(name.to_string())),
-        (
-            "status",
-            PyJson::Str(if equal { "pass" } else { "unmeasured" }.to_string()),
-        ),
-        (
-            "evidence",
-            PyJson::Str(
-                if equal {
-                    "exact_shape_and_motion"
-                } else {
-                    "different_shape_or_motion_requires_measurement"
-                }
-                .to_string(),
-            ),
-        ),
-        (
-            "reference_sha256",
-            reference.map_or(PyJson::Null, |s| PyJson::Str(s.to_string())),
-        ),
-        (
-            "source_sha256",
-            source.map_or(PyJson::Null, |s| PyJson::Str(s.to_string())),
-        ),
-        (
-            "residual_excess_bound_m",
-            if equal {
-                PyJson::Float(0.0)
-            } else {
-                PyJson::Null
-            },
-        ),
-    ])
-}
-
-pub(crate) fn set_field(obj: &mut PyJson, key: &str, val: PyJson) {
-    if let PyJson::ObjOrd(entries) = obj {
-        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == key) {
-            *slot = val;
+    AttachRow {
+        category: category.to_string(),
+        name: name.to_string(),
+        status: if equal { "pass" } else { "unmeasured" }.to_string(),
+        evidence: if equal {
+            "exact_shape_and_motion"
         } else {
-            entries.push((key.to_string(), val));
+            "different_shape_or_motion_requires_measurement"
         }
+        .to_string(),
+        reference_sha256: reference.map(str::to_string),
+        source_sha256: source.map(str::to_string),
+        residual_excess_bound_m: equal.then_some(0.0),
+        consumer: None,
+        reference_missing: None,
+        source_missing: None,
+        reference_lookup: None,
+        source_lookup: None,
+        reference_plane_residual_m: None,
+        source_plane_residual_m: None,
     }
 }

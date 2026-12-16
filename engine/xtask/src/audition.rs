@@ -217,7 +217,7 @@ pub fn join(
         writeln!(
             out,
             "no properties in {mapname} match {} ({} playable of which {named} named)",
-            crate::util::py_repr(&filt),
+            crate::util::quote_repr(&filt),
             props.len()
         )?;
         return Ok(0);
@@ -236,7 +236,7 @@ pub fn join(
                 let dur = if secs.is_empty() {
                     "   ?  ".to_string()
                 } else {
-                    format!("{:5.2}s", crate::util::py_sum(secs))
+                    format!("{:5.2}s", crate::json::num::fsum(secs))
                 };
                 writeln!(out, "{n:<52} {src:<7} {:>2} sample(s) {dur}", ids.len())?;
             }
@@ -298,7 +298,7 @@ pub fn join(
             )?;
         }
         _ => {
-            eprintln!("unknown mode {}", crate::util::py_repr(mode));
+            eprintln!("unknown mode {}", crate::util::quote_repr(mode));
             return Ok(1);
         }
     }

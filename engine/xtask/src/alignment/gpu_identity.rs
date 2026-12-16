@@ -1,33 +1,210 @@
 //! World draw GPU roundoff envelopes (scripts/render_gpu_bounds.py) and
 //! native anomaly exact-input identity proofs (scripts/render_identity_baseline.py).
 
-use crate::alignment::fingerprint::{digest, glb_geometry, obj_entries, safe_child, GlbDoc};
-use crate::alignment::model_deps::{dependency_problems as model_dep_problems, model_dependencies};
-use crate::alignment::pynum::py_sum;
+use crate::alignment::fingerprint::{digest_any, digest_val, glb_geometry, safe_child, GlbFile};
+use crate::alignment::model_deps::{
+    dependency_problems_val as model_dep_problems_val, model_dependencies_typed, ModelDepReceipt,
+};
 use crate::alignment::query_frame::f32_checked;
 use crate::alignment::scene::{
-    load_surface_union, parse_transform, InstanceId, Scene, SceneSurface,
+    load_surface_union, parse_transform_val, InstanceId, Scene, SceneSurface,
 };
-use crate::alignment::surface::{art_certificate, require_rigid, v_dot, Surface, Tri3};
-use crate::version::py_json::PyJson;
+use crate::alignment::surface::{art_certificate_typed, require_rigid, v_dot, Surface, Tri3};
+use crate::alignment::terrain_deps::{sha256_bytes, to_value};
+use crate::json::num::fsum;
+use crate::json::Value;
 use anyhow::{bail, Result};
-use sha2::{Digest, Sha256};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
 
 // ---- render_gpu_bounds.py ----
 
-fn finite_ge(val: Option<&PyJson>, min: f64) -> bool {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DrawEnvelope {
+    pub error_m: f64,
+    pub local_coordinate_extent_m: f64,
+    pub translation_extent_m: f64,
+    pub matrix_row_sum: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlacementEnvelope {
+    pub identity: [usize; 2],
+    pub reference: DrawEnvelope,
+    pub source: DrawEnvelope,
+    pub stretch_upper: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct GroupBoundsReceipt {
+    pub schema: i64,
+    pub status: String,
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_error_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_error_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch_upper: Option<f64>,
+    pub placement_ids: Vec<[usize; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placements: Option<Vec<PlacementEnvelope>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inputs_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ExactSurfacePass {
+    pub status: String,
+    pub complete: bool,
+    pub method: String,
+    pub maximum_observed_m: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlacedGpuFail {
+    pub status: String,
+    pub complete: bool,
+    pub method: String,
+    pub reason: Option<String>,
+    pub world_gpu_bounds: GroupBoundsReceipt,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlacedBudgetFail {
+    pub status: String,
+    pub complete: bool,
+    pub method: String,
+    pub world_gpu_bounds: GroupBoundsReceipt,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlacedMeasured {
+    pub status: String,
+    pub complete: bool,
+    pub method: String,
+    pub world_gpu_bounds: GroupBoundsReceipt,
+    pub reference_to_source: Value,
+    pub source_to_reference: Value,
+    pub stretch_upper: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PlacedCert {
+    GpuFail(PlacedGpuFail),
+    BudgetFail(PlacedBudgetFail),
+    Measured(PlacedMeasured),
+}
+
+impl PlacedCert {
+    pub fn status(&self) -> &str {
+        match self {
+            PlacedCert::GpuFail(x) => &x.status,
+            PlacedCert::BudgetFail(x) => &x.status,
+            PlacedCert::Measured(x) => &x.status,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SceneBoundsReceipt {
+    pub schema: i64,
+    pub status: String,
+    pub complete: bool,
+    pub method: String,
+    pub reference_own: DrawEnvelope,
+    pub source_own: DrawEnvelope,
+    pub reference_targets: Vec<DrawEnvelope>,
+    pub source_targets: Vec<DrawEnvelope>,
+    pub forward_error_m: f64,
+    pub reverse_error_m: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ControlFingerprints {
+    pub manifest_sha256: String,
+    pub merged_classes_sha256: String,
+    pub merged_geometries_sha256: String,
+    pub placements_sha256: String,
+    pub raw_class_chains_sha256: String,
+    pub resolved_policy_sha256: String,
+    pub collision_semantic_sha256: String,
+    pub collision_record_sha256: String,
+    pub collision_glb_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct IdentityEvidenceSides {
+    pub reference: ControlFingerprints,
+    pub source: ControlFingerprints,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ModelFilePair {
+    pub reference_sha256: String,
+    pub source_sha256: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ClassInvRef {
+    pub sha256: String,
+    pub files: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RawClassInventories {
+    pub reference: ClassInvRef,
+    pub source: ClassInvRef,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NativeAnomalyReceipt {
+    pub status: String,
+    pub baseline: String,
+    pub layer_ordinal: usize,
+    pub index: usize,
+    pub name: String,
+    pub class_name: Value,
+    pub translation: Value,
+    pub geometry: String,
+    pub placement_identity: [usize; 2],
+    pub placement_input: Value,
+    pub placement_input_sha256: String,
+    pub anomaly_kind: String,
+    pub native_anomaly: String,
+    pub reference_identical_input_root: bool,
+    pub physics_and_visible_inputs_identical: bool,
+    pub input_identity_evidence: IdentityEvidenceSides,
+    pub model_files: BTreeMap<String, Vec<ModelFilePair>>,
+    pub raw_class_inventories: RawClassInventories,
+    pub actual_draw_coverage_identical: bool,
+    pub world_draw_dependencies: BTreeMap<String, ModelDepReceipt>,
+    pub manifest_class_geometry_identity: bool,
+    pub render_program_inputs_sha256: String,
+    pub residual_increase_certified_upper_m: f64,
+    pub absolute_visible_residual_measured: bool,
+    pub class_collision_identical: bool,
+    pub collision_identical: bool,
+}
+
+fn finite_ge(val: Option<&Value>, min: f64) -> bool {
     match val {
-        Some(PyJson::Int(i)) => (*i as f64) >= min,
-        Some(PyJson::Float(f)) => f.is_finite() && *f >= min,
+        Some(Value::Int(i)) => (*i as f64) >= min,
+        Some(Value::Float(f)) => f.is_finite() && *f >= min,
         _ => false,
     }
 }
 
-pub fn valid_ids(val: Option<&PyJson>) -> bool {
-    let Some(arr) = val.and_then(|v| v.as_arr()) else {
+pub fn valid_ids_val(val: Option<&Value>) -> bool {
+    let Some(arr) = val.and_then(Value::as_arr) else {
         return false;
     };
     if arr.is_empty() {
@@ -51,8 +228,8 @@ pub fn valid_ids(val: Option<&PyJson>) -> bool {
     true
 }
 
-pub fn envelope_problems(data: &PyJson) -> Vec<String> {
-    if !matches!(data, PyJson::Obj(_) | PyJson::ObjOrd(_)) {
+pub fn envelope_problems_val(data: &Value) -> Vec<String> {
+    if data.as_obj().is_none() {
         return vec!["invalid world GPU envelope".to_string()];
     }
     for k in [
@@ -85,7 +262,7 @@ pub fn envelope_problems(data: &PyJson) -> Vec<String> {
     }
 }
 
-pub fn draw_envelope(paths: &[PathBuf], instance: &PyJson) -> Result<PyJson> {
+pub fn draw_envelope_typed(paths: &[PathBuf], instance: &Value) -> Result<DrawEnvelope> {
     let local = load_surface_union(paths)?;
     let mut extent = 1.0_f64;
     for p in &local.vertices {
@@ -96,10 +273,10 @@ pub fn draw_envelope(paths: &[PathBuf], instance: &PyJson) -> Result<PyJson> {
             }
         }
     }
-    let tr = parse_transform(instance)?;
+    let tr = parse_transform_val(instance)?;
     let mut rows = 0.0_f64;
     for r in 0..3 {
-        let s = py_sum(tr.rotation.iter().map(|col| col[r].abs()));
+        let s = fsum(tr.rotation.iter().map(|col| col[r].abs()));
         if s > rows {
             rows = s;
         }
@@ -115,13 +292,13 @@ pub fn draw_envelope(paths: &[PathBuf], instance: &PyJson) -> Result<PyJson> {
         f32_checked(tr.translation[c])?;
     }
     let bound = (32.0 * 2.0_f64.powi(-23) * (rows * extent + movement + 1.0)).next_up();
-    let result = PyJson::obj_ord([
-        ("error_m", PyJson::Float(bound)),
-        ("local_coordinate_extent_m", PyJson::Float(extent)),
-        ("translation_extent_m", PyJson::Float(movement)),
-        ("matrix_row_sum", PyJson::Float(rows)),
-    ]);
-    let probs = envelope_problems(&result);
+    let result = DrawEnvelope {
+        error_m: bound,
+        local_coordinate_extent_m: extent,
+        translation_extent_m: movement,
+        matrix_row_sum: rows,
+    };
+    let probs = envelope_problems_val(&to_value(&result));
     if !probs.is_empty() {
         bail!("{}", probs.join("; "));
     }
@@ -131,28 +308,23 @@ pub fn draw_envelope(paths: &[PathBuf], instance: &PyJson) -> Result<PyJson> {
 fn pose_partition(paths: &[PathBuf]) -> Result<Vec<Vec<Vec<Tri3>>>> {
     let mut result = Vec::with_capacity(paths.len());
     for path in paths {
-        let glb = GlbDoc::read(path)?;
+        let glb = GlbFile::read(path)?;
         let mut parts = Vec::new();
-        for mesh in glb
-            .doc
-            .get("meshes")
-            .and_then(|v| v.as_arr())
-            .unwrap_or(&[])
-        {
+        for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
             for p in mesh
                 .get("primitives")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
             {
                 let pos_i = p
                     .get("attributes")
                     .and_then(|a| a.get("POSITION"))
-                    .and_then(|v| v.as_i64())
+                    .and_then(Value::as_i64)
                     .ok_or_else(|| anyhow::anyhow!("missing POSITION"))?
                     as usize;
                 let idx_i = p
                     .get("indices")
-                    .and_then(|v| v.as_i64())
+                    .and_then(Value::as_i64)
                     .ok_or_else(|| anyhow::anyhow!("missing indices"))?
                     as usize;
                 let positions = glb.accessor_vec3(pos_i)?;
@@ -191,48 +363,42 @@ pub fn exact_draw_inputs(
     }
     let has_rig = rc
         .get("door")
-        .is_some_and(|v| !matches!(v, PyJson::Null | PyJson::Bool(false)))
+        .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)))
         || rc
             .get("turret_rig")
-            .is_some_and(|v| !matches!(v, PyJson::Null | PyJson::Bool(false)));
+            .is_some_and(|v| !matches!(v, Value::Null | Value::Bool(false)));
     if has_rig {
         return Ok(pose_partition(a)? == pose_partition(b)?);
     }
     Ok(true)
 }
 
-pub fn group_bounds(
+pub fn group_bounds_typed(
     reference: &mut Scene,
     source: &mut Scene,
     identity: InstanceId,
     a: &[PathBuf],
     b: &[PathBuf],
-) -> Result<PyJson> {
+) -> Result<GroupBoundsReceipt> {
     if exact_draw_inputs(reference, source, identity, a, b)? {
-        return Ok(PyJson::obj_ord([
-            ("schema", PyJson::Int(1)),
-            ("status", PyJson::Str("pass".to_string())),
-            ("complete", PyJson::Bool(true)),
-            (
-                "method",
-                PyJson::Str("identical_position_and_pose_inputs".to_string()),
-            ),
-            ("reference_error_m", PyJson::Float(0.0)),
-            ("source_error_m", PyJson::Float(0.0)),
-            ("stretch_upper", PyJson::Float(1.0)),
-            (
-                "placement_ids",
-                PyJson::Arr(vec![PyJson::Arr(vec![
-                    PyJson::Int(identity.0 as i64),
-                    PyJson::Int(identity.1 as i64),
-                ])]),
-            ),
-        ]));
+        return Ok(GroupBoundsReceipt {
+            schema: 1,
+            status: "pass".to_string(),
+            complete: true,
+            method: Some("identical_position_and_pose_inputs".to_string()),
+            reason: None,
+            reference_error_m: Some(0.0),
+            source_error_m: Some(0.0),
+            stretch_upper: Some(1.0),
+            placement_ids: vec![[identity.0, identity.1]],
+            placements: None,
+            inputs_sha256: None,
+        });
     }
     let target_class = reference
         .get_instance(identity)
         .and_then(|v| v.get("class"))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
     let cache_key = (
@@ -249,13 +415,13 @@ pub fn group_bounds(
     }
 
     let ref_instances = reference.instances.clone();
-    let mut records = Vec::new();
+    let mut records: Vec<PlacementEnvelope> = Vec::new();
     let mut er = 0.0_f64;
     let mut es = 0.0_f64;
     let mut stretch = 1.0_f64;
 
     for (key_id, x) in ref_instances {
-        if x.get("class").and_then(|v| v.as_str()) != Some(target_class.as_str()) {
+        if x.get("class").and_then(Value::as_str) != Some(target_class.as_str()) {
             continue;
         }
         let Some(y) = source.get_instance(key_id).cloned() else {
@@ -280,61 +446,53 @@ pub fn group_bounds(
             if !matched {
                 return Ok(());
             }
-            let trx = parse_transform(&x)?;
-            let try_ = parse_transform(&y)?;
+            let trx = parse_transform_val(&x)?;
+            let try_ = parse_transform_val(&y)?;
             require_rigid(&trx)?;
             require_rigid(&try_)?;
             if x != y {
                 bail!("world draw placement differs from corrected reference");
             }
-            let lr = reference.borrow_lifetime(&x);
-            let ls = source.borrow_lifetime(&y);
-            if lr.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-                || ls.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-            {
+            let lr = reference.borrow_lifetime_typed(&x);
+            let ls = source.borrow_lifetime_typed(&y);
+            if !lr.eligible || !ls.eligible {
                 bail!("nonidentity moving/lifetime inputs lack an all-pose world draw bound");
             }
-            let re = draw_envelope(a, &x)?;
-            let se = draw_envelope(b, &y)?;
+            let re = draw_envelope_typed(a, &x)?;
+            let se = draw_envelope_typed(b, &y)?;
             let mut max_gram = 0.0_f64;
             for i in 0..3 {
-                let row_sum = py_sum((0..3).map(|j| v_dot(trx.rotation[i], trx.rotation[j]).abs()));
+                let row_sum = fsum((0..3).map(|j| v_dot(trx.rotation[i], trx.rotation[j]).abs()));
                 if row_sum > max_gram {
                     max_gram = row_sum;
                 }
             }
             let scale = 1.0_f64.max(max_gram.sqrt() + 1e-12);
-            er = er.max(re.get("error_m").and_then(|v| v.as_f64()).unwrap_or(0.0));
-            es = es.max(se.get("error_m").and_then(|v| v.as_f64()).unwrap_or(0.0));
+            er = er.max(re.error_m);
+            es = es.max(se.error_m);
             stretch = stretch.max(scale);
-            records.push(PyJson::obj_ord([
-                (
-                    "identity",
-                    PyJson::Arr(vec![
-                        PyJson::Int(key_id.0 as i64),
-                        PyJson::Int(key_id.1 as i64),
-                    ]),
-                ),
-                ("reference", re),
-                ("source", se),
-                ("stretch_upper", PyJson::Float(scale)),
-            ]));
+            records.push(PlacementEnvelope {
+                identity: [key_id.0, key_id.1],
+                reference: re,
+                source: se,
+                stretch_upper: scale,
+            });
             Ok(())
         })();
         if let Err(exc) = step {
-            let val = PyJson::obj_ord([
-                ("schema", PyJson::Int(1)),
-                ("status", PyJson::Str("unmeasured".to_string())),
-                ("complete", PyJson::Bool(false)),
-                ("reason", PyJson::Str(exc.to_string())),
-                (
-                    "placement_ids",
-                    PyJson::Arr(vec![PyJson::Arr(vec![
-                        PyJson::Int(identity.0 as i64),
-                        PyJson::Int(identity.1 as i64),
-                    ])]),
-                ),
-            ]);
+            let val = GroupBoundsReceipt {
+                schema: 1,
+                status: "unmeasured".to_string(),
+                complete: false,
+                method: None,
+                reason: Some(exc.to_string()),
+                reference_error_m: None,
+                source_error_m: None,
+                stretch_upper: None,
+                placement_ids: vec![[identity.0, identity.1]],
+                placements: None,
+                inputs_sha256: None,
+            };
             source.world_gpu_bounds_cache.insert(cache_key, val.clone());
             return Ok(val);
         }
@@ -342,48 +500,43 @@ pub fn group_bounds(
     if records.is_empty() {
         bail!("world GPU placement domain empty");
     }
-    let placement_ids: Vec<PyJson> = records
-        .iter()
-        .map(|r| r.get("identity").cloned().unwrap_or(PyJson::Null))
-        .collect();
-    let inputs_sha = digest(&PyJson::Arr(records.clone()))?;
-    let result = PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("status", PyJson::Str("pass".to_string())),
-        ("complete", PyJson::Bool(true)),
-        (
-            "method",
-            PyJson::Str("all_static_placement_roundoff_envelopes".to_string()),
-        ),
-        ("reference_error_m", PyJson::Float(er)),
-        ("source_error_m", PyJson::Float(es)),
-        ("stretch_upper", PyJson::Float(stretch)),
-        ("placement_ids", PyJson::Arr(placement_ids)),
-        ("placements", PyJson::Arr(records)),
-        ("inputs_sha256", PyJson::Str(inputs_sha)),
-    ]);
+    let placement_ids: Vec<[usize; 2]> = records.iter().map(|r| r.identity).collect();
+    let inputs_sha = digest_any(&records)?;
+    let result = GroupBoundsReceipt {
+        schema: 1,
+        status: "pass".to_string(),
+        complete: true,
+        method: Some("all_static_placement_roundoff_envelopes".to_string()),
+        reason: None,
+        reference_error_m: Some(er),
+        source_error_m: Some(es),
+        stretch_upper: Some(stretch),
+        placement_ids,
+        placements: Some(records),
+        inputs_sha256: Some(inputs_sha),
+    };
     source
         .world_gpu_bounds_cache
         .insert(cache_key, result.clone());
     Ok(result)
 }
 
-pub fn bounds_problems(receipt: &PyJson, _tolerance: f64) -> Vec<String> {
-    if !matches!(receipt, PyJson::Obj(_) | PyJson::ObjOrd(_))
-        || receipt.get("schema").and_then(|v| v.as_i64()) != Some(1)
-        || receipt.get("status").and_then(|v| v.as_str()) != Some("pass")
-        || receipt.get("complete").and_then(|v| v.as_bool()) != Some(true)
+pub fn bounds_problems_val(receipt: &Value, _tolerance: f64) -> Vec<String> {
+    if receipt.as_obj().is_none()
+        || receipt.get("schema").and_then(Value::as_i64) != Some(1)
+        || receipt.get("status").and_then(Value::as_str) != Some("pass")
+        || receipt.get("complete").and_then(Value::as_bool) != Some(true)
     {
         return vec!["missing complete world GPU transform bound".to_string()];
     }
-    if !valid_ids(receipt.get("placement_ids"))
+    if !valid_ids_val(receipt.get("placement_ids"))
         || !finite_ge(receipt.get("stretch_upper"), 1.0)
         || !finite_ge(receipt.get("reference_error_m"), 0.0)
         || !finite_ge(receipt.get("source_error_m"), 0.0)
     {
         return vec!["invalid world GPU placement bounds".to_string()];
     }
-    let method = receipt.get("method").and_then(|v| v.as_str());
+    let method = receipt.get("method").and_then(Value::as_str);
     let ref_err = receipt.get("reference_error_m").unwrap().as_f64().unwrap();
     let src_err = receipt.get("source_error_m").unwrap().as_f64().unwrap();
     let stretch = receipt.get("stretch_upper").unwrap().as_f64().unwrap();
@@ -397,24 +550,20 @@ pub fn bounds_problems(receipt: &PyJson, _tolerance: f64) -> Vec<String> {
     if method != Some("all_static_placement_roundoff_envelopes") {
         return vec!["unknown world GPU bound method".to_string()];
     }
-    let Some(rows) = receipt.get("placements").and_then(|v| v.as_arr()) else {
+    let Some(rows) = receipt.get("placements").and_then(Value::as_arr) else {
         return vec!["incomplete world GPU placement catalog".to_string()];
     };
     let ids = receipt.get("placement_ids").unwrap().as_arr().unwrap();
-    if rows.is_empty()
-        || rows
-            .iter()
-            .any(|r| !matches!(r, PyJson::Obj(_) | PyJson::ObjOrd(_)))
-    {
+    if rows.is_empty() || rows.iter().any(|r| r.as_obj().is_none()) {
         return vec!["incomplete world GPU placement catalog".to_string()];
     }
-    let row_ids: Vec<PyJson> = rows
+    let row_ids: Vec<Value> = rows
         .iter()
-        .map(|r| r.get("identity").cloned().unwrap_or(PyJson::Null))
+        .map(|r| r.get("identity").cloned().unwrap_or(Value::Null))
         .collect();
     if row_ids != ids
-        || digest(&PyJson::Arr(rows.to_vec())).ok().as_deref()
-            != receipt.get("inputs_sha256").and_then(|v| v.as_str())
+        || digest_val(&Value::Arr(rows.to_vec())).ok().as_deref()
+            != receipt.get("inputs_sha256").and_then(Value::as_str)
     {
         return vec!["incomplete world GPU placement catalog".to_string()];
     }
@@ -425,8 +574,8 @@ pub fn bounds_problems(receipt: &PyJson, _tolerance: f64) -> Vec<String> {
             return vec!["world GPU stretch maximum omits a placement".to_string()];
         }
         for (side, max_err) in [("reference", ref_err), ("source", src_err)] {
-            let data = row.get(side).unwrap_or(&PyJson::Null);
-            let probs = envelope_problems(data);
+            let data = row.get(side).unwrap_or(&Value::Null);
+            let probs = envelope_problems_val(data);
             if !probs.is_empty() {
                 return probs;
             }
@@ -439,110 +588,82 @@ pub fn bounds_problems(receipt: &PyJson, _tolerance: f64) -> Vec<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn placed_certificate(
+pub fn placed_certificate_typed(
     reference: &mut Scene,
     source: &mut Scene,
     identity: InstanceId,
     a: &[PathBuf],
     b: &[PathBuf],
-    forward_in: &PyJson,
-    reverse_in: &PyJson,
+    forward_in: &Value,
+    reverse_in: &Value,
     tolerance: f64,
     max_cells: usize,
-) -> Result<PyJson> {
-    let gpu = group_bounds(reference, source, identity, a, b)?;
-    if gpu.get("status").and_then(|v| v.as_str()) != Some("pass") {
-        return Ok(PyJson::obj_ord([
-            ("status", PyJson::Str("unmeasured".to_string())),
-            ("complete", PyJson::Bool(false)),
-            (
-                "method",
-                PyJson::Str("placed_object_bidirectional_hausdorff".to_string()),
-            ),
-            ("reason", gpu.get("reason").cloned().unwrap_or(PyJson::Null)),
-            ("world_gpu_bounds", gpu),
-        ]));
+) -> Result<PlacedCert> {
+    let gpu = group_bounds_typed(reference, source, identity, a, b)?;
+    if gpu.status != "pass" {
+        let reason = gpu.reason.clone();
+        return Ok(PlacedCert::GpuFail(PlacedGpuFail {
+            status: "unmeasured".to_string(),
+            complete: false,
+            method: "placed_object_bidirectional_hausdorff".to_string(),
+            reason,
+            world_gpu_bounds: gpu,
+        }));
     }
-    let scale = gpu
-        .get("stretch_upper")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(1.0);
-    let guard = gpu
-        .get("reference_error_m")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(0.0)
-        + gpu
-            .get("source_error_m")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0);
+    let scale = gpu.stretch_upper.unwrap_or(1.0);
+    let guard = gpu.reference_error_m.unwrap_or(0.0) + gpu.source_error_m.unwrap_or(0.0);
     let budget = (tolerance - guard) / scale;
-    let (forward, reverse) = if gpu.get("method").and_then(|v| v.as_str())
-        == Some("identical_position_and_pose_inputs")
-    {
-        let exact = PyJson::obj_ord([
-            ("status", PyJson::Str("pass".to_string())),
-            ("complete", PyJson::Bool(true)),
-            (
-                "method",
-                PyJson::Str("identical_indexed_surface".to_string()),
-            ),
-            ("maximum_observed_m", PyJson::Float(0.0)),
-        ]);
-        (exact.clone(), exact)
-    } else if budget <= 0.0 {
-        return Ok(PyJson::obj_ord([
-            ("status", PyJson::Str("unmeasured".to_string())),
-            ("complete", PyJson::Bool(false)),
-            (
-                "method",
-                PyJson::Str("placed_object_bidirectional_hausdorff".to_string()),
-            ),
-            ("world_gpu_bounds", gpu),
-            (
-                "reason",
-                PyJson::Str("world GPU draw envelopes consume the added-gap budget".to_string()),
-            ),
-        ]));
-    } else {
-        let enough = |val: &PyJson| -> bool {
-            let upper = val
-                .get("certified_upper_m")
-                .or_else(|| val.get("maximum_observed_m"))
-                .and_then(|v| v.as_f64());
-            val.get("status").and_then(|v| v.as_str()) == Some("pass")
-                && upper.is_some_and(|u| u <= budget)
-        };
-        if enough(forward_in) && enough(reverse_in) {
-            (forward_in.clone(), reverse_in.clone())
+    let (forward, reverse) =
+        if gpu.method.as_deref() == Some("identical_position_and_pose_inputs") {
+            let exact = to_value(&ExactSurfacePass {
+                status: "pass".to_string(),
+                complete: true,
+                method: "identical_indexed_surface".to_string(),
+                maximum_observed_m: 0.0,
+            });
+            (exact.clone(), exact)
+        } else if budget <= 0.0 {
+            return Ok(PlacedCert::BudgetFail(PlacedBudgetFail {
+                status: "unmeasured".to_string(),
+                complete: false,
+                method: "placed_object_bidirectional_hausdorff".to_string(),
+                world_gpu_bounds: gpu,
+                reason: "world GPU draw envelopes consume the added-gap budget".to_string(),
+            }));
         } else {
-            let r = load_surface_union(a)?;
-            let s = load_surface_union(b)?;
-            (
-                art_certificate(&r, &*s, budget, max_cells)?,
-                art_certificate(&s, &*r, budget, max_cells)?,
-            )
-        }
-    };
-    let passed = forward.get("status").and_then(|v| v.as_str()) == Some("pass")
-        && reverse.get("status").and_then(|v| v.as_str()) == Some("pass");
-    Ok(PyJson::obj_ord([
-        (
-            "status",
-            PyJson::Str(if passed { "pass" } else { "unmeasured" }.to_string()),
-        ),
-        ("complete", PyJson::Bool(passed)),
-        (
-            "method",
-            PyJson::Str("placed_object_bidirectional_hausdorff".to_string()),
-        ),
-        ("world_gpu_bounds", gpu),
-        ("reference_to_source", forward),
-        ("source_to_reference", reverse),
-        ("stretch_upper", PyJson::Float(scale)),
-    ]))
+            let enough = |val: &Value| -> bool {
+                let upper = val
+                    .get("certified_upper_m")
+                    .or_else(|| val.get("maximum_observed_m"))
+                    .and_then(Value::as_f64);
+                val.get("status").and_then(Value::as_str) == Some("pass")
+                    && upper.is_some_and(|u| u <= budget)
+            };
+            if enough(forward_in) && enough(reverse_in) {
+                (forward_in.clone(), reverse_in.clone())
+            } else {
+                let r = load_surface_union(a)?;
+                let s = load_surface_union(b)?;
+                (
+                    to_value(&art_certificate_typed(&r, &*s, budget, max_cells)?),
+                    to_value(&art_certificate_typed(&s, &*r, budget, max_cells)?),
+                )
+            }
+        };
+    let passed = forward.get("status").and_then(Value::as_str) == Some("pass")
+        && reverse.get("status").and_then(Value::as_str) == Some("pass");
+    Ok(PlacedCert::Measured(PlacedMeasured {
+        status: if passed { "pass" } else { "unmeasured" }.to_string(),
+        complete: passed,
+        method: "placed_object_bidirectional_hausdorff".to_string(),
+        world_gpu_bounds: gpu,
+        reference_to_source: forward,
+        source_to_reference: reverse,
+        stretch_upper: scale,
+    }))
 }
 
-pub fn scene_bounds(
+pub fn scene_bounds_typed(
     reference: &Scene,
     source: &Scene,
     identity: InstanceId,
@@ -550,14 +671,14 @@ pub fn scene_bounds(
     b: &[PathBuf],
     target_a: &SceneSurface,
     target_b: &SceneSurface,
-) -> Result<PyJson> {
-    let own_a = draw_envelope(
+) -> Result<SceneBoundsReceipt> {
+    let own_a = draw_envelope_typed(
         a,
         reference
             .get_instance(identity)
             .ok_or_else(|| anyhow::anyhow!("missing reference instance"))?,
     )?;
-    let own_b = draw_envelope(
+    let own_b = draw_envelope_typed(
         b,
         source
             .get_instance(identity)
@@ -565,66 +686,57 @@ pub fn scene_bounds(
     )?;
     let mut refs = Vec::with_capacity(target_a.entries.len());
     for e in &target_a.entries {
-        refs.push(draw_envelope(&e.paths, &e.instance)?);
+        refs.push(draw_envelope_typed(&e.paths, &e.instance)?);
     }
     let mut srcs = Vec::with_capacity(target_b.entries.len());
     for e in &target_b.entries {
-        srcs.push(draw_envelope(&e.paths, &e.instance)?);
+        srcs.push(draw_envelope_typed(&e.paths, &e.instance)?);
     }
-    let max_s = srcs
-        .iter()
-        .filter_map(|v| v.get("error_m").and_then(|x| x.as_f64()))
-        .fold(0.0_f64, f64::max);
-    let max_r = refs
-        .iter()
-        .filter_map(|v| v.get("error_m").and_then(|x| x.as_f64()))
-        .fold(0.0_f64, f64::max);
-    let fwd_err = own_a.get("error_m").unwrap().as_f64().unwrap() + max_s;
-    let rev_err = own_b.get("error_m").unwrap().as_f64().unwrap() + max_r;
-    Ok(PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("status", PyJson::Str("pass".to_string())),
-        ("complete", PyJson::Bool(true)),
-        (
-            "method",
-            PyJson::Str("eligible_scene_candidate_envelopes".to_string()),
-        ),
-        ("reference_own", own_a),
-        ("source_own", own_b),
-        ("reference_targets", PyJson::Arr(refs)),
-        ("source_targets", PyJson::Arr(srcs)),
-        ("forward_error_m", PyJson::Float(fwd_err)),
-        ("reverse_error_m", PyJson::Float(rev_err)),
-    ]))
+    let max_s = srcs.iter().map(|v| v.error_m).fold(0.0_f64, f64::max);
+    let max_r = refs.iter().map(|v| v.error_m).fold(0.0_f64, f64::max);
+    let fwd_err = own_a.error_m + max_s;
+    let rev_err = own_b.error_m + max_r;
+    Ok(SceneBoundsReceipt {
+        schema: 1,
+        status: "pass".to_string(),
+        complete: true,
+        method: "eligible_scene_candidate_envelopes".to_string(),
+        reference_own: own_a,
+        source_own: own_b,
+        reference_targets: refs,
+        source_targets: srcs,
+        forward_error_m: fwd_err,
+        reverse_error_m: rev_err,
+    })
 }
 
-pub fn scene_bounds_problems(receipt: &PyJson) -> Vec<String> {
-    if !matches!(receipt, PyJson::Obj(_) | PyJson::ObjOrd(_))
-        || receipt.get("schema").and_then(|v| v.as_i64()) != Some(1)
-        || receipt.get("status").and_then(|v| v.as_str()) != Some("pass")
-        || receipt.get("complete").and_then(|v| v.as_bool()) != Some(true)
-        || receipt.get("method").and_then(|v| v.as_str())
+pub fn scene_bounds_problems_val(receipt: &Value) -> Vec<String> {
+    if receipt.as_obj().is_none()
+        || receipt.get("schema").and_then(Value::as_i64) != Some(1)
+        || receipt.get("status").and_then(Value::as_str) != Some("pass")
+        || receipt.get("complete").and_then(Value::as_bool) != Some(true)
+        || receipt.get("method").and_then(Value::as_str)
             != Some("eligible_scene_candidate_envelopes")
     {
         return vec!["missing scene GPU envelope".to_string()];
     }
     let (Some(refs), Some(srcs)) = (
-        receipt.get("reference_targets").and_then(|v| v.as_arr()),
-        receipt.get("source_targets").and_then(|v| v.as_arr()),
+        receipt.get("reference_targets").and_then(Value::as_arr),
+        receipt.get("source_targets").and_then(Value::as_arr),
     ) else {
         return vec!["missing scene GPU candidates".to_string()];
     };
     if refs.is_empty() || srcs.is_empty() {
         return vec!["missing scene GPU candidates".to_string()];
     }
-    let own_a = receipt.get("reference_own").unwrap_or(&PyJson::Null);
-    let own_b = receipt.get("source_own").unwrap_or(&PyJson::Null);
+    let own_a = receipt.get("reference_own").unwrap_or(&Value::Null);
+    let own_b = receipt.get("source_own").unwrap_or(&Value::Null);
     for row in [own_a, own_b]
         .into_iter()
         .chain(refs.iter())
         .chain(srcs.iter())
     {
-        let probs = envelope_problems(row);
+        let probs = envelope_problems_val(row);
         if !probs.is_empty() {
             return probs;
         }
@@ -651,17 +763,11 @@ pub fn scene_bounds_problems(receipt: &PyJson) -> Vec<String> {
 
 // ---- render_identity_baseline.py ----
 
-fn sha256_bytes(bytes: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(bytes);
-    format!("{:x}", h.finalize())
-}
-
-pub fn control_fingerprints(
+pub fn control_fingerprints_typed(
     scene: &mut Scene,
     identity: InstanceId,
     geometry: &str,
-) -> Result<PyJson> {
+) -> Result<ControlFingerprints> {
     let inst = scene
         .get_instance(identity)
         .ok_or_else(|| anyhow::anyhow!("missing instance"))?
@@ -674,12 +780,12 @@ pub fn control_fingerprints(
     let cls = scene.resolve_class(&inst)?.clone();
     let inst_cls = inst
         .get("class")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
     let cls_name = cls
         .get("name")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
     let mut names = vec![inst_cls];
@@ -690,73 +796,76 @@ pub fn control_fingerprints(
     {
         let ci = scene.class_inputs()?;
         for n in &names {
-            let (rows, sha) = ci.chain(n)?;
-            chains.push(PyJson::Arr(vec![
-                PyJson::Str(n.to_ascii_lowercase()),
-                PyJson::Arr(vec![PyJson::Arr(rows), PyJson::Str(sha)]),
+            let (rows, base) = ci.chain_val(n)?;
+            chains.push(Value::Arr(vec![
+                Value::Str(n.to_ascii_lowercase()),
+                Value::Arr(vec![Value::Arr(rows), Value::Str(base)]),
             ]));
         }
     }
     let mut controls_entries = Vec::new();
-    if let Some(entries) = obj_entries(&scene.doc) {
+    if let Some(entries) = scene.doc.as_obj() {
         for (k, v) in entries {
             if k != "texture_tier2" && k != "texture_tiers" {
-                controls_entries.push((k.to_string(), v.clone()));
+                controls_entries.push((k.clone(), v.clone()));
             }
         }
     }
-    let classes_obj = PyJson::Obj(scene.classes.clone());
-    let geoms_obj = PyJson::Obj(scene.geometries.clone());
-    let placements_arr: Vec<PyJson> = scene
+    let classes_val = Value::Obj(
+        scene
+            .classes
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    );
+    let geoms_val = Value::Obj(
+        scene
+            .geometries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect(),
+    );
+    let placements_arr: Vec<Value> = scene
         .instances
         .iter()
         .map(|&(id, ref v)| {
-            PyJson::Arr(vec![
-                PyJson::Arr(vec![PyJson::Int(id.0 as i64), PyJson::Int(id.1 as i64)]),
+            Value::Arr(vec![
+                Value::Arr(vec![Value::Int(id.0 as i64), Value::Int(id.1 as i64)]),
                 v.clone(),
             ])
         })
         .collect();
-    let pol = scene.collision_policy(&inst)?;
+    let pol = scene.collision_policy_typed(&inst)?;
     let coll_sem = scene
         .collision_identity(geometry)?
         .ok_or_else(|| anyhow::anyhow!("missing collision semantic identity"))?;
     let coll_glb_sha = match collision
         .get("glb")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        Some(rel) => PyJson::Str(sha256_bytes(&fs::read(safe_child(&folder, rel)?)?)),
-        None => PyJson::Null,
+        Some(rel) => Some(sha256_bytes(&fs::read(safe_child(&folder, rel)?)?)),
+        None => None,
     };
-    Ok(PyJson::obj_ord([
-        (
-            "manifest_sha256",
-            PyJson::Str(digest(&PyJson::ObjOrd(controls_entries))?),
-        ),
-        ("merged_classes_sha256", PyJson::Str(digest(&classes_obj)?)),
-        ("merged_geometries_sha256", PyJson::Str(digest(&geoms_obj)?)),
-        (
-            "placements_sha256",
-            PyJson::Str(digest(&PyJson::Arr(placements_arr))?),
-        ),
-        (
-            "raw_class_chains_sha256",
-            PyJson::Str(digest(&PyJson::Arr(chains))?),
-        ),
-        ("resolved_policy_sha256", PyJson::Str(digest(&pol)?)),
-        ("collision_semantic_sha256", PyJson::Str(coll_sem)),
-        ("collision_record_sha256", PyJson::Str(digest(&collision)?)),
-        ("collision_glb_sha256", coll_glb_sha),
-    ]))
+    Ok(ControlFingerprints {
+        manifest_sha256: digest_val(&Value::Obj(controls_entries))?,
+        merged_classes_sha256: digest_val(&classes_val)?,
+        merged_geometries_sha256: digest_val(&geoms_val)?,
+        placements_sha256: digest_val(&Value::Arr(placements_arr))?,
+        raw_class_chains_sha256: digest_val(&Value::Arr(chains))?,
+        resolved_policy_sha256: digest_any(&pol)?,
+        collision_semantic_sha256: coll_sem,
+        collision_record_sha256: digest_val(&collision)?,
+        collision_glb_sha256: coll_glb_sha,
+    })
 }
 
-pub fn native_anomaly_identity(
+pub fn native_anomaly_identity_typed(
     reference: &mut Scene,
     source: &mut Scene,
     identity: InstanceId,
     error: &str,
-) -> Option<PyJson> {
+) -> Option<NativeAnomalyReceipt> {
     native_identity(reference, source, identity, error)
         .ok()
         .flatten()
@@ -767,7 +876,7 @@ fn native_identity(
     source: &mut Scene,
     identity: InstanceId,
     text: &str,
-) -> Result<Option<PyJson>> {
+) -> Result<Option<NativeAnomalyReceipt>> {
     let missing_texture = text.starts_with("nonopaque material has no measured texture:");
     let signed_box = text.starts_with("invalid collision primitive dimensions: box");
     if !missing_texture && !signed_box {
@@ -787,8 +896,8 @@ fn native_identity(
     let (Some(src_geom), Some(_)) = source.resolve(&other)? else {
         return Ok(None);
     };
-    let a = control_fingerprints(reference, identity, &geometry)?;
-    let b = control_fingerprints(source, identity, &src_geom)?;
+    let a = control_fingerprints_typed(reference, identity, &geometry)?;
+    let b = control_fingerprints_typed(source, identity, &src_geom)?;
     if a != b {
         return Ok(None);
     }
@@ -799,12 +908,12 @@ fn native_identity(
             .ok_or_else(|| anyhow::anyhow!("missing collision"))?;
         let has_bad = entry
             .get("prims")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
             .any(|p| {
-                p.get("kind").and_then(|v| v.as_str()) == Some("box")
-                    && p.get("dims").and_then(|v| v.as_arr()).is_some_and(|d| {
+                p.get("kind").and_then(Value::as_str) == Some("box")
+                    && p.get("dims").and_then(Value::as_arr).is_some_and(|d| {
                         d.len() == 3
                             && d.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
                             && d.iter().any(|v| v.as_f64().unwrap() < 0.0)
@@ -819,8 +928,8 @@ fn native_identity(
     if ref_states.keys().collect::<BTreeSet<_>>() != src_states.keys().collect::<BTreeSet<_>>() {
         return Ok(None);
     }
-    let mut dependencies: BTreeMap<String, PyJson> = BTreeMap::new();
-    let mut model_files: BTreeMap<String, PyJson> = BTreeMap::new();
+    let mut dependencies: BTreeMap<String, ModelDepReceipt> = BTreeMap::new();
+    let mut model_files: BTreeMap<String, Vec<ModelFilePair>> = BTreeMap::new();
     for (state, r_opt) in &ref_states {
         let s_opt = &src_states[state];
         if r_opt.len() != s_opt.len()
@@ -837,17 +946,17 @@ fn native_identity(
             if sha256_bytes(&fs::read(sp)?) != sha {
                 return Ok(None);
             }
-            let glb = GlbDoc::read(rp)?;
+            let glb = GlbFile::read(rp)?;
             let ver_ok = glb
                 .doc
                 .get("asset")
                 .and_then(|a| a.get("version"))
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 == Some("2.0");
             let has_req = glb
                 .doc
                 .get("extensionsRequired")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .is_some_and(|a| !a.is_empty());
             if !ver_ok || has_req {
                 return Ok(None);
@@ -855,7 +964,7 @@ fn native_identity(
             let (positions, indices) = glb_geometry(rp)?;
             if positions.is_empty()
                 || indices.is_empty()
-                || indices.len() % 3 != 0
+                || !indices.len().is_multiple_of(3)
                 || positions.iter().any(|p| !p.iter().all(|v| v.is_finite()))
                 || indices.iter().any(|&i| (i as usize) >= positions.len())
             {
@@ -864,13 +973,13 @@ fn native_identity(
             let bad_mat = glb
                 .doc
                 .get("materials")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
                 .iter()
                 .any(|m| {
                     !matches!(
                         m.get("alphaMode")
-                            .and_then(|v| v.as_str())
+                            .and_then(Value::as_str)
                             .unwrap_or("OPAQUE"),
                         "OPAQUE" | "MASK" | "BLEND"
                     )
@@ -878,164 +987,131 @@ fn native_identity(
             if bad_mat {
                 return Ok(None);
             }
-            pairs.push(PyJson::obj_ord([
-                ("reference_sha256", PyJson::Str(sha.clone())),
-                ("source_sha256", PyJson::Str(sha)),
-            ]));
+            pairs.push(ModelFilePair {
+                reference_sha256: sha.clone(),
+                source_sha256: sha,
+            });
         }
-        let receipt = model_dependencies(reference, source, &r_paths, &s_paths)?;
-        if receipt.get("status").and_then(|v| v.as_str()) != Some("pass")
-            || !model_dep_problems(&receipt).is_empty()
-        {
+        let receipt = model_dependencies_typed(reference, source, &r_paths, &s_paths)?;
+        if receipt.status != "pass" || !model_dep_problems_val(&to_value(&receipt)).is_empty() {
             return Ok(None);
         }
         dependencies.insert(state.clone(), receipt);
-        model_files.insert(state.clone(), PyJson::Arr(pairs));
+        model_files.insert(state.clone(), pairs);
     }
 
     let ref_ci = {
         let ci = reference.class_inputs()?;
-        PyJson::obj_ord([
-            ("sha256", PyJson::Str(ci.sha256.clone())),
-            ("files", PyJson::Int(ci.files as i64)),
-        ])
+        ClassInvRef {
+            sha256: ci.sha256.clone(),
+            files: ci.files as i64,
+        }
     };
     let src_ci = {
         let ci = source.class_inputs()?;
-        PyJson::obj_ord([
-            ("sha256", PyJson::Str(ci.sha256.clone())),
-            ("files", PyJson::Int(ci.files as i64)),
-        ])
+        ClassInvRef {
+            sha256: ci.sha256.clone(),
+            files: ci.files as i64,
+        }
     };
     let same_root =
         fs::canonicalize(&reference.assets).ok() == fs::canonicalize(&source.assets).ok();
-    let mf_json = PyJson::Obj(model_files);
-    let mf_sha = digest(&mf_json)?;
-    Ok(Some(PyJson::obj_ord([
-        ("status", PyJson::Str("baseline_input_identity".to_string())),
-        (
-            "baseline",
-            PyJson::Str(
-                "Exact physics, control, model and effective draw identity proves zero increase; the native anomaly is retained and no absolute surface interpretation is inferred"
-                    .to_string(),
-            ),
-        ),
-        ("layer_ordinal", PyJson::Int(identity.0 as i64)),
-        ("index", PyJson::Int(identity.1 as i64)),
-        (
-            "name",
-            PyJson::Str(
-                inst.get("name")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-            ),
-        ),
-        (
-            "class_name",
-            inst.get("class").cloned().unwrap_or(PyJson::Null),
-        ),
-        (
-            "translation",
-            inst.get("translation").cloned().unwrap_or(PyJson::Null),
-        ),
-        ("geometry", PyJson::Str(geometry)),
-        (
-            "placement_identity",
-            PyJson::Arr(vec![
-                PyJson::Int(identity.0 as i64),
-                PyJson::Int(identity.1 as i64),
-            ]),
-        ),
-        ("placement_input", inst.clone()),
-        ("placement_input_sha256", PyJson::Str(digest(&inst)?)),
-        (
-            "anomaly_kind",
-            PyJson::Str(
-                if signed_box {
-                    "signed_box_dimensions"
-                } else {
-                    "missing_texture_resolution"
-                }
-                .to_string(),
-            ),
-        ),
-        ("native_anomaly", PyJson::Str(text.to_string())),
-        ("reference_identical_input_root", PyJson::Bool(same_root)),
-        ("physics_and_visible_inputs_identical", PyJson::Bool(true)),
-        (
-            "input_identity_evidence",
-            PyJson::obj_ord([("reference", a), ("source", b)]),
-        ),
-        ("model_files", mf_json),
-        (
-            "raw_class_inventories",
-            PyJson::obj_ord([("reference", ref_ci), ("source", src_ci)]),
-        ),
-        ("actual_draw_coverage_identical", PyJson::Bool(true)),
-        ("world_draw_dependencies", PyJson::Obj(dependencies)),
-        ("manifest_class_geometry_identity", PyJson::Bool(true)),
-        ("render_program_inputs_sha256", PyJson::Str(mf_sha)),
-        ("residual_increase_certified_upper_m", PyJson::Float(0.0)),
-        ("absolute_visible_residual_measured", PyJson::Bool(false)),
-        ("class_collision_identical", PyJson::Bool(true)),
-        ("collision_identical", PyJson::Bool(true)),
-    ])))
+    let mf_sha = digest_any(&model_files)?;
+    let placement_sha = digest_val(&inst)?;
+    Ok(Some(NativeAnomalyReceipt {
+        status: "baseline_input_identity".to_string(),
+        baseline: "Exact physics, control, model and effective draw identity proves zero increase; the native anomaly is retained and no absolute surface interpretation is inferred".to_string(),
+        layer_ordinal: identity.0,
+        index: identity.1,
+        name: inst.get("name").and_then(Value::as_str).unwrap_or("").to_string(),
+        class_name: inst.get("class").cloned().unwrap_or(Value::Null),
+        translation: inst.get("translation").cloned().unwrap_or(Value::Null),
+        geometry,
+        placement_identity: [identity.0, identity.1],
+        placement_input: inst,
+        placement_input_sha256: placement_sha,
+        anomaly_kind: if signed_box {
+            "signed_box_dimensions"
+        } else {
+            "missing_texture_resolution"
+        }
+        .to_string(),
+        native_anomaly: text.to_string(),
+        reference_identical_input_root: same_root,
+        physics_and_visible_inputs_identical: true,
+        input_identity_evidence: IdentityEvidenceSides {
+            reference: a,
+            source: b,
+        },
+        model_files,
+        raw_class_inventories: RawClassInventories {
+            reference: ref_ci,
+            source: src_ci,
+        },
+        actual_draw_coverage_identical: true,
+        world_draw_dependencies: dependencies,
+        manifest_class_geometry_identity: true,
+        render_program_inputs_sha256: mf_sha,
+        residual_increase_certified_upper_m: 0.0,
+        absolute_visible_residual_measured: false,
+        class_collision_identical: true,
+        collision_identical: true,
+    }))
 }
 
-pub fn identity_problems(row: &PyJson) -> Vec<String> {
+pub fn identity_problems_val(row: &Value) -> Vec<String> {
     let basic_ok = matches!(
         row.get("reference_identical_input_root"),
-        Some(PyJson::Bool(_))
+        Some(Value::Bool(_))
     ) && row
         .get("physics_and_visible_inputs_identical")
-        .and_then(|v| v.as_bool())
+        .and_then(Value::as_bool)
         == Some(true)
         && row
             .get("actual_draw_coverage_identical")
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             == Some(true)
         && row
             .get("manifest_class_geometry_identity")
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             == Some(true)
         && row
             .get("residual_increase_certified_upper_m")
-            .and_then(|v| v.as_f64())
+            .and_then(Value::as_f64)
             == Some(0.0)
         && row
             .get("absolute_visible_residual_measured")
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             == Some(false)
         && row
             .get("class_collision_identical")
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             == Some(true)
-        && row.get("collision_identical").and_then(|v| v.as_bool()) == Some(true)
+        && row.get("collision_identical").and_then(Value::as_bool) == Some(true)
         && matches!(
-            row.get("anomaly_kind").and_then(|v| v.as_str()),
+            row.get("anomaly_kind").and_then(Value::as_str),
             Some("signed_box_dimensions" | "missing_texture_resolution")
         )
         && row
             .get("render_program_inputs_sha256")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .is_some_and(|s| s.len() == 64)
         && row
             .get("native_anomaly")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty())
         && row
             .get("baseline")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty());
     if !basic_ok {
         return vec!["missing exact-input evidence for native anomaly baseline".to_string()];
     }
     let inst = row.get("placement_input");
-    let identity = row.get("placement_identity").and_then(|v| v.as_arr());
-    let inst_ok = inst.is_some_and(|i| matches!(i, PyJson::Obj(_) | PyJson::ObjOrd(_)))
-        && inst.and_then(|i| digest(i).ok()).as_deref()
-            == row.get("placement_input_sha256").and_then(|v| v.as_str())
+    let identity = row.get("placement_identity").and_then(Value::as_arr);
+    let inst_ok = inst.is_some_and(|i| i.as_obj().is_some())
+        && inst.and_then(|i| digest_val(i).ok()).as_deref()
+            == row.get("placement_input_sha256").and_then(Value::as_str)
         && identity.is_some_and(|id| {
             id.len() == 2
                 && id[0].as_i64().is_some_and(|v| v >= 0)
@@ -1047,29 +1123,26 @@ pub fn identity_problems(row: &PyJson) -> Vec<String> {
         && inst
             .unwrap()
             .get("name")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
-            == row
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("__bad__")
-        && digest(inst.unwrap().get("translation").unwrap_or(&PyJson::Null)).ok()
-            == digest(row.get("translation").unwrap_or(&PyJson::Null)).ok()
-        && row.get("geometry").and_then(|v| v.as_str()).is_some();
+            == row.get("name").and_then(Value::as_str).unwrap_or("__bad__")
+        && digest_val(inst.unwrap().get("translation").unwrap_or(&Value::Null)).ok()
+            == digest_val(row.get("translation").unwrap_or(&Value::Null)).ok()
+        && row.get("geometry").and_then(Value::as_str).is_some();
     if !inst_ok {
         return vec!["native identity proof omits or changes this placed object".to_string()];
     }
     let evidence = row.get("input_identity_evidence");
     let ev_keys: Option<BTreeSet<&str>> = evidence
-        .and_then(obj_entries)
-        .map(|e| e.into_iter().map(|(k, _)| k).collect());
+        .and_then(Value::as_obj)
+        .map(|e| e.iter().map(|(k, _)| k.as_str()).collect());
     let expected_sides: BTreeSet<&str> = ["reference", "source"].into_iter().collect();
     if ev_keys != Some(expected_sides.clone()) {
         return vec!["missing path-independent native physics/control identity".to_string()];
     }
     let ev_ref = evidence.unwrap().get("reference").unwrap();
     let ev_src = evidence.unwrap().get("source").unwrap();
-    if !matches!(ev_ref, PyJson::Obj(_) | PyJson::ObjOrd(_)) || ev_ref != ev_src {
+    if ev_ref.as_obj().is_none() || ev_ref != ev_src {
         return vec!["missing path-independent native physics/control identity".to_string()];
     }
     let expected_fields: BTreeSet<&str> = [
@@ -1085,23 +1158,24 @@ pub fn identity_problems(row: &PyJson) -> Vec<String> {
     ]
     .into_iter()
     .collect();
-    let actual_fields: BTreeSet<&str> = obj_entries(ev_ref)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(k, _)| k)
+    let actual_fields: BTreeSet<&str> = ev_ref
+        .as_obj()
+        .unwrap_or(&[])
+        .iter()
+        .map(|(k, _)| k.as_str())
         .collect();
     let fp_ok = actual_fields == expected_fields
         && expected_fields.iter().all(|&k| {
             if k == "collision_glb_sha256" {
-                matches!(ev_ref.get(k), Some(PyJson::Null))
+                matches!(ev_ref.get(k), Some(Value::Null))
                     || ev_ref
                         .get(k)
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .is_some_and(|s| s.len() == 64)
             } else {
                 ev_ref
                     .get(k)
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .is_some_and(|s| s.len() == 64)
             }
         });
@@ -1109,15 +1183,15 @@ pub fn identity_problems(row: &PyJson) -> Vec<String> {
         return vec!["invalid native physics/control input fingerprints".to_string()];
     }
     let raw = row.get("raw_class_inventories");
-    let raw_ok = raw.and_then(obj_entries).is_some_and(|e| {
-        let keys: BTreeSet<&str> = e.iter().map(|(k, _)| *k).collect();
+    let raw_ok = raw.and_then(Value::as_obj).is_some_and(|e| {
+        let keys: BTreeSet<&str> = e.iter().map(|(k, _)| k.as_str()).collect();
         keys == expected_sides
             && e.iter().all(|(_, v)| {
                 v.get("sha256")
-                    .and_then(|s| s.as_str())
+                    .and_then(Value::as_str)
                     .is_some_and(|s| s.len() == 64)
                     && v.get("files")
-                        .and_then(|f| f.as_i64())
+                        .and_then(Value::as_i64)
                         .is_some_and(|n| n >= 1)
             })
     });
@@ -1125,19 +1199,19 @@ pub fn identity_problems(row: &PyJson) -> Vec<String> {
         return vec!["missing complete raw class inventory fingerprints".to_string()];
     }
     let models = row.get("model_files");
-    let models_entries = models.and_then(obj_entries);
-    let models_ok = models_entries.as_ref().is_some_and(|e| {
+    let models_entries = models.and_then(Value::as_obj);
+    let models_ok = models_entries.is_some_and(|e| {
         !e.is_empty()
-            && digest(models.unwrap()).ok().as_deref()
+            && digest_val(models.unwrap()).ok().as_deref()
                 == row
                     .get("render_program_inputs_sha256")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
             && e.iter().all(|(_, v)| {
                 v.as_arr().is_some_and(|pairs| {
                     !pairs.is_empty()
                         && pairs.iter().all(|p| {
-                            let r = p.get("reference_sha256").and_then(|s| s.as_str());
-                            let s = p.get("source_sha256").and_then(|s| s.as_str());
+                            let r = p.get("reference_sha256").and_then(Value::as_str);
+                            let s = p.get("source_sha256").and_then(Value::as_str);
                             r.is_some_and(|h| h.len() == 64 && s == Some(h))
                         })
                 })
@@ -1147,18 +1221,21 @@ pub fn identity_problems(row: &PyJson) -> Vec<String> {
         return vec!["missing exact model/pose bytes for native anomaly".to_string()];
     }
     let deps = row.get("world_draw_dependencies");
-    let deps_entries = deps.and_then(obj_entries);
-    let m_keys: BTreeSet<&str> = models_entries.unwrap().iter().map(|(k, _)| *k).collect();
-    let d_keys: Option<BTreeSet<&str>> = deps_entries
-        .as_ref()
-        .map(|e| e.iter().map(|(k, _)| *k).collect());
+    let deps_entries = deps.and_then(Value::as_obj);
+    let m_keys: BTreeSet<&str> = models_entries
+        .unwrap()
+        .iter()
+        .map(|(k, _)| k.as_str())
+        .collect();
+    let d_keys: Option<BTreeSet<&str>> =
+        deps_entries.map(|e| e.iter().map(|(k, _)| k.as_str()).collect());
     if d_keys != Some(m_keys) {
         return vec!["missing actual native anomaly draw dependency proof".to_string()];
     }
     let mut problems = Vec::new();
     for (_, val) in deps_entries.unwrap() {
-        problems.extend(model_dep_problems(val));
-        if val.get("status").and_then(|v| v.as_str()) != Some("pass") {
+        problems.extend(model_dep_problems_val(val));
+        if val.get("status").and_then(Value::as_str) != Some("pass") {
             problems.push("different native anomaly draw coverage".to_string());
         }
     }

@@ -1,22 +1,136 @@
-//! Read-only Battlefront census: names and numbers, never assets or bytecode
-//! (ported from scripts/version_census.py).
+//! Read-only Battlefront census: names and numbers, never assets or bytecode.
 //!
 //!     cargo xtask version census scan INPUT --out OUT [--no-geometry]
 //!     cargo xtask version census compare LEFT RIGHT --out OUT
 
-use super::geometry;
-use super::py_json::PyJson;
-use super::sky;
+use super::geometry::{self, GeometrySection, ParsedGeometry};
+use super::sky::{self, SkyVal};
+use crate::json::{self, Style, Value};
 use crate::util::{usage, Args};
 use anyhow::{bail, Context, Result};
 use missiongen::vm::{TableKey, Val};
 use mungefs::fnv1a_lowercase;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SourceInfo {
+    #[serde(default)]
+    pub game: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_format_counts: Option<BTreeMap<String, i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub bytes: i64,
+    pub name: String,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContentRow {
+    pub file: String,
+    pub kind: String,
+    pub name: String,
+    pub ordinal: i64,
+    pub scope: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EntityRow {
+    pub base: Value,
+    pub file: String,
+    pub kind: String,
+    pub name: String,
+    pub ordinal: i64,
+    pub properties: Vec<(i64, Value)>,
+    pub scope: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StaticCall {
+    pub arguments: Vec<Value>,
+    pub control_flow: String,
+    pub function: String,
+    pub prototype: Vec<i64>,
+    pub verb: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MissionRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub facts: Value,
+    pub file: String,
+    pub kind: String,
+    pub name: String,
+    pub ordinal: i64,
+    pub scope: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub static_calls: Option<Vec<StaticCall>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved_arguments: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyRow {
+    pub file: String,
+    pub low_res_terrain: BTreeMap<String, SkyVal>,
+    pub name: String,
+    pub ordinal: i64,
+    pub scope: Vec<i64>,
+    pub sky_info: BTreeMap<String, SkyVal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CensusError {
+    Geometry {
+        error: String,
+        file: String,
+        offset: i64,
+        scope: Vec<i64>,
+        tag: String,
+    },
+    NotUcfb {
+        error: String,
+        file: String,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CensusDoc {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub animation_registry_sha256: Option<String>,
+    #[serde(default)]
+    pub content: Vec<ContentRow>,
+    #[serde(default)]
+    pub entities: Vec<EntityRow>,
+    #[serde(default)]
+    pub errors: Vec<CensusError>,
+    #[serde(default)]
+    pub files: Vec<FileEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<GeometrySection>,
+    #[serde(default)]
+    pub missions: Vec<MissionRow>,
+    #[serde(default)]
+    pub schema: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skies: Option<Vec<SkyRow>>,
+    #[serde(default)]
+    pub source: SourceInfo,
+    #[serde(default)]
+    pub unmeasured: Vec<String>,
+}
 
 const MAX_FILE: u64 = 2 << 30;
 
@@ -224,42 +338,42 @@ pub fn cstr(value: &[u8]) -> Result<String> {
     Ok(std::str::from_utf8(raw)?.to_string())
 }
 
-pub fn safe_str(value: &str) -> PyJson {
+pub fn safe_str(value: &str) -> Value {
     let s = value.trim().trim_matches('"');
     if s.is_empty() {
-        return PyJson::Str(String::new());
+        return Value::Str(String::new());
     }
     if num_re().is_match(s) {
         if let Ok(n) = s.parse::<f64>() {
             if !n.is_finite() {
-                return PyJson::Str("NM".into());
+                return Value::Str("NM".into());
             }
             if n.fract() == 0.0 {
-                return PyJson::int_from_f64(n);
+                return Value::int_from_f64(n);
             }
-            return PyJson::Float(n);
+            return Value::Float(n);
         }
     }
     let parts = split_ws_comma(s);
     if parts.len() > 1 && parts.iter().all(|x| num_re().is_match(x)) {
-        return PyJson::Arr(parts.into_iter().map(safe_str).collect());
+        return Value::Arr(parts.into_iter().map(safe_str).collect());
     }
     if s.len() <= 256 && name_re().is_match(s) {
-        PyJson::Str(s.to_string())
+        Value::Str(s.to_string())
     } else {
-        PyJson::Str("NM".into())
+        Value::Str("NM".into())
     }
 }
 
-pub fn safe_val(val: &Val) -> PyJson {
+pub fn safe_val(val: &Val) -> Value {
     match val {
-        Val::Nil => PyJson::Null,
-        Val::Bool(b) => PyJson::Bool(*b),
+        Val::Nil => Value::Null,
+        Val::Bool(b) => Value::Bool(*b),
         Val::Num(n) => {
             if n.is_finite() {
-                PyJson::Float(*n)
+                Value::Float(*n)
             } else {
-                PyJson::Str("NM".into())
+                Value::Str("NM".into())
             }
         }
         Val::Str(s) => safe_str(s),
@@ -267,42 +381,36 @@ pub fn safe_val(val: &Val) -> PyJson {
             let mut out = BTreeMap::new();
             for (k, v) in &t.borrow().entries {
                 let key_str = match k {
-                    TableKey::Str(s) => {
-                        if name_re().is_match(s) {
-                            Some(s.clone())
-                        } else {
-                            None
-                        }
-                    }
-                    TableKey::Num(n) => Some(super::py_json::py_float_repr(*n)),
+                    TableKey::Str(s) => name_re().is_match(s).then(|| s.clone()),
+                    TableKey::Num(n) => Some(crate::json::num::float_text(*n)),
                 };
                 if let Some(ks) = key_str {
                     out.insert(ks, safe_val(v));
                 }
             }
-            PyJson::Obj(out)
+            Value::Obj(out.into_iter().collect())
         }
-        Val::Closure(_) | Val::Unknown(_) => PyJson::Str("NM".into()),
+        Val::Closure(_) | Val::Unknown(_) => Value::Str("NM".into()),
     }
 }
 
-pub fn property_value(key: u32, value: &str) -> PyJson {
+pub fn property_value_val(key: u32, value: &str) -> Value {
     if display_text_properties().contains(&key) {
-        return PyJson::Str("NM".into());
+        return Value::Str("NM".into());
     }
     let result = safe_str(value);
-    if result != PyJson::Str("NM".into()) || !token_properties().contains(&key) {
+    if result != Value::Str("NM".into()) || !token_properties().contains(&key) {
         return result;
     }
     let trimmed = value.trim();
     if trimmed.is_empty() {
-        return PyJson::Str("NM".into());
+        return Value::Str("NM".into());
     }
-    let tokens: Vec<PyJson> = split_ws_comma(trimmed).into_iter().map(safe_str).collect();
-    if !tokens.is_empty() && !tokens.iter().any(|t| *t == PyJson::Str("NM".into())) {
-        PyJson::Arr(tokens)
+    let tokens: Vec<Value> = split_ws_comma(trimmed).into_iter().map(safe_str).collect();
+    if !tokens.is_empty() && !tokens.iter().any(|t| *t == Value::Str("NM".into())) {
+        Value::Arr(tokens)
     } else {
-        PyJson::Str("NM".into())
+        Value::Str("NM".into())
     }
 }
 
@@ -576,10 +684,10 @@ pub fn input_files(path: &Path, only: Option<&BTreeSet<String>>) -> Result<Vec<(
 mod census_compare;
 #[path = "census_missions.rs"]
 mod census_missions;
-pub use census_compare::compare;
+pub use census_compare::*;
 pub use census_missions::{mission_facts, parse_lua_header};
 
-pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
+pub fn scan_doc(path: &Path, include_geometry: bool) -> Result<CensusDoc> {
     let mut files_out = Vec::new();
     let mut entities_out = Vec::new();
     let mut missions_out = Vec::new();
@@ -592,36 +700,34 @@ pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
     let mut geometry_files: BTreeSet<String> = BTreeSet::new();
 
     for (file, buf) in input_files(path, None)? {
-        files_out.push(PyJson::obj([
-            ("name", PyJson::Str(file.clone())),
-            ("bytes", PyJson::Int(buf.len() as i64)),
-            ("sha256", PyJson::Str(geometry::fingerprint(&buf))),
-        ]));
+        files_out.push(FileEntry {
+            bytes: buf.len() as i64,
+            name: file.clone(),
+            sha256: geometry::fingerprint(&buf),
+        });
         if buf.len() < 4 || &buf[..4] != b"ucfb" {
-            errors_out.push(PyJson::obj([
-                ("file", PyJson::Str(file)),
-                ("error", PyJson::Str("not_ucfb".into())),
-            ]));
+            errors_out.push(CensusError::NotUcfb {
+                error: "not_ucfb".into(),
+                file,
+            });
             continue;
         }
         let mut ordinals: BTreeMap<(Vec<u32>, [u8; 4], String), i64> = BTreeMap::new();
         for res in walk_resources(&buf)? {
-            let scope_json = PyJson::Arr(
-                res.scope
-                    .iter()
-                    .map(|&s| PyJson::Int(i64::from(s)))
-                    .collect(),
-            );
+            let scope_i64: Vec<i64> = res.scope.iter().map(|&s| i64::from(s)).collect();
             if res.tag == *b"sky_" {
-                let mut row = sky::parse(res.payload)?;
-                let sky_name = row["name"].as_str().unwrap_or("").to_string();
-                let key = (res.scope.clone(), res.tag, sky_name);
+                let parsed = sky::parse(res.payload)?;
+                let key = (res.scope.clone(), res.tag, parsed.name.clone());
                 let ordinal = *ordinals.get(&key).unwrap_or(&0);
                 ordinals.insert(key, ordinal + 1);
-                row.insert("file".into(), PyJson::Str(file.clone()));
-                row.insert("scope".into(), scope_json);
-                row.insert("ordinal".into(), PyJson::Int(ordinal));
-                skies_out.push(PyJson::Obj(row));
+                skies_out.push(SkyRow {
+                    file: file.clone(),
+                    low_res_terrain: parsed.low_res_terrain,
+                    name: parsed.name,
+                    ordinal,
+                    scope: scope_i64,
+                    sky_info: parsed.sky_info,
+                });
                 continue;
             }
             if is_geometry_tag(&res.tag) {
@@ -659,16 +765,13 @@ pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
             ordinals.insert(id_key, ordinal + 1);
             let kind_str = std::str::from_utf8(&res.tag).unwrap().to_string();
 
-            let make_loc = || {
-                let mut m = BTreeMap::new();
-                m.insert("file".into(), PyJson::Str(file.clone()));
-                m.insert("scope".into(), scope_json.clone());
-                m.insert("kind".into(), PyJson::Str(kind_str.clone()));
-                m.insert("name".into(), PyJson::Str(name.clone()));
-                m.insert("ordinal".into(), PyJson::Int(ordinal));
-                m
-            };
-            content_out.push(PyJson::Obj(make_loc()));
+            content_out.push(ContentRow {
+                file: file.clone(),
+                kind: kind_str.clone(),
+                name: name.clone(),
+                ordinal,
+                scope: scope_i64.clone(),
+            });
 
             if res.tag == *b"tex_" {
                 let plat = if fields.contains_key(b"FMT_") {
@@ -691,17 +794,22 @@ pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
                         }
                         let key = u32::from_le_bytes(p[0..4].try_into().unwrap());
                         let value = match cstr(&p[4..]) {
-                            Ok(s) => property_value(key, &s),
-                            Err(_) => PyJson::Str("NM".into()),
+                            Ok(s) => property_value_val(key, &s),
+                            Err(_) => Value::Str("NM".into()),
                         };
-                        props.push(PyJson::Arr(vec![PyJson::Int(i64::from(key)), value]));
+                        props.push((i64::from(key), value));
                     }
                 }
                 let base_s = cstr(fields.get(b"BASE").copied().unwrap_or(&[]))?;
-                let mut row = make_loc();
-                row.insert("base".into(), safe_str(&base_s));
-                row.insert("properties".into(), PyJson::Arr(props));
-                entities_out.push(PyJson::Obj(row));
+                entities_out.push(EntityRow {
+                    base: safe_str(&base_s),
+                    file: file.clone(),
+                    kind: kind_str.clone(),
+                    name: name.clone(),
+                    ordinal,
+                    properties: props,
+                    scope: scope_i64.clone(),
+                });
             }
             if res.tag == *b"scr_" && file == "mission.lvl" {
                 let body = fields.get(b"BODY").copied().unwrap_or(&[]);
@@ -710,20 +818,34 @@ pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
                         lua_versions.insert(hdr.version);
                     }
                 }
-                let mut row = make_loc();
-                match fields.get(b"BODY").copied().map(mission_facts) {
+                let row = match fields.get(b"BODY").copied().map(mission_facts) {
                     Some(Ok((facts, unknown, version, declarations))) => {
                         lua_versions.insert(version);
-                        row.insert("facts".into(), PyJson::Obj(facts));
-                        row.insert("static_calls".into(), PyJson::Arr(declarations));
-                        row.insert("unresolved_arguments".into(), PyJson::Int(unknown));
+                        MissionRow {
+                            error: None,
+                            facts: Value::Obj(facts.into_iter().collect()),
+                            file: file.clone(),
+                            kind: kind_str,
+                            name,
+                            ordinal,
+                            scope: scope_i64,
+                            static_calls: Some(declarations),
+                            unresolved_arguments: Some(unknown),
+                        }
                     }
-                    Some(Err(_)) | None => {
-                        row.insert("facts".into(), PyJson::Str("NM".into()));
-                        row.insert("error".into(), PyJson::Str("ValueError".into()));
-                    }
-                }
-                missions_out.push(PyJson::Obj(row));
+                    Some(Err(_)) | None => MissionRow {
+                        error: Some("ValueError".into()),
+                        facts: Value::Str("NM".into()),
+                        file: file.clone(),
+                        kind: kind_str,
+                        name,
+                        ordinal,
+                        scope: scope_i64,
+                        static_calls: None,
+                        unresolved_arguments: None,
+                    },
+                };
+                missions_out.push(row);
             }
         }
     }
@@ -740,43 +862,9 @@ pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
         "bf2"
     };
     let platform = texture_formats.keys().next().unwrap().clone();
-    let tex_counts: BTreeMap<String, PyJson> = texture_formats
-        .into_iter()
-        .map(|(k, v)| (k, PyJson::Int(v)))
-        .collect();
 
-    let mut out = BTreeMap::new();
-    out.insert("schema".into(), PyJson::Int(1));
-    out.insert(
-        "source".into(),
-        PyJson::obj([
-            ("game", PyJson::Str(game.into())),
-            ("platform", PyJson::Str(platform)),
-            ("texture_format_counts", PyJson::Obj(tex_counts)),
-        ]),
-    );
-    out.insert("files".into(), PyJson::Arr(files_out));
-    out.insert("entities".into(), PyJson::Arr(entities_out));
-    out.insert("missions".into(), PyJson::Arr(missions_out));
-    out.insert("skies".into(), PyJson::Arr(skies_out));
-    out.insert("content".into(), PyJson::Arr(content_out));
-
-    if include_geometry {
-        let mut geom: BTreeMap<String, Vec<PyJson>> = [
-            "collision",
-            "primitives",
-            "world",
-            "terrain",
-            "animations",
-            "routes",
-        ]
-        .into_iter()
-        .map(|k| (k.to_string(), Vec::new()))
-        .collect();
-        out.insert(
-            "animation_registry_sha256".into(),
-            PyJson::Str(geometry::animation_registry_digest()),
-        );
+    let (animation_registry_sha256, geometry, unmeasured) = if include_geometry {
+        let mut geom = GeometrySection::default();
         for (file, buf) in input_files(path, Some(&geometry_files))? {
             if buf.len() < 4 || &buf[..4] != b"ucfb" {
                 continue;
@@ -787,83 +875,121 @@ pub fn scan(path: &Path, include_geometry: bool) -> Result<PyJson> {
                 if !is_geometry_tag(&res.tag) {
                     continue;
                 }
-                let scope_json = PyJson::Arr(
-                    res.scope
-                        .iter()
-                        .map(|&s| PyJson::Int(i64::from(s)))
-                        .collect(),
-                );
+                let scope_i64: Vec<i64> = res.scope.iter().map(|&s| i64::from(s)).collect();
+                let mut next_ord = |row_name: String, name_crc: Option<i64>| -> i64 {
+                    let key = (res.scope.clone(), res.tag, row_name, name_crc);
+                    let ord = *ordinals.get(&key).unwrap_or(&0);
+                    ordinals.insert(key, ord + 1);
+                    ord
+                };
                 match geometry::parse_resource(&res.tag, res.payload, game) {
-                    Ok(Some((cat, rows))) => {
-                        for mut row in rows {
-                            let row_name = row
-                                .get("name")
-                                .or_else(|| row.get("bank"))
-                                .and_then(PyJson::as_str)
-                                .unwrap_or("")
-                                .to_string();
-                            let name_crc = row.get("name_crc").and_then(PyJson::as_i64);
-                            let key = (res.scope.clone(), res.tag, row_name, name_crc);
-                            let ordinal = *ordinals.get(&key).unwrap_or(&0);
-                            ordinals.insert(key, ordinal + 1);
-                            row.insert("file".into(), PyJson::Str(file.clone()));
-                            row.insert("scope".into(), scope_json.clone());
-                            row.insert("ordinal".into(), PyJson::Int(ordinal));
-                            geom.get_mut(cat).unwrap().push(PyJson::Obj(row));
+                    Ok(Some(ParsedGeometry::Animations(rows))) => {
+                        for mut r in rows {
+                            let ord = next_ord(r.name.clone(), Some(r.name_crc));
+                            r.file = Some(file.clone());
+                            r.scope = Some(scope_i64.clone());
+                            r.ordinal = Some(ord);
+                            geom.animations.push(r);
+                        }
+                    }
+                    Ok(Some(ParsedGeometry::Collision(rows))) => {
+                        for mut r in rows {
+                            let ord = next_ord(r.name.clone(), None);
+                            r.file = Some(file.clone());
+                            r.scope = Some(scope_i64.clone());
+                            r.ordinal = Some(ord);
+                            geom.collision.push(r);
+                        }
+                    }
+                    Ok(Some(ParsedGeometry::Primitives(rows))) => {
+                        for mut r in rows {
+                            let ord = next_ord(r.name.clone(), None);
+                            r.file = Some(file.clone());
+                            r.scope = Some(scope_i64.clone());
+                            r.ordinal = Some(ord);
+                            geom.primitives.push(r);
+                        }
+                    }
+                    Ok(Some(ParsedGeometry::Routes(rows))) => {
+                        for mut r in rows {
+                            let ord = next_ord(r.name.clone(), None);
+                            r.file = Some(file.clone());
+                            r.scope = Some(scope_i64.clone());
+                            r.ordinal = Some(ord);
+                            geom.routes.push(r);
+                        }
+                    }
+                    Ok(Some(ParsedGeometry::Terrain(rows))) => {
+                        for mut r in rows {
+                            let ord = next_ord(r.name.clone(), None);
+                            r.file = Some(file.clone());
+                            r.scope = Some(scope_i64.clone());
+                            r.ordinal = Some(ord);
+                            geom.terrain.push(r);
+                        }
+                    }
+                    Ok(Some(ParsedGeometry::World(rows))) => {
+                        for mut r in rows {
+                            let ord = next_ord(r.name.clone(), None);
+                            r.file = Some(file.clone());
+                            r.scope = Some(scope_i64.clone());
+                            r.ordinal = Some(ord);
+                            geom.world.push(r);
                         }
                     }
                     Ok(None) => {}
                     Err(exc) => {
-                        errors_out.push(PyJson::obj([
-                            ("file", PyJson::Str(file.clone())),
-                            ("scope", scope_json),
-                            (
-                                "tag",
-                                PyJson::Str(std::str::from_utf8(&res.tag).unwrap().to_string()),
-                            ),
-                            ("offset", PyJson::Int(res.offset as i64)),
-                            ("error", PyJson::Str(exc.to_string())),
-                        ]));
+                        errors_out.push(CensusError::Geometry {
+                            error: exc.to_string(),
+                            file: file.clone(),
+                            offset: res.offset as i64,
+                            scope: scope_i64,
+                            tag: std::str::from_utf8(&res.tag).unwrap().to_string(),
+                        });
                     }
                 }
             }
         }
-        out.insert(
-            "geometry".into(),
-            PyJson::Obj(geom.into_iter().map(|(k, v)| (k, PyJson::Arr(v))).collect()),
-        );
-        out.insert(
-            "unmeasured".into(),
-            PyJson::Arr(
-                [
-                    "mission_dynamic_execution",
-                    "world_animation_chunks",
-                    "animation_full_pose",
-                    "sanm_blends",
-                    "animation_unresolved_names",
-                ]
-                .into_iter()
-                .map(|s| PyJson::Str(s.into()))
-                .collect(),
-            ),
-        );
+        (
+            Some(geometry::animation_registry_digest()),
+            Some(geom),
+            vec![
+                "mission_dynamic_execution".into(),
+                "world_animation_chunks".into(),
+                "animation_full_pose".into(),
+                "sanm_blends".into(),
+                "animation_unresolved_names".into(),
+            ],
+        )
     } else {
-        out.insert(
-            "unmeasured".into(),
-            PyJson::Arr(
-                [
-                    "mission_dynamic_execution",
-                    "geometry",
-                    "animation_root_motion",
-                ]
-                .into_iter()
-                .map(|s| PyJson::Str(s.into()))
-                .collect(),
-            ),
-        );
-    }
-    out.insert("errors".into(), PyJson::Arr(errors_out));
-    Ok(PyJson::Obj(out))
+        (
+            None,
+            None,
+            vec![
+                "mission_dynamic_execution".into(),
+                "geometry".into(),
+                "animation_root_motion".into(),
+            ],
+        )
+    };
+
+    Ok(CensusDoc {
+        animation_registry_sha256,
+        content: content_out,
+        entities: entities_out,
+        errors: errors_out,
+        files: files_out,
+        geometry,
+        missions: missions_out,
+        schema: 1,
+        skies: Some(skies_out),
+        source: SourceInfo {
+            game: game.into(),
+            platform: Some(platform),
+            texture_format_counts: Some(texture_formats),
+        },
+        unmeasured,
+    })
 }
 
 pub fn run(mut args: Vec<String>) -> Result<i32> {
@@ -876,11 +1002,12 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
         Some(v) => PathBuf::from(v),
         None => return usage("--out is required"),
     };
-    let result = match sub.as_str() {
+    let text = match sub.as_str() {
         "scan" => {
             let no_geom = a.flag("--no-geometry");
             let pos = a.positional(1, "INPUT")?;
-            scan(Path::new(&pos[0]), !no_geom)?
+            let doc = scan_doc(Path::new(&pos[0]), !no_geom)?;
+            format!("{}\n", json::to_string(&doc, Style::indent(2).sorted())?)
         }
         "compare" => {
             let pos = a.positional(2, "LEFT RIGHT")?;
@@ -888,7 +1015,10 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
                 std::fs::read_to_string(&pos[0]).with_context(|| format!("reading {}", pos[0]))?;
             let r_txt =
                 std::fs::read_to_string(&pos[1]).with_context(|| format!("reading {}", pos[1]))?;
-            compare(&PyJson::parse(&l_txt)?, &PyJson::parse(&r_txt)?)?
+            let left: CensusDoc = json::from_str(&l_txt)?;
+            let right: CensusDoc = json::from_str(&r_txt)?;
+            let doc = compare_docs(&left, &right)?;
+            format!("{}\n", json::to_string(&doc, Style::indent(2).sorted())?)
         }
         _ => {
             return usage(format!(
@@ -901,7 +1031,6 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let text = format!("{}\n", result.dumps_sorted_indent2()?);
     std::fs::write(&out_path, text.as_bytes())?;
     Ok(0)
 }

@@ -7,7 +7,6 @@ pub mod collision;
 mod extra_tests;
 pub mod geometry;
 pub mod heights;
-pub mod py_json;
 pub mod report;
 pub mod sky;
 pub mod terrain_play;

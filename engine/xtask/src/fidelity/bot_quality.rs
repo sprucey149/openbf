@@ -74,7 +74,7 @@ type CsvTable = (HashMap<String, usize>, Vec<Vec<String>>);
 
 fn read_csv_rows(path: &Path) -> Result<CsvTable> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut lines = util::py_splitlines(&text).into_iter();
+    let mut lines = util::split_lines_all(&text).into_iter();
     let Some(hdr) = lines.next() else {
         return Ok((HashMap::new(), Vec::new()));
     };

@@ -3,16 +3,50 @@
 //!
 //!     cargo xtask gameplay foliage --bf1 SWBFRONT.ELF --bf2 SWBFRNT2.ELF --output foliage-v1.json
 
+use crate::json::{self, Style};
 use crate::util::{usage, Args};
 use crate::version::geometry;
-use crate::version::py_json::PyJson;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const ADDRESSES_BF1: (u32, u32) = (0x5453C8, 0x518948);
 pub const ADDRESSES_BF2: (u32, u32) = (0x636AC8, 0x5FFB20);
 pub const CHECKSUM_RNG: u32 = 0xF1FDBA48;
 pub const CHECKSUM_ATLAS: u32 = 0x000BE48D;
+
+type AtlasPartUv = [[f64; 2]; 4];
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AtlasUvByNumParts {
+    #[serde(rename = "1")]
+    pub one: Vec<AtlasPartUv>,
+    #[serde(rename = "3")]
+    pub three: Vec<AtlasPartUv>,
+    #[serde(rename = "4")]
+    pub four: Vec<AtlasPartUv>,
+    pub default: Vec<AtlasPartUv>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FoliageTable {
+    pub game: String,
+    pub source_sha256: String,
+    pub placement_virtual_address: i64,
+    pub placement_fnv1a32: i64,
+    pub placement_values: Vec<f64>,
+    pub atlas_virtual_address: i64,
+    pub atlas_fnv1a32: i64,
+    pub atlas_source_uv_divisor: i64,
+    pub atlas_uv_by_num_parts: AtlasUvByNumParts,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FoliageDoc {
+    pub schema: i64,
+    pub reference_platform: String,
+    pub tables: Vec<FoliageTable>,
+}
 
 pub fn addresses(game: &str) -> Result<(u32, u32)> {
     match game {
@@ -75,7 +109,22 @@ pub fn elf_bytes(data: &[u8], address: u32, size: usize) -> Result<Vec<u8>> {
     Ok(matches.into_iter().next().unwrap())
 }
 
-pub fn extract(data: &[u8], game: &str) -> Result<PyJson> {
+fn read_atlas_parts(atlas: &[u8], offset: usize, parts: usize) -> Vec<AtlasPartUv> {
+    let mut part_arr = Vec::with_capacity(parts);
+    for p in 0..parts {
+        let mut corners = [[0.0f64; 2]; 4];
+        for (c, corner) in corners.iter_mut().enumerate() {
+            let w_off = offset + (p * 8 + c * 2) * 2;
+            let u = u16::from_le_bytes([atlas[w_off], atlas[w_off + 1]]);
+            let v = u16::from_le_bytes([atlas[w_off + 2], atlas[w_off + 3]]);
+            *corner = [f64::from(u) / 2048.0, f64::from(v) / 2048.0];
+        }
+        part_arr.push(corners);
+    }
+    part_arr
+}
+
+pub fn extract(data: &[u8], game: &str) -> Result<FoliageTable> {
     let (rng_addr, atlas_addr) = addresses(game)?;
     let rng = elf_bytes(data, rng_addr, 1024)?;
     let atlas = elf_bytes(data, atlas_addr, 0x110)?;
@@ -93,61 +142,40 @@ pub fn extract(data: &[u8], game: &str) -> Result<PyJson> {
         if !v.is_finite() {
             bail!("non-finite placement value");
         }
-        values.push(PyJson::Float(f64::from(v)));
+        values.push(f64::from(v));
     }
-    let mut atlases = Vec::new();
-    for (name, offset, parts) in [
-        ("1", 0xD0usize, 4usize),
-        ("3", 0, 3),
-        ("4", 0x90, 4),
-        ("default", 0x30, 6),
-    ] {
-        let mut part_arr = Vec::with_capacity(parts);
-        for p in 0..parts {
-            let mut corner_arr = Vec::with_capacity(4);
-            for c in 0..4 {
-                let w_off = offset + (p * 8 + c * 2) * 2;
-                let u = u16::from_le_bytes([atlas[w_off], atlas[w_off + 1]]);
-                let v = u16::from_le_bytes([atlas[w_off + 2], atlas[w_off + 3]]);
-                corner_arr.push(PyJson::Arr(vec![
-                    PyJson::Float(f64::from(u) / 2048.0),
-                    PyJson::Float(f64::from(v) / 2048.0),
-                ]));
-            }
-            part_arr.push(PyJson::Arr(corner_arr));
-        }
-        atlases.push((name.to_owned(), PyJson::Arr(part_arr)));
-    }
-    Ok(PyJson::obj_ord([
-        ("game", PyJson::Str(game.to_owned())),
-        ("source_sha256", PyJson::Str(geometry::fingerprint(data))),
-        (
-            "placement_virtual_address",
-            PyJson::Int(i64::from(rng_addr)),
-        ),
-        ("placement_fnv1a32", PyJson::Int(i64::from(rng_sum))),
-        ("placement_values", PyJson::Arr(values)),
-        ("atlas_virtual_address", PyJson::Int(i64::from(atlas_addr))),
-        ("atlas_fnv1a32", PyJson::Int(i64::from(atlas_sum))),
-        ("atlas_source_uv_divisor", PyJson::Int(2048)),
-        ("atlas_uv_by_num_parts", PyJson::ObjOrd(atlases)),
-    ]))
+    Ok(FoliageTable {
+        game: game.to_owned(),
+        source_sha256: geometry::fingerprint(data),
+        placement_virtual_address: i64::from(rng_addr),
+        placement_fnv1a32: i64::from(rng_sum),
+        placement_values: values,
+        atlas_virtual_address: i64::from(atlas_addr),
+        atlas_fnv1a32: i64::from(atlas_sum),
+        atlas_source_uv_divisor: 2048,
+        atlas_uv_by_num_parts: AtlasUvByNumParts {
+            one: read_atlas_parts(&atlas, 0xD0, 4),
+            three: read_atlas_parts(&atlas, 0, 3),
+            four: read_atlas_parts(&atlas, 0x90, 4),
+            default: read_atlas_parts(&atlas, 0x30, 6),
+        },
+    })
 }
 
-pub fn generate(bf1: &Path, bf2: &Path) -> Result<PyJson> {
+pub fn generate(bf1: &Path, bf2: &Path) -> Result<FoliageDoc> {
     let row0 = extract(&std::fs::read(bf1)?, "bf1")?;
     let row1 = extract(&std::fs::read(bf2)?, "bf2")?;
-    if row0.get("placement_values") != row1.get("placement_values") {
+    if row0.placement_values != row1.placement_values {
         bail!("BF1/BF2 placement tables differ");
     }
-    if row0.get("atlas_uv_by_num_parts") != row1.get("atlas_uv_by_num_parts") {
+    if row0.atlas_uv_by_num_parts != row1.atlas_uv_by_num_parts {
         bail!("BF1/BF2 atlas tables differ");
     }
-    Ok(PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("reference_platform", PyJson::Str("ps2".into())),
-        ("tables", PyJson::Arr(vec![row0, row1])),
-    ]))
+    Ok(FoliageDoc {
+        schema: 1,
+        reference_platform: "ps2".into(),
+        tables: vec![row0, row1],
+    })
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
@@ -173,7 +201,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let mut text = result.dumps_indent(2)?;
+    let mut text = json::to_string(&result, Style::indent(2))?;
     text.push('\n');
     std::fs::write(&output, text)?;
     Ok(0)

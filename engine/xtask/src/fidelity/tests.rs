@@ -411,8 +411,8 @@ fn human_profile_rounds_play_16_per_side_on_mission_tickets() {
 
 // ---------- test_session_stats.py ----------
 
-fn ss_round() -> Value {
-    serde_json::from_str(
+fn ss_round() -> crate::json::Value {
+    crate::json::Value::parse(
         r#"{
         "schema": 3, "reason": "outcome", "role": "single", "map": "tat2", "mode": "con", "era": "gcw",
         "tier": "normal", "winner_team": 0, "humans_won": true, "humans_team": 0, "humans": [{"unit": 0}],
@@ -464,7 +464,7 @@ fn session_stats_tables_split_heroes_and_who() {
     let rifle = t
         .get("weapons")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .find(|w| w.get("weapon").unwrap().as_str() == Some("all_weap_inf_rifle"))
@@ -473,7 +473,7 @@ fn session_stats_tables_split_heroes_and_who() {
     assert_eq!(rifle.get("kills").unwrap().as_i64(), Some(2));
     assert_close(rifle.get("accuracy").unwrap().as_f64().unwrap(), 0.4, 1e-9);
     assert_eq!(
-        t.get("hero_weapons").unwrap().as_array().unwrap()[0]
+        t.get("hero_weapons").unwrap().as_arr().unwrap()[0]
             .get("weapon")
             .unwrap()
             .as_str(),
@@ -482,14 +482,14 @@ fn session_stats_tables_split_heroes_and_who() {
     assert!(t
         .get("classes")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .any(|c| c.get("hero").unwrap().as_bool() == Some(true)));
     let all_h = t
         .get("factions")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .find(|f| f.get("side").unwrap().as_str() == Some("all"))
@@ -505,7 +505,7 @@ fn session_stats_tables_split_heroes_and_who() {
     let speeder = t
         .get("vehicles")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .find(|v| v.get("vehicle").unwrap().as_str() == Some("all_hover_combatspeeder"))
@@ -514,14 +514,14 @@ fn session_stats_tables_split_heroes_and_who() {
     let tank = t
         .get("vehicles")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .find(|v| v.get("vehicle").unwrap().as_str() == Some("imp_hover_fightertank"))
         .unwrap();
     assert_eq!(tank.get("destroyed").unwrap().as_i64(), Some(1));
-    assert_eq!(t.get("medals_earned").unwrap().as_array().unwrap().len(), 1);
-    let ra = &t.get("round_awards").unwrap().as_array().unwrap()[0];
+    assert_eq!(t.get("medals_earned").unwrap().as_arr().unwrap().len(), 1);
+    let ra = &t.get("round_awards").unwrap().as_arr().unwrap()[0];
     assert_eq!(ra.get("award").unwrap().as_str(), Some("bantha_fodder"));
     assert_eq!(ra.get("who").unwrap().as_str(), Some("bot"));
     assert_eq!(ra.get("won").unwrap().as_i64(), Some(1));
@@ -529,26 +529,29 @@ fn session_stats_tables_split_heroes_and_who() {
 
 #[test]
 fn session_stats_multi_hit_weapons_have_no_accuracy() {
+    use crate::json::Value as JVal;
     let mut r = ss_round();
-    let w = r["players"][1]["weapons"].as_object_mut().unwrap();
-    w.insert(
-        "tur_weap_beam".into(),
-        json!({"shots": 2, "hits": 24, "kills": 1, "estimated_hits": 3, "estimated_kills": 1}),
+    let p1 = match r.get_mut("players").unwrap() {
+        JVal::Arr(a) => &mut a[1],
+        _ => panic!("players array"),
+    };
+    let w = p1.get_mut("weapons").unwrap();
+    w.set(
+        "tur_weap_beam",
+        JVal::parse(r#"{"shots": 2, "hits": 24, "kills": 1, "estimated_hits": 3, "estimated_kills": 1}"#).unwrap(),
     );
-    w.insert(
-        "imp_weap_emitter".into(),
-        json!({"shots": 10, "hits": 4, "multi_hit": true}),
+    w.set(
+        "imp_weap_emitter",
+        JVal::parse(r#"{"shots": 10, "hits": 4, "multi_hit": true}"#).unwrap(),
     );
     w.get_mut("imp_weap_inf_rifle")
         .unwrap()
-        .as_object_mut()
-        .unwrap()
-        .insert("estimated_hits".into(), json!(2));
+        .set("estimated_hits", JVal::Int(2));
     let t = ss::tuning(&[r.clone(), r], false);
-    let by_w: HashMap<&str, &ss::JVal> = t
+    let by_w: HashMap<&str, &JVal> = t
         .get("weapons")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .map(|x| (x.get("weapon").unwrap().as_str().unwrap(), x))
@@ -580,23 +583,18 @@ fn session_stats_multi_hit_weapons_have_no_accuracy() {
 #[test]
 fn session_stats_no_heroes_drops_hero_turns() {
     let t = ss::tuning(&[ss_round()], true);
-    assert!(t
-        .get("hero_weapons")
-        .unwrap()
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert!(t.get("hero_weapons").unwrap().as_arr().unwrap().is_empty());
     assert!(!t
         .get("classes")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .any(|c| c.get("hero").unwrap().as_bool() == Some(true)));
     let all_h = t
         .get("factions")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .find(|f| f.get("side").unwrap().as_str() == Some("all"))
@@ -611,7 +609,7 @@ fn session_stats_no_heroes_drops_hero_turns() {
     assert!(!t
         .get("deaths_by")
         .unwrap()
-        .as_array()
+        .as_arr()
         .unwrap()
         .iter()
         .any(|d| d.get("cause").unwrap().as_str() == Some("enemy_hero")));
@@ -619,13 +617,14 @@ fn session_stats_no_heroes_drops_hero_turns() {
 
 #[test]
 fn session_stats_cli_groups_by_mode_and_skips_headless() {
+    use crate::json::{Style, Value as JVal};
     let d = tempdir().unwrap();
     let r = ss_round();
-    fs::write(d.path().join("a.json"), serde_json::to_string(&r).unwrap()).unwrap();
+    fs::write(d.path().join("a.json"), r.text(Style::compact()).unwrap()).unwrap();
     let mut r2 = r;
-    r2["role"] = json!("headless");
-    r2["seed"] = json!(9);
-    fs::write(d.path().join("b.json"), serde_json::to_string(&r2).unwrap()).unwrap();
+    r2.set("role", JVal::Str("headless".into()));
+    r2.set("seed", JVal::Int(9));
+    fs::write(d.path().join("b.json"), r2.text(Style::compact()).unwrap()).unwrap();
     let res = ss::run_summary(d.path(), true, false, false, false, false, 0);
     let v: Value = serde_json::from_str(&res.stdout).unwrap();
     let groups = v["groups"].as_array().unwrap();
@@ -834,23 +833,6 @@ fn loop_spells_counts_loop_spell() {
 }
 
 // ---------- review fixes: Python number text and grid order ----------
-
-#[test]
-fn py_sum_matches_python_compensated_sum() {
-    // Python 3.12+: sum([0.1] * 10) == 1.0; a plain fold gives 0.9999999999999999.
-    assert_eq!(super::py_sum([0.1; 10]), 1.0);
-    assert_eq!(super::py_sum([]), 0.0);
-}
-
-#[test]
-fn py_float_matches_python_str() {
-    assert_eq!(super::py_float(1.0), "1.0");
-    assert_eq!(super::py_float(0.5), "0.5");
-    assert_eq!(super::py_float(202.5), "202.5");
-    assert_eq!(super::py_float(1e-5), "1e-05");
-    assert_eq!(super::py_float(1e16), "1e+16");
-    assert_eq!(super::py_float(f64::NAN), "nan");
-}
 
 #[test]
 fn calibrate_proxy_spec_keeps_grid_order() {

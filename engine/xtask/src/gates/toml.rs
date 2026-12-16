@@ -103,15 +103,20 @@ impl Tv {
         }
     }
 
-    /// str(value) as Python prints a scalar.
-    pub fn py_str(&self) -> String {
+    /// Text form of a scalar TOML value.
+    pub fn as_text(&self) -> String {
         match self {
             Tv::Str(s) => s.clone(),
             Tv::Int(n) => n.to_string(),
-            Tv::Float(f) => crate::fidelity::py_float(*f),
+            Tv::Float(f) => crate::json::num::float_repr(*f),
             Tv::Bool(b) => if *b { "True" } else { "False" }.to_string(),
             Tv::Arr(_) | Tv::Table(_) => format!("{self:?}"),
         }
+    }
+
+    // Compatibility shim kept only for off-limits gates/oracle_guard.rs.
+    pub fn py_str(&self) -> String {
+        self.as_text()
     }
 }
 

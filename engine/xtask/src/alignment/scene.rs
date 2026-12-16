@@ -2,17 +2,22 @@
 //! BVH (ported from scripts/render_collision_check.py Scene and
 //! scripts/render_scene_surface.py).
 
-use crate::alignment::class_inputs::ClassInputs;
-use crate::alignment::fingerprint::{digest, glb_geometry, read_ron, safe_child, GlbDoc};
-use crate::alignment::model_deps::{model_descriptor, DrawSceneCache, DrawSceneContext};
+use crate::alignment::class_inputs::{ClassInputs, StaticLifetimeProof};
+use crate::alignment::fingerprint::{
+    digest_val, glb_geometry, read_ron_value, safe_child, GlbFile,
+};
+use crate::alignment::gpu_identity::GroupBoundsReceipt;
+use crate::alignment::model_deps::{model_descriptor_typed, DrawSceneCache, DrawSceneContext};
 use crate::alignment::query_frame::Transform3;
 use crate::alignment::surface::{
-    bounds, primitive_distance, primitive_patches, primitive_samples, surface_samples,
-    triangle_patch, Patch, Surface, Tri3, Vec3,
+    bounds, primitive_distance_val, primitive_patches_val, primitive_samples_val, surface_samples,
+    triangle_patch_val, Patch, Surface, Tri3, Vec3,
 };
-use crate::version::py_json::PyJson;
+use crate::alignment::terrain_deps::{to_value, val_is_truthy};
+use crate::json::Value;
 use crate::version::terrain_play::in_polygon;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,7 +27,7 @@ pub(crate) type SurfaceKey = (String, i64, u64);
 
 pub(crate) fn file_key(path: &Path) -> Result<SurfaceKey> {
     let meta = fs::metadata(path)?;
-    let mtime_ns = crate::alignment::pynum::mtime_ns(&meta);
+    let mtime_ns = crate::alignment::fmath_exact::mtime_ns(&meta);
     Ok((path.to_string_lossy().into_owned(), mtime_ns, meta.len()))
 }
 
@@ -83,60 +88,18 @@ pub fn surface_from_triangles(triangles: &[Tri3]) -> Result<Option<Arc<Surface>>
     Ok(Some(Arc::new(Surface::new(&verts, &idx)?)))
 }
 
-pub fn parse_transform(val: &PyJson) -> Result<Transform3> {
-    let rot_arr = val
-        .get("rotation")
-        .and_then(|v| v.as_arr())
-        .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
-    let tr_arr = val
-        .get("translation")
-        .and_then(|v| v.as_arr())
-        .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
-    if rot_arr.len() != 3 || tr_arr.len() != 3 {
-        bail!("invalid collision/placement transform");
-    }
-    let mut rotation = [[0.0_f64; 3]; 3];
-    for c in 0..3 {
-        let col = rot_arr[c]
-            .as_arr()
-            .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
-        if col.len() != 3 {
-            bail!("invalid collision/placement transform");
-        }
-        for r in 0..3 {
-            let v = col[r]
-                .as_f64()
-                .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
-            if !v.is_finite() {
-                bail!("nonfinite collision/placement transform");
-            }
-            rotation[c][r] = v;
-        }
-    }
-    let mut translation = [0.0_f64; 3];
-    for i in 0..3 {
-        let v = tr_arr[i]
-            .as_f64()
-            .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
-        if !v.is_finite() {
-            bail!("nonfinite collision/placement transform");
-        }
-        translation[i] = v;
-    }
-    Ok(Transform3 {
-        rotation,
-        translation,
-    })
+pub fn parse_transform_val(val: &Value) -> Result<Transform3> {
+    Transform3::from_val_finite(val)
 }
 
-pub fn merge_named(
-    primary: &[PyJson],
-    secondary: &[PyJson],
+pub fn merge_named_val(
+    primary: &[Value],
+    secondary: &[Value],
     key: &str,
-) -> BTreeMap<String, PyJson> {
+) -> BTreeMap<String, Value> {
     let mut result = BTreeMap::new();
     for row in primary.iter().chain(secondary.iter()) {
-        if let Some(k) = row.get(key).and_then(|v| v.as_str()) {
+        if let Some(k) = row.get(key).and_then(Value::as_str) {
             result
                 .entry(k.to_ascii_lowercase())
                 .or_insert_with(|| row.clone());
@@ -160,54 +123,83 @@ impl std::fmt::Display for MissingClass {
 
 impl std::error::Error for MissingClass {}
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DoorTrigger {
+    pub position: Value,
+    pub radius: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DoorPrim {
+    pub name: String,
+    pub motion: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DoorPolicy {
+    pub frames: Value,
+    pub triggers: Vec<DoorTrigger>,
+    pub prims: Vec<DoorPrim>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ArmedNode {
+    pub name: String,
+    pub parent: Value,
+    pub bind: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionPolicy {
+    pub base: String,
+    pub collision: Vec<[String; 2]>,
+    pub door: Option<DoorPolicy>,
+    pub armed_nodes: Option<Vec<ArmedNode>>,
+}
+
 #[derive(Clone)]
 pub struct Scene {
     pub assets: PathBuf,
     pub reference_art: bool,
     pub folder: PathBuf,
-    pub doc: PyJson,
-    pub classes: BTreeMap<String, PyJson>,
-    pub geometries: BTreeMap<String, PyJson>,
+    pub doc: Value,
+    pub classes: BTreeMap<String, Value>,
+    pub geometries: BTreeMap<String, Value>,
     pub models: HashMap<String, PathBuf>,
     pub exact_models: HashMap<String, PathBuf>,
-    pub collisions: HashMap<String, (PathBuf, PyJson)>,
-    pub instances: Vec<(InstanceId, PyJson)>,
+    pub collisions: HashMap<String, (PathBuf, Value)>,
+    pub instances: Vec<(InstanceId, Value)>,
     pub instance_index: HashMap<InstanceId, usize>,
     pub layer_names: Vec<String>,
     pub boundary: Vec<Vec<(f64, f64)>>,
     pub raw_class_inputs: Option<ClassInputs>,
     pub draw_cache: DrawSceneCache,
     pub collision_identity_cache: HashMap<String, Option<String>>,
-    pub world_gpu_bounds_cache: HashMap<(String, Vec<String>, Vec<String>), PyJson>,
-    pub contact_group_cache: HashMap<String, PyJson>,
+    pub world_gpu_bounds_cache: HashMap<(String, Vec<String>, Vec<String>), GroupBoundsReceipt>,
+    pub contact_group_cache: HashMap<String, crate::alignment::contact::AbsoluteContactReceipt>,
 }
 
 impl Scene {
     pub fn load(assets: &Path, key: &str, reference_art: bool) -> Result<Self> {
         let folder = assets.join(key);
-        let doc = read_ron(&folder.join("manifest.ron"))?;
+        let doc = read_ron_value(&folder.join("manifest.ron"))?;
         let game = doc
             .get("source_game")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("missing source_game"))?;
         let common_folder = assets.join(format!("common_{game}"));
-        let common = read_ron(&common_folder.join("common.ron"))?;
+        let common = read_ron_value(&common_folder.join("common.ron"))?;
 
-        let classes = merge_named(
-            doc.get("classes").and_then(|v| v.as_arr()).unwrap_or(&[]),
-            common
-                .get("classes")
-                .and_then(|v| v.as_arr())
-                .unwrap_or(&[]),
+        let classes = merge_named_val(
+            doc.get("classes").and_then(Value::as_arr).unwrap_or(&[]),
+            common.get("classes").and_then(Value::as_arr).unwrap_or(&[]),
             "name",
         );
-        let geometries = merge_named(
-            doc.get("geometries")
-                .and_then(|v| v.as_arr())
-                .unwrap_or(&[]),
+        let geometries = merge_named_val(
+            doc.get("geometries").and_then(Value::as_arr).unwrap_or(&[]),
             common
                 .get("geometries")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[]),
             "name",
         );
@@ -231,7 +223,7 @@ impl Scene {
         for (dir, source_doc) in [(&common_folder, &common), (&folder, &doc)] {
             for nv in source_doc
                 .get("models")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
             {
                 if let Some(name) = nv.as_str() {
@@ -245,8 +237,8 @@ impl Scene {
 
         let mut collisions = HashMap::new();
         for (f, d) in [(&folder, &doc), (&common_folder, &common)] {
-            for row in d.get("collision").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-                if let Some(g) = row.get("geometry").and_then(|v| v.as_str()) {
+            for row in d.get("collision").and_then(Value::as_arr).unwrap_or(&[]) {
+                if let Some(g) = row.get("geometry").and_then(Value::as_str) {
                     collisions
                         .entry(g.to_ascii_lowercase())
                         .or_insert_with(|| (f.clone(), row.clone()));
@@ -260,7 +252,7 @@ impl Scene {
         layer_names.push("base".to_string());
         for (idx, inst) in doc
             .get("instances")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
             .enumerate()
@@ -271,7 +263,7 @@ impl Scene {
         }
         for (li, layer) in doc
             .get("layers")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
             .enumerate()
@@ -279,13 +271,13 @@ impl Scene {
             let ordinal = li + 1;
             let lname = layer
                 .get("name")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
             layer_names.push(lname);
             for (idx, inst) in layer
                 .get("instances")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
                 .iter()
                 .enumerate()
@@ -297,19 +289,19 @@ impl Scene {
         }
 
         let mut boundary = Vec::new();
-        for path in doc.get("paths").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-            let pname = path.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        for path in doc.get("paths").and_then(Value::as_arr).unwrap_or(&[]) {
+            let pname = path.get("name").and_then(Value::as_str).unwrap_or("");
             if !pname.to_ascii_lowercase().starts_with("boundary") {
                 continue;
             }
-            let nodes = path.get("nodes").and_then(|v| v.as_arr()).unwrap_or(&[]);
+            let nodes = path.get("nodes").and_then(Value::as_arr).unwrap_or(&[]);
             if nodes.len() < 3 {
                 continue;
             }
             let mut poly = Vec::with_capacity(nodes.len());
             for node in nodes {
                 if let Some(pair) = node.as_arr() {
-                    if let Some(p) = pair.first().and_then(|v| v.as_arr()) {
+                    if let Some(p) = pair.first().and_then(Value::as_arr) {
                         if p.len() >= 3 {
                             if let (Some(x), Some(z)) = (p[0].as_f64(), p[2].as_f64()) {
                                 poly.push((x, z));
@@ -345,11 +337,11 @@ impl Scene {
         })
     }
 
-    pub fn get_instance(&self, id: InstanceId) -> Option<&PyJson> {
+    pub fn get_instance(&self, id: InstanceId) -> Option<&Value> {
         self.instance_index.get(&id).map(|&i| &self.instances[i].1)
     }
 
-    pub fn set_instance(&mut self, id: InstanceId, inst: PyJson) {
+    pub fn set_instance(&mut self, id: InstanceId, inst: Value) {
         if let Some(&idx) = self.instance_index.get(&id) {
             self.instances[idx].1 = inst;
         } else {
@@ -358,7 +350,7 @@ impl Scene {
         }
     }
 
-    pub fn resolve_class(&self, inst: &PyJson) -> Result<&PyJson> {
+    pub fn resolve_class(&self, inst: &Value) -> Result<&Value> {
         let cname = inst
             .get("class")
             .ok_or_else(|| anyhow::Error::new(MissingClass))?
@@ -368,16 +360,16 @@ impl Scene {
         if let Some(c) = cls {
             let bz = c
                 .get("build_zone")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
             let game = self
                 .doc
                 .get("source_game")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("");
             let base = c
                 .get("base")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if let Some(bzn) = bz {
@@ -389,86 +381,67 @@ impl Scene {
         cls.ok_or_else(|| anyhow::anyhow!("unresolved placed class {cname}"))
     }
 
-    pub fn collision_policy(&self, inst: &PyJson) -> Result<PyJson> {
+    pub fn collision_policy_typed(&self, inst: &Value) -> Result<CollisionPolicy> {
         let cls = self.resolve_class(inst)?;
         let base = cls
             .get("base")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        let door = match cls.get("door").filter(|v| !matches!(v, PyJson::Null)) {
-            None => PyJson::Null,
-            Some(d) => {
-                let triggers: Vec<PyJson> = d
-                    .get("triggers")
-                    .and_then(|v| v.as_arr())
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|val| {
-                        PyJson::obj_ord([
-                            (
-                                "position",
-                                val.get("position").cloned().unwrap_or(PyJson::Null),
-                            ),
-                            ("radius", val.get("radius").cloned().unwrap_or(PyJson::Null)),
-                        ])
-                    })
-                    .collect();
-                let prims: Vec<PyJson> = d
-                    .get("prims")
-                    .and_then(|v| v.as_arr())
-                    .unwrap_or(&[])
-                    .iter()
-                    .map(|val| {
-                        let pn = val
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                            .to_ascii_lowercase();
-                        PyJson::obj_ord([
-                            ("name", PyJson::Str(pn)),
-                            ("motion", val.get("motion").cloned().unwrap_or(PyJson::Null)),
-                        ])
-                    })
-                    .collect();
-                PyJson::obj_ord([
-                    ("frames", d.get("frames").cloned().unwrap_or(PyJson::Null)),
-                    ("triggers", PyJson::Arr(triggers)),
-                    ("prims", PyJson::Arr(prims)),
-                ])
+        let door = cls.get("door").filter(|v| !matches!(v, Value::Null)).map(|d| {
+            let triggers = d
+                .get("triggers")
+                .and_then(Value::as_arr)
+                .unwrap_or(&[])
+                .iter()
+                .map(|val| DoorTrigger {
+                    position: val.get("position").cloned().unwrap_or(Value::Null),
+                    radius: val.get("radius").cloned().unwrap_or(Value::Null),
+                })
+                .collect();
+            let prims = d
+                .get("prims")
+                .and_then(Value::as_arr)
+                .unwrap_or(&[])
+                .iter()
+                .map(|val| DoorPrim {
+                    name: val
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_ascii_lowercase(),
+                    motion: val.get("motion").cloned().unwrap_or(Value::Null),
+                })
+                .collect();
+            DoorPolicy {
+                frames: d.get("frames").cloned().unwrap_or(Value::Null),
+                triggers,
+                prims,
             }
-        };
-        let rig = cls.get("turret_rig").filter(|v| !matches!(v, PyJson::Null));
+        });
+        let rig = cls.get("turret_rig").filter(|v| !matches!(v, Value::Null));
         let armed_nodes = match rig {
-            Some(r) if base == "armedbuilding" => {
-                let nodes: Vec<PyJson> = r
-                    .get("nodes")
-                    .and_then(|v| v.as_arr())
+            Some(r) if base == "armedbuilding" => Some(
+                r.get("nodes")
+                    .and_then(Value::as_arr)
                     .unwrap_or(&[])
                     .iter()
-                    .map(|node| {
-                        let nn = node
+                    .map(|node| ArmedNode {
+                        name: node
                             .get("name")
-                            .and_then(|v| v.as_str())
+                            .and_then(Value::as_str)
                             .unwrap_or("")
-                            .to_ascii_lowercase();
-                        PyJson::obj_ord([
-                            ("name", PyJson::Str(nn)),
-                            (
-                                "parent",
-                                node.get("parent").cloned().unwrap_or(PyJson::Null),
-                            ),
-                            ("bind", node.get("bind").cloned().unwrap_or(PyJson::Null)),
-                        ])
+                            .to_ascii_lowercase(),
+                        parent: node.get("parent").cloned().unwrap_or(Value::Null),
+                        bind: node.get("bind").cloned().unwrap_or(Value::Null),
                     })
-                    .collect();
-                PyJson::Arr(nodes)
-            }
-            _ => PyJson::Null,
+                    .collect(),
+            ),
+            _ => None,
         };
-        let coll: Vec<PyJson> = cls
+        let collision = cls
             .get("collision")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
             .filter_map(|pair| {
@@ -478,22 +451,22 @@ impl Scene {
                 }
                 let l = arr[0].as_str().unwrap_or("").to_string();
                 let b = arr[1].as_str().unwrap_or("").to_string();
-                Some(PyJson::Arr(vec![PyJson::Str(l), PyJson::Str(b)]))
+                Some([l, b])
             })
             .collect();
-        Ok(PyJson::obj_ord([
-            ("base", PyJson::Str(base)),
-            ("collision", PyJson::Arr(coll)),
-            ("door", door),
-            ("armed_nodes", armed_nodes),
-        ]))
+        Ok(CollisionPolicy {
+            base,
+            collision,
+            door,
+            armed_nodes,
+        })
     }
 
-    pub fn resolve(&self, inst: &PyJson) -> Result<(Option<String>, Option<PathBuf>)> {
+    pub fn resolve(&self, inst: &Value) -> Result<(Option<String>, Option<PathBuf>)> {
         let cls = self.resolve_class(inst)?;
         let Some(geom) = cls
             .get("geometry")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         else {
             return Ok((None, None));
@@ -503,7 +476,7 @@ impl Scene {
             .geometries
             .get(&geometry)
             .and_then(|g| g.get("model"))
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or(&geometry)
             .to_ascii_lowercase();
         Ok((Some(geometry), self.models.get(&model).cloned()))
@@ -514,45 +487,46 @@ impl Scene {
             let game = self
                 .doc
                 .get("source_game")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("bf1");
             self.raw_class_inputs = Some(ClassInputs::load(&self.assets, &self.folder, game)?);
         }
         Ok(self.raw_class_inputs.as_ref().unwrap())
     }
 
-    pub fn borrow_lifetime(&mut self, inst: &PyJson) -> PyJson {
-        let res: Result<PyJson> = (|| {
+    pub fn borrow_lifetime_typed(&mut self, inst: &Value) -> StaticLifetimeProof {
+        let res: Result<StaticLifetimeProof> = (|| {
             let cls = self.resolve_class(inst)?.clone();
-            if cls.get("door").is_some_and(json_truthy)
-                || cls.get("turret_rig").is_some_and(json_truthy)
+            if cls.get("door").is_some_and(val_is_truthy)
+                || cls.get("turret_rig").is_some_and(val_is_truthy)
             {
-                return Ok(PyJson::obj_ord([
-                    ("eligible", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str("placed model has a moving door or rig".to_string()),
-                    ),
-                ]));
+                return Ok(StaticLifetimeProof {
+                    eligible: false,
+                    reason: "placed model has a moving door or rig".to_string(),
+                    class_inputs_sha256: None,
+                    class_files: None,
+                });
             }
             let c1 = inst
                 .get("class")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
             let c2 = cls
                 .get("name")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_string();
-            self.class_inputs()?.static_lifetime(&[&c1, &c2])
+            self.class_inputs()?.static_lifetime_typed(&[&c1, &c2])
         })();
         match res {
             Ok(v) => v,
-            Err(e) => PyJson::obj_ord([
-                ("eligible", PyJson::Bool(false)),
-                ("reason", PyJson::Str(e.to_string())),
-            ]),
+            Err(e) => StaticLifetimeProof {
+                eligible: false,
+                reason: e.to_string(),
+                class_inputs_sha256: None,
+                class_files: None,
+            },
         }
     }
 
@@ -567,17 +541,17 @@ impl Scene {
     pub fn render_states(
         &self,
         geometry: &str,
-        instance: Option<&PyJson>,
+        instance: Option<&Value>,
     ) -> BTreeMap<String, Vec<Option<PathBuf>>> {
         let g = self.geometries.get(geometry);
         let model = g
             .and_then(|x| x.get("model"))
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or(geometry)
             .to_ascii_lowercase();
         let lowd = g
             .and_then(|x| x.get("lods"))
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .and_then(|arr| {
                 arr.iter().find_map(|item| {
                     let pair = item.as_arr()?;
@@ -598,24 +572,24 @@ impl Scene {
         let far_g = if let Some(inst) = instance {
             let raw_cls = inst
                 .get("class")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .and_then(|c| self.classes.get(&c.to_ascii_lowercase()));
             let raw_geom = raw_cls
                 .and_then(|c| c.get("geometry"))
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
             self.geometries.get(&raw_geom)
         } else {
             g
         };
-        let far_name = far_g.and_then(|x| x.get("far")).and_then(|v| v.as_str());
+        let far_name = far_g.and_then(|x| x.get("far")).and_then(Value::as_str);
         let far = far_name.and_then(|n| self.exact_models.get(n).cloned());
         let near_range = self
             .doc
             .get("lighting")
             .and_then(|l| l.get("near_scene_range"))
-            .is_some_and(|v| !matches!(v, PyJson::Null));
+            .is_some_and(|v| !matches!(v, Value::Null));
         if let Some(far_path) = far {
             if near_range {
                 states.insert(
@@ -627,7 +601,7 @@ impl Scene {
         states
     }
 
-    pub fn lod_switch(&self, inst: &PyJson, geometry: &str) -> Result<Option<String>> {
+    pub fn lod_switch(&self, inst: &Value, geometry: &str) -> Result<Option<String>> {
         let states = self.render_states(geometry, Some(inst));
         let primary = &states["model"];
         if states.values().all(|paths| paths == primary) {
@@ -636,18 +610,13 @@ impl Scene {
         let Some(path) = primary.first().and_then(|p| p.as_ref()) else {
             bail!("LOD switch model missing");
         };
-        let glb = GlbDoc::read(path)?;
+        let glb = GlbFile::read(path)?;
         let mut sphere = None;
-        for mesh in glb
-            .doc
-            .get("meshes")
-            .and_then(|v| v.as_arr())
-            .unwrap_or(&[])
-        {
+        for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
             if let Some(s) = mesh
                 .get("extras")
                 .and_then(|e| e.get("sphere"))
-                .filter(|v| !matches!(v, PyJson::Null))
+                .filter(|v| !matches!(v, Value::Null))
             {
                 sphere = Some(s.clone());
                 break;
@@ -658,47 +627,47 @@ impl Scene {
             None => {
                 let (verts, _) = glb_geometry(path)?;
                 let b = bounds(&verts);
-                PyJson::Arr(vec![
-                    PyJson::Arr(b.into_iter().map(PyJson::Float).collect()),
-                    PyJson::Str("runtime bounds fallback".to_string()),
+                Value::Arr(vec![
+                    Value::Arr(b.into_iter().map(Value::Float).collect()),
+                    Value::Str("runtime bounds fallback".to_string()),
                 ])
             }
         };
         let cls = inst
             .get("class")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .and_then(|c| self.classes.get(&c.to_ascii_lowercase()));
         let lighting = self
             .doc
             .get("lighting")
-            .filter(|v| !matches!(v, PyJson::Null));
-        let sig = digest(&PyJson::obj_ord([
+            .filter(|v| !matches!(v, Value::Null));
+        let sig = digest_val(&Value::obj([
             ("sphere", sphere_val),
             (
                 "near",
                 lighting
                     .and_then(|l| l.get("near_scene_range"))
                     .cloned()
-                    .unwrap_or(PyJson::Null),
+                    .unwrap_or(Value::Null),
             ),
             (
                 "far",
                 lighting
                     .and_then(|l| l.get("far_scene_range"))
                     .cloned()
-                    .unwrap_or(PyJson::Null),
+                    .unwrap_or(Value::Null),
             ),
             (
                 "attach",
                 cls.and_then(|c| c.get("attach"))
                     .cloned()
-                    .unwrap_or(PyJson::Null),
+                    .unwrap_or(Value::Null),
             ),
             (
                 "hardpoints",
                 cls.and_then(|c| c.get("hardpoints"))
                     .cloned()
-                    .unwrap_or(PyJson::Null),
+                    .unwrap_or(Value::Null),
             ),
         ]))?;
         Ok(Some(sig))
@@ -715,40 +684,26 @@ impl Scene {
         };
         let mesh = match collision
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             Some(rel) => {
                 let (verts, idx) = glb_geometry(&safe_child(&folder, rel)?)?;
-                PyJson::Arr(vec![
-                    PyJson::Arr(
-                        verts
-                            .into_iter()
-                            .map(|p| {
-                                PyJson::Arr(vec![
-                                    PyJson::Float(p[0]),
-                                    PyJson::Float(p[1]),
-                                    PyJson::Float(p[2]),
-                                ])
-                            })
-                            .collect(),
-                    ),
-                    PyJson::Arr(idx.into_iter().map(|i| PyJson::Int(i64::from(i))).collect()),
-                ])
+                to_value(&(verts, idx))
             }
-            None => PyJson::Null,
+            None => Value::Null,
         };
-        let shape = PyJson::obj_ord([
+        let shape = Value::obj([
             (
                 "prims",
                 collision
                     .get("prims")
                     .cloned()
-                    .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                    .unwrap_or_else(|| Value::Arr(Vec::new())),
             ),
             ("mesh", mesh),
         ]);
-        let sha = digest(&shape)?;
+        let sha = digest_val(&shape)?;
         self.collision_identity_cache
             .insert(geometry.to_string(), Some(sha.clone()));
         Ok(Some(sha))
@@ -763,10 +718,10 @@ impl Scene {
         let mut any = false;
         for prim in collision
             .get("prims")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            let d = primitive_distance(point, prim)?;
+            let d = primitive_distance_val(point, prim)?;
             if d < best {
                 best = d;
             }
@@ -774,7 +729,7 @@ impl Scene {
         }
         if let Some(rel) = collision
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             let s = load_surface(&safe_child(folder, rel)?)?;
@@ -798,7 +753,7 @@ impl Scene {
         let mut triangles = 0usize;
         if let Some(rel) = collision
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             let s = load_surface(&safe_child(folder, rel)?)?;
@@ -807,10 +762,10 @@ impl Scene {
         }
         for prim in collision
             .get("prims")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            points.extend(primitive_samples(prim)?);
+            points.extend(primitive_samples_val(prim)?);
         }
         Ok((points, triangles))
     }
@@ -823,28 +778,25 @@ impl Scene {
         let mut patches = Vec::new();
         if let Some(rel) = collision
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             let s = load_surface(&safe_child(folder, rel)?)?;
             for (i, &tri) in s.triangles.iter().enumerate() {
-                patches.push(triangle_patch(
+                patches.push(triangle_patch_val(
                     tri,
-                    vec![
-                        PyJson::Str("collision_triangle".to_string()),
-                        PyJson::Int(i as i64),
-                    ],
+                    vec![Value::Str("collision_triangle".to_string()), Value::Int(i as i64)],
                 ));
             }
         }
         for (i, prim) in collision
             .get("prims")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
             .enumerate()
         {
-            patches.extend(primitive_patches(prim, i)?);
+            patches.extend(primitive_patches_val(prim, i)?);
         }
         Ok(patches)
     }
@@ -857,8 +809,8 @@ impl DrawSceneContext for Scene {
     fn folder(&self) -> &Path {
         &self.folder
     }
-    fn doc(&self) -> &PyJson {
-        &self.doc
+    fn doc_value(&self) -> Value {
+        self.doc.clone()
     }
     fn reference_art(&self) -> bool {
         self.reference_art
@@ -866,7 +818,7 @@ impl DrawSceneContext for Scene {
     fn draw_cache_mut(&mut self) -> &mut DrawSceneCache {
         &mut self.draw_cache
     }
-    fn world_instance_consumers(&self, expected: &Path) -> Vec<PyJson> {
+    fn world_instance_consumers_val(&self, expected: &Path) -> Vec<Value> {
         let mut consumers = Vec::new();
         for &(id, ref inst) in &self.instances {
             let Ok((Some(geom), _)) = self.resolve(inst) else {
@@ -879,9 +831,9 @@ impl DrawSceneContext for Scene {
                     .unwrap_or(false)
             });
             if matched {
-                consumers.push(PyJson::Arr(vec![
-                    PyJson::Int(id.0 as i64),
-                    PyJson::Int(id.1 as i64),
+                consumers.push(Value::Arr(vec![
+                    Value::Int(id.0 as i64),
+                    Value::Int(id.1 as i64),
                 ]));
             }
         }
@@ -890,28 +842,7 @@ impl DrawSceneContext for Scene {
 }
 
 pub fn opacity_signature(path: &Path, scene: &mut Scene) -> Result<Option<String>> {
-    let desc = model_descriptor(path, scene)?;
-    Ok(desc
-        .get("opacity_signature")
-        .and_then(|v| v.as_str())
-        .map(str::to_string))
+    Ok(model_descriptor_typed(path, scene)?.opacity_signature)
 }
 
-pub(crate) fn json_truthy(v: &PyJson) -> bool {
-    match v {
-        PyJson::Null => false,
-        PyJson::Bool(b) => *b,
-        PyJson::Int(i) => *i != 0,
-        PyJson::BigInt(s) => s != "0",
-        PyJson::Float(f) => *f != 0.0,
-        PyJson::Str(s) => !s.is_empty(),
-        PyJson::Arr(a) => !a.is_empty(),
-        PyJson::Obj(m) => !m.is_empty(),
-        PyJson::ObjOrd(m) => !m.is_empty(),
-    }
-}
-
-pub use crate::alignment::scene_surface::{
-    camera_descriptor, camera_problems, camera_visibility_certificate, camera_visibility_identical,
-    scene_certificates, SceneSurface,
-};
+pub use crate::alignment::scene_surface::SceneSurface;

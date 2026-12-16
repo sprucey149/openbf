@@ -159,7 +159,7 @@ pub fn lower_median(v: &[i64]) -> Option<i64> {
 pub(super) fn read_lines_lossy(path: &Path) -> Result<Vec<String>> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
-    Ok(util::py_splitlines(&text)
+    Ok(util::split_lines_all(&text)
         .into_iter()
         .map(|s| s.to_string())
         .collect())
@@ -619,7 +619,7 @@ fn local_timestamp() -> String {
         .unwrap_or_else(|| "0000-00-00 00:00".into())
 }
 
-fn py_env_hash(env: &BTreeMap<String, String>) -> String {
+fn env_hash(env: &BTreeMap<String, String>) -> String {
     let mut s = String::from("{");
     for (i, (k, v)) in env.iter().enumerate() {
         if i > 0 {
@@ -796,7 +796,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         }
         let binary_hash = file_hash(&exe)?;
         let exe_real = fs::canonicalize(&exe).unwrap_or_else(|_| exe.clone());
-        let env_hash = py_env_hash(&env);
+        let env_hash = env_hash(&env);
 
         if let Some(parent) = lock_path.parent() {
             fs::create_dir_all(parent)?;

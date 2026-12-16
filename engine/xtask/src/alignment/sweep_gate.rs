@@ -1,16 +1,17 @@
-//! Regression gate tables, validator, and CLI for alignment sweep
-//! (split from sweep.rs; port of scripts/render_alignment_sweep.py).
+//! Regression gate tables, validator, and CLI for alignment sweep.
 
 use crate::alignment::collision_check::REQUIRED_MAPS;
-use crate::alignment::probe::{json_to_vec3, set_field, MARGIN_M};
+use crate::alignment::fmath_exact;
+use crate::alignment::probe::{instrument_sha256, val_to_vec3, MARGIN_M};
 use crate::alignment::scene::Scene;
 use crate::alignment::surface::Vec3;
 use crate::alignment::sweep::{
-    sweep_objects, sweep_terrain, sweep_vehicles, SCENE_WITNESSES, SWEEP_METHOD,
+    sweep_objects, sweep_terrain, sweep_vehicles, SweepTerrainReport, SCENE_WITNESSES, SWEEP_METHOD,
 };
+use crate::json::{self, value::Value, Style};
 use crate::util;
-use crate::version::py_json::PyJson;
 use anyhow::Result;
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -272,21 +273,62 @@ pub const GATE_UNMEASURED: &[((&str, &str, &str), &str)] = &[
     ),
 ];
 
+#[derive(Serialize)]
+struct SweepMapRow {
+    source: String,
+    map: String,
+    objects: Value,
+    terrain: SweepTerrainReport,
+}
+
+#[derive(Serialize)]
+struct SweepGateSection {
+    ceiling_m: f64,
+    slack_m: f64,
+    near_limits: Vec<(String, String, f64)>,
+    map_slack_m: Value,
+    known: Vec<(String, String, String, f64, String)>,
+    unmeasured: Vec<(String, String, String, String)>,
+    problems: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct SweepReport {
+    schema: i64,
+    method: String,
+    margin_m: f64,
+    samples_per_surface: i64,
+    scene_witnesses_per_state: i64,
+    reference: String,
+    instrument_sha256: String,
+    scope: String,
+    coverage: String,
+    cases: Value,
+    maps: Vec<SweepMapRow>,
+    vehicles: Vec<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gate: Option<SweepGateSection>,
+}
+
+fn to_value<T: Serialize>(v: &T) -> Value {
+    Value::parse(&json::to_string(v, Style::compact().allow_nan()).unwrap()).unwrap()
+}
+
 pub fn gate_problems(
-    report: &PyJson,
+    report: &Value,
     ceiling: f64,
     known: &HashMap<(String, String, String), (f64, String)>,
     unmeasured: &HashMap<(String, String, String), String>,
     slack: f64,
 ) -> Vec<String> {
     let mut problems = Vec::new();
-    for row in report.get("maps").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-        let src = row.get("source").and_then(|v| v.as_str()).unwrap_or("");
-        let map = row.get("map").and_then(|v| v.as_str()).unwrap_or("");
-        let objects = row.get("objects").unwrap_or(&PyJson::Null);
+    for row in report.get("maps").and_then(Value::as_arr).unwrap_or(&[]) {
+        let src = row.get("source").and_then(Value::as_str).unwrap_or("");
+        let map = row.get("map").and_then(Value::as_str).unwrap_or("");
+        let objects = row.get("objects").unwrap_or(&Value::Null);
         if let Some(err) = objects
             .get("error")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             problems.push(format!("{src} {map} objects unmeasured: {err}"));
@@ -296,27 +338,27 @@ pub fn gate_problems(
         let mut near_worst: BTreeMap<String, f64> = BTreeMap::new();
         for w in objects
             .get("witnesses")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            let geom = w.get("geometry").and_then(|v| v.as_str()).unwrap_or("");
+            let geom = w.get("geometry").and_then(Value::as_str).unwrap_or("");
             let se = w
                 .get("scene_extra_m")
-                .and_then(|v| v.as_f64())
+                .and_then(Value::as_f64)
                 .unwrap_or(0.0);
             let in_play = w
                 .get("in_playable_boundary")
-                .and_then(|v| v.as_bool())
+                .and_then(Value::as_bool)
                 .unwrap_or(false);
             let buried = w
                 .get("below_all_ps2_terrain")
-                .and_then(|v| v.as_bool())
+                .and_then(Value::as_bool)
                 .unwrap_or(false);
             let ia = w
                 .get("instant_action")
-                .and_then(|v| v.as_bool())
+                .and_then(Value::as_bool)
                 .unwrap_or(true);
-            if w.get("state").and_then(|v| v.as_str()) == Some("model") {
+            if w.get("state").and_then(Value::as_str) == Some("model") {
                 if let Some(&(_, lim)) = GATE_NEAR_LIMITS
                     .iter()
                     .find(|&&((m, g), _)| m == map && g == geom)
@@ -330,7 +372,7 @@ pub fn gate_problems(
                 }
             }
             if se > ceiling && in_play && !buried && ia {
-                let world = w.get("world").and_then(json_to_vec3).unwrap_or([0.0; 3]);
+                let world = w.get("world").and_then(val_to_vec3).unwrap_or([0.0; 3]);
                 let cur = worst.get(geom).map(|&(v, _)| v).unwrap_or(0.0);
                 if se > cur {
                     worst.insert(geom.to_string(), (se, world));
@@ -367,33 +409,33 @@ pub fn gate_problems(
                 _ => {}
             }
         }
-        let side = objects.get("provider_unknown").unwrap_or(&PyJson::Null);
-        let groups: [(&str, &[PyJson]); 3] = [
+        let side = objects.get("provider_unknown").unwrap_or(&Value::Null);
+        let groups: [(&str, &[Value]); 3] = [
             (
                 "placement",
                 objects
                     .get("unknown")
-                    .and_then(|v| v.as_arr())
+                    .and_then(Value::as_arr)
                     .unwrap_or(&[]),
             ),
             (
                 "reference drawing",
                 side.get("reference")
-                    .and_then(|v| v.as_arr())
+                    .and_then(Value::as_arr)
                     .unwrap_or(&[]),
             ),
             (
                 "source drawing",
-                side.get("source").and_then(|v| v.as_arr()).unwrap_or(&[]),
+                side.get("source").and_then(Value::as_arr).unwrap_or(&[]),
             ),
         ];
         for (kind, rows_u) in groups {
             for u in rows_u {
                 let name = u
                     .get("name")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
-                    .or_else(|| u.get("geometry").and_then(|v| v.as_str()))
+                    .or_else(|| u.get("geometry").and_then(Value::as_str))
                     .unwrap_or("");
                 if kind == "placement"
                     && unmeasured.contains_key(&(
@@ -406,26 +448,26 @@ pub fn gate_problems(
                 }
                 let id_str = u
                     .get("identity")
-                    .and_then(|v| v.dumps_compact().ok())
+                    .and_then(|v| json::to_string(v, Style::compact()).ok())
                     .unwrap_or_else(|| "None".to_string());
-                let reason = u.get("reason").and_then(|v| v.as_str()).unwrap_or("");
+                let reason = u.get("reason").and_then(Value::as_str).unwrap_or("");
                 problems.push(format!(
                     "{src} {map} {kind} {name} {id_str} unmeasured: {reason}"
                 ));
             }
         }
-        let terrain = row.get("terrain").unwrap_or(&PyJson::Null);
+        let terrain = row.get("terrain").unwrap_or(&Value::Null);
         if let Some(err) = terrain
             .get("error")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             problems.push(format!("{src} {map} terrain unmeasured: {err}"));
-        } else if let Some(we) = terrain.get("worst_excess_m").and_then(|v| v.as_f64()) {
+        } else if let Some(we) = terrain.get("worst_excess_m").and_then(Value::as_f64) {
             if we > ceiling {
                 let at_s = terrain
                     .get("worst_at")
-                    .and_then(|v| v.dumps_compact().ok())
+                    .and_then(|v| json::to_string(v, Style::compact()).ok())
                     .unwrap_or_else(|| "None".to_string());
                 problems.push(format!("{src} {map} terrain {we:.3} m at {at_s}"));
             }
@@ -538,38 +580,35 @@ pub fn run_sweep(args: Vec<String>) -> Result<i32> {
             .unwrap_or_else(|_| folder.clone())
             .to_string_lossy()
             .into_owned();
-        cases_map.push((name.clone(), PyJson::Str(resolved)));
+        cases_map.push((name.clone(), Value::Str(resolved)));
         for key in &map_list {
             let objects = match (
                 Scene::load(&ref_dir, key, true),
                 Scene::load(folder, key, false),
             ) {
                 (Ok(mut rs), Ok(mut ss)) => match sweep_objects(&mut rs, &mut ss, samples) {
-                    Ok(v) => v,
-                    Err(e) => PyJson::obj_ord([("error", PyJson::Str(e.to_string()))]),
+                    Ok(v) => to_value(&v),
+                    Err(e) => Value::obj([("error", Value::Str(e.to_string()))]),
                 },
-                (Err(e), _) | (_, Err(e)) => {
-                    PyJson::obj_ord([("error", PyJson::Str(e.to_string()))])
-                }
+                (Err(e), _) | (_, Err(e)) => Value::obj([("error", Value::Str(e.to_string()))]),
             };
             let terrain = sweep_terrain(&ref_dir, folder, key);
             let n_wit = objects
                 .get("witnesses")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .map_or(0, |a| a.len());
-            // Python print() of the raw value: 0.0, None, inf.
-            let w_exc = crate::alignment::pynum::py_str(terrain.get("worst_excess_m"));
+            let w_exc = fmath_exact::value_repr(&Value::Float(terrain.worst_excess_m));
             println!("{name} {key} {n_wit} {w_exc}");
-            map_rows.push(PyJson::obj_ord([
-                ("source", PyJson::Str(name.clone())),
-                ("map", PyJson::Str(key.clone())),
-                ("objects", objects),
-                ("terrain", terrain),
-            ]));
+            map_rows.push(SweepMapRow {
+                source: name.clone(),
+                map: key.clone(),
+                objects,
+                terrain,
+            });
         }
         if !no_vehicles {
             for mut v in sweep_vehicles(&ref_dir, folder, samples)? {
-                set_field(&mut v, "source", PyJson::Str(name.clone()));
+                v.set("source", Value::Str(name.clone()));
                 vehicles.push(v);
             }
         }
@@ -579,121 +618,80 @@ pub fn run_sweep(args: Vec<String>) -> Result<i32> {
         .unwrap_or_else(|_| ref_dir.clone())
         .to_string_lossy()
         .into_owned();
-    let mut report = PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("method", PyJson::Str(SWEEP_METHOD.to_string())),
-        ("margin_m", PyJson::Float(MARGIN_M)),
-        ("samples_per_surface", PyJson::Int(samples as i64)),
-        (
-            "scene_witnesses_per_state",
-            PyJson::Int(SCENE_WITNESSES as i64),
-        ),
-        ("reference", PyJson::Str(ref_resolved)),
-        (
-            "instrument_sha256",
-            PyJson::Str(crate::alignment::probe::instrument_sha256(&[
-                include_bytes!("sweep.rs"),
-                include_bytes!("sweep_gate.rs"),
-            ])),
-        ),
-        (
-            "scope",
-            PyJson::Str(
-                if !maps.is_empty() {
-                    "diagnostic map selection"
-                } else {
-                    "all catalog maps"
-                }
-                .to_string(),
-            ),
-        ),
-        (
-            "coverage",
-            PyJson::Str(
-                "sampled; scene composition at rest; no camera, walking-route or all-pose claim"
-                    .to_string(),
-            ),
-        ),
-        ("cases", PyJson::ObjOrd(cases_map)),
-        ("maps", PyJson::Arr(map_rows)),
-        ("vehicles", PyJson::Arr(vehicles)),
-    ]);
+    let mut report = SweepReport {
+        schema: 1,
+        method: SWEEP_METHOD.to_string(),
+        margin_m: MARGIN_M,
+        samples_per_surface: samples as i64,
+        scene_witnesses_per_state: SCENE_WITNESSES as i64,
+        reference: ref_resolved,
+        instrument_sha256: instrument_sha256(&[
+            include_bytes!("sweep.rs"),
+            include_bytes!("sweep_gate.rs"),
+        ]),
+        scope: if !maps.is_empty() {
+            "diagnostic map selection"
+        } else {
+            "all catalog maps"
+        }
+        .to_string(),
+        coverage: "sampled; scene composition at rest; no camera, walking-route or all-pose claim"
+            .to_string(),
+        cases: Value::Obj(cases_map),
+        maps: map_rows,
+        vehicles,
+        gate: None,
+    };
 
     let mut gate_failed = false;
     if gate {
         let known_map = default_gate_known();
         let unm_map = default_gate_unmeasured();
-        let probs = gate_problems(&report, GATE_CEILING_M, &known_map, &unm_map, GATE_SLACK_M);
+        let report_val = to_value(&report);
+        let probs = gate_problems(
+            &report_val,
+            GATE_CEILING_M,
+            &known_map,
+            &unm_map,
+            GATE_SLACK_M,
+        );
         for p in &probs {
             println!("offender: {p}");
         }
         gate_failed = !probs.is_empty();
-        let gate_obj = PyJson::obj_ord([
-            ("ceiling_m", PyJson::Float(GATE_CEILING_M)),
-            ("slack_m", PyJson::Float(GATE_SLACK_M)),
-            (
-                "near_limits",
-                PyJson::Arr(
-                    GATE_NEAR_LIMITS
-                        .iter()
-                        .map(|&((m, g), v)| {
-                            PyJson::Arr(vec![
-                                PyJson::Str(m.to_string()),
-                                PyJson::Str(g.to_string()),
-                                PyJson::Float(v),
-                            ])
-                        })
-                        .collect(),
-                ),
+        report.gate = Some(SweepGateSection {
+            ceiling_m: GATE_CEILING_M,
+            slack_m: GATE_SLACK_M,
+            near_limits: GATE_NEAR_LIMITS
+                .iter()
+                .map(|&((m, g), v)| (m.to_string(), g.to_string(), v))
+                .collect(),
+            map_slack_m: Value::Obj(
+                GATE_MAP_SLACK_M
+                    .iter()
+                    .map(|&(m, s)| (m.to_string(), Value::Float(s)))
+                    .collect(),
             ),
-            (
-                "map_slack_m",
-                PyJson::ObjOrd(
-                    GATE_MAP_SLACK_M
-                        .iter()
-                        .map(|&(m, s)| (m.to_string(), PyJson::Float(s)))
-                        .collect(),
-                ),
-            ),
-            (
-                "known",
-                PyJson::Arr(
-                    GATE_KNOWN
-                        .iter()
-                        .map(|&((s, m, g), (v, r))| {
-                            PyJson::Arr(vec![
-                                PyJson::Str(s.to_string()),
-                                PyJson::Str(m.to_string()),
-                                PyJson::Str(g.to_string()),
-                                PyJson::Float(v),
-                                PyJson::Str(r.to_string()),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "unmeasured",
-                PyJson::Arr(
-                    GATE_UNMEASURED
-                        .iter()
-                        .map(|&((s, m, n), why)| {
-                            PyJson::Arr(vec![
-                                PyJson::Str(s.to_string()),
-                                PyJson::Str(m.to_string()),
-                                PyJson::Str(n.to_string()),
-                                PyJson::Str(why.to_string()),
-                            ])
-                        })
-                        .collect(),
-                ),
-            ),
-            (
-                "problems",
-                PyJson::Arr(probs.into_iter().map(PyJson::Str).collect()),
-            ),
-        ]);
-        set_field(&mut report, "gate", gate_obj);
+            known: GATE_KNOWN
+                .iter()
+                .map(|&((s, m, g), (v, r))| {
+                    (
+                        s.to_string(),
+                        m.to_string(),
+                        g.to_string(),
+                        v,
+                        r.to_string(),
+                    )
+                })
+                .collect(),
+            unmeasured: GATE_UNMEASURED
+                .iter()
+                .map(|&((s, m, n), why)| {
+                    (s.to_string(), m.to_string(), n.to_string(), why.to_string())
+                })
+                .collect(),
+            problems: probs,
+        });
     }
 
     if let Some(p) = out_path.parent() {
@@ -703,7 +701,7 @@ pub fn run_sweep(args: Vec<String>) -> Result<i32> {
     }
     fs::write(
         &out_path,
-        format!("{}\n", report.dumps_indent_allow_nan(1)?),
+        format!("{}\n", json::to_string(&report, Style::indent(1).allow_nan())?),
     )?;
     Ok(i32::from(gate_failed))
 }

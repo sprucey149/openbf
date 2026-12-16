@@ -134,10 +134,6 @@ fn read_text(path: &Path) -> Result<String> {
     Ok(t.replace("\r\n", "\n").replace('\r', "\n"))
 }
 
-fn py_strip(s: &str) -> &str {
-    s.trim_matches(crate::util::py_space)
-}
-
 struct Row {
     name: String,
     files: usize,
@@ -214,13 +210,13 @@ pub fn report(root: &Path, check_map: bool, strict: bool, out: &mut dyn Write) -
     if waiver_path.is_file() {
         let text = read_text(&waiver_path)?;
         for (i, raw) in text.split_inclusive('\n').enumerate() {
-            let line = py_strip(raw.split('#').next().unwrap_or(""));
+            let line = raw.split('#').next().unwrap_or("").trim();
             if line.is_empty() {
                 continue;
             }
             let (path, reason) = line.split_once(' ').unwrap_or((line, ""));
             let path = path.strip_prefix("engine/crates/").unwrap_or(path);
-            let reason = py_strip(reason);
+            let reason = reason.trim();
             if !reason.is_empty() {
                 waivers.insert(path.to_string(), reason.to_string());
             } else {

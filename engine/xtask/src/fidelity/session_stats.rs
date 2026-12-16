@@ -1,8 +1,9 @@
 //! Summarise a folder of playtest session stats round JSON files.
 
+use crate::json::{self, Style, Value};
 use crate::util;
 use anyhow::Result;
-use serde_json::Value;
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
@@ -28,162 +29,19 @@ const SPLIT_FIELDS: &[&str] = &[
 ];
 const SAME_ROUND_S: i64 = 90;
 
-/// Insertion-ordered JSON value matching Python's json.dump(..., indent=1).
-#[derive(Clone, Debug, PartialEq)]
-pub enum JVal {
-    Null,
-    Bool(bool),
-    Int(i64),
-    Float(f64),
-    Str(String),
-    Arr(Vec<JVal>),
-    Obj(Vec<(String, JVal)>),
-}
-
-impl JVal {
-    pub fn get(&self, key: &str) -> Option<&JVal> {
-        match self {
-            JVal::Obj(entries) => entries.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-
-    pub fn as_array(&self) -> Option<&[JVal]> {
-        match self {
-            JVal::Arr(a) => Some(a),
-            _ => None,
-        }
-    }
-
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            JVal::Str(s) => Some(s),
-            _ => None,
-        }
-    }
-
-    pub fn as_i64(&self) -> Option<i64> {
-        match self {
-            JVal::Int(n) => Some(*n),
-            _ => None,
-        }
-    }
-
-    pub fn as_f64(&self) -> Option<f64> {
-        match self {
-            JVal::Int(n) => Some(*n as f64),
-            JVal::Float(f) => Some(*f),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn as_bool(&self) -> Option<bool> {
-        match self {
-            JVal::Bool(b) => Some(*b),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
-    pub fn is_null(&self) -> bool {
-        matches!(self, JVal::Null)
-    }
-
-    fn from_serde(v: &Value) -> Self {
-        match v {
-            Value::Null => JVal::Null,
-            Value::Bool(b) => JVal::Bool(*b),
-            Value::Number(n) => {
-                if let Some(i) = n.as_i64() {
-                    JVal::Int(i)
-                } else if let Some(u) = n.as_u64() {
-                    JVal::Int(u as i64)
-                } else {
-                    JVal::Float(n.as_f64().unwrap_or(0.0))
-                }
-            }
-            Value::String(s) => JVal::Str(s.clone()),
-            Value::Array(a) => JVal::Arr(a.iter().map(Self::from_serde).collect()),
-            Value::Object(m) => JVal::Obj(
-                m.iter()
-                    .map(|(k, v)| (k.clone(), Self::from_serde(v)))
-                    .collect(),
-            ),
-        }
-    }
-
-    fn opt_f64(v: Option<f64>) -> Self {
-        match v {
-            Some(f) => JVal::Float(f),
-            None => JVal::Null,
-        }
-    }
-
-    pub fn dumps_indent1(&self) -> String {
-        let mut out = String::new();
-        self.write(&mut out, 0);
-        out
-    }
-
-    fn write(&self, out: &mut String, depth: usize) {
-        match self {
-            JVal::Null => out.push_str("null"),
-            JVal::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            JVal::Int(n) => out.push_str(&n.to_string()),
-            JVal::Float(f) => out.push_str(&py_float_str(*f)),
-            JVal::Str(s) => write_json_str(out, s),
-            JVal::Arr(items) => {
-                if items.is_empty() {
-                    out.push_str("[]");
-                    return;
-                }
-                out.push('[');
-                for (i, item) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                    for _ in 0..=depth {
-                        out.push(' ');
-                    }
-                    item.write(out, depth + 1);
-                }
-                out.push('\n');
-                for _ in 0..depth {
-                    out.push(' ');
-                }
-                out.push(']');
-            }
-            JVal::Obj(entries) => {
-                if entries.is_empty() {
-                    out.push_str("{}");
-                    return;
-                }
-                out.push('{');
-                for (i, (k, val)) in entries.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                    for _ in 0..=depth {
-                        out.push(' ');
-                    }
-                    write_json_str(out, k);
-                    out.push_str(": ");
-                    val.write(out, depth + 1);
-                }
-                out.push('\n');
-                for _ in 0..depth {
-                    out.push(' ');
-                }
-                out.push('}');
-            }
-        }
+fn opt_f64(v: Option<f64>) -> Value {
+    match v {
+        Some(f) => Value::Float(f),
+        None => Value::Null,
     }
 }
 
-fn obj_set(entries: &mut Vec<(String, JVal)>, key: &str, val: JVal) {
+fn dumps_indent1(v: &Value) -> String {
+    v.text(Style::indent(1).allow_nan())
+        .expect("a session_stats Value always writes")
+}
+
+fn obj_set(entries: &mut Vec<(String, Value)>, key: &str, val: Value) {
     if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == key) {
         *slot = val;
     } else {
@@ -210,11 +68,6 @@ impl Num {
                 Num::Int(a) => *a += i,
                 Num::Float(a) => *a += i as f64,
             }
-        } else if let Some(u) = v.as_u64() {
-            match self {
-                Num::Int(a) => *a += u as i64,
-                Num::Float(a) => *a += u as f64,
-            }
         } else if let Some(f) = v.as_f64() {
             if f == 0.0 {
                 return;
@@ -231,47 +84,43 @@ impl Num {
         }
     }
 
-    fn to_jval(self) -> JVal {
+    fn to_val(self) -> Value {
         match self {
-            Num::Int(i) => JVal::Int(i),
-            Num::Float(f) => JVal::Float(f),
+            Num::Int(i) => Value::Int(i),
+            Num::Float(f) => Value::Float(f),
         }
     }
 }
 
 fn val_str(v: Option<&Value>, default: &str) -> String {
-    v.and_then(|x| x.as_str()).unwrap_or(default).to_string()
+    v.and_then(Value::as_str).unwrap_or(default).to_string()
 }
 
 fn val_i64(v: Option<&Value>) -> Option<i64> {
-    v.and_then(|x| x.as_i64().or_else(|| x.as_u64().map(|u| u as i64)))
+    v.and_then(|x| match x {
+        Value::Int(i) => Some(*i),
+        Value::BigInt(s) => s.parse::<u64>().ok().map(|u| u as i64),
+        _ => None,
+    })
 }
 
 fn val_f64(v: Option<&Value>) -> Option<f64> {
-    v.and_then(|x| x.as_f64())
+    v.and_then(Value::as_f64)
 }
 
 fn val_bool(v: Option<&Value>) -> bool {
-    v.and_then(|x| x.as_bool()).unwrap_or(false)
+    v.and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn py_key_str(v: &Value) -> String {
+fn key_text(v: &Value) -> String {
     match v {
         Value::Null => "None".to_string(),
-        Value::String(s) => s.clone(),
+        Value::Str(s) => s.clone(),
         Value::Bool(b) => if *b { "True" } else { "False" }.to_string(),
-        other => other.to_string(),
-    }
-}
-
-fn jval_key_str(v: &JVal) -> String {
-    match v {
-        JVal::Null => "None".to_string(),
-        JVal::Str(s) => s.clone(),
-        JVal::Bool(b) => if *b { "True" } else { "False" }.to_string(),
-        JVal::Int(n) => n.to_string(),
-        JVal::Float(f) => py_float_str(*f),
-        _ => String::new(),
+        Value::Int(n) => n.to_string(),
+        Value::BigInt(s) => s.clone(),
+        Value::Float(f) => crate::json::num::float_plain(*f),
+        other => other.text(Style::compact().allow_nan()).unwrap_or_default(),
     }
 }
 
@@ -294,7 +143,7 @@ pub fn load(folder: &Path) -> (Vec<Value>, Vec<String>) {
             .to_string();
         match fs::read_to_string(&p)
             .ok()
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|t| Value::parse(&t).ok())
         {
             Some(v) => rounds.push(v),
             None => bad.push(name),
@@ -320,10 +169,10 @@ pub fn dedupe(mut rounds: Vec<Value>) -> Vec<Value> {
         let role = r.get("role").and_then(|v| v.as_str()).unwrap_or("");
         if role == "host" || role == "guest" {
             let key = (
-                r.get("build_id").map(|v| v.to_string()).unwrap_or_default(),
-                r.get("map").map(|v| v.to_string()).unwrap_or_default(),
-                r.get("mode").map(|v| v.to_string()).unwrap_or_default(),
-                r.get("seed").map(|v| v.to_string()).unwrap_or_default(),
+                r.get("build_id").map(key_text).unwrap_or_default(),
+                r.get("map").map(key_text).unwrap_or_default(),
+                r.get("mode").map(key_text).unwrap_or_default(),
+                r.get("seed").map(key_text).unwrap_or_default(),
             );
             let t = val_i64(r.get("started_unix")).unwrap_or(0);
             let list = seen.entry(key).or_default();
@@ -342,18 +191,18 @@ fn mean(xs: &[Option<f64>]) -> Option<f64> {
     if vals.is_empty() {
         None
     } else {
-        Some(super::py_sum(vals.iter().copied()) / vals.len() as f64)
+        Some(crate::json::num::fsum(vals.iter().copied()) / vals.len() as f64)
     }
 }
 
 fn margin(r: &Value) -> f64 {
     let s = r
         .get("final_score")
-        .and_then(|v| v.as_array())
+        .and_then(Value::as_arr)
         .map(|a| {
             [
-                a.first().and_then(|v| v.as_f64()).unwrap_or(0.0),
-                a.get(1).and_then(|v| v.as_f64()).unwrap_or(0.0),
+                a.first().and_then(Value::as_f64).unwrap_or(0.0),
+                a.get(1).and_then(Value::as_f64).unwrap_or(0.0),
             ]
         })
         .unwrap_or([0.0, 0.0]);
@@ -374,10 +223,10 @@ fn who_split(human: bool, team: Option<i64>) -> String {
     }
 }
 
-fn class_split(rounds: &[&Value]) -> Vec<JVal> {
+fn class_split(rounds: &[&Value]) -> Vec<Value> {
     let mut acc: BTreeMap<(String, String), HashMap<&'static str, f64>> = BTreeMap::new();
     for r in rounds {
-        let Some(cts) = r.get("class_totals").and_then(|v| v.as_array()) else {
+        let Some(cts) = r.get("class_totals").and_then(Value::as_arr) else {
             continue;
         };
         for c in cts {
@@ -401,15 +250,15 @@ fn class_split(rounds: &[&Value]) -> Vec<JVal> {
         let kills = *a.get("kills").unwrap_or(&0.0);
         let deaths = *a.get("deaths").unwrap_or(&0.0);
         let mut obj = vec![
-            ("who".into(), JVal::Str(w)),
-            ("kind".into(), JVal::Str(kind)),
+            ("who".into(), Value::Str(w)),
+            ("kind".into(), Value::Str(kind)),
         ];
         for &f in SPLIT_FIELDS {
-            obj.push((f.into(), JVal::Float(*a.get(f).unwrap_or(&0.0))));
+            obj.push((f.into(), Value::Float(*a.get(f).unwrap_or(&0.0))));
         }
         obj.push((
             "kills_per_life".into(),
-            JVal::opt_f64(if lives != 0.0 {
+            opt_f64(if lives != 0.0 {
                 Some(kills / lives)
             } else {
                 None
@@ -417,21 +266,21 @@ fn class_split(rounds: &[&Value]) -> Vec<JVal> {
         ));
         obj.push((
             "deaths_per_life".into(),
-            JVal::opt_f64(if lives != 0.0 {
+            opt_f64(if lives != 0.0 {
                 Some(deaths / lives)
             } else {
                 None
             }),
         ));
-        out.push(JVal::Obj(obj));
+        out.push(Value::Obj(obj));
     }
     out
 }
 
-fn hero_table(rounds: &[&Value]) -> Vec<JVal> {
+fn hero_table(rounds: &[&Value]) -> Vec<Value> {
     struct HAcc {
-        side: JVal,
-        cls: JVal,
+        side: Value,
+        cls: Value,
         who: String,
         lives: i64,
         kills: i64,
@@ -449,7 +298,7 @@ fn hero_table(rounds: &[&Value]) -> Vec<JVal> {
         let Some(lives) = r
             .get("heroes")
             .and_then(|v| v.get("lives"))
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_arr)
         else {
             continue;
         };
@@ -461,10 +310,10 @@ fn hero_table(rounds: &[&Value]) -> Vec<JVal> {
             } else {
                 "bot".to_string()
             };
-            let key = (py_key_str(side_raw), py_key_str(cls_raw), w.clone());
+            let key = (key_text(side_raw), key_text(cls_raw), w.clone());
             let a = acc.entry(key).or_insert_with(|| HAcc {
-                side: JVal::from_serde(side_raw),
-                cls: JVal::from_serde(cls_raw),
+                side: side_raw.clone(),
+                cls: cls_raw.clone(),
                 who: w,
                 lives: 0,
                 kills: 0,
@@ -490,29 +339,29 @@ fn hero_table(rounds: &[&Value]) -> Vec<JVal> {
     }
     let mut out = Vec::new();
     for (_, a) in acc {
-        let ends_obj: Vec<(String, JVal)> =
-            a.ends.into_iter().map(|(k, v)| (k, JVal::Int(v))).collect();
-        out.push(JVal::Obj(vec![
+        let ends_obj: Vec<(String, Value)> =
+            a.ends.into_iter().map(|(k, v)| (k, Value::Int(v))).collect();
+        out.push(Value::Obj(vec![
             ("side".into(), a.side),
             ("class".into(), a.cls),
-            ("who".into(), JVal::Str(a.who)),
-            ("lives".into(), JVal::Int(a.lives)),
-            ("kills".into(), JVal::Int(a.kills)),
-            ("deaths".into(), JVal::Int(a.deaths)),
+            ("who".into(), Value::Str(a.who)),
+            ("lives".into(), Value::Int(a.lives)),
+            ("kills".into(), Value::Int(a.kills)),
+            ("deaths".into(), Value::Int(a.deaths)),
             (
                 "kills_per_life".into(),
-                JVal::Float(a.kills as f64 / a.lives as f64),
+                Value::Float(a.kills as f64 / a.lives as f64),
             ),
-            ("mean_life_s".into(), JVal::opt_f64(mean(&a.life_s))),
-            ("damage_dealt".into(), JVal::Float(a.damage_dealt)),
-            ("damage_taken".into(), JVal::Float(a.damage_taken)),
-            ("ends".into(), JVal::Obj(ends_obj)),
+            ("mean_life_s".into(), opt_f64(mean(&a.life_s))),
+            ("damage_dealt".into(), Value::Float(a.damage_dealt)),
+            ("damage_taken".into(), Value::Float(a.damage_taken)),
+            ("ends".into(), Value::Obj(ends_obj)),
         ]));
     }
     out
 }
 
-pub fn summarise(rounds: &[Value]) -> Vec<JVal> {
+pub fn summarise(rounds: &[Value]) -> Vec<Value> {
     let mut groups: BTreeMap<(String, String, String, String), Vec<&Value>> = BTreeMap::new();
     for r in rounds {
         let key = (
@@ -530,7 +379,7 @@ pub fn summarise(rounds: &[Value]) -> Vec<JVal> {
             .copied()
             .filter(|r| {
                 r.get("humans")
-                    .and_then(|v| v.as_array())
+                    .and_then(Value::as_arr)
                     .is_some_and(|a| !a.is_empty())
             })
             .collect();
@@ -557,40 +406,40 @@ pub fn summarise(rounds: &[Value]) -> Vec<JVal> {
             })
             .collect();
         let margins: Vec<Option<f64>> = rs.iter().map(|r| Some(margin(r))).collect();
-        let score_kinds: Vec<JVal> = rs
+        let score_kinds: Vec<Value> = rs
             .iter()
             .map(|r| val_str(r.get("score_kind"), "?"))
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .map(JVal::Str)
+            .map(Value::Str)
             .collect();
         let durations: Vec<Option<f64>> = rs.iter().map(|r| val_f64(r.get("duration_s"))).collect();
         let mut by: BTreeMap<String, i64> = BTreeMap::new();
         for r in &rs {
             *by.entry(val_str(r.get("decided_by"), "?")).or_insert(0) += 1;
         }
-        let by_obj: Vec<(String, JVal)> = by.into_iter().map(|(k, v)| (k, JVal::Int(v))).collect();
+        let by_obj: Vec<(String, Value)> = by.into_iter().map(|(k, v)| (k, Value::Int(v))).collect();
 
         let mut row = vec![
-            ("map".into(), JVal::Str(m)),
-            ("mode".into(), JVal::Str(mode)),
-            ("era".into(), JVal::Str(era)),
-            ("tier".into(), JVal::Str(tier)),
-            ("rounds".into(), JVal::Int(rs.len() as i64)),
-            ("with_humans".into(), JVal::Int(with_humans.len() as i64)),
-            ("human_win_rate".into(), JVal::opt_f64(mean(&one_side))),
-            ("team0_win_rate".into(), JVal::opt_f64(mean(&decided))),
-            ("mean_margin".into(), JVal::opt_f64(mean(&margins))),
-            ("score_kinds".into(), JVal::Arr(score_kinds)),
-            ("mean_duration_s".into(), JVal::opt_f64(mean(&durations))),
-            ("decided_by".into(), JVal::Obj(by_obj)),
+            ("map".into(), Value::Str(m)),
+            ("mode".into(), Value::Str(mode)),
+            ("era".into(), Value::Str(era)),
+            ("tier".into(), Value::Str(tier)),
+            ("rounds".into(), Value::Int(rs.len() as i64)),
+            ("with_humans".into(), Value::Int(with_humans.len() as i64)),
+            ("human_win_rate".into(), opt_f64(mean(&one_side))),
+            ("team0_win_rate".into(), opt_f64(mean(&decided))),
+            ("mean_margin".into(), opt_f64(mean(&margins))),
+            ("score_kinds".into(), Value::Arr(score_kinds)),
+            ("mean_duration_s".into(), opt_f64(mean(&durations))),
+            ("decided_by".into(), Value::Obj(by_obj)),
         ];
 
         let every: Vec<&Value> = rs
             .iter()
             .flat_map(|r| {
                 r.get("players")
-                    .and_then(|v| v.as_array())
+                    .and_then(Value::as_arr)
                     .into_iter()
                     .flatten()
             })
@@ -609,16 +458,16 @@ pub fn summarise(rounds: &[Value]) -> Vec<JVal> {
                     }
                 })
                 .collect();
-            let mut kobj = vec![("players".into(), JVal::Int(ps.len() as i64))];
+            let mut kobj = vec![("players".into(), Value::Int(ps.len() as i64))];
             for &f in PLAYER_FIELDS {
                 let vals: Vec<Option<f64>> = ps.iter().map(|p| val_f64(p.get(f))).collect();
-                kobj.push((f.into(), JVal::opt_f64(mean(&vals))));
+                kobj.push((f.into(), opt_f64(mean(&vals))));
             }
-            row.push((kind.into(), JVal::Obj(kobj)));
+            row.push((kind.into(), Value::Obj(kobj)));
         }
-        row.push(("class_split".into(), JVal::Arr(class_split(&rs))));
-        row.push(("heroes".into(), JVal::Arr(hero_table(&rs))));
-        out.push(JVal::Obj(row));
+        row.push(("class_split".into(), Value::Arr(class_split(&rs))));
+        row.push(("heroes".into(), Value::Arr(hero_table(&rs))));
+        out.push(Value::Obj(row));
     }
     out
 }
@@ -679,21 +528,21 @@ impl OrdMap {
         self.vals.get(k).copied().unwrap_or(Num::Int(0))
     }
 
-    fn write_into(&self, obj: &mut Vec<(String, JVal)>) {
+    fn write_into(&self, obj: &mut Vec<(String, Value)>) {
         for k in &self.keys {
-            obj_set(obj, k, self.vals[k].to_jval());
+            obj_set(obj, k, self.vals[k].to_val());
         }
     }
 }
 
-fn sub_num(a: Num, b: Num) -> JVal {
+fn sub_num(a: Num, b: Num) -> Value {
     match (a, b) {
-        (Num::Int(x), Num::Int(y)) => JVal::Int(x - y),
-        _ => JVal::Float(a.as_f64() - b.as_f64()),
+        (Num::Int(x), Num::Int(y)) => Value::Int(x - y),
+        _ => Value::Float(a.as_f64() - b.as_f64()),
     }
 }
 
-fn weapon_rows(table: BTreeMap<(String, String, String), (JVal, OrdMap)>) -> Vec<JVal> {
+fn weapon_rows(table: BTreeMap<(String, String, String), (Value, OrdMap)>) -> Vec<Value> {
     let mut rows = Vec::new();
     for ((_, name, k), (side_v, a)) in table {
         let hits = a.get_f64("hits");
@@ -701,40 +550,40 @@ fn weapon_rows(table: BTreeMap<(String, String, String), (JVal, OrdMap)>) -> Vec
         let multi = a.get_f64("multi_hit") != 0.0 || hits > shots;
         let mut obj = vec![
             ("side".into(), side_v),
-            ("weapon".into(), JVal::Str(name)),
-            ("who".into(), JVal::Str(k)),
+            ("weapon".into(), Value::Str(name)),
+            ("who".into(), Value::Str(k)),
         ];
         a.write_into(&mut obj);
-        obj_set(&mut obj, "multi_hit", JVal::Bool(multi));
+        obj_set(&mut obj, "multi_hit", Value::Bool(multi));
         obj_set(
             &mut obj,
             "accuracy",
             if multi {
-                JVal::Null
+                Value::Null
             } else {
-                JVal::opt_f64(ratio(hits, shots))
+                opt_f64(ratio(hits, shots))
             },
         );
         obj_set(
             &mut obj,
             "kills_per_user",
-            JVal::opt_f64(ratio(a.get_f64("kills"), a.get_f64("users"))),
+            opt_f64(ratio(a.get_f64("kills"), a.get_f64("users"))),
         );
-        rows.push(JVal::Obj(obj));
+        rows.push(Value::Obj(obj));
     }
     rows
 }
 
-pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
-    let mut weapons: BTreeMap<(String, String, String), (JVal, OrdMap)> = BTreeMap::new();
-    let mut hero_weapons: BTreeMap<(String, String, String), (JVal, OrdMap)> = BTreeMap::new();
-    let mut classes: BTreeMap<(String, String, String), (JVal, OrdMap, bool)> = BTreeMap::new();
-    let mut factions: BTreeMap<(String, String), (JVal, OrdMap)> = BTreeMap::new();
+pub fn tuning(rounds: &[Value], no_heroes: bool) -> Value {
+    let mut weapons: BTreeMap<(String, String, String), (Value, OrdMap)> = BTreeMap::new();
+    let mut hero_weapons: BTreeMap<(String, String, String), (Value, OrdMap)> = BTreeMap::new();
+    let mut classes: BTreeMap<(String, String, String), (Value, OrdMap, bool)> = BTreeMap::new();
+    let mut factions: BTreeMap<(String, String), (Value, OrdMap)> = BTreeMap::new();
     let mut vehicles: BTreeMap<String, OrdMap> = BTreeMap::new();
     let mut causes: BTreeMap<(String, String), OrdMap> = BTreeMap::new();
     let mut versus: BTreeMap<String, OrdMap> = BTreeMap::new();
     let mut medals: BTreeMap<String, OrdMap> = BTreeMap::new();
-    let mut awards: BTreeMap<String, (JVal, OrdMap)> = BTreeMap::new();
+    let mut awards: BTreeMap<String, (Value, OrdMap)> = BTreeMap::new();
     let mut round_awards: BTreeMap<(String, String), OrdMap> = BTreeMap::new();
 
     let schema3: Vec<&Value> = rounds
@@ -743,11 +592,7 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
         .collect();
 
     for r in &schema3 {
-        let players = r
-            .get("players")
-            .and_then(|v| v.as_array())
-            .map(|a| a.as_slice())
-            .unwrap_or(&[]);
+        let players = r.get("players").and_then(Value::as_arr).unwrap_or(&[]);
         let mut units: HashMap<i64, &Value> = HashMap::new();
         for p in players {
             if let Some(u) = val_i64(p.get("unit")) {
@@ -759,13 +604,13 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
 
         for p in players {
             let side_raw = p.get("side").unwrap_or(&Value::Null);
-            let side_v = JVal::from_serde(side_raw);
-            let side_k = py_key_str(side_raw);
+            let side_v = side_raw.clone();
+            let side_k = key_text(side_raw);
             let k = kind_s3(p).to_string();
 
-            let fold_weapons = |target: &mut BTreeMap<(String, String, String), (JVal, OrdMap)>,
+            let fold_weapons = |target: &mut BTreeMap<(String, String, String), (Value, OrdMap)>,
                                 rows_val: Option<&Value>| {
-                if let Some(map) = rows_val.and_then(|v| v.as_object()) {
+                if let Some(map) = rows_val.and_then(Value::as_obj) {
                     for (name, w) in map {
                         let entry = target
                             .entry((side_k.clone(), name.clone(), k.clone()))
@@ -788,7 +633,7 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
             fold_weapons(&mut weapons, p.get("weapons"));
             fold_weapons(&mut hero_weapons, p.get("hero_weapons"));
 
-            if let Some(bc) = p.get("by_class").and_then(|v| v.as_object()) {
+            if let Some(bc) = p.get("by_class").and_then(Value::as_obj) {
                 for (cls, c) in bc {
                     let is_hero = val_bool(c.get("hero"));
                     if no_heroes && is_hero {
@@ -826,7 +671,7 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
                 played.insert((fkey, team));
             }
 
-            if let Some(vehs) = p.get("vehicles").and_then(|v| v.as_object()) {
+            if let Some(vehs) = p.get("vehicles").and_then(Value::as_obj) {
                 for (vc, v) in vehs {
                     let a = vehicles.entry(vc.clone()).or_insert_with(OrdMap::new);
                     a.add_int("riders", 1);
@@ -837,13 +682,13 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
                     a.add_val("vehicle_damage_dealt", v.get("vehicle_damage_dealt"));
                 }
             }
-            if let Some(vd) = p.get("vehicles_destroyed").and_then(|v| v.as_object()) {
+            if let Some(vd) = p.get("vehicles_destroyed").and_then(Value::as_obj) {
                 for (vc, n) in vd {
                     let a = vehicles.entry(vc.clone()).or_insert_with(OrdMap::new);
                     a.add_val("destroyed", Some(n));
                 }
             }
-            if let Some(db) = p.get("deaths_by").and_then(|v| v.as_object()) {
+            if let Some(db) = p.get("deaths_by").and_then(Value::as_obj) {
                 for (cause, n) in db {
                     if no_heroes && cause == "enemy_hero" {
                         continue;
@@ -861,19 +706,19 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
                 a.add_val("deaths_to_humans", p.get("deaths_to_humans"));
                 a.add_val("deaths_to_bots", p.get("deaths_to_bots"));
             }
-            if let Some(ms) = p.get("medals_earned").and_then(|v| v.as_object()) {
+            if let Some(ms) = p.get("medals_earned").and_then(Value::as_obj) {
                 for (m, n) in ms {
                     let a = medals.entry(m.clone()).or_insert_with(OrdMap::new);
                     a.add_val("earned", Some(n));
                 }
             }
-            if let Some(aa) = p.get("awards_activated").and_then(|v| v.as_array()) {
+            if let Some(aa) = p.get("awards_activated").and_then(Value::as_arr) {
                 for item in aa {
                     let av_raw = item.get("award").unwrap_or(&Value::Null);
-                    let ak = py_key_str(av_raw);
+                    let ak = key_text(av_raw);
                     let entry = awards
                         .entry(ak)
-                        .or_insert_with(|| (JVal::from_serde(av_raw), OrdMap::new()));
+                        .or_insert_with(|| (av_raw.clone(), OrdMap::new()));
                     entry.1.add_int("activated", 1);
                 }
             }
@@ -885,7 +730,7 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
                 entry.1.add_int("won", i64::from(winner == Some(team)));
             }
         }
-        if let Some(raws) = r.get("round_award_winners").and_then(|v| v.as_object()) {
+        if let Some(raws) = r.get("round_award_winners").and_then(Value::as_obj) {
             for (name, wnr) in raws {
                 let who_str = val_i64(wnr.get("unit"))
                     .and_then(|u| units.get(&u).copied())
@@ -904,32 +749,32 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
     for ((_, cls, k), (side_v, a, is_hero)) in classes {
         let mut obj = vec![
             ("side".into(), side_v),
-            ("class".into(), JVal::Str(cls)),
-            ("who".into(), JVal::Str(k)),
+            ("class".into(), Value::Str(cls)),
+            ("who".into(), Value::Str(k)),
         ];
         a.write_into(&mut obj);
-        obj_set(&mut obj, "hero", JVal::Bool(is_hero));
+        obj_set(&mut obj, "hero", Value::Bool(is_hero));
         obj_set(
             &mut obj,
             "kills_per_life",
-            JVal::opt_f64(ratio(a.get_f64("kills"), a.get_f64("lives"))),
+            opt_f64(ratio(a.get_f64("kills"), a.get_f64("lives"))),
         );
         obj_set(
             &mut obj,
             "kills_per_min",
-            JVal::opt_f64(ratio(a.get_f64("kills"), a.get_f64("alive_s") / 60.0)),
+            opt_f64(ratio(a.get_f64("kills"), a.get_f64("alive_s") / 60.0)),
         );
-        class_rows.push(JVal::Obj(obj));
+        class_rows.push(Value::Obj(obj));
     }
 
     let mut frows = Vec::new();
     for ((_, k), (side_v, a)) in factions {
-        let mut obj = vec![("side".into(), side_v), ("who".into(), JVal::Str(k))];
+        let mut obj = vec![("side".into(), side_v), ("who".into(), Value::Str(k))];
         a.write_into(&mut obj);
         obj_set(
             &mut obj,
             "win_rate",
-            JVal::opt_f64(ratio(a.get_f64("won"), a.get_f64("rounds"))),
+            opt_f64(ratio(a.get_f64("won"), a.get_f64("rounds"))),
         );
         if no_heroes {
             obj_set(
@@ -963,194 +808,198 @@ pub fn tuning(rounds: &[Value], no_heroes: bool) -> JVal {
             .find(|(k, _)| k == "deaths")
             .and_then(|(_, v)| v.as_f64())
             .unwrap_or(0.0);
-        obj_set(&mut obj, "kd", JVal::opt_f64(ratio(kills, deaths)));
-        frows.push(JVal::Obj(obj));
+        obj_set(&mut obj, "kd", opt_f64(ratio(kills, deaths)));
+        frows.push(Value::Obj(obj));
     }
 
     let mut vrows = Vec::new();
     for (vc, a) in vehicles {
-        let mut obj = vec![("vehicle".into(), JVal::Str(vc))];
+        let mut obj = vec![("vehicle".into(), Value::Str(vc))];
         a.write_into(&mut obj);
         obj_set(
             &mut obj,
             "kills_per_min",
-            JVal::opt_f64(ratio(a.get_f64("kills"), a.get_f64("time_s") / 60.0)),
+            opt_f64(ratio(a.get_f64("kills"), a.get_f64("time_s") / 60.0)),
         );
-        vrows.push(JVal::Obj(obj));
+        vrows.push(Value::Obj(obj));
     }
 
     let mut drows = Vec::new();
     for ((k, cause), a) in causes {
         let mut obj = vec![
-            ("who".into(), JVal::Str(k)),
-            ("cause".into(), JVal::Str(cause)),
+            ("who".into(), Value::Str(k)),
+            ("cause".into(), Value::Str(cause)),
         ];
         a.write_into(&mut obj);
-        drows.push(JVal::Obj(obj));
+        drows.push(Value::Obj(obj));
     }
 
     let mut vsrows = Vec::new();
     for (k, a) in versus {
-        let mut obj = vec![("who".into(), JVal::Str(k))];
+        let mut obj = vec![("who".into(), Value::Str(k))];
         a.write_into(&mut obj);
-        vsrows.push(JVal::Obj(obj));
+        vsrows.push(Value::Obj(obj));
     }
 
     let mut mrows = Vec::new();
     for (m, a) in medals {
-        let mut obj = vec![("medal".into(), JVal::Str(m))];
+        let mut obj = vec![("medal".into(), Value::Str(m))];
         a.write_into(&mut obj);
-        mrows.push(JVal::Obj(obj));
+        mrows.push(Value::Obj(obj));
     }
 
     let mut arows = Vec::new();
     for (_, (av, a)) in awards {
         let mut obj = vec![("award".into(), av)];
         a.write_into(&mut obj);
-        arows.push(JVal::Obj(obj));
+        arows.push(Value::Obj(obj));
     }
 
     let mut rarows = Vec::new();
     for ((n, k), a) in round_awards {
-        let mut obj = vec![("award".into(), JVal::Str(n)), ("who".into(), JVal::Str(k))];
+        let mut obj = vec![
+            ("award".into(), Value::Str(n)),
+            ("who".into(), Value::Str(k)),
+        ];
         a.write_into(&mut obj);
-        rarows.push(JVal::Obj(obj));
+        rarows.push(Value::Obj(obj));
     }
 
-    JVal::Obj(vec![
-        ("rounds".into(), JVal::Int(schema3.len() as i64)),
-        ("weapons".into(), JVal::Arr(weapon_rows(weapons))),
+    Value::Obj(vec![
+        ("rounds".into(), Value::Int(schema3.len() as i64)),
+        ("weapons".into(), Value::Arr(weapon_rows(weapons))),
         (
             "hero_weapons".into(),
-            JVal::Arr(if no_heroes {
+            Value::Arr(if no_heroes {
                 Vec::new()
             } else {
                 weapon_rows(hero_weapons)
             }),
         ),
-        ("classes".into(), JVal::Arr(class_rows)),
-        ("factions".into(), JVal::Arr(frows)),
-        ("vehicles".into(), JVal::Arr(vrows)),
-        ("deaths_by".into(), JVal::Arr(drows)),
-        ("versus".into(), JVal::Arr(vsrows)),
-        ("medals_earned".into(), JVal::Arr(mrows)),
-        ("awards_activated".into(), JVal::Arr(arows)),
-        ("round_awards".into(), JVal::Arr(rarows)),
+        ("classes".into(), Value::Arr(class_rows)),
+        ("factions".into(), Value::Arr(frows)),
+        ("vehicles".into(), Value::Arr(vrows)),
+        ("deaths_by".into(), Value::Arr(drows)),
+        ("versus".into(), Value::Arr(vsrows)),
+        ("medals_earned".into(), Value::Arr(mrows)),
+        ("awards_activated".into(), Value::Arr(arows)),
+        ("round_awards".into(), Value::Arr(rarows)),
     ])
 }
 
-fn fmt_jval(v: Option<&JVal>, digits: usize) -> String {
+fn fmt_val(v: Option<&Value>, digits: usize) -> String {
     match v {
-        None | Some(JVal::Null) => "-".to_string(),
-        Some(JVal::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
-        Some(JVal::Int(i)) => i.to_string(),
-        Some(JVal::Float(f)) => format!("{f:.*}", digits),
-        Some(JVal::Str(s)) => s.clone(),
-        Some(other) => other.dumps_indent1(),
+        None | Some(Value::Null) => "-".to_string(),
+        Some(Value::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
+        Some(Value::Int(i)) => i.to_string(),
+        Some(Value::BigInt(s)) => s.clone(),
+        Some(Value::Float(f)) => format!("{f:.*}", digits),
+        Some(Value::Str(s)) => s.clone(),
+        Some(other) => dumps_indent1(other),
     }
 }
 
-fn py_dict_repr(entries: &[(String, JVal)]) -> String {
+fn dict_repr(entries: &[(String, Value)]) -> String {
     let items: Vec<String> = entries
         .iter()
-        .map(|(k, v)| format!("{}: {}", util::py_repr(k), fmt_jval(Some(v), 2)))
+        .map(|(k, v)| format!("{}: {}", util::quote_repr(k), fmt_val(Some(v), 2)))
         .collect();
     format!("{{{}}}", items.join(", "))
 }
 
-fn format_table(rows: &[JVal]) -> String {
+fn format_table(rows: &[Value]) -> String {
     let mut out = String::new();
     for r in rows {
         let sk: Vec<&str> = r
             .get("score_kinds")
-            .and_then(|v| v.as_array())
-            .map(|a| a.iter().filter_map(|x| x.as_str()).collect())
+            .and_then(Value::as_arr)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         let db = match r.get("decided_by") {
-            Some(JVal::Obj(entries)) => py_dict_repr(entries),
+            Some(Value::Obj(entries)) => dict_repr(entries),
             _ => "{}".to_string(),
         };
         out.push_str(&format!(
             "{}  {}  {}  {}: {} rounds ({} with humans), score {}, decided {db}\n",
-            r.get("map").and_then(|v| v.as_str()).unwrap_or("?"),
-            r.get("mode").and_then(|v| v.as_str()).unwrap_or("?"),
-            r.get("era").and_then(|v| v.as_str()).unwrap_or("?"),
-            r.get("tier").and_then(|v| v.as_str()).unwrap_or("?"),
-            r.get("rounds").and_then(|v| v.as_i64()).unwrap_or(0),
-            r.get("with_humans").and_then(|v| v.as_i64()).unwrap_or(0),
+            r.get("map").and_then(Value::as_str).unwrap_or("?"),
+            r.get("mode").and_then(Value::as_str).unwrap_or("?"),
+            r.get("era").and_then(Value::as_str).unwrap_or("?"),
+            r.get("tier").and_then(Value::as_str).unwrap_or("?"),
+            r.get("rounds").and_then(Value::as_i64).unwrap_or(0),
+            r.get("with_humans").and_then(Value::as_i64).unwrap_or(0),
             sk.join("/")
         ));
         out.push_str(&format!(
             "  humans won {}  team0 won {}  margin {}  duration {} s\n",
-            fmt_jval(r.get("human_win_rate"), 2),
-            fmt_jval(r.get("team0_win_rate"), 2),
-            fmt_jval(r.get("mean_margin"), 1),
-            fmt_jval(r.get("mean_duration_s"), 0)
+            fmt_val(r.get("human_win_rate"), 2),
+            fmt_val(r.get("team0_win_rate"), 2),
+            fmt_val(r.get("mean_margin"), 1),
+            fmt_val(r.get("mean_duration_s"), 0)
         ));
         for kind in ["human", "bot", "native"] {
             let Some(k) = r.get(kind) else {
                 continue;
             };
-            let n = k.get("players").and_then(|v| v.as_i64()).unwrap_or(0);
+            let n = k.get("players").and_then(Value::as_i64).unwrap_or(0);
             if n == 0 {
                 continue;
             }
             let fields: Vec<String> = PLAYER_FIELDS
                 .iter()
-                .map(|&f| format!("{f} {}", fmt_jval(k.get(f), 2)))
+                .map(|&f| format!("{f} {}", fmt_val(k.get(f), 2)))
                 .collect();
             out.push_str(&format!("  {kind:<5} n={n:<4} {}\n", fields.join("  ")));
         }
-        if let Some(cs) = r.get("class_split").and_then(|v| v.as_array()) {
+        if let Some(cs) = r.get("class_split").and_then(Value::as_arr) {
             if !cs.is_empty() {
                 out.push_str("  per class kind (schema 2):\n");
                 for c in cs {
                     let lives = format!(
                         "{:.0}",
-                        c.get("lives").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                        c.get("lives").and_then(Value::as_f64).unwrap_or(0.0)
                     );
                     let kills = format!(
                         "{:.0}",
-                        c.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                        c.get("kills").and_then(Value::as_f64).unwrap_or(0.0)
                     );
                     let deaths = format!(
                         "{:.0}",
-                        c.get("deaths").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                        c.get("deaths").and_then(Value::as_f64).unwrap_or(0.0)
                     );
                     out.push_str(&format!(
                         "    {:<10} {:<6} lives {lives:<5} kills {kills:<5} deaths {deaths:<5} k/life {}  d/life {}  dealt {}\n",
-                        c.get("who").and_then(|v| v.as_str()).unwrap_or(""),
-                        c.get("kind").and_then(|v| v.as_str()).unwrap_or(""),
-                        fmt_jval(c.get("kills_per_life"), 2),
-                        fmt_jval(c.get("deaths_per_life"), 2),
-                        fmt_jval(c.get("damage_dealt"), 0)
+                        c.get("who").and_then(Value::as_str).unwrap_or(""),
+                        c.get("kind").and_then(Value::as_str).unwrap_or(""),
+                        fmt_val(c.get("kills_per_life"), 2),
+                        fmt_val(c.get("deaths_per_life"), 2),
+                        fmt_val(c.get("damage_dealt"), 0)
                     ));
                 }
             }
         }
-        if let Some(hs) = r.get("heroes").and_then(|v| v.as_array()) {
+        if let Some(hs) = r.get("heroes").and_then(Value::as_arr) {
             if !hs.is_empty() {
                 out.push_str("  heroes:\n");
                 for h in hs {
                     let ends: Vec<String> = match h.get("ends") {
-                        Some(JVal::Obj(entries)) => entries
+                        Some(Value::Obj(entries)) => entries
                             .iter()
-                            .map(|(k, v)| format!("{k} {}", fmt_jval(Some(v), 2)))
+                            .map(|(k, v)| format!("{k} {}", fmt_val(Some(v), 2)))
                             .collect(),
                         _ => Vec::new(),
                     };
                     out.push_str(&format!(
                         "    {} {} {:<5} lives {} kills {} deaths {} k/life {} life {} s  dealt {} taken {}  ends: {}\n",
-                        jval_key_str(h.get("side").unwrap_or(&JVal::Null)),
-                        jval_key_str(h.get("class").unwrap_or(&JVal::Null)),
-                        h.get("who").and_then(|v| v.as_str()).unwrap_or(""),
-                        h.get("lives").and_then(|v| v.as_i64()).unwrap_or(0),
-                        h.get("kills").and_then(|v| v.as_i64()).unwrap_or(0),
-                        h.get("deaths").and_then(|v| v.as_i64()).unwrap_or(0),
-                        fmt_jval(h.get("kills_per_life"), 2),
-                        fmt_jval(h.get("mean_life_s"), 0),
-                        fmt_jval(h.get("damage_dealt"), 0),
-                        fmt_jval(h.get("damage_taken"), 0),
+                        key_text(h.get("side").unwrap_or(&Value::Null)),
+                        key_text(h.get("class").unwrap_or(&Value::Null)),
+                        h.get("who").and_then(Value::as_str).unwrap_or(""),
+                        h.get("lives").and_then(Value::as_i64).unwrap_or(0),
+                        h.get("kills").and_then(Value::as_i64).unwrap_or(0),
+                        h.get("deaths").and_then(Value::as_i64).unwrap_or(0),
+                        fmt_val(h.get("kills_per_life"), 2),
+                        fmt_val(h.get("mean_life_s"), 0),
+                        fmt_val(h.get("damage_dealt"), 0),
+                        fmt_val(h.get("damage_taken"), 0),
                         ends.join(" ")
                     ));
                 }
@@ -1160,13 +1009,13 @@ fn format_table(rows: &[JVal]) -> String {
     out
 }
 
-fn format_tuning(t: &JVal, top: usize) -> String {
-    let rounds = t.get("rounds").and_then(|v| v.as_i64()).unwrap_or(0);
+fn format_tuning(t: &Value, top: usize) -> String {
+    let rounds = t.get("rounds").and_then(Value::as_i64).unwrap_or(0);
     if rounds == 0 {
         return String::new();
     }
     let mut out = format!("\ntuning tables over {rounds} schema-3 rounds (all groups):\n");
-    let mut emit = |title: &str, rows: &[JVal], cols: &[&str]| {
+    let mut emit = |title: &str, rows: &[Value], cols: &[&str]| {
         if rows.is_empty() {
             return;
         }
@@ -1179,27 +1028,27 @@ fn format_tuning(t: &JVal, top: usize) -> String {
         for r in slice {
             let parts: Vec<String> = cols
                 .iter()
-                .map(|&c| format!("{c} {}", fmt_jval(r.get(c), 2)))
+                .map(|&c| format!("{c} {}", fmt_val(r.get(c), 2)))
                 .collect();
             out.push_str("    ");
             out.push_str(&parts.join("  "));
             out.push('\n');
         }
     };
-    let by_kills = |key: &str| -> Vec<JVal> {
+    let by_kills = |key: &str| -> Vec<Value> {
         let mut v = t
             .get(key)
-            .and_then(|x| x.as_array())
+            .and_then(Value::as_arr)
             .map(|a| a.to_vec())
             .unwrap_or_default();
         v.sort_by(|a, b| {
-            let ka = a.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let kb = b.get("kills").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let ka = a.get("kills").and_then(Value::as_f64).unwrap_or(0.0);
+            let kb = b.get("kills").and_then(Value::as_f64).unwrap_or(0.0);
             kb.total_cmp(&ka)
         });
         v
     };
-    let arr = |key: &str| -> &[JVal] { t.get(key).and_then(|x| x.as_array()).unwrap_or(&[]) };
+    let arr = |key: &str| -> &[Value] { t.get(key).and_then(Value::as_arr).unwrap_or(&[]) };
     let wcols = &[
         "side",
         "weapon",
@@ -1293,24 +1142,22 @@ fn format_hero_lives(rounds: &[Value]) -> Vec<String> {
         let Some(lives) = r
             .get("heroes")
             .and_then(|v| v.get("lives"))
-            .and_then(|v| v.as_array())
+            .and_then(Value::as_arr)
         else {
             continue;
         };
         for h in lives {
             let mut killer = String::new();
-            if let Some(by) = h.get("killed_by").and_then(|v| v.as_object()) {
-                if !by.is_empty() {
-                    let who = if val_bool(by.get("human")) {
-                        "human"
-                    } else {
-                        "bot"
-                    };
-                    let cls = val_str(by.get("class"), "?");
-                    killer = format!(" by {who} {cls}");
-                    if val_bool(by.get("hero")) {
-                        killer.push_str(" (hero)");
-                    }
+            if let Some(by) = h.get("killed_by").filter(|v| v.as_obj().is_some_and(|o| !o.is_empty())) {
+                let who = if val_bool(by.get("human")) {
+                    "human"
+                } else {
+                    "bot"
+                };
+                let cls = val_str(by.get("class"), "?");
+                killer = format!(" by {who} {cls}");
+                if val_bool(by.get("hero")) {
+                    killer.push_str(" (hero)");
                 }
             }
             let tick_s = |k: &str| -> String {
@@ -1331,53 +1178,21 @@ fn format_hero_lives(rounds: &[Value]) -> Vec<String> {
                 "{} {} {} {} {} unit {}: unlocked {} s offered {} s accepted {} s, {}-{} s, kills {} dealt {dealt_s} taken {taken_s}, {}{killer}",
                 val_str(r.get("map"), "?"),
                 val_str(r.get("started_utc"), ""),
-                py_key_str(h.get("side").unwrap_or(&Value::Null)),
-                py_key_str(h.get("class").unwrap_or(&Value::Null)),
+                key_text(h.get("side").unwrap_or(&Value::Null)),
+                key_text(h.get("class").unwrap_or(&Value::Null)),
                 if val_bool(h.get("human")) { "human" } else { "bot" },
-                py_key_str(h.get("unit").unwrap_or(&Value::Null)),
+                key_text(h.get("unit").unwrap_or(&Value::Null)),
                 tick_s("unlocked_tick"),
                 tick_s("offered_tick"),
                 tick_s("accepted_tick"),
                 tick_s("spawn_tick"),
                 tick_s("end_tick"),
-                py_key_str(h.get("kills").unwrap_or(&Value::Null)),
-                py_key_str(h.get("end").unwrap_or(&Value::Null)),
+                key_text(h.get("kills").unwrap_or(&Value::Null)),
+                key_text(h.get("end").unwrap_or(&Value::Null)),
             ));
         }
     }
     out
-}
-
-fn py_float_str(f: f64) -> String {
-    let s = format!("{f}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        format!("{s}.0")
-    } else {
-        s
-    }
-}
-
-fn write_json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            c => {
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    out.push_str(&format!("\\u{u:04x}"));
-                }
-            }
-        }
-    }
-    out.push('"');
 }
 
 pub struct RunResult {
@@ -1406,11 +1221,19 @@ pub fn run_summary(
     let tables = tuning(&rounds, no_heroes);
     let mut stdout = String::new();
     if as_json {
-        let root = JVal::Obj(vec![
-            ("groups".into(), JVal::Arr(rows)),
-            ("tuning".into(), tables),
-        ]);
-        stdout.push_str(&root.dumps_indent1());
+        #[derive(Serialize)]
+        struct SessionStatsRoot<'a> {
+            groups: &'a [Value],
+            tuning: &'a Value,
+        }
+        let root = SessionStatsRoot {
+            groups: &rows,
+            tuning: &tables,
+        };
+        stdout.push_str(
+            &json::to_string(&root, Style::indent(1).allow_nan())
+                .expect("session_stats root always writes"),
+        );
         stdout.push('\n');
     } else {
         if rows.is_empty() {

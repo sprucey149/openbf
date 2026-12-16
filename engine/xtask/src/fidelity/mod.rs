@@ -19,51 +19,6 @@ mod tests;
 use crate::util;
 use anyhow::Result;
 
-/// Float sum as Python 3.12+ sum() does it (Neumaier compensation), so
-/// means print the same last digit as the old Python tools.
-pub fn py_sum<I: IntoIterator<Item = f64>>(xs: I) -> f64 {
-    let (mut s, mut c) = (0.0f64, 0.0f64);
-    for x in xs {
-        let t = s + x;
-        if s.abs() >= x.abs() {
-            c += (s - t) + x;
-        } else {
-            c += (x - t) + s;
-        }
-        s = t;
-    }
-    if c != 0.0 && c.is_finite() {
-        s += c;
-    }
-    s
-}
-
-/// A float as Python str() / repr() prints it (csv rows, f-strings).
-pub fn py_float(f: f64) -> String {
-    if f.is_nan() {
-        return "nan".into();
-    }
-    if f.is_infinite() {
-        return if f > 0.0 { "inf" } else { "-inf" }.into();
-    }
-    if f == 0.0 {
-        return if f.is_sign_negative() { "-0.0" } else { "0.0" }.into();
-    }
-    let sci = format!("{f:e}");
-    let (mant, exp) = sci.split_once('e').unwrap_or((&sci, "0"));
-    let exp: i32 = exp.parse().unwrap_or(0);
-    if !(-4..16).contains(&exp) {
-        let sign = if exp < 0 { '-' } else { '+' };
-        return format!("{mant}e{sign}{:02}", exp.abs());
-    }
-    let s = format!("{f}");
-    if s.contains('.') {
-        s
-    } else {
-        format!("{s}.0")
-    }
-}
-
 pub const HELP: &str = "\
 fidelity sweep-seeds [args]                       run multi-seed bot sweeps and report/check
 fidelity bot-quality [args]                       analyse bot sample CSVs and PS2 reference
@@ -75,6 +30,19 @@ fidelity calibrate-match-length [args]            measure and refit Instant Acti
 fidelity human-profile <subcmd> [args]            analyse human play logs and bot proxies
 fidelity perf-matrix <run|table|compare> [args]   run and compare detailed perf benchmarks
 fidelity session-stats [paths...] [args]          summarise playtest session round JSONs";
+
+pub(crate) fn median(mut vals: Vec<f64>) -> f64 {
+    if vals.is_empty() {
+        return f64::NAN;
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let n = vals.len();
+    if n % 2 == 1 {
+        vals[n / 2]
+    } else {
+        (vals[n / 2 - 1] + vals[n / 2]) / 2.0
+    }
+}
 
 pub fn run(mut args: Vec<String>) -> Result<i32> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help" | "help") {

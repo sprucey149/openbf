@@ -538,13 +538,13 @@ pub fn vulkan_devices() -> Option<Vec<String>> {
 /// (present, line): is the goldens' GPU among the devices? None = cannot tell.
 pub fn adapter_check(devs: Option<&[String]>, want_env: Option<&str>) -> (bool, String) {
     let want = want_env.filter(|w| !w.is_empty()).unwrap_or(GOLDEN_ADAPTER);
-    let wq = crate::util::py_repr(want);
+    let wq = crate::util::quote_repr(want);
     let Some(devs) = devs else {
         return (true, format!("adapter not checked: vulkaninfo cannot tell (want {wq})"));
     };
     let lw = want.to_lowercase();
     if let Some(hit) = devs.iter().find(|d| d.to_lowercase().contains(&lw)) {
-        return (true, format!("adapter {} present", crate::util::py_repr(hit)));
+        return (true, format!("adapter {} present", crate::util::quote_repr(hit)));
     }
     (
         false,

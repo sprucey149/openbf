@@ -3,10 +3,12 @@
 //!     cargo xtask version collision LEFT RIGHT --out shapes.json
 
 use super::census;
-use super::geometry::{self, key_to_json, pair_collision_indexes, GeomKey, KeyAtom, OrdF64};
-use super::py_json::{py_round, PyJson};
+use super::geometry::{self, key_to_value, pair_collision_indexes, GeomKey, KeyAtom, OrdF64};
+use crate::json::num::round_half_even;
+use crate::json::{self, Style, Value};
 use crate::util::{usage, Args};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -19,6 +21,29 @@ const BANDS: &[(&str, f64)] = &[
 const LARGEST: usize = 15;
 
 type MeshEntry = (String, Vec<[f64; 3]>, Vec<Vec<usize>>);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionGapBands {
+    pub over_5m: i64,
+    pub up_to_10cm: i64,
+    pub up_to_1cm: i64,
+    pub up_to_1m: i64,
+    pub up_to_5m: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionDoc {
+    pub different_surfaces: i64,
+    pub largest: Vec<(String, String, f64)>,
+    pub left_only: i64,
+    pub matched_meshes: i64,
+    pub moved_over_1cm_by_file: BTreeMap<String, i64>,
+    pub nearest_vertex_gap_bands: CollisionGapBands,
+    pub renamed_nodes: Vec<(Value, Value)>,
+    pub right_only: i64,
+    pub schema: i64,
+    pub whole_mesh_translations: Vec<(String, String, [f64; 3])>,
+}
 
 /// Largest distance from a point to its nearest neighbour in others, by a sweep along x.
 pub fn nearest_gap(points: &[[f64; 3]], others: &[[f64; 3]]) -> f64 {
@@ -101,7 +126,7 @@ fn meshes(source: &Path) -> Result<BTreeMap<GeomKey, MeshEntry>> {
             if &res.tag != b"coll" {
                 continue;
             }
-            let row = geometry::collision(res.payload)?
+            let row = geometry::parse_collision(res.payload)?
                 .into_iter()
                 .next()
                 .ok_or_else(|| anyhow::anyhow!("empty collision row"))?;
@@ -110,26 +135,11 @@ fn meshes(source: &Path) -> Result<BTreeMap<GeomKey, MeshEntry>> {
                 .into_iter()
                 .map(|p| [f64::from(p[0]), f64::from(p[1]), f64::from(p[2])])
                 .collect();
-            let row_name = row
-                .get("name")
-                .and_then(PyJson::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let row_node = row
-                .get("node")
-                .and_then(PyJson::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let surf_sha = row
-                .get("surface_sha256")
-                .and_then(PyJson::as_str)
-                .unwrap_or_default()
-                .to_owned();
             let base_key = (
                 file.clone(),
                 res.scope.clone(),
-                row_name.clone(),
-                row_node.clone(),
+                row.name.clone(),
+                row.node.clone(),
             );
             let index = *counts.get(&base_key).unwrap_or(&0);
             counts.insert(base_key, index + 1);
@@ -156,11 +166,11 @@ fn meshes(source: &Path) -> Result<BTreeMap<GeomKey, MeshEntry>> {
             let key: GeomKey = vec![
                 KeyAtom::Str(file.clone()),
                 KeyAtom::Scope(res.scope.into_iter().map(i64::from).collect()),
-                KeyAtom::Str(row_name),
-                KeyAtom::Str(row_node),
+                KeyAtom::Str(row.name),
+                KeyAtom::Str(row.node),
                 KeyAtom::Int(index as i64),
             ];
-            out.insert(key, (surf_sha, points, polys));
+            out.insert(key, (row.surface_sha256, points, polys));
         }
     }
     Ok(out)
@@ -173,7 +183,7 @@ fn key_str(k: &GeomKey, idx: usize) -> String {
     }
 }
 
-pub fn compare(left: &Path, right: &Path) -> Result<PyJson> {
+pub fn compare(left: &Path, right: &Path) -> Result<CollisionDoc> {
     let left_m = meshes(left)?;
     let right_m = meshes(right)?;
     let (a, b, renamed) = pair_collision_indexes(&left_m, &right_m);
@@ -189,7 +199,7 @@ pub fn compare(left: &Path, right: &Path) -> Result<PyJson> {
     let mut bands: BTreeMap<&str, i64> = BTreeMap::new();
     let mut by_file: BTreeMap<String, i64> = BTreeMap::new();
     let mut largest: Vec<(String, String, f64)> = Vec::new();
-    let mut translated: Vec<PyJson> = Vec::new();
+    let mut translated: Vec<(String, String, [f64; 3])> = Vec::new();
 
     for key in &changed {
         let a_entry = &a[*key];
@@ -205,7 +215,7 @@ pub fn compare(left: &Path, right: &Path) -> Result<PyJson> {
             let file_s = key_str(key, 0);
             let name_s = key_str(key, 2);
             *by_file.entry(file_s.clone()).or_insert(0) += 1;
-            largest.push((file_s.clone(), name_s.clone(), py_round(gap, 3)));
+            largest.push((file_s.clone(), name_s.clone(), round_half_even(gap, 3)));
             if let Some(offset) = rigid_offset(&a_entry.1, &b_entry.1) {
                 let shifted: Vec<[f32; 3]> = a_entry
                     .1
@@ -219,15 +229,15 @@ pub fn compare(left: &Path, right: &Path) -> Result<PyJson> {
                     })
                     .collect();
                 if geometry::surface_digest(&shifted, &a_entry.2) == b_entry.0 {
-                    translated.push(PyJson::Arr(vec![
-                        PyJson::Str(file_s),
-                        PyJson::Str(name_s),
-                        PyJson::Arr(vec![
-                            PyJson::Float(py_round(offset[0], 3)),
-                            PyJson::Float(py_round(offset[1], 3)),
-                            PyJson::Float(py_round(offset[2], 3)),
-                        ]),
-                    ]));
+                    translated.push((
+                        file_s,
+                        name_s,
+                        [
+                            round_half_even(offset[0], 3),
+                            round_half_even(offset[1], 3),
+                            round_half_even(offset[2], 3),
+                        ],
+                    ));
                 }
             }
         }
@@ -241,56 +251,31 @@ pub fn compare(left: &Path, right: &Path) -> Result<PyJson> {
     });
     largest.truncate(LARGEST);
 
-    let mut band_map = BTreeMap::new();
-    for &(label, _) in BANDS {
-        band_map.insert(
-            label.to_owned(),
-            PyJson::Int(*bands.get(label).unwrap_or(&0)),
-        );
-    }
-    band_map.insert(
-        "over_5m".to_owned(),
-        PyJson::Int(*bands.get("over_5m").unwrap_or(&0)),
-    );
+    let nearest_vertex_gap_bands = CollisionGapBands {
+        over_5m: *bands.get("over_5m").unwrap_or(&0),
+        up_to_10cm: *bands.get("up_to_10cm").unwrap_or(&0),
+        up_to_1cm: *bands.get("up_to_1cm").unwrap_or(&0),
+        up_to_1m: *bands.get("up_to_1m").unwrap_or(&0),
+        up_to_5m: *bands.get("up_to_5m").unwrap_or(&0),
+    };
 
-    let by_file_map: BTreeMap<String, PyJson> = by_file
+    let renamed_nodes = renamed
         .into_iter()
-        .map(|(k, v)| (k, PyJson::Int(v)))
+        .map(|(lk, rk)| (key_to_value(&lk), key_to_value(&rk)))
         .collect();
 
-    let renamed_json: Vec<PyJson> = renamed
-        .into_iter()
-        .map(|(lk, rk)| PyJson::Arr(vec![key_to_json(&lk), key_to_json(&rk)]))
-        .collect();
-
-    Ok(PyJson::obj([
-        ("schema", PyJson::Int(1)),
-        ("matched_meshes", PyJson::Int(matched.len() as i64)),
-        ("renamed_nodes", PyJson::Arr(renamed_json)),
-        ("different_surfaces", PyJson::Int(changed.len() as i64)),
-        ("nearest_vertex_gap_bands", PyJson::Obj(band_map)),
-        ("whole_mesh_translations", PyJson::Arr(translated)),
-        ("moved_over_1cm_by_file", PyJson::Obj(by_file_map)),
-        (
-            "largest",
-            PyJson::Arr(
-                largest
-                    .into_iter()
-                    .map(|(f, n, g)| {
-                        PyJson::Arr(vec![PyJson::Str(f), PyJson::Str(n), PyJson::Float(g)])
-                    })
-                    .collect(),
-            ),
-        ),
-        (
-            "left_only",
-            PyJson::Int(a_keys.difference(&b_keys).count() as i64),
-        ),
-        (
-            "right_only",
-            PyJson::Int(b_keys.difference(&a_keys).count() as i64),
-        ),
-    ]))
+    Ok(CollisionDoc {
+        different_surfaces: changed.len() as i64,
+        largest,
+        left_only: a_keys.difference(&b_keys).count() as i64,
+        matched_meshes: matched.len() as i64,
+        moved_over_1cm_by_file: by_file,
+        nearest_vertex_gap_bands,
+        renamed_nodes,
+        right_only: b_keys.difference(&a_keys).count() as i64,
+        schema: 1,
+        whole_mesh_translations: translated,
+    })
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
@@ -311,7 +296,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let mut text = result.dumps_sorted_indent(1)?;
+    let mut text = json::to_string(&result, Style::indent(1).sorted())?;
     text.push('\n');
     std::fs::write(&out, text)?;
     Ok(0)

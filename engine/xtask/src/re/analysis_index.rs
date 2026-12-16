@@ -338,36 +338,34 @@ pub fn build_index(an_dir: &Path) -> Result<(String, usize)> {
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    let mut a = crate::util::Args::new(args);
+    if a.flag("-h") || a.flag("--help") {
         println!("Usage: cargo xtask re analysis-index [--check] [--root DIR]");
         return Ok(0);
     }
-    let mut root = crate::util::repo_root();
-    let mut check = false;
-    let mut i = 0usize;
-    let mut unknown = Vec::new();
-    while i < args.len() {
-        if args[i] == "--root" {
-            if i + 1 >= args.len() {
-                eprintln!("analysis-index: --root needs a directory");
-                return Ok(2);
-            }
-            root = PathBuf::from(&args[i + 1]);
-            i += 2;
-        } else if args[i] == "--check" {
-            check = true;
-            i += 1;
-        } else {
-            unknown.push(args[i].clone());
-            i += 1;
+    let root = match a.value("--root") {
+        Ok(Some(v)) => PathBuf::from(v),
+        Ok(None) => crate::util::repo_root(),
+        Err(_) => {
+            eprintln!("analysis-index: --root needs a directory");
+            return Ok(2);
         }
-    }
-    if !unknown.is_empty() {
-        eprintln!(
-            "analysis-index: unknown argument(s) {} (see --help)",
-            unknown.join(" ")
-        );
-        return Ok(2);
+    };
+    let check = a.flag("--check");
+    let unknown = a.rest();
+    match unknown {
+        Ok(u) if u.is_empty() => {}
+        Ok(u) => {
+            eprintln!(
+                "analysis-index: unknown argument(s) {} (see --help)",
+                u.join(" ")
+            );
+            return Ok(2);
+        }
+        Err(e) => {
+            eprintln!("analysis-index: unknown argument(s) {e} (see --help)");
+            return Ok(2);
+        }
     }
     let an = root.join("analysis");
     let (text, count) = build_index(&an)?;

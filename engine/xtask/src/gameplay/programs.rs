@@ -1,10 +1,74 @@
 //! Instructions that turn a player's own donor resource into the PS2's gameplay resource
 //! (ported from scripts/gameplay_programs.py).
 
-use crate::version::geometry;
-use crate::version::py_json::PyJson;
+use crate::json::num::round_sigfigs;
+use crate::version::geometry::{self, NumVal};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionProgram {
+    pub n: String,
+    pub b: [NumVal; 6],
+    pub v: Vec<NumVal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub m: Option<Vec<i64>>,
+    pub p: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BoneOp {
+    Copied(i64),
+    Moved(i64, [NumVal; 12]),
+    Written(String, String, [NumVal; 12]),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkeletonProgram {
+    pub name: String,
+    pub bones: Vec<BoneOp>,
+}
+
+pub type RouteProgram = Vec<Vec<i64>>;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TrackRow(
+    pub i64,
+    pub NumVal,
+    pub NumVal,
+    pub NumVal,
+    pub NumVal,
+    pub Vec<Vec<i64>>,
+);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BankClipProgram {
+    Copied {
+        from: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mask: Option<[i64; 2]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        roots: Option<Vec<TrackRow>>,
+    },
+    Written {
+        mask: [i64; 2],
+        crc: i64,
+        frames: i64,
+        tracks: Vec<TrackRow>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BankProgram {
+    pub name: String,
+    pub size: i64,
+    pub version: i64,
+    pub spare: i64,
+    pub clips: Vec<BankClipProgram>,
+}
 
 pub fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let pad = (4 - (payload.len() % 4)) % 4;
@@ -20,37 +84,23 @@ pub fn digest(value: &[u8]) -> String {
     geometry::fingerprint(value)
 }
 
-/// Format an f64 matching Python float(format(value, f".{digits}g")).
-pub fn py_sigfigs(value: f64, digits: usize) -> f64 {
-    if value == 0.0 {
-        return value;
-    }
-    let prec = digits.saturating_sub(1);
-    let s = format!("{:.prec$e}", value.abs());
-    let mut short: f64 = s.parse().unwrap_or(value.abs());
-    if value.is_sign_negative() {
-        short = -short;
-    }
-    short
-}
-
 /// The shortest decimal that reads back as these exact f32 bits.
-pub fn number(raw: [u8; 4]) -> Result<PyJson> {
+pub fn number(raw: [u8; 4]) -> Result<NumVal> {
     let value = f32::from_le_bytes(raw);
     if !value.is_finite() {
         bail!("nonfinite gameplay number");
     }
     if raw == [0, 0, 0, 0x80] {
-        return Ok(PyJson::Float(-0.0));
+        return Ok(NumVal::Float(-0.0));
     }
     let val_f64 = f64::from(value);
     for digits in 1..=9 {
-        let short = py_sigfigs(val_f64, digits);
+        let short = round_sigfigs(val_f64, digits);
         if (short as f32).to_le_bytes() == raw {
             if short.fract() == 0.0 && short.abs() < ((1u32 << 24) as f64) {
-                return Ok(PyJson::Int(short as i64));
+                return Ok(NumVal::Int(short as i64));
             }
-            return Ok(PyJson::Float(short));
+            return Ok(NumVal::Float(short));
         }
     }
     bail!("f32 needs more than nine digits")
@@ -288,7 +338,7 @@ fn encode_vertices(
     target: &[[u8; 12]],
     donor: Option<&CollisionMesh>,
     stats: &mut BTreeMap<String, i64>,
-) -> Result<Vec<PyJson>> {
+) -> Result<Vec<NumVal>> {
     let empty: &[[u8; 12]] = &[];
     let donor_verts = donor.map_or(empty, |d| d.vertices.as_slice());
     let mut from_donor: HashMap<[u8; 12], usize> = HashMap::new();
@@ -313,7 +363,7 @@ fn encode_vertices(
         }
     }
 
-    let mut ops: Vec<PyJson> = Vec::new();
+    let mut ops: Vec<NumVal> = Vec::new();
     let mut i = 0usize;
     while i < target.len() {
         let raw = target[i];
@@ -325,9 +375,9 @@ fn encode_vertices(
             {
                 count += 1;
             }
-            ops.push(PyJson::Int(0));
-            ops.push(PyJson::Int(start as i64));
-            ops.push(PyJson::Int(count as i64));
+            ops.push(NumVal::Int(0));
+            ops.push(NumVal::Int(start as i64));
+            ops.push(NumVal::Int(count as i64));
             *stats.entry("vertices_copied".into()).or_insert(0) += count as i64;
             i += count;
         } else if let Some(&start) = moved.get(&raw) {
@@ -338,9 +388,9 @@ fn encode_vertices(
                 count += 1;
             }
             let d = delta.unwrap();
-            ops.push(PyJson::Int(1));
-            ops.push(PyJson::Int(start as i64));
-            ops.push(PyJson::Int(count as i64));
+            ops.push(NumVal::Int(1));
+            ops.push(NumVal::Int(start as i64));
+            ops.push(NumVal::Int(count as i64));
             ops.push(number(bits(d[0]))?);
             ops.push(number(bits(d[1]))?);
             ops.push(number(bits(d[2]))?);
@@ -360,18 +410,18 @@ fn encode_vertices(
             }
             if let Some((axis, idx)) = kept_match {
                 let a = axis * 4;
-                ops.push(PyJson::Int(2));
-                ops.push(PyJson::Int(idx as i64));
-                ops.push(PyJson::Int(axis as i64));
+                ops.push(NumVal::Int(2));
+                ops.push(NumVal::Int(idx as i64));
+                ops.push(NumVal::Int(axis as i64));
                 ops.push(number(raw[a..a + 4].try_into().unwrap())?);
                 *stats.entry("vertices_moved".into()).or_insert(0) += 1;
             } else if let Some(&(a, b)) = splits.get(&raw) {
-                ops.push(PyJson::Int(3));
-                ops.push(PyJson::Int(a as i64));
-                ops.push(PyJson::Int(b as i64));
+                ops.push(NumVal::Int(3));
+                ops.push(NumVal::Int(a as i64));
+                ops.push(NumVal::Int(b as i64));
                 *stats.entry("vertices_derived".into()).or_insert(0) += 1;
             } else {
-                ops.push(PyJson::Int(4));
+                ops.push(NumVal::Int(4));
                 ops.push(number(raw[0..4].try_into().unwrap())?);
                 ops.push(number(raw[4..8].try_into().unwrap())?);
                 ops.push(number(raw[8..12].try_into().unwrap())?);
@@ -383,19 +433,24 @@ fn encode_vertices(
     Ok(ops)
 }
 
-fn apply_vertices(ops: &[PyJson], donor: Option<&CollisionMesh>) -> Result<Vec<[u8; 12]>> {
+fn num_i64(v: NumVal) -> Result<i64> {
+    match v {
+        NumVal::Int(n) => Ok(n),
+        NumVal::Float(_) => bail!("non-integer vertex op"),
+    }
+}
+
+fn apply_vertices(ops: &[NumVal], donor: Option<&CollisionMesh>) -> Result<Vec<[u8; 12]>> {
     let empty: &[[u8; 12]] = &[];
     let vertices = donor.map_or(empty, |d| d.vertices.as_slice());
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < ops.len() {
-        let code = ops[at]
-            .as_i64()
-            .ok_or_else(|| anyhow::anyhow!("non-integer vertex op"))?;
+        let code = num_i64(ops[at])?;
         match code {
             0 => {
-                let start = ops[at + 1].as_i64().unwrap() as usize;
-                let count = ops[at + 2].as_i64().unwrap() as usize;
+                let start = num_i64(ops[at + 1])? as usize;
+                let count = num_i64(ops[at + 2])? as usize;
                 if start + count > vertices.len() {
                     bail!("vertex copy outside the donor");
                 }
@@ -403,11 +458,11 @@ fn apply_vertices(ops: &[PyJson], donor: Option<&CollisionMesh>) -> Result<Vec<[
                 at += 3;
             }
             1 => {
-                let start = ops[at + 1].as_i64().unwrap() as usize;
-                let count = ops[at + 2].as_i64().unwrap() as usize;
-                let dx = ops[at + 3].as_f64().unwrap();
-                let dy = ops[at + 4].as_f64().unwrap();
-                let dz = ops[at + 5].as_f64().unwrap();
+                let start = num_i64(ops[at + 1])? as usize;
+                let count = num_i64(ops[at + 2])? as usize;
+                let dx = ops[at + 3].as_f64();
+                let dy = ops[at + 4].as_f64();
+                let dz = ops[at + 5].as_f64();
                 for &raw in &vertices[start..start + count] {
                     let [x, y, z] = unpack_vec3(raw);
                     out.push(pack_vec3([f32_add(x, dx), f32_add(y, dy), f32_add(z, dz)]));
@@ -415,17 +470,17 @@ fn apply_vertices(ops: &[PyJson], donor: Option<&CollisionMesh>) -> Result<Vec<[
                 at += 6;
             }
             2 => {
-                let index = ops[at + 1].as_i64().unwrap() as usize;
-                let axis = ops[at + 2].as_i64().unwrap() as usize;
-                let value = ops[at + 3].as_f64().unwrap();
+                let index = num_i64(ops[at + 1])? as usize;
+                let axis = num_i64(ops[at + 2])? as usize;
+                let value = ops[at + 3].as_f64();
                 let mut raw = vertices[index];
                 raw[axis * 4..axis * 4 + 4].copy_from_slice(&bits(value));
                 out.push(raw);
                 at += 4;
             }
             3 => {
-                let a = unpack_vec3(vertices[ops[at + 1].as_i64().unwrap() as usize]);
-                let b = unpack_vec3(vertices[ops[at + 2].as_i64().unwrap() as usize]);
+                let a = unpack_vec3(vertices[num_i64(ops[at + 1])? as usize]);
+                let b = unpack_vec3(vertices[num_i64(ops[at + 2])? as usize]);
                 out.push(pack_vec3([
                     (a[0] + b[0]) / 2.0,
                     (a[1] + b[1]) / 2.0,
@@ -435,9 +490,9 @@ fn apply_vertices(ops: &[PyJson], donor: Option<&CollisionMesh>) -> Result<Vec<[
             }
             4 => {
                 out.push(pack_vec3([
-                    ops[at + 1].as_f64().unwrap(),
-                    ops[at + 2].as_f64().unwrap(),
-                    ops[at + 3].as_f64().unwrap(),
+                    ops[at + 1].as_f64(),
+                    ops[at + 2].as_f64(),
+                    ops[at + 3].as_f64(),
                 ]));
                 at += 4;
             }
@@ -460,7 +515,7 @@ fn encode_polygons(
     vertices: &[[u8; 12]],
     donor: Option<&CollisionMesh>,
     stats: &mut BTreeMap<String, i64>,
-) -> Vec<PyJson> {
+) -> Vec<i64> {
     let index = first_index(vertices);
     let mut donor_polys: HashMap<Vec<u16>, usize> = HashMap::new();
     let mut remapped: Vec<Option<Vec<u16>>> = Vec::new();
@@ -480,9 +535,9 @@ fn encode_polygons(
     let mut i = 0usize;
     while i < target.len() {
         let Some(&start) = donor_polys.get(&target[i]) else {
-            ops.push(PyJson::Int(target[i].len() as i64));
+            ops.push(target[i].len() as i64);
             for &v in &target[i] {
-                ops.push(PyJson::Int(i64::from(v)));
+                ops.push(i64::from(v));
             }
             *stats.entry("polygons_written".into()).or_insert(0) += 1;
             i += 1;
@@ -495,9 +550,9 @@ fn encode_polygons(
         {
             count += 1;
         }
-        ops.push(PyJson::Int(0));
-        ops.push(PyJson::Int(start as i64));
-        ops.push(PyJson::Int(count as i64));
+        ops.push(0);
+        ops.push(start as i64);
+        ops.push(count as i64);
         *stats.entry("polygons_copied".into()).or_insert(0) += count as i64;
         i += count;
     }
@@ -505,7 +560,7 @@ fn encode_polygons(
 }
 
 fn apply_polygons(
-    ops: &[PyJson],
+    ops: &[i64],
     vertices: &[[u8; 12]],
     donor: Option<&CollisionMesh>,
 ) -> Result<Vec<Vec<u16>>> {
@@ -513,10 +568,10 @@ fn apply_polygons(
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < ops.len() {
-        let code = ops[at].as_i64().unwrap() as usize;
+        let code = ops[at] as usize;
         if code == 0 {
-            let start = ops[at + 1].as_i64().unwrap() as usize;
-            let count = ops[at + 2].as_i64().unwrap() as usize;
+            let start = ops[at + 1] as usize;
+            let count = ops[at + 2] as usize;
             let d = donor.ok_or_else(|| anyhow::anyhow!("polygon copy without donor"))?;
             for polygon in &d.polygons[start..start + count] {
                 let mut mapped = Vec::with_capacity(polygon.len());
@@ -531,7 +586,7 @@ fn apply_polygons(
         } else {
             let mut poly = Vec::with_capacity(code);
             for k in 0..code {
-                poly.push(ops[at + 1 + k].as_i64().unwrap() as u16);
+                poly.push(ops[at + 1 + k] as u16);
             }
             out.push(poly);
             at += 1 + code;
@@ -544,15 +599,16 @@ pub fn collision(
     reference: &[u8],
     donor_payload: Option<&[u8]>,
     stats: &mut BTreeMap<String, i64>,
-) -> Result<(PyJson, Vec<u8>)> {
+) -> Result<(CollisionProgram, Vec<u8>)> {
     let target = parse_collision(reference)?;
     let donor = match donor_payload {
         Some(p) => Some(parse_collision(p)?),
         None => None,
     };
-    let mut bounds = Vec::with_capacity(6);
-    for i in (0..24).step_by(4) {
-        bounds.push(number(target.bounds[i..i + 4].try_into().unwrap())?);
+    let mut bounds = [NumVal::Int(0); 6];
+    for (slot, b) in bounds.iter_mut().enumerate() {
+        let i = slot * 4;
+        *b = number(target.bounds[i..i + 4].try_into().unwrap())?;
     }
     let v_ops = encode_vertices(&target.vertices, donor.as_ref(), stats)?;
     let p_ops = encode_polygons(&target.polygons, &target.vertices, donor.as_ref(), stats);
@@ -561,19 +617,17 @@ pub fn collision(
     if vertices != target.vertices || polygons != target.polygons {
         bail!("collision program does not reproduce the reference");
     }
-    let mut entries = vec![
-        ("n".to_owned(), PyJson::Str(text(&target.node)?)),
-        ("b".to_owned(), PyJson::Arr(bounds)),
-        ("v".to_owned(), PyJson::Arr(v_ops)),
-    ];
-    if let Some(ref mask) = target.mask {
-        entries.push((
-            "m".to_owned(),
-            PyJson::Arr(mask.iter().map(|&b| PyJson::Int(i64::from(b))).collect()),
-        ));
-    }
-    entries.push(("p".to_owned(), PyJson::Arr(p_ops)));
-    Ok((PyJson::ObjOrd(entries), collision_chunk(&target)))
+    let program = CollisionProgram {
+        n: text(&target.node)?,
+        b: bounds,
+        v: v_ops,
+        m: target
+            .mask
+            .as_ref()
+            .map(|mask| mask.iter().map(|&b| i64::from(b)).collect()),
+        p: p_ops,
+    };
+    Ok((program, collision_chunk(&target)))
 }
 
 // ---------- skeleton ----------
@@ -634,7 +688,7 @@ pub fn skeleton(
     reference: &[u8],
     donor_payload: Option<&[u8]>,
     stats: &mut BTreeMap<String, i64>,
-) -> Result<(PyJson, Vec<u8>)> {
+) -> Result<(SkeletonProgram, Vec<u8>)> {
     let target = parse_skeleton(reference)?;
     let donor_bones = match donor_payload {
         Some(p) => parse_skeleton(p)?.bones,
@@ -649,39 +703,33 @@ pub fn skeleton(
     }
     let mut bones = Vec::with_capacity(target.bones.len());
     for bone in &target.bones {
-        let mut numbers = Vec::with_capacity(12);
-        for i in (0..48).step_by(4) {
-            numbers.push(number(bone.2[i..i + 4].try_into().unwrap())?);
+        let mut numbers = [NumVal::Int(0); 12];
+        for (slot, n) in numbers.iter_mut().enumerate() {
+            let i = slot * 4;
+            *n = number(bone.2[i..i + 4].try_into().unwrap())?;
         }
         if let Some(&idx) = whole.get(bone) {
-            bones.push(PyJson::Int(idx as i64));
+            bones.push(BoneOp::Copied(idx as i64));
             *stats.entry("bones_copied".into()).or_insert(0) += 1;
         } else if let Some(&idx) = named.get(&(bone.0.clone(), bone.1.clone())) {
-            bones.push(PyJson::Arr(vec![
-                PyJson::Int(idx as i64),
-                PyJson::Arr(numbers),
-            ]));
+            bones.push(BoneOp::Moved(idx as i64, numbers));
             *stats.entry("bones_moved".into()).or_insert(0) += 1;
         } else {
             let mut n = bone.0.clone();
             n.push(0);
             let mut p = bone.1.clone();
             p.push(0);
-            bones.push(PyJson::Arr(vec![
-                PyJson::Str(text(&n)?),
-                PyJson::Str(text(&p)?),
-                PyJson::Arr(numbers),
-            ]));
+            bones.push(BoneOp::Written(text(&n)?, text(&p)?, numbers));
             *stats.entry("bones_written".into()).or_insert(0) += 1;
         }
     }
     let mut name_nul = target.name.clone();
     name_nul.push(0);
     Ok((
-        PyJson::obj_ord([
-            ("name", PyJson::Str(text(&name_nul)?)),
-            ("bones", PyJson::Arr(bones)),
-        ]),
+        SkeletonProgram {
+            name: text(&name_nul)?,
+            bones,
+        },
         skeleton_chunk(&target),
     ))
 }
@@ -795,49 +843,45 @@ pub fn route(
     reference: &[u8],
     donor_payload: Option<&[u8]>,
     stats: &mut BTreeMap<String, i64>,
-) -> Result<PyJson> {
+) -> Result<RouteProgram> {
     let target = words(reference);
     let donor = donor_payload.map(words).unwrap_or_default();
-    let mut ops: Vec<PyJson> = Vec::new();
+    let mut ops: RouteProgram = Vec::new();
     let mut rebuilt = Vec::with_capacity(reference.len());
 
     for (is_equal, a0, a1, b0, b1) in sequence_matcher_opcodes(&donor, &target) {
         if is_equal {
             let len = a1 - a0;
-            ops.push(PyJson::Arr(vec![
-                PyJson::Int(0),
-                PyJson::Int(a0 as i64),
-                PyJson::Int(len as i64),
-            ]));
+            ops.push(vec![0, a0 as i64, len as i64]);
             *stats.entry("route_words_copied".into()).or_insert(0) += len as i64;
             for &w in &donor[a0..a1] {
                 rebuilt.extend_from_slice(&w.to_le_bytes());
             }
         } else if b1 > b0 {
             let mut op = Vec::with_capacity(1 + (b1 - b0));
-            op.push(PyJson::Int(1));
+            op.push(1);
             for &w in &target[b0..b1] {
-                op.push(PyJson::Int(i64::from(w)));
+                op.push(i64::from(w));
                 rebuilt.extend_from_slice(&w.to_le_bytes());
             }
-            ops.push(PyJson::Arr(op));
+            ops.push(op);
             *stats.entry("route_words_written".into()).or_insert(0) += (b1 - b0) as i64;
         }
     }
     let tail = &reference[target.len() * 4..];
     if !tail.is_empty() {
         let mut op = Vec::with_capacity(1 + tail.len());
-        op.push(PyJson::Int(2));
+        op.push(2);
         for &b in tail {
-            op.push(PyJson::Int(i64::from(b)));
+            op.push(i64::from(b));
             rebuilt.push(b);
         }
-        ops.push(PyJson::Arr(op));
+        ops.push(op);
     }
     if rebuilt != reference {
         bail!("route program does not reproduce the reference");
     }
-    Ok(PyJson::Arr(ops))
+    Ok(ops)
 }
 
 // ---------- animation banks ----------
@@ -988,7 +1032,7 @@ fn pack_stream(values: &[i16]) -> Vec<u8> {
     out
 }
 
-fn run_lengths(values: Option<&[i16]>) -> Vec<PyJson> {
+fn run_lengths(values: Option<&[i16]>) -> Vec<i64> {
     let Some(values) = values else {
         return Vec::new();
     };
@@ -1003,42 +1047,37 @@ fn run_lengths(values: Option<&[i16]>) -> Vec<PyJson> {
             out.push(1);
         }
     }
-    out.into_iter().map(PyJson::Int).collect()
+    out
 }
 
-fn from_runs(runs: &[PyJson]) -> Vec<i16> {
+fn from_runs(runs: &[i64]) -> Vec<i16> {
     let mut out = Vec::new();
     let mut i = 0usize;
     while i + 1 < runs.len() {
-        let val = runs[i].as_i64().unwrap() as i16;
-        let count = runs[i + 1].as_i64().unwrap() as usize;
+        let val = runs[i] as i16;
+        let count = runs[i + 1] as usize;
         out.extend(std::iter::repeat_n(val, count));
         i += 2;
     }
     out
 }
 
-fn track_numbers(track: &BankTrack, streams: &[Option<Vec<i16>>]) -> Result<Vec<PyJson>> {
-    Ok(vec![
-        PyJson::Int(i64::from(track.bone)),
+fn track_row(id: i64, track: &BankTrack, streams: &[Option<Vec<i16>>]) -> Result<TrackRow> {
+    Ok(TrackRow(
+        id,
         number(track.base[0..4].try_into().unwrap())?,
         number(track.base[4..8].try_into().unwrap())?,
         number(track.base[8..12].try_into().unwrap())?,
         number(track.scale)?,
-        PyJson::Arr(
-            streams
-                .iter()
-                .map(|s| PyJson::Arr(run_lengths(s.as_deref())))
-                .collect(),
-        ),
-    ])
+        streams.iter().map(|s| run_lengths(s.as_deref())).collect(),
+    ))
 }
 
 pub fn bank(
     reference: &[u8],
     donor_payload: Option<&[u8]>,
     stats: &mut BTreeMap<String, i64>,
-) -> Result<(PyJson, Vec<u8>)> {
+) -> Result<(BankProgram, Vec<u8>)> {
     let target = parse_bank(reference)?;
     let donor = match donor_payload {
         Some(p) => Some(parse_bank(p)?),
@@ -1066,20 +1105,14 @@ pub fn bank(
             let mut trs = Vec::with_capacity(clip.tracks.len());
             for (idx, t) in clip.tracks.iter().enumerate() {
                 let ch = channels(&target, clip, idx)?;
-                trs.push(PyJson::Arr(track_numbers(t, &ch)?));
+                trs.push(track_row(i64::from(t.bone), t, &ch)?);
             }
-            clips.push(PyJson::obj_ord([
-                (
-                    "mask",
-                    PyJson::Arr(vec![
-                        PyJson::Int((clip.mask & 0xFFFF_FFFF) as i64),
-                        PyJson::Int((clip.mask >> 32) as i64),
-                    ]),
-                ),
-                ("crc", PyJson::Int(i64::from(clip.crc))),
-                ("frames", PyJson::Int(i64::from(clip.frames))),
-                ("tracks", PyJson::Arr(trs)),
-            ]));
+            clips.push(BankClipProgram::Written {
+                mask: [(clip.mask & 0xFFFF_FFFF) as i64, (clip.mask >> 32) as i64],
+                crc: i64::from(clip.crc),
+                frames: i64::from(clip.frames),
+                tracks: trs,
+            });
             *stats.entry("clips_written".into()).or_insert(0) += 1;
             continue;
         }
@@ -1098,50 +1131,37 @@ pub fn bank(
             let their_streams = channels(donor_ref, other, index)?;
             if track.base != theirs.base || track.scale != theirs.scale || streams != their_streams
             {
-                let tn = track_numbers(track, &streams)?;
-                let mut patch = Vec::with_capacity(6);
-                patch.push(PyJson::Int(index as i64));
-                patch.extend_from_slice(&tn[1..]);
-                patches.push(PyJson::Arr(patch));
+                patches.push(track_row(index as i64, track, &streams)?);
                 *stats.entry("root_tracks_written".into()).or_insert(0) += 1;
             }
         }
-        let mut row = vec![("from".to_owned(), PyJson::Int(slot.unwrap() as i64))];
-        if mask != other.mask {
-            row.push((
-                "mask".to_owned(),
-                PyJson::Arr(vec![
-                    PyJson::Int((mask & 0xFFFF_FFFF) as i64),
-                    PyJson::Int((mask >> 32) as i64),
-                ]),
-            ));
-        }
-        if !patches.is_empty() {
-            row.push(("roots".to_owned(), PyJson::Arr(patches)));
-        }
-        clips.push(PyJson::ObjOrd(row));
+        clips.push(BankClipProgram::Copied {
+            from: slot.unwrap() as i64,
+            mask: (mask != other.mask)
+                .then_some([(mask & 0xFFFF_FFFF) as i64, (mask >> 32) as i64]),
+            roots: (!patches.is_empty()).then_some(patches),
+        });
         *stats.entry("clips_copied".into()).or_insert(0) += 1;
     }
-    let program = PyJson::obj_ord([
-        ("name", PyJson::Str(text(&target.name)?)),
-        ("size", PyJson::Int(i64::from(target.size))),
-        ("version", PyJson::Int(i64::from(target.version))),
-        ("spare", PyJson::Int(i64::from(target.spare))),
-        ("clips", PyJson::Arr(clips)),
-    ]);
+    let program = BankProgram {
+        name: text(&target.name)?,
+        size: i64::from(target.size),
+        version: i64::from(target.version),
+        spare: i64::from(target.spare),
+        clips,
+    };
     let built = bank_chunk(&program, donor.as_ref())?;
     Ok((program, built))
 }
 
-fn bank_chunk(program: &PyJson, donor: Option<&Bank>) -> Result<Vec<u8>> {
+fn bank_chunk(program: &BankProgram, donor: Option<&Bank>) -> Result<Vec<u8>> {
     let mut tada: Vec<u8> = donor.map_or_else(Vec::new, |d| d.tada.clone());
     let mut mina: Vec<u8> = Vec::new();
     let mut tnja: Vec<u8> = Vec::new();
 
-    let put = |tada: &mut Vec<u8>, streams: &[PyJson], frames: usize| -> Result<[u32; 7]> {
+    let put = |tada: &mut Vec<u8>, streams: &[Vec<i64>], frames: usize| -> Result<[u32; 7]> {
         let mut offsets = [0u32; 7];
-        for (slot, runs_val) in streams.iter().enumerate() {
-            let runs = runs_val.as_arr().unwrap();
+        for (slot, runs) in streams.iter().enumerate() {
             let values = from_runs(runs);
             if values.is_empty() {
                 offsets[slot] = 0;
@@ -1166,96 +1186,84 @@ fn bank_chunk(program: &PyJson, donor: Option<&Bank>) -> Result<Vec<u8>> {
             tnja.extend_from_slice(&scale);
         };
 
-    let clips = program.get("clips").and_then(PyJson::as_arr).unwrap();
-    for clip in clips {
-        if let Some(from_idx) = clip.get("from").and_then(PyJson::as_i64) {
-            let source = &donor.unwrap().clips[from_idx as usize];
-            let mask = match clip.get("mask").and_then(PyJson::as_arr) {
-                None => source.mask,
-                Some(m) => {
-                    (m[0].as_i64().unwrap() as u64) | ((m[1].as_i64().unwrap() as u64) << 32)
+    let unpack_row = |tada: &mut Vec<u8>, row: &TrackRow, frames: usize| -> Result<([u32; 7], [u8; 12], [u8; 4])> {
+        let offsets = put(tada, &row.5, frames)?;
+        let mut base = [0u8; 12];
+        base[0..4].copy_from_slice(&bits(row.1.as_f64()));
+        base[4..8].copy_from_slice(&bits(row.2.as_f64()));
+        base[8..12].copy_from_slice(&bits(row.3.as_f64()));
+        Ok((offsets, base, bits(row.4.as_f64())))
+    };
+
+    for clip in &program.clips {
+        match clip {
+            BankClipProgram::Copied { from, mask, roots } => {
+                let source = &donor.unwrap().clips[*from as usize];
+                let mask_u64 = match mask {
+                    None => source.mask,
+                    Some(m) => (m[0] as u64) | ((m[1] as u64) << 32),
+                };
+                let mut root_map: HashMap<usize, &TrackRow> = HashMap::new();
+                if let Some(rs) = roots {
+                    for r in rs {
+                        root_map.insert(r.0 as usize, r);
+                    }
                 }
-            };
-            let mut roots: HashMap<usize, &[PyJson]> = HashMap::new();
-            if let Some(rs) = clip.get("roots").and_then(PyJson::as_arr) {
-                for r in rs {
-                    let arr = r.as_arr().unwrap();
-                    roots.insert(arr[0].as_i64().unwrap() as usize, arr);
+                for (index, track) in source.tracks.iter().enumerate() {
+                    if let Some(row) = root_map.get(&index) {
+                        let (offsets, base, scale) =
+                            unpack_row(&mut tada, row, source.frames as usize)?;
+                        record(&mut tnja, track.bone, offsets, base, scale);
+                    } else {
+                        record(
+                            &mut tnja,
+                            track.bone,
+                            track.offsets,
+                            track.base,
+                            track.scale,
+                        );
+                    }
                 }
+                mina.extend_from_slice(&mask_u64.to_le_bytes());
+                mina.extend_from_slice(&source.crc.to_le_bytes());
+                mina.extend_from_slice(&source.frames.to_le_bytes());
+                mina.extend_from_slice(&(source.tracks.len() as u16).to_le_bytes());
             }
-            for (index, track) in source.tracks.iter().enumerate() {
-                if let Some(row) = roots.get(&index) {
-                    let offsets = put(&mut tada, row[5].as_arr().unwrap(), source.frames as usize)?;
-                    let mut base = [0u8; 12];
-                    base[0..4].copy_from_slice(&bits(row[1].as_f64().unwrap()));
-                    base[4..8].copy_from_slice(&bits(row[2].as_f64().unwrap()));
-                    base[8..12].copy_from_slice(&bits(row[3].as_f64().unwrap()));
-                    let scale = bits(row[4].as_f64().unwrap());
-                    record(&mut tnja, track.bone, offsets, base, scale);
-                } else {
-                    record(
-                        &mut tnja,
-                        track.bone,
-                        track.offsets,
-                        track.base,
-                        track.scale,
-                    );
+            BankClipProgram::Written {
+                mask,
+                crc,
+                frames,
+                tracks,
+            } => {
+                let mask_u64 = (mask[0] as u64) | ((mask[1] as u64) << 32);
+                for row in tracks {
+                    let (offsets, base, scale) = unpack_row(&mut tada, row, *frames as usize)?;
+                    record(&mut tnja, row.0 as u32, offsets, base, scale);
                 }
+                mina.extend_from_slice(&mask_u64.to_le_bytes());
+                mina.extend_from_slice(&(*crc as u32).to_le_bytes());
+                mina.extend_from_slice(&(*frames as u16).to_le_bytes());
+                mina.extend_from_slice(&(tracks.len() as u16).to_le_bytes());
             }
-            mina.extend_from_slice(&mask.to_le_bytes());
-            mina.extend_from_slice(&source.crc.to_le_bytes());
-            mina.extend_from_slice(&source.frames.to_le_bytes());
-            mina.extend_from_slice(&(source.tracks.len() as u16).to_le_bytes());
-        } else {
-            let m = clip.get("mask").and_then(PyJson::as_arr).unwrap();
-            let mask = (m[0].as_i64().unwrap() as u64) | ((m[1].as_i64().unwrap() as u64) << 32);
-            let crc = clip.get("crc").and_then(PyJson::as_i64).unwrap() as u32;
-            let frames = clip.get("frames").and_then(PyJson::as_i64).unwrap() as u16;
-            let tracks = clip.get("tracks").and_then(PyJson::as_arr).unwrap();
-            for row_val in tracks {
-                let row = row_val.as_arr().unwrap();
-                let bone = row[0].as_i64().unwrap() as u32;
-                let offsets = put(&mut tada, row[5].as_arr().unwrap(), frames as usize)?;
-                let mut base = [0u8; 12];
-                base[0..4].copy_from_slice(&bits(row[1].as_f64().unwrap()));
-                base[4..8].copy_from_slice(&bits(row[2].as_f64().unwrap()));
-                base[8..12].copy_from_slice(&bits(row[3].as_f64().unwrap()));
-                let scale = bits(row[4].as_f64().unwrap());
-                record(&mut tnja, bone, offsets, base, scale);
-            }
-            mina.extend_from_slice(&mask.to_le_bytes());
-            mina.extend_from_slice(&crc.to_le_bytes());
-            mina.extend_from_slice(&frames.to_le_bytes());
-            mina.extend_from_slice(&(tracks.len() as u16).to_le_bytes());
         }
     }
 
     let tracks = (tnja.len() / 48) as u32;
     let mut header = Vec::with_capacity(24);
     header.extend_from_slice(b"SMNA");
-    header
-        .extend_from_slice(&(program.get("size").unwrap().as_i64().unwrap() as u32).to_le_bytes());
-    header.extend_from_slice(
-        &(program.get("version").unwrap().as_i64().unwrap() as u32).to_le_bytes(),
-    );
+    header.extend_from_slice(&(program.size as u32).to_le_bytes());
+    header.extend_from_slice(&(program.version as u32).to_le_bytes());
     header.extend_from_slice(&tracks.to_le_bytes());
     header.extend_from_slice(&(tada.len() as u32).to_le_bytes());
-    header.extend_from_slice(&(clips.len() as u16).to_le_bytes());
-    header
-        .extend_from_slice(&(program.get("spare").unwrap().as_i64().unwrap() as u16).to_le_bytes());
+    header.extend_from_slice(&(program.clips.len() as u16).to_le_bytes());
+    header.extend_from_slice(&(program.spare as u16).to_le_bytes());
 
     let mut data = header;
     data.extend_from_slice(&chunk(b"MINA", &mina));
     data.extend_from_slice(&chunk(b"TNJA", &tnja));
     data.extend_from_slice(&chunk(b"TADA", &tada));
 
-    let mut name_bytes = program
-        .get("name")
-        .unwrap()
-        .as_str()
-        .unwrap()
-        .as_bytes()
-        .to_vec();
+    let mut name_bytes = program.name.as_bytes().to_vec();
     name_bytes.push(0);
     let mut inner = chunk(b"NAME", &name_bytes);
     inner.extend_from_slice(&chunk(b"BIN_", &data));

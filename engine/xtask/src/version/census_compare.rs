@@ -1,23 +1,18 @@
-//! Census JSON comparison helpers for version census.
+//! Typed census JSON comparison helpers for version census.
 
-use crate::version::geometry::{self, OrdF64};
-use crate::version::py_json::PyJson;
+use super::{CensusDoc, ContentRow, EntityRow, MissionRow, SkyRow, SourceInfo, StaticCall};
+use crate::json::Value;
+use crate::version::geometry::{self, GeometryCompareDoc, NumVal};
+use crate::version::sky::SkyVal;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum FieldAtom {
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FieldAtom {
     Int(i64),
     Str(String),
-}
-
-impl FieldAtom {
-    fn to_json(&self) -> PyJson {
-        match self {
-            FieldAtom::Int(i) => PyJson::Int(*i),
-            FieldAtom::Str(s) => PyJson::Str(s.clone()),
-        }
-    }
 }
 
 type FieldKey = Vec<FieldAtom>;
@@ -32,144 +27,193 @@ struct RowId {
 }
 
 impl RowId {
-    fn from_row(row: &PyJson) -> Self {
+    fn from_parts(file: &str, scope: &[i64], kind: &str, name: &str, ordinal: i64) -> Self {
         Self {
-            file: row
-                .get("file")
-                .and_then(PyJson::as_str)
-                .unwrap_or("")
-                .to_string(),
-            scope: row
-                .get("scope")
-                .and_then(PyJson::as_arr)
-                .map(|a| a.iter().filter_map(PyJson::as_i64).collect())
-                .unwrap_or_default(),
-            kind: row
-                .get("kind")
-                .and_then(PyJson::as_str)
-                .unwrap_or("")
-                .to_string(),
-            name: row
-                .get("name")
-                .and_then(PyJson::as_str)
-                .unwrap_or("")
-                .to_string(),
-            ordinal: row.get("ordinal").and_then(PyJson::as_i64).unwrap_or(0),
+            file: file.to_string(),
+            scope: scope.to_vec(),
+            kind: kind.to_string(),
+            name: name.to_string(),
+            ordinal,
         }
     }
 
-    fn to_json(&self) -> PyJson {
-        PyJson::Arr(vec![
-            PyJson::Str(self.file.clone()),
-            PyJson::Arr(self.scope.iter().map(|&s| PyJson::Int(s)).collect()),
-            PyJson::Str(self.kind.clone()),
-            PyJson::Str(self.name.clone()),
-            PyJson::Int(self.ordinal),
+    fn to_value(&self) -> Value {
+        Value::Arr(vec![
+            Value::Str(self.file.clone()),
+            Value::Arr(self.scope.iter().map(|&s| Value::Int(s)).collect()),
+            Value::Str(self.kind.clone()),
+            Value::Str(self.name.clone()),
+            Value::Int(self.ordinal),
         ])
     }
 }
 
-fn contains_nm(value: &PyJson) -> bool {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RowDiff<D> {
+    pub identity: Value,
+    pub left: D,
+    pub right: D,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EntityDiffSide {
+    pub base: Value,
+    pub properties: Vec<(i64, Value)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MissionDiffSide {
+    pub facts: Value,
+    pub static_calls: Option<Vec<StaticCall>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CategoryCompare<R, D> {
+    pub changed: i64,
+    pub compared: i64,
+    pub differences: Vec<RowDiff<D>>,
+    pub left_only: Vec<R>,
+    pub left_only_count: i64,
+    pub right_only: Vec<R>,
+    pub right_only_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EntityKindCounts {
+    pub changed: i64,
+    pub compared: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueDiff {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absolute_delta: Option<NumVal>,
+    pub field: Vec<FieldAtom>,
+    pub identity: Value,
+    pub left: Value,
+    pub right: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueSummary {
+    pub changed: i64,
+    pub compared: i64,
+    pub differences: Vec<ValueDiff>,
+    pub left_only: i64,
+    pub right_only: i64,
+    pub unmeasured: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyDiffSide {
+    pub low_res_terrain: BTreeMap<String, SkyVal>,
+    pub sky_info: BTreeMap<String, SkyVal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyDiff {
+    pub identity: (String, Vec<i64>, String, i64),
+    pub left: SkyDiffSide,
+    pub right: SkyDiffSide,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyCompare {
+    pub changed: i64,
+    pub compared: i64,
+    pub differences: Vec<SkyDiff>,
+    pub left_only_count: i64,
+    pub right_only_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CensusCompareDoc {
+    pub content: CategoryCompare<ContentRow, ()>,
+    pub entities: CategoryCompare<EntityRow, EntityDiffSide>,
+    pub entity_kinds: BTreeMap<String, EntityKindCounts>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry: Option<GeometryCompareDoc>,
+    pub left: SourceInfo,
+    pub mission_static_values: ValueSummary,
+    pub mission_values: ValueSummary,
+    pub missions: CategoryCompare<MissionRow, MissionDiffSide>,
+    pub properties: ValueSummary,
+    pub property_order_changed: i64,
+    pub right: SourceInfo,
+    pub schema: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skies: Option<SkyCompare>,
+}
+
+fn contains_nm(value: &Value) -> bool {
     match value {
-        PyJson::Str(s) => s == "NM",
-        PyJson::Obj(m) => m.values().any(contains_nm),
-        PyJson::Arr(a) => a.iter().any(contains_nm),
+        Value::Str(s) => s == "NM",
+        Value::Obj(entries) => entries.iter().any(|(_, v)| contains_nm(v)),
+        Value::Arr(a) => a.iter().any(contains_nm),
         _ => false,
     }
 }
 
-fn row_props(row: &PyJson) -> BTreeMap<FieldKey, PyJson> {
+fn row_props(row: &EntityRow) -> BTreeMap<FieldKey, Value> {
     let mut counts: BTreeMap<i64, i64> = BTreeMap::new();
     let mut out = BTreeMap::new();
-    if let Some(arr) = row.get("properties").and_then(PyJson::as_arr) {
-        for item in arr {
-            if let Some(pair) = item.as_arr() {
-                if pair.len() >= 2 {
-                    let key = pair[0].as_i64().unwrap_or(0);
-                    let ord = *counts.get(&key).unwrap_or(&0);
-                    counts.insert(key, ord + 1);
-                    out.insert(
-                        vec![FieldAtom::Int(key), FieldAtom::Int(ord)],
-                        pair[1].clone(),
-                    );
-                }
-            }
-        }
+    for (key, val) in &row.properties {
+        let ord = *counts.get(key).unwrap_or(&0);
+        counts.insert(*key, ord + 1);
+        out.insert(vec![FieldAtom::Int(*key), FieldAtom::Int(ord)], val.clone());
     }
     out
 }
 
-fn collect_leaves(value: &PyJson, path: &mut Vec<FieldAtom>, out: &mut BTreeMap<FieldKey, PyJson>) {
+fn collect_leaves(value: &Value, path: &mut Vec<FieldAtom>, out: &mut BTreeMap<FieldKey, Value>) {
     match value {
-        PyJson::Obj(m) => {
-            for (k, v) in m {
+        Value::Obj(entries) => {
+            for (k, v) in entries {
                 path.push(FieldAtom::Str(k.clone()));
                 collect_leaves(v, path, out);
                 path.pop();
             }
         }
-        PyJson::Arr(a) => {
+        Value::Arr(a) => {
             for (i, v) in a.iter().enumerate() {
                 path.push(FieldAtom::Str(i.to_string()));
                 collect_leaves(v, path, out);
                 path.pop();
             }
         }
-        PyJson::Null => {}
+        Value::Null => {}
         leaf => {
             out.insert(path.clone(), leaf.clone());
         }
     }
 }
 
-fn row_leaves(value: &PyJson) -> BTreeMap<FieldKey, PyJson> {
+fn row_leaves(value: &Value) -> BTreeMap<FieldKey, Value> {
     let mut out = BTreeMap::new();
     let mut path = Vec::new();
     collect_leaves(value, &mut path, &mut out);
     out
 }
 
-fn static_values(row: &PyJson) -> BTreeMap<FieldKey, PyJson> {
+fn static_values(row: &MissionRow) -> BTreeMap<FieldKey, Value> {
     let mut counts: BTreeMap<(String, String), i64> = BTreeMap::new();
     let mut out = BTreeMap::new();
-    for call in row
-        .get("static_calls")
-        .and_then(PyJson::as_arr)
-        .unwrap_or(&[])
-    {
-        let function = call
-            .get("function")
-            .and_then(PyJson::as_str)
-            .unwrap_or("anonymous");
-        let context = if function != "anonymous" {
-            function.to_string()
+    for call in row.static_calls.as_deref().unwrap_or(&[]) {
+        let context = if call.function != "anonymous" {
+            call.function.clone()
         } else {
-            let parts: Vec<String> = call
-                .get("prototype")
-                .and_then(PyJson::as_arr)
-                .unwrap_or(&[])
-                .iter()
-                .filter_map(PyJson::as_i64)
-                .map(|x| x.to_string())
-                .collect();
+            let parts: Vec<String> = call.prototype.iter().map(|x| x.to_string()).collect();
             format!("prototype_{}", parts.join("_"))
         };
-        let verb = call
-            .get("verb")
-            .and_then(PyJson::as_str)
-            .unwrap_or("")
-            .to_string();
-        let id = (context.clone(), verb.clone());
+        let id = (context.clone(), call.verb.clone());
         let ord = *counts.get(&id).unwrap_or(&0);
         counts.insert(id, ord + 1);
         let mut prefix = vec![
             FieldAtom::Str(context),
-            FieldAtom::Str(verb),
+            FieldAtom::Str(call.verb.clone()),
             FieldAtom::Str(ord.to_string()),
         ];
-        if let Some(args) = call.get("arguments") {
-            collect_leaves(args, &mut prefix, &mut out);
-        }
+        collect_leaves(&Value::Arr(call.arguments.clone()), &mut prefix, &mut out);
     }
     out
 }
@@ -178,13 +222,9 @@ fn is_prefix(root: &[FieldAtom], key: &[FieldAtom]) -> bool {
     key.len() >= root.len() && &key[..root.len()] == root
 }
 
-pub(super) type ValuePair = (
-    PyJson,
-    BTreeMap<FieldKey, PyJson>,
-    BTreeMap<FieldKey, PyJson>,
-);
+pub(super) type ValuePair = (Value, BTreeMap<FieldKey, Value>, BTreeMap<FieldKey, Value>);
 
-pub(super) fn value_summary(pairs: Vec<ValuePair>) -> PyJson {
+pub(super) fn value_summary(pairs: Vec<ValuePair>) -> ValueSummary {
     let mut compared = 0i64;
     let mut changed = 0i64;
     let mut unmeasured = 0i64;
@@ -195,7 +235,7 @@ pub(super) fn value_summary(pairs: Vec<ValuePair>) -> PyJson {
     for (context, a_raw, b_raw) in pairs {
         let mut unknown_roots: BTreeSet<FieldKey> = BTreeSet::new();
         for (k, v) in a_raw.iter().chain(b_raw.iter()) {
-            if *v == PyJson::Str("NM".into()) {
+            if *v == Value::Str("NM".into()) {
                 unknown_roots.insert(k.clone());
             }
         }
@@ -210,7 +250,7 @@ pub(super) fn value_summary(pairs: Vec<ValuePair>) -> PyJson {
             .collect();
         unmeasured += minimal.len() as i64;
 
-        let filter_known = |m: BTreeMap<FieldKey, PyJson>| -> BTreeMap<FieldKey, PyJson> {
+        let filter_known = |m: BTreeMap<FieldKey, Value>| -> BTreeMap<FieldKey, Value> {
             m.into_iter()
                 .filter(|(k, _)| !minimal.iter().any(|root| is_prefix(root, k)))
                 .collect()
@@ -231,290 +271,322 @@ pub(super) fn value_summary(pairs: Vec<ValuePair>) -> PyJson {
             compared += 1;
             if av != bv {
                 changed += 1;
-                let mut row = BTreeMap::new();
-                row.insert("identity".into(), context.clone());
-                row.insert(
-                    "field".into(),
-                    PyJson::Arr(key.iter().map(FieldAtom::to_json).collect()),
-                );
-                row.insert("left".into(), av.clone());
-                row.insert("right".into(), bv.clone());
-                match (av, bv) {
-                    (PyJson::Int(x), PyJson::Int(y)) => {
-                        row.insert("absolute_delta".into(), PyJson::Int((x - y).abs()));
-                    }
-                    (PyJson::Int(_) | PyJson::Float(_), PyJson::Int(_) | PyJson::Float(_)) => {
-                        let d = (av.as_f64().unwrap() - bv.as_f64().unwrap()).abs();
-                        row.insert("absolute_delta".into(), PyJson::Float(d));
-                    }
-                    _ => {}
-                }
-                differences.push(PyJson::Obj(row));
+                let absolute_delta = match (av, bv) {
+                    (Value::Int(x), Value::Int(y)) => Some(NumVal::Int((x - y).abs())),
+                    (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => Some(
+                        NumVal::Float((av.as_f64().unwrap() - bv.as_f64().unwrap()).abs()),
+                    ),
+                    _ => None,
+                };
+                differences.push(ValueDiff {
+                    absolute_delta,
+                    field: key.clone(),
+                    identity: context.clone(),
+                    left: av.clone(),
+                    right: bv.clone(),
+                });
             }
         }
     }
 
-    PyJson::obj([
-        ("compared", PyJson::Int(compared)),
-        ("changed", PyJson::Int(changed)),
-        ("unmeasured", PyJson::Int(unmeasured)),
-        ("left_only", PyJson::Int(left_only)),
-        ("right_only", PyJson::Int(right_only)),
-        ("differences", PyJson::Arr(differences)),
-    ])
+    ValueSummary {
+        changed,
+        compared,
+        differences,
+        left_only,
+        right_only,
+        unmeasured,
+    }
 }
 
-pub fn compare(left: &PyJson, right: &PyJson) -> Result<PyJson> {
-    let lg = left
-        .get("source")
-        .and_then(|s| s.get("game"))
-        .and_then(PyJson::as_str);
-    let rg = right
-        .get("source")
-        .and_then(|s| s.get("game"))
-        .and_then(PyJson::as_str);
-    if lg != rg {
+pub fn compare_docs(left: &CensusDoc, right: &CensusDoc) -> Result<CensusCompareDoc> {
+    if left.source.game != right.source.game {
         bail!("compare editions of the same game");
     }
-    let mut result = BTreeMap::new();
-    result.insert("schema".into(), PyJson::Int(1));
-    result.insert(
-        "left".into(),
-        left.get("source").cloned().unwrap_or(PyJson::Null),
-    );
-    result.insert(
-        "right".into(),
-        right.get("source").cloned().unwrap_or(PyJson::Null),
-    );
 
-    let specs: &[(&str, &[&str])] = &[
-        ("entities", &["base", "properties"]),
-        ("missions", &["facts", "static_calls"]),
-        ("content", &[]),
-    ];
-
-    for &(category, values) in specs {
-        let mut a: BTreeMap<RowId, &PyJson> = BTreeMap::new();
-        for r in left.get(category).and_then(PyJson::as_arr).unwrap_or(&[]) {
-            a.insert(RowId::from_row(r), r);
-        }
-        let mut b: BTreeMap<RowId, &PyJson> = BTreeMap::new();
-        for r in right.get(category).and_then(PyJson::as_arr).unwrap_or(&[]) {
-            b.insert(RowId::from_row(r), r);
-        }
-        let common: Vec<RowId> = a.keys().filter(|k| b.contains_key(*k)).cloned().collect();
-        let mut diffs = Vec::new();
-        for key in &common {
-            let ax = a[key];
-            let bx = b[key];
-            let differs = values.iter().any(|&v| {
-                ax.get(v).cloned().unwrap_or(PyJson::Null)
-                    != bx.get(v).cloned().unwrap_or(PyJson::Null)
+    // Entities
+    let ent_a: BTreeMap<RowId, &EntityRow> = left
+        .entities
+        .iter()
+        .map(|r| {
+            (
+                RowId::from_parts(&r.file, &r.scope, &r.kind, &r.name, r.ordinal),
+                r,
+            )
+        })
+        .collect();
+    let ent_b: BTreeMap<RowId, &EntityRow> = right
+        .entities
+        .iter()
+        .map(|r| {
+            (
+                RowId::from_parts(&r.file, &r.scope, &r.kind, &r.name, r.ordinal),
+                r,
+            )
+        })
+        .collect();
+    let ent_common: Vec<RowId> = ent_a
+        .keys()
+        .filter(|k| ent_b.contains_key(*k))
+        .cloned()
+        .collect();
+    let mut ent_diffs = Vec::new();
+    let mut ent_diff_kinds: BTreeMap<&str, i64> = BTreeMap::new();
+    for key in &ent_common {
+        let ax = ent_a[key];
+        let bx = ent_b[key];
+        if ax.base != bx.base || ax.properties != bx.properties {
+            *ent_diff_kinds.entry(key.kind.as_str()).or_insert(0) += 1;
+            ent_diffs.push(RowDiff {
+                identity: key.to_value(),
+                left: EntityDiffSide {
+                    base: ax.base.clone(),
+                    properties: ax.properties.clone(),
+                },
+                right: EntityDiffSide {
+                    base: bx.base.clone(),
+                    properties: bx.properties.clone(),
+                },
             });
-            if differs {
-                let mut lo = BTreeMap::new();
-                let mut ro = BTreeMap::new();
-                for &v in values {
-                    lo.insert(v.to_string(), ax.get(v).cloned().unwrap_or(PyJson::Null));
-                    ro.insert(v.to_string(), bx.get(v).cloned().unwrap_or(PyJson::Null));
-                }
-                diffs.push(PyJson::obj([
-                    ("identity", key.to_json()),
-                    ("left", PyJson::Obj(lo)),
-                    ("right", PyJson::Obj(ro)),
-                ]));
-            }
         }
-        let left_only: Vec<PyJson> = a
-            .iter()
-            .filter(|(k, _)| !b.contains_key(*k))
-            .map(|(_, v)| (*v).clone())
-            .collect();
-        let right_only: Vec<PyJson> = b
-            .iter()
-            .filter(|(k, _)| !a.contains_key(*k))
-            .map(|(_, v)| (*v).clone())
-            .collect();
-        let lo_cnt = left_only.len() as i64;
-        let ro_cnt = right_only.len() as i64;
+    }
+    let ent_lo: Vec<EntityRow> = ent_a
+        .iter()
+        .filter(|(k, _)| !ent_b.contains_key(*k))
+        .map(|(_, v)| (*v).clone())
+        .collect();
+    let ent_ro: Vec<EntityRow> = ent_b
+        .iter()
+        .filter(|(k, _)| !ent_a.contains_key(*k))
+        .map(|(_, v)| (*v).clone())
+        .collect();
+    let entities = CategoryCompare {
+        changed: ent_diffs.len() as i64,
+        compared: ent_common.len() as i64,
+        differences: ent_diffs,
+        left_only_count: ent_lo.len() as i64,
+        left_only: ent_lo,
+        right_only_count: ent_ro.len() as i64,
+        right_only: ent_ro,
+    };
 
-        result.insert(
-            category.to_string(),
-            PyJson::obj([
-                ("compared", PyJson::Int(common.len() as i64)),
-                ("changed", PyJson::Int(diffs.len() as i64)),
-                ("left_only", PyJson::Arr(left_only)),
-                ("right_only", PyJson::Arr(right_only)),
-                ("left_only_count", PyJson::Int(lo_cnt)),
-                ("right_only_count", PyJson::Int(ro_cnt)),
-                ("differences", PyJson::Arr(diffs.clone())),
-            ]),
-        );
+    let prop_pairs = ent_common
+        .iter()
+        .map(|k| (k.to_value(), row_props(ent_a[k]), row_props(ent_b[k])))
+        .collect();
+    let properties = value_summary(prop_pairs);
+    let property_order_changed = ent_common
+        .iter()
+        .filter(|k| {
+            let keys_of =
+                |r: &EntityRow| -> Vec<i64> { r.properties.iter().map(|(pk, _)| *pk).collect() };
+            keys_of(ent_a[*k]) != keys_of(ent_b[*k])
+        })
+        .count() as i64;
+    let kinds: BTreeSet<&str> = ent_common.iter().map(|k| k.kind.as_str()).collect();
+    let mut entity_kinds = BTreeMap::new();
+    for kind in kinds {
+        let compared = ent_common.iter().filter(|k| k.kind == kind).count() as i64;
+        let changed = *ent_diff_kinds.get(kind).unwrap_or(&0);
+        entity_kinds.insert(kind.to_string(), EntityKindCounts { changed, compared });
+    }
 
-        if category == "entities" {
-            let prop_pairs = common
-                .iter()
-                .map(|k| (k.to_json(), row_props(a[k]), row_props(b[k])))
-                .collect();
-            result.insert("properties".into(), value_summary(prop_pairs));
-            let order_changed = common
-                .iter()
-                .filter(|k| {
-                    let keys_of = |r: &PyJson| -> Vec<i64> {
-                        r.get("properties")
-                            .and_then(PyJson::as_arr)
-                            .unwrap_or(&[])
-                            .iter()
-                            .filter_map(|p| p.as_arr()?.first()?.as_i64())
-                            .collect()
-                    };
-                    keys_of(a[*k]) != keys_of(b[*k])
-                })
-                .count() as i64;
-            result.insert("property_order_changed".into(), PyJson::Int(order_changed));
-            let kinds: BTreeSet<&str> = common.iter().map(|k| k.kind.as_str()).collect();
-            let mut ek = BTreeMap::new();
-            for kind in kinds {
-                let cmp_c = common.iter().filter(|k| k.kind == kind).count() as i64;
-                let chg_c = diffs
-                    .iter()
-                    .filter(|d| {
-                        d.get("identity")
-                            .and_then(PyJson::as_arr)
-                            .and_then(|arr| arr.get(2))
-                            .and_then(PyJson::as_str)
-                            == Some(kind)
+    // Missions
+    let mis_a: BTreeMap<RowId, &MissionRow> = left
+        .missions
+        .iter()
+        .map(|r| {
+            (
+                RowId::from_parts(&r.file, &r.scope, &r.kind, &r.name, r.ordinal),
+                r,
+            )
+        })
+        .collect();
+    let mis_b: BTreeMap<RowId, &MissionRow> = right
+        .missions
+        .iter()
+        .map(|r| {
+            (
+                RowId::from_parts(&r.file, &r.scope, &r.kind, &r.name, r.ordinal),
+                r,
+            )
+        })
+        .collect();
+    let mis_common: Vec<RowId> = mis_a
+        .keys()
+        .filter(|k| mis_b.contains_key(*k))
+        .cloned()
+        .collect();
+    let mut mis_diffs = Vec::new();
+    for key in &mis_common {
+        let ax = mis_a[key];
+        let bx = mis_b[key];
+        if ax.facts != bx.facts || ax.static_calls != bx.static_calls {
+            mis_diffs.push(RowDiff {
+                identity: key.to_value(),
+                left: MissionDiffSide {
+                    facts: ax.facts.clone(),
+                    static_calls: ax.static_calls.clone(),
+                },
+                right: MissionDiffSide {
+                    facts: bx.facts.clone(),
+                    static_calls: bx.static_calls.clone(),
+                },
+            });
+        }
+    }
+    let mis_lo: Vec<MissionRow> = mis_a
+        .iter()
+        .filter(|(k, _)| !mis_b.contains_key(*k))
+        .map(|(_, v)| (*v).clone())
+        .collect();
+    let mis_ro: Vec<MissionRow> = mis_b
+        .iter()
+        .filter(|(k, _)| !mis_a.contains_key(*k))
+        .map(|(_, v)| (*v).clone())
+        .collect();
+    let missions = CategoryCompare {
+        changed: mis_diffs.len() as i64,
+        compared: mis_common.len() as i64,
+        differences: mis_diffs,
+        left_only_count: mis_lo.len() as i64,
+        left_only: mis_lo,
+        right_only_count: mis_ro.len() as i64,
+        right_only: mis_ro,
+    };
+
+    let static_pairs = mis_common
+        .iter()
+        .map(|k| {
+            (
+                k.to_value(),
+                static_values(mis_a[k]),
+                static_values(mis_b[k]),
+            )
+        })
+        .collect();
+    let mission_static_values = value_summary(static_pairs);
+    let val_pairs = mis_common
+        .iter()
+        .filter(|k| {
+            mis_a[*k].facts != Value::Str("NM".into()) && mis_b[*k].facts != Value::Str("NM".into())
+        })
+        .map(|k| {
+            (
+                k.to_value(),
+                row_leaves(&mis_a[k].facts),
+                row_leaves(&mis_b[k].facts),
+            )
+        })
+        .collect();
+    let mission_values = value_summary(val_pairs);
+
+    // Content
+    let cnt_a: BTreeMap<RowId, &ContentRow> = left
+        .content
+        .iter()
+        .map(|r| {
+            (
+                RowId::from_parts(&r.file, &r.scope, &r.kind, &r.name, r.ordinal),
+                r,
+            )
+        })
+        .collect();
+    let cnt_b: BTreeMap<RowId, &ContentRow> = right
+        .content
+        .iter()
+        .map(|r| {
+            (
+                RowId::from_parts(&r.file, &r.scope, &r.kind, &r.name, r.ordinal),
+                r,
+            )
+        })
+        .collect();
+    let cnt_common = cnt_a.keys().filter(|k| cnt_b.contains_key(*k)).count() as i64;
+    let cnt_lo: Vec<ContentRow> = cnt_a
+        .iter()
+        .filter(|(k, _)| !cnt_b.contains_key(*k))
+        .map(|(_, v)| (*v).clone())
+        .collect();
+    let cnt_ro: Vec<ContentRow> = cnt_b
+        .iter()
+        .filter(|(k, _)| !cnt_a.contains_key(*k))
+        .map(|(_, v)| (*v).clone())
+        .collect();
+    let content = CategoryCompare {
+        changed: 0,
+        compared: cnt_common,
+        differences: Vec::new(),
+        left_only_count: cnt_lo.len() as i64,
+        left_only: cnt_lo,
+        right_only_count: cnt_ro.len() as i64,
+        right_only: cnt_ro,
+    };
+
+    // Skies
+    let skies = match (&left.skies, &right.skies) {
+        (Some(ls), Some(rs)) => {
+            type SkyKey = (String, Vec<i64>, String, i64);
+            fn index_skies(rows: &[SkyRow]) -> BTreeMap<(String, Vec<i64>, String, i64), &SkyRow> {
+                rows.iter()
+                    .map(|r| {
+                        (
+                            (r.file.clone(), r.scope.clone(), r.name.clone(), r.ordinal),
+                            r,
+                        )
                     })
-                    .count() as i64;
-                ek.insert(
-                    kind.to_string(),
-                    PyJson::obj([
-                        ("compared", PyJson::Int(cmp_c)),
-                        ("changed", PyJson::Int(chg_c)),
-                    ]),
-                );
+                    .collect()
             }
-            result.insert("entity_kinds".into(), PyJson::Obj(ek));
-        }
-
-        if category == "missions" {
-            let static_pairs = common
-                .iter()
-                .map(|k| (k.to_json(), static_values(a[k]), static_values(b[k])))
-                .collect();
-            result.insert("mission_static_values".into(), value_summary(static_pairs));
-            let val_pairs = common
-                .iter()
-                .filter(|k| {
-                    a[*k].get("facts") != Some(&PyJson::Str("NM".into()))
-                        && b[*k].get("facts") != Some(&PyJson::Str("NM".into()))
-                })
-                .map(|k| {
-                    (
-                        k.to_json(),
-                        row_leaves(a[k].get("facts").unwrap_or(&PyJson::Null)),
-                        row_leaves(b[k].get("facts").unwrap_or(&PyJson::Null)),
-                    )
-                })
-                .collect();
-            result.insert("mission_values".into(), value_summary(val_pairs));
-        }
-    }
-
-    if let (Some(ls), Some(rs)) = (left.get("skies"), right.get("skies")) {
-        type SkyKey = (String, Vec<i64>, String, i64);
-        fn index_skies(arr: &PyJson) -> BTreeMap<(String, Vec<i64>, String, i64), &PyJson> {
-            let mut m = BTreeMap::new();
-            for r in arr.as_arr().unwrap_or(&[]) {
-                let key = (
-                    r.get("file")
-                        .and_then(PyJson::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    r.get("scope")
-                        .and_then(PyJson::as_arr)
-                        .map(|a| a.iter().filter_map(PyJson::as_i64).collect())
-                        .unwrap_or_default(),
-                    r.get("name")
-                        .and_then(PyJson::as_str)
-                        .unwrap_or("")
-                        .to_string(),
-                    r.get("ordinal").and_then(PyJson::as_i64).unwrap_or(0),
-                );
-                m.insert(key, r);
+            let a = index_skies(ls);
+            let b = index_skies(rs);
+            let common: Vec<SkyKey> = a.keys().filter(|k| b.contains_key(*k)).cloned().collect();
+            let mut diffs = Vec::new();
+            for key in &common {
+                let ax = a[key];
+                let bx = b[key];
+                if ax.sky_info != bx.sky_info || ax.low_res_terrain != bx.low_res_terrain {
+                    diffs.push(SkyDiff {
+                        identity: key.clone(),
+                        left: SkyDiffSide {
+                            low_res_terrain: ax.low_res_terrain.clone(),
+                            sky_info: ax.sky_info.clone(),
+                        },
+                        right: SkyDiffSide {
+                            low_res_terrain: bx.low_res_terrain.clone(),
+                            sky_info: bx.sky_info.clone(),
+                        },
+                    });
+                }
             }
-            m
+            Some(SkyCompare {
+                changed: diffs.len() as i64,
+                compared: common.len() as i64,
+                differences: diffs,
+                left_only_count: a.keys().filter(|k| !b.contains_key(*k)).count() as i64,
+                right_only_count: b.keys().filter(|k| !a.contains_key(*k)).count() as i64,
+            })
         }
-        let a = index_skies(ls);
-        let b = index_skies(rs);
-        let common: Vec<SkyKey> = a.keys().filter(|k| b.contains_key(*k)).cloned().collect();
-        let mut diffs = Vec::new();
-        for key in &common {
-            let ax = a[key];
-            let bx = b[key];
-            let differs = ["sky_info", "low_res_terrain"]
-                .iter()
-                .any(|&f| ax.get(f) != bx.get(f));
-            if differs {
-                let key_json = PyJson::Arr(vec![
-                    PyJson::Str(key.0.clone()),
-                    PyJson::Arr(key.1.iter().map(|&s| PyJson::Int(s)).collect()),
-                    PyJson::Str(key.2.clone()),
-                    PyJson::Int(key.3),
-                ]);
-                diffs.push(PyJson::obj([
-                    ("identity", key_json),
-                    (
-                        "left",
-                        PyJson::obj([
-                            (
-                                "sky_info",
-                                ax.get("sky_info").cloned().unwrap_or(PyJson::Null),
-                            ),
-                            (
-                                "low_res_terrain",
-                                ax.get("low_res_terrain").cloned().unwrap_or(PyJson::Null),
-                            ),
-                        ]),
-                    ),
-                    (
-                        "right",
-                        PyJson::obj([
-                            (
-                                "sky_info",
-                                bx.get("sky_info").cloned().unwrap_or(PyJson::Null),
-                            ),
-                            (
-                                "low_res_terrain",
-                                bx.get("low_res_terrain").cloned().unwrap_or(PyJson::Null),
-                            ),
-                        ]),
-                    ),
-                ]));
-            }
-        }
-        result.insert(
-            "skies".into(),
-            PyJson::obj([
-                ("compared", PyJson::Int(common.len() as i64)),
-                ("changed", PyJson::Int(diffs.len() as i64)),
-                (
-                    "left_only_count",
-                    PyJson::Int(a.keys().filter(|k| !b.contains_key(*k)).count() as i64),
-                ),
-                (
-                    "right_only_count",
-                    PyJson::Int(b.keys().filter(|k| !a.contains_key(*k)).count() as i64),
-                ),
-                ("differences", PyJson::Arr(diffs)),
-            ]),
-        );
-    }
+        _ => None,
+    };
 
-    if let (Some(lg), Some(rg)) = (left.get("geometry"), right.get("geometry")) {
-        result.insert("geometry".into(), geometry::compare_geometry(lg, rg));
-    }
+    let geometry = match (&left.geometry, &right.geometry) {
+        (Some(lg), Some(rg)) => Some(geometry::compare_geometry_sections(lg, rg)),
+        _ => None,
+    };
 
-    let _ = OrdF64(0.0);
-    Ok(PyJson::Obj(result))
+    Ok(CensusCompareDoc {
+        content,
+        entities,
+        entity_kinds,
+        geometry,
+        left: left.source.clone(),
+        mission_static_values,
+        mission_values,
+        missions,
+        properties,
+        property_order_changed,
+        right: right.source.clone(),
+        schema: 1,
+        skies,
+    })
 }

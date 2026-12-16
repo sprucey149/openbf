@@ -1,9 +1,10 @@
 //! Outward f32 intervals for Body::isometry_of and composed body frames
 //! (port of scripts/render_query_frame.py).
 
-use crate::alignment::pynum::py_sum;
-use crate::version::py_json::PyJson;
+use crate::json::num::fsum;
+use crate::json::Value;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 pub type Iv = (f64, f64);
@@ -417,14 +418,22 @@ pub struct Transform3 {
 }
 
 impl Transform3 {
-    pub fn from_json(val: &PyJson) -> Result<Self> {
+    pub fn from_val(val: &Value) -> Result<Self> {
+        Self::from_val_inner(val, false)
+    }
+
+    pub fn from_val_finite(val: &Value) -> Result<Self> {
+        Self::from_val_inner(val, true)
+    }
+
+    fn from_val_inner(val: &Value, check_finite: bool) -> Result<Self> {
         let rot_arr = val
             .get("rotation")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
         let tr_arr = val
             .get("translation")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
         if rot_arr.len() != 3 || tr_arr.len() != 3 {
             bail!("invalid collision/placement transform");
@@ -438,22 +447,43 @@ impl Transform3 {
                 bail!("invalid collision/placement transform");
             }
             for (r, v) in col.iter().enumerate() {
-                rotation[c][r] = v
+                let f = v
                     .as_f64()
-                    .ok_or_else(|| anyhow::anyhow!("nonfinite collision/placement transform"))?;
+                    .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
+                if check_finite && !f.is_finite() {
+                    bail!("nonfinite collision/placement transform");
+                }
+                rotation[c][r] = f;
             }
         }
         let mut translation = [0.0; 3];
         for (i, v) in tr_arr.iter().enumerate() {
-            translation[i] = v
+            let f = v
                 .as_f64()
-                .ok_or_else(|| anyhow::anyhow!("nonfinite collision/placement transform"))?;
+                .ok_or_else(|| anyhow::anyhow!("invalid collision/placement transform"))?;
+            if check_finite && !f.is_finite() {
+                bail!("nonfinite collision/placement transform");
+            }
+            translation[i] = f;
         }
         Ok(Self {
             rotation,
             translation,
         })
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QueryFrameReceipt {
+    pub rotation: [[f64; 3]; 3],
+    pub translation: [f64; 3],
+    pub rotation_error_per_unit: f64,
+    pub translation_error_m: f64,
+    pub quaternion_norm_upper: f64,
+    pub gram_deviation_upper: f64,
+    pub stored_inverse_intervals: [[Iv; 4]; 4],
+    pub ray_frame_included: bool,
+    pub method: String,
 }
 
 #[derive(Debug, Clone)]
@@ -468,58 +498,18 @@ pub struct QueryFrameResult {
 }
 
 impl QueryFrameResult {
-    pub fn to_json(&self) -> PyJson {
-        let rot = PyJson::Arr(
-            self.rotation
-                .iter()
-                .map(|c| PyJson::Arr(c.iter().copied().map(PyJson::Float).collect()))
-                .collect(),
-        );
-        let tr = PyJson::Arr(
-            self.translation
-                .iter()
-                .copied()
-                .map(PyJson::Float)
-                .collect(),
-        );
-        let inv = PyJson::Arr(
-            self.stored_inverse_intervals
-                .iter()
-                .map(|row| {
-                    PyJson::Arr(
-                        row.iter()
-                            .map(|&(a, b)| PyJson::Arr(vec![PyJson::Float(a), PyJson::Float(b)]))
-                            .collect(),
-                    )
-                })
-                .collect(),
-        );
-        PyJson::obj_ord([
-            ("rotation", rot),
-            ("translation", tr),
-            (
-                "rotation_error_per_unit",
-                PyJson::Float(self.rotation_error_per_unit),
-            ),
-            (
-                "translation_error_m",
-                PyJson::Float(self.translation_error_m),
-            ),
-            (
-                "quaternion_norm_upper",
-                PyJson::Float(self.quaternion_norm_upper),
-            ),
-            (
-                "gram_deviation_upper",
-                PyJson::Float(self.gram_deviation_upper),
-            ),
-            ("stored_inverse_intervals", inv),
-            ("ray_frame_included", PyJson::Bool(true)),
-            (
-                "method",
-                PyJson::Str("outward_f32_all_query_frame_intervals_v2".into()),
-            ),
-        ])
+    pub fn to_receipt(&self) -> QueryFrameReceipt {
+        QueryFrameReceipt {
+            rotation: self.rotation,
+            translation: self.translation,
+            rotation_error_per_unit: self.rotation_error_per_unit,
+            translation_error_m: self.translation_error_m,
+            quaternion_norm_upper: self.quaternion_norm_upper,
+            gram_deviation_upper: self.gram_deviation_upper,
+            stored_inverse_intervals: self.stored_inverse_intervals,
+            ray_frame_included: true,
+            method: "outward_f32_all_query_frame_intervals_v2".into(),
+        }
     }
 }
 
@@ -556,7 +546,7 @@ pub fn query_frame(
         let mut off = [(0.0, 0.0); 3];
         for c in 0..3 {
             for r in 0..3 {
-                nom[c][r] = py_sum((0..3).map(|k| a[k][r] * b[c][k]));
+                nom[c][r] = fsum((0..3).map(|k| a[k][r] * b[c][k]));
                 let terms = [
                     iv_mul(iv(a[0][r])?, iv(b[c][0])?)?,
                     iv_mul(iv(a[1][r])?, iv(b[c][1])?)?,
@@ -566,7 +556,7 @@ pub fn query_frame(
             }
         }
         for r in 0..3 {
-            tr[r] = py_sum((0..3).map(|k| a[k][r] * bt[k])) + at[r];
+            tr[r] = fsum((0..3).map(|k| a[k][r] * bt[k])) + at[r];
             let terms = [
                 iv_mul(iv(a[0][r])?, iv(bt[0])?)?,
                 iv_mul(iv(a[1][r])?, iv(bt[1])?)?,
@@ -589,8 +579,8 @@ pub fn query_frame(
 
     let mut deviation = 0.0_f64;
     for i in 0..3 {
-        let row_sum = py_sum((0..3).map(|j| {
-            let g = py_sum((0..3).map(|k| nominal[i][k] * nominal[j][k]));
+        let row_sum = fsum((0..3).map(|j| {
+            let g = fsum((0..3).map(|k| nominal[i][k] * nominal[j][k]));
             (g - if i == j { 1.0 } else { 0.0 }).abs()
         }));
         deviation = deviation.max(row_sum);

@@ -280,7 +280,7 @@ fn resume_restoration_and_retention() {
     for ch in changes {
         let mut c = resumed.clone();
         ch(&mut c);
-        assert_ne!(state::run_args(&c, &groups, &r.dir).to_value(), saved);
+        assert_ne!(serde_json::to_value(state::run_args(&c, &groups, &r.dir)).unwrap(), saved);
         state_with(saved.clone());
         run(&c, true);
     }

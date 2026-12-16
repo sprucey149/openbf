@@ -1,5 +1,5 @@
 //! Helpers shared by the xtask commands: the repo root, argument parsing,
-//! git, and JSON written the way the replaced Python tools wrote it.
+//! git, and the small JSON tree private/land.rs writes.
 
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
@@ -85,6 +85,28 @@ impl Args {
             } else if let Some(v) = self.items[i].strip_prefix(&eq) {
                 out.push(v.to_string());
                 self.items.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Take "--name v1 v2 ..." (every following arg not starting with '-'), repeated flags allowed.
+    pub fn values_multi(&mut self, name: &str) -> Result<Vec<String>> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < self.items.len() {
+            if self.items[i] == name {
+                self.items.remove(i);
+                let mut count = 0;
+                while i < self.items.len() && !self.items[i].starts_with('-') {
+                    out.push(self.items.remove(i));
+                    count += 1;
+                }
+                if count == 0 {
+                    return usage(format!("{name} needs at least one value"));
+                }
             } else {
                 i += 1;
             }
@@ -247,6 +269,12 @@ pub fn copy_exe(src: &Path, dst: &Path) -> Result<()> {
     Ok(())
 }
 
+/// SHA-256 of bytes, lower-case hex.
+pub fn sha256_hex(data: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(data))
+}
+
 /// SHA-256 of a file, lower-case hex.
 pub fn sha256_file(path: &Path) -> Result<String> {
     use sha2::{Digest, Sha256};
@@ -256,13 +284,13 @@ pub fn sha256_file(path: &Path) -> Result<String> {
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// Python str.isspace, so strip() matches the Python tools.
-pub fn py_space(c: char) -> bool {
+/// Whitespace check including ASCII file/group/record/unit separators.
+pub fn is_space_any(c: char) -> bool {
     c.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&c)
 }
 
-/// Python str.splitlines() without the line ends.
-pub fn py_splitlines(text: &str) -> Vec<&str> {
+/// Split text on all Unicode line breaks without keeping line endings.
+pub fn split_lines_all(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut it = text.char_indices().peekable();
@@ -289,36 +317,8 @@ pub fn py_splitlines(text: &str) -> Vec<&str> {
     out
 }
 
-/// Python 3.12+ sum() of floats: Neumaier compensated, so means match the Python tools.
-pub fn py_sum(vals: impl IntoIterator<Item = f64>) -> f64 {
-    let (mut s, mut c) = (0.0f64, 0.0f64);
-    for x in vals {
-        let t = s + x;
-        c += if s.abs() >= x.abs() {
-            (s - t) + x
-        } else {
-            (x - t) + s
-        };
-        s = t;
-    }
-    if c != 0.0 && c.is_finite() {
-        s += c;
-    }
-    s
-}
-
-/// Python str(float) for plain values (no exponent form): 1.0, 0.5.
-pub fn py_float_str(v: f64) -> String {
-    let s = format!("{v}");
-    if v.is_finite() && !s.contains('.') {
-        format!("{s}.0")
-    } else {
-        s
-    }
-}
-
-/// Python repr() of a str, close enough for error messages.
-pub fn py_repr(s: &str) -> String {
+/// Single- or double-quoted repr string for error messages and tables.
+pub fn quote_repr(s: &str) -> String {
     let quote = if s.contains('\'') && !s.contains('"') {
         '"'
     } else {
@@ -346,7 +346,17 @@ pub fn py_repr(s: &str) -> String {
     out
 }
 
-/// A JSON value with ordered object keys.
+// Compatibility aliases kept only for off-limits private/land.rs. Private
+// build only: the public export has no land.rs, so they would be dead code.
+#[cfg(xtask_private)]
+pub use is_space_any as py_space;
+#[cfg(xtask_private)]
+pub use quote_repr as py_repr;
+#[cfg(xtask_private)]
+pub use split_lines_all as py_splitlines;
+
+/// Compatibility JSON tree kept only for off-limits private/land.rs (P12).
+#[cfg(xtask_private)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum Json {
     Bool(bool),
@@ -356,120 +366,56 @@ pub enum Json {
     Obj(Vec<(String, Json)>),
 }
 
+#[cfg(xtask_private)]
 impl Json {
-    /// The text Python's json.dumps(value, indent=2) writes (ensure_ascii on).
+    /// Indent 2, keys in their own order, strings as raw UTF-8.
     pub fn dumps(&self) -> String {
-        let mut out = String::new();
-        self.write(&mut out, 0);
-        out
+        // No floats and no sorting: nothing here can fail.
+        crate::json::to_string(self, crate::json::Style::indent(2))
+            .expect("a Json value always writes")
     }
+}
 
-    fn write(&self, out: &mut String, depth: usize) {
+#[cfg(xtask_private)]
+impl serde::Serialize for Json {
+    /// Objects in their own order.
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
-            Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Json::Int(n) => out.push_str(&n.to_string()),
-            Json::Str(s) => json_str(out, s),
-            Json::Arr(items) => {
-                if items.is_empty() {
-                    out.push_str("[]");
-                    return;
-                }
-                out.push('[');
-                for (i, v) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    newline(out, depth + 1);
-                    v.write(out, depth + 1);
-                }
-                newline(out, depth);
-                out.push(']');
-            }
-            Json::Obj(items) => {
-                if items.is_empty() {
-                    out.push_str("{}");
-                    return;
-                }
-                out.push('{');
-                for (i, (k, v)) in items.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    newline(out, depth + 1);
-                    json_str(out, k);
-                    out.push_str(": ");
-                    v.write(out, depth + 1);
-                }
-                newline(out, depth);
-                out.push('}');
-            }
+            Json::Bool(b) => s.serialize_bool(*b),
+            Json::Int(n) => s.serialize_u64(*n),
+            Json::Str(t) => s.serialize_str(t),
+            Json::Arr(items) => s.collect_seq(items),
+            Json::Obj(items) => s.collect_map(items.iter().map(|(k, v)| (k, v))),
         }
     }
-}
-
-fn newline(out: &mut String, depth: usize) {
-    out.push('\n');
-    for _ in 0..depth {
-        out.push_str("  ");
-    }
-}
-
-/// A JSON string as Python writes it with ensure_ascii: every char outside
-/// space..tilde is escaped, astral chars as surrogate pairs.
-fn json_str(out: &mut String, s: &str) {
-    out.push('"');
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\u{8}' => out.push_str("\\b"),
-            '\u{c}' => out.push_str("\\f"),
-            ' '..='~' => out.push(c),
-            c => {
-                let mut buf = [0u16; 2];
-                for unit in c.encode_utf16(&mut buf) {
-                    out.push_str(&format!("\\u{unit:04x}"));
-                }
-            }
-        }
-    }
-    out.push('"');
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[cfg(xtask_private)]
     #[test]
-    fn json_matches_python_indent_two() {
+    fn json_dumps_indent_two_in_given_order() {
         let v = Json::Obj(vec![
-            ("a".into(), Json::Arr(vec![Json::Int(1), Json::Bool(true)])),
-            ("b".into(), Json::Obj(vec![])),
-            ("c".into(), Json::Arr(vec![])),
+            ("z".into(), Json::Int(u64::MAX)),
+            (
+                "a".into(),
+                Json::Arr(vec![Json::Bool(true), Json::Str("q\"\u{e9}\n".into())]),
+            ),
+            ("e".into(), Json::Obj(Vec::new())),
         ]);
-        // json.dumps({"a": [1, True], "b": {}, "c": []}, indent=2)
         assert_eq!(
             v.dumps(),
-            "{\n  \"a\": [\n    1,\n    true\n  ],\n  \"b\": {},\n  \"c\": []\n}"
+            "{\n  \"z\": 18446744073709551615,\n  \"a\": [\n    true,\n    \"q\\\"\u{e9}\\n\"\n  ],\n  \"e\": {}\n}"
         );
     }
 
     #[test]
-    fn json_strings_escape_like_python_ensure_ascii() {
-        let mut out = String::new();
-        json_str(&mut out, "a\"\\\n\u{7f}\u{e9}\u{1f600}\u{1}");
-        // json.dumps('a"\\\n\x7f\xe9\U0001f600\x01')
-        assert_eq!(out, r#""a\"\\\n\u007f\u00e9\ud83d\ude00\u0001""#);
-    }
-
-    #[test]
-    fn splitlines_matches_python() {
-        assert_eq!(py_splitlines("a\r\nb\rc\n\nd"), ["a", "b", "c", "", "d"]);
-        assert_eq!(py_splitlines("a\n"), ["a"]);
-        assert!(py_splitlines("").is_empty());
+    fn split_lines_all_covers_line_breaks() {
+        assert_eq!(split_lines_all("a\r\nb\rc\n\nd"), ["a", "b", "c", "", "d"]);
+        assert_eq!(split_lines_all("a\n"), ["a"]);
+        assert!(split_lines_all("").is_empty());
     }
 
     #[test]
@@ -485,16 +431,6 @@ mod tests {
         assert_eq!(a.positional(2, "X Y").unwrap(), ["x", "y"]);
         let a = Args::new(vec!["--bad".into()]);
         assert!(a.positional(0, "").is_err());
-    }
-
-    #[test]
-    fn py_sum_matches_python_compensated_sum() {
-        // Values from python3.12+: sum([0.1] * 10) == 1.0, a plain fold gives 0.9999999999999999.
-        assert_eq!(py_sum([0.1; 10]), 1.0);
-        assert_eq!(py_sum([1e100, 1.0, -1e100]), 1.0);
-        assert_eq!(py_sum([]), 0.0);
-        assert_eq!(py_float_str(1.0), "1.0");
-        assert_eq!(py_float_str(0.5), "0.5");
     }
 
     #[test]

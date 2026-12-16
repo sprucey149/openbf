@@ -1,9 +1,9 @@
 //! Mission script fact extraction and differences for gameplay corrections
 //! (split from gameplay/corrections.rs).
 
-use crate::gameplay::table;
+use crate::gameplay::table::{self, ConvertedMission};
+use crate::json::Value;
 use crate::version::census;
-use crate::version::py_json::PyJson;
 use anyhow::Result;
 use missiongen::facts::{facts_from_calls, MissionFacts};
 use missiongen::lua40::{calls40, undump40};
@@ -34,7 +34,7 @@ fn mission_scripts(raw: &[u8]) -> Result<HashMap<String, Vec<u8>>> {
     Ok(scripts)
 }
 
-fn order_by_seen<V>(m: &BTreeMap<i64, V>, seen: &[i64], fmt: impl Fn(&V) -> PyJson) -> PyJson {
+fn order_by_seen<V>(m: &BTreeMap<i64, V>, seen: &[i64], fmt: impl Fn(&V) -> Value) -> Value {
     let mut out = Vec::with_capacity(m.len());
     for &k in seen {
         if let Some(v) = m.get(&k) {
@@ -46,7 +46,7 @@ fn order_by_seen<V>(m: &BTreeMap<i64, V>, seen: &[i64], fmt: impl Fn(&V) -> PyJs
             out.push((k.to_string(), fmt(v)));
         }
     }
-    PyJson::ObjOrd(out)
+    Value::Obj(out)
 }
 
 #[derive(Default)]
@@ -142,118 +142,104 @@ fn collect_team_order(calls: &[missiongen::vm::Call]) -> TeamOrder {
     ord
 }
 
-fn mission_facts_to_pyjson(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, PyJson)> {
+fn mission_facts_to_values(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, Value)> {
     let classes = order_by_seen(&f.classes, &ord.classes, |rows| {
-        PyJson::Arr(
+        Value::Arr(
             rows.iter()
                 .map(|(name, mn, mx)| {
-                    PyJson::Arr(vec![
-                        PyJson::Str(name.clone()),
-                        PyJson::Int(*mn),
-                        match mx {
-                            Some(v) => PyJson::Int(*v),
-                            None => PyJson::Null,
-                        },
+                    Value::Arr(vec![
+                        Value::Str(name.clone()),
+                        Value::Int(*mn),
+                        mx.map_or(Value::Null, Value::Int),
                     ])
                 })
                 .collect(),
         )
     });
-    let str_list = |v: &[String]| PyJson::Arr(v.iter().cloned().map(PyJson::Str).collect());
-    let opt_i = |v: Option<i64>| match v {
-        Some(n) => PyJson::Int(n),
-        None => PyJson::Null,
-    };
-    let opt_f = |v: Option<f64>| match v {
-        Some(n) => PyJson::Float(n),
-        None => PyJson::Null,
-    };
-    let spawn = match f.spawn {
-        Some((a, b)) => PyJson::Arr(vec![PyJson::Float(a), PyJson::Float(b)]),
-        None => PyJson::Null,
-    };
-    let cps = PyJson::Arr(
-        f.cps
-            .iter()
-            .map(|(n, t)| PyJson::Arr(vec![PyJson::Str(n.clone()), PyJson::Int(*t)]))
-            .collect(),
-    );
-    let vo_bleed = PyJson::Arr(
-        f.vo_bleed
-            .iter()
-            .map(|(t, a, s, b)| {
-                PyJson::Arr(vec![
-                    PyJson::Int(*t),
-                    PyJson::Int(*a),
-                    PyJson::Str(s.clone()),
-                    PyJson::Bool(*b),
-                ])
-            })
-            .collect(),
-    );
-    let vo_low = PyJson::Arr(
-        f.vo_low
-            .iter()
-            .map(|(t, a, s, x, b)| {
-                PyJson::Arr(vec![
-                    PyJson::Int(*t),
-                    PyJson::Int(*a),
-                    PyJson::Str(s.clone()),
-                    PyJson::Float(*x),
-                    PyJson::Bool(*b),
-                ])
-            })
-            .collect(),
-    );
-    let vo_oob = PyJson::Arr(
-        f.vo_oob
-            .iter()
-            .map(|(t, s)| PyJson::Arr(vec![PyJson::Int(*t), PyJson::Str(s.clone())]))
-            .collect(),
-    );
-    let mus_amb = PyJson::Arr(
-        f.mus_amb
-            .iter()
-            .map(|(t, x, s, a, b)| {
-                PyJson::Arr(vec![
-                    PyJson::Int(*t),
-                    PyJson::Float(*x),
-                    PyJson::Str(s.clone()),
-                    PyJson::Int(*a),
-                    PyJson::Bool(*b),
-                ])
-            })
-            .collect(),
-    );
-    let mus_pair = |v: &[(i64, String)]| {
-        PyJson::Arr(
+    let str_list = |v: &[String]| Value::Arr(v.iter().cloned().map(Value::Str).collect());
+    let opt_i = |v: Option<i64>| v.map_or(Value::Null, Value::Int);
+    let opt_f = |v: Option<f64>| v.map_or(Value::Null, Value::Float);
+    let pair_i_s = |v: &[(i64, String)]| {
+        Value::Arr(
             v.iter()
-                .map(|(t, s)| PyJson::Arr(vec![PyJson::Int(*t), PyJson::Str(s.clone())]))
+                .map(|(t, s)| Value::Arr(vec![Value::Int(*t), Value::Str(s.clone())]))
                 .collect(),
         )
     };
-    let sound = PyJson::Arr(
-        f.sound
+    let pair_s_s = |v: &[(String, String)]| {
+        Value::Arr(
+            v.iter()
+                .map(|(a, b)| Value::Arr(vec![Value::Str(a.clone()), Value::Str(b.clone())]))
+                .collect(),
+        )
+    };
+    let spawn = match f.spawn {
+        Some((a, b)) => Value::Arr(vec![Value::Float(a), Value::Float(b)]),
+        None => Value::Null,
+    };
+    let cps = Value::Arr(
+        f.cps
             .iter()
-            .map(|(a, b)| PyJson::Arr(vec![PyJson::Str(a.clone()), PyJson::Str(b.clone())]))
+            .map(|(n, t)| Value::Arr(vec![Value::Str(n.clone()), Value::Int(*t)]))
             .collect(),
     );
-    let shots = PyJson::Arr(
+    let vo_bleed = Value::Arr(
+        f.vo_bleed
+            .iter()
+            .map(|(t, a, s, b)| {
+                Value::Arr(vec![
+                    Value::Int(*t),
+                    Value::Int(*a),
+                    Value::Str(s.clone()),
+                    Value::Bool(*b),
+                ])
+            })
+            .collect(),
+    );
+    let vo_low = Value::Arr(
+        f.vo_low
+            .iter()
+            .map(|(t, a, s, x, b)| {
+                Value::Arr(vec![
+                    Value::Int(*t),
+                    Value::Int(*a),
+                    Value::Str(s.clone()),
+                    Value::Float(*x),
+                    Value::Bool(*b),
+                ])
+            })
+            .collect(),
+    );
+    let mus_amb = Value::Arr(
+        f.mus_amb
+            .iter()
+            .map(|(t, x, s, a, b)| {
+                Value::Arr(vec![
+                    Value::Int(*t),
+                    Value::Float(*x),
+                    Value::Str(s.clone()),
+                    Value::Int(*a),
+                    Value::Bool(*b),
+                ])
+            })
+            .collect(),
+    );
+    let shots = Value::Arr(
         f.shots
             .iter()
-            .map(|arr| PyJson::Arr(arr.iter().map(|&v| PyJson::Float(v)).collect()))
+            .map(|arr| Value::Arr(arr.iter().map(|&v| Value::Float(v)).collect()))
             .collect(),
     );
-    let ai_capture = PyJson::ObjOrd(
+    let ai_capture = Value::Obj(
         f.ai_capture
             .iter()
-            .map(|((cp, team), v)| (format!("{cp}/{team}"), PyJson::Bool(*v)))
+            .map(|((cp, team), v)| (format!("{cp}/{team}"), Value::Bool(*v)))
             .collect(),
     );
-    let ai_damage = PyJson::Arr(
+    let ai_damage = Value::Arr(
         f.ai_damage
             .iter()
-            .map(|(n, v)| PyJson::Arr(vec![PyJson::Str(n.clone()), PyJson::Float(*v)]))
+            .map(|(n, v)| Value::Arr(vec![Value::Str(n.clone()), Value::Float(*v)]))
             .collect(),
     );
     let bird_types_i64: BTreeMap<i64, (f64, String)> = f
@@ -262,38 +248,26 @@ fn mission_facts_to_pyjson(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, Py
         .map(|(&k, v)| (k as i64, v.clone()))
         .collect();
     let bird_types = order_by_seen(&bird_types_i64, &ord.bird_types, |(sz, n)| {
-        PyJson::Arr(vec![PyJson::Float(*sz), PyJson::Str(n.clone())])
+        Value::Arr(vec![Value::Float(*sz), Value::Str(n.clone())])
     });
-    let class_load_order = PyJson::Arr(
-        f.class_load_order
-            .iter()
-            .map(|(a, b)| PyJson::Arr(vec![PyJson::Str(a.clone()), PyJson::Str(b.clone())]))
-            .collect(),
-    );
-    let local_team_relations = PyJson::Arr(
+    let local_team_relations = Value::Arr(
         f.local_team_relations
             .iter()
-            .map(|(a, b, c)| PyJson::Arr(vec![PyJson::Int(*a), PyJson::Int(*b), PyJson::Bool(*c)]))
-            .collect(),
-    );
-    let objectives = PyJson::Arr(
-        f.objectives
-            .iter()
-            .map(|(t, s)| PyJson::Arr(vec![PyJson::Int(*t), PyJson::Str(s.clone())]))
+            .map(|(a, b, c)| Value::Arr(vec![Value::Int(*a), Value::Int(*b), Value::Bool(*c)]))
             .collect(),
     );
     let mut out = vec![
         (
             "units".into(),
-            order_by_seen(&f.units, &ord.units, |&v| PyJson::Int(v)),
+            order_by_seen(&f.units, &ord.units, |&v| Value::Int(v)),
         ),
         (
             "tickets".into(),
-            order_by_seen(&f.tickets, &ord.tickets, |&v| PyJson::Int(v)),
+            order_by_seen(&f.tickets, &ord.tickets, |&v| Value::Int(v)),
         ),
         (
             "names".into(),
-            order_by_seen(&f.names, &ord.names, |v| PyJson::Str(v.clone())),
+            order_by_seen(&f.names, &ord.names, |v| Value::Str(v.clone())),
         ),
         ("classes".into(), classes),
         ("death_regions".into(), str_list(&f.death_regions)),
@@ -306,16 +280,16 @@ fn mission_facts_to_pyjson(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, Py
         ("numbots".into(), opt_i(f.numbots)),
         ("vo_bleed".into(), vo_bleed),
         ("vo_low".into(), vo_low),
-        ("vo_oob".into(), vo_oob),
+        ("vo_oob".into(), pair_i_s(&f.vo_oob)),
         ("mus_amb".into(), mus_amb),
-        ("mus_vic".into(), mus_pair(&f.mus_vic)),
-        ("mus_def".into(), mus_pair(&f.mus_def)),
-        ("sound".into(), sound),
+        ("mus_vic".into(), pair_i_s(&f.mus_vic)),
+        ("mus_def".into(), pair_i_s(&f.mus_def)),
+        ("sound".into(), pair_s_s(&f.sound)),
         ("shots".into(), shots),
         ("ai_view".into(), opt_f(f.ai_view)),
         (
             "ai_aggr".into(),
-            order_by_seen(&f.ai_aggr, &ord.ai_aggr, |&v| PyJson::Float(v)),
+            order_by_seen(&f.ai_aggr, &ord.ai_aggr, |&v| Value::Float(v)),
         ),
         ("ai_snipe".into(), opt_f(f.ai_snipe)),
         ("ai_capture".into(), ai_capture),
@@ -324,17 +298,17 @@ fn mission_facts_to_pyjson(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, Py
         ("fly_ai_max".into(), opt_f(f.fly_ai_max)),
         ("fly_ai_min".into(), opt_f(f.fly_ai_min)),
         ("fly_min".into(), opt_f(f.fly_min)),
-        ("ground_flyer_map".into(), PyJson::Bool(f.ground_flyer_map)),
+        ("ground_flyer_map".into(), Value::Bool(f.ground_flyer_map)),
         ("particle_lod_bias".into(), opt_f(f.particle_lod_bias)),
-        ("bird_count".into(), PyJson::Int(f.bird_count as i64)),
+        ("bird_count".into(), Value::Int(f.bird_count as i64)),
         ("bird_types".into(), bird_types),
         (
             "heroes".into(),
-            order_by_seen(&f.heroes, &ord.heroes, |v| PyJson::Str(v.clone())),
+            order_by_seen(&f.heroes, &ord.heroes, |v| Value::Str(v.clone())),
         ),
-        ("class_load_order".into(), class_load_order),
+        ("class_load_order".into(), pair_s_s(&f.class_load_order)),
         ("local_team_relations".into(), local_team_relations),
-        ("objectives".into(), objectives),
+        ("objectives".into(), pair_i_s(&f.objectives)),
     ];
     if !f.landing_regions.is_empty() {
         out.push(("landing_regions".into(), str_list(&f.landing_regions)));
@@ -342,10 +316,10 @@ fn mission_facts_to_pyjson(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, Py
     if !f.allow_ai_spawn.is_empty() {
         out.push((
             "allow_ai_spawn".into(),
-            PyJson::ObjOrd(
+            Value::Obj(
                 f.allow_ai_spawn
                     .iter()
-                    .map(|(k, v)| (k.to_string(), PyJson::Bool(*v)))
+                    .map(|(k, v)| (k.to_string(), Value::Bool(*v)))
                     .collect(),
             ),
         ));
@@ -353,7 +327,7 @@ fn mission_facts_to_pyjson(f: &MissionFacts, ord: &TeamOrder) -> Vec<(String, Py
     if !f.class_whitelist.is_empty() {
         out.push((
             "class_whitelist".into(),
-            PyJson::ObjOrd(
+            Value::Obj(
                 f.class_whitelist
                     .iter()
                     .map(|(k, v)| (k.to_string(), str_list(v)))
@@ -368,7 +342,7 @@ fn script_facts(
     scripts: &HashMap<String, Vec<u8>>,
     name: &str,
     game: &str,
-) -> Result<Vec<(String, PyJson)>> {
+) -> Result<Vec<(String, Value)>> {
     let body = &scripts[name];
     let (facts, ord) = if game == "bf1" {
         let proto = undump40(body)?;
@@ -403,11 +377,11 @@ fn script_facts(
             (facts_from_calls(&seq)?, ord)
         }
     };
-    Ok(mission_facts_to_pyjson(&facts, &ord))
+    Ok(mission_facts_to_values(&facts, &ord))
 }
 
 pub fn mission_differences(
-    rows: &mut [PyJson],
+    rows: &mut [ConvertedMission],
     reference_lvl: &[u8],
     donor_lvl: &[u8],
     game: &str,
@@ -424,32 +398,18 @@ pub fn mission_differences(
     let donor = mission_scripts(donor_lvl)?;
     let mut added = 0i64;
     for row in rows {
-        let name = row
-            .get("name")
-            .and_then(PyJson::as_str)
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let name = row.name.to_ascii_lowercase();
         if !reference.contains_key(&name) {
             continue;
         }
-        let is_facts_obj = matches!(row.get("facts"), Some(PyJson::Obj(_) | PyJson::ObjOrd(_)));
-        if !is_facts_obj {
+        let Value::Obj(facts_entries) = &mut row.facts else {
             continue;
-        }
+        };
         let target = script_facts(&reference, &name, game)?;
-        let theirs: HashMap<String, PyJson> = if donor.contains_key(&name) {
+        let theirs: HashMap<String, Value> = if donor.contains_key(&name) {
             script_facts(&donor, &name, game)?.into_iter().collect()
         } else {
             HashMap::new()
-        };
-        let PyJson::ObjOrd(row_entries) = row else {
-            continue;
-        };
-        let Some((_, facts_val)) = row_entries.iter_mut().find(|(k, _)| k == "facts") else {
-            continue;
-        };
-        let PyJson::ObjOrd(facts_entries) = facts_val else {
-            continue;
         };
         for (field, value) in target {
             let required = supported.contains(&name)
@@ -457,12 +417,12 @@ pub fn mission_differences(
                 && table::count_nm(&value) == 0
                 && value.get("1").is_some()
                 && value.get("2").is_some();
-            let differs_from_donor = theirs.get(&field).unwrap_or(&PyJson::Null) != &value;
+            let differs_from_donor = theirs.get(&field).unwrap_or(&Value::Null) != &value;
             let existing_val = facts_entries
                 .iter()
                 .find(|(k, _)| k == &field)
                 .map(|(_, v)| v)
-                .unwrap_or(&PyJson::Null);
+                .unwrap_or(&Value::Null);
             if (required || differs_from_donor) && existing_val != &value {
                 if let Some((_, slot)) = facts_entries.iter_mut().find(|(k, _)| k == &field) {
                     *slot = value;

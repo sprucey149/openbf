@@ -140,7 +140,7 @@ fn loop20_from_real_samples() {
             for unit in 0..count {
                 for tick in 0..81 {
                     // Exactly 20 seconds, before bot_quality's warm-up cut.
-                    s += &format!("{},{unit},0,0,0,{},{beh},-1,0,0,-1,0,clear,0\r\n", crate::fidelity::py_float(f64::from(tick) / 4.0), unit * 10);
+                    s += &format!("{},{unit},0,0,0,{},{beh},-1,0,0,-1,0,clear,0\r\n", crate::json::num::float_repr(f64::from(tick) / 4.0), unit * 10);
                 }
             }
             std::fs::write(bq.join(format!("{m}_s{seed}.csv")), s).unwrap();

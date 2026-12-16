@@ -173,22 +173,11 @@ fn fmt_float_or_nan(x: f64, digits: usize) -> String {
     }
 }
 
-fn median(mut vals: Vec<f64>) -> f64 {
-    if vals.is_empty() {
-        return f64::NAN;
-    }
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let n = vals.len();
-    if n % 2 == 1 {
-        vals[n / 2]
-    } else {
-        (vals[n / 2 - 1] + vals[n / 2]) / 2.0
-    }
-}
+use super::median;
 
 pub fn load(path: &Path, allow_cheats: bool) -> Result<(Value, Vec<Value>, Value)> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let lines: Vec<&str> = util::py_splitlines(&text);
+    let lines: Vec<&str> = util::split_lines_all(&text);
     if lines.is_empty() {
         bail!("{}: empty", path.display());
     }
@@ -651,20 +640,20 @@ pub fn profile(t: &Tally) -> Profile {
     }
 }
 
-fn py_val_repr(v: Option<&Value>) -> String {
+fn val_repr(v: Option<&Value>) -> String {
     match v {
         None | Some(Value::Null) => "None".to_string(),
         Some(Value::Bool(b)) => if *b { "True" } else { "False" }.to_string(),
         Some(Value::Number(n)) => n.to_string(),
-        Some(Value::String(s)) => util::py_repr(s),
+        Some(Value::String(s)) => util::quote_repr(s),
         Some(Value::Array(arr)) => {
-            let items: Vec<String> = arr.iter().map(|x| py_val_repr(Some(x))).collect();
+            let items: Vec<String> = arr.iter().map(|x| val_repr(Some(x))).collect();
             format!("[{}]", items.join(", "))
         }
         Some(Value::Object(m)) => {
             let items: Vec<String> = m
                 .iter()
-                .map(|(k, v)| format!("{}: {}", util::py_repr(k), py_val_repr(Some(v))))
+                .map(|(k, v)| format!("{}: {}", util::quote_repr(k), val_repr(Some(v))))
                 .collect();
             format!("{{{}}}", items.join(", "))
         }
@@ -684,7 +673,7 @@ fn describe(p: &str, head: &Value, end: &Value) -> String {
         .and_then(|v| v.as_array())
         .is_some_and(|a| !a.is_empty())
     {
-        format!("  CHEATS {}", py_val_repr(end.get("cheats")))
+        format!("  CHEATS {}", val_repr(end.get("cheats")))
     } else {
         String::new()
     };
@@ -703,50 +692,9 @@ fn describe(p: &str, head: &Value, end: &Value) -> String {
         head.get("era").and_then(|v| v.as_str()).unwrap_or(""),
         head.get("difficulty").and_then(|v| v.as_str()).unwrap_or(""),
         head.get("build_commit").and_then(|v| v.as_str()).unwrap_or("?"),
-        py_val_repr(end.get("tickets")),
+        val_repr(end.get("tickets")),
         end.get("reason").and_then(|v| v.as_str()).unwrap_or(""),
     )
-}
-
-fn json_str_escaped(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            ' '..='~' => out.push(c),
-            c => {
-                let mut buf = [0u16; 2];
-                for u in c.encode_utf16(&mut buf) {
-                    out.push_str(&format!("\\u{u:04x}"));
-                }
-            }
-        }
-    }
-    out.push('"');
-    out
-}
-
-fn py_json_f64(f: f64) -> String {
-    if f.is_nan() {
-        "NaN".to_string()
-    } else if f.is_infinite() {
-        if f.is_sign_positive() {
-            "Infinity".to_string()
-        } else {
-            "-Infinity".to_string()
-        }
-    } else {
-        let s = format!("{f}");
-        if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-            format!("{s}.0")
-        } else {
-            s
-        }
-    }
 }
 
 fn show_json_line(p: &str, head: &Value, end: &Value, mc: Option<usize>, pr: &Profile) -> String {
@@ -755,7 +703,7 @@ fn show_json_line(p: &str, head: &Value, end: &Value, mc: Option<usize>, pr: &Pr
         .and_then(|v| v.as_array())
         .map(|a| {
             a.iter()
-                .filter_map(|x| x.as_str().map(json_str_escaped))
+                .filter_map(|x| x.as_str().map(crate::json::quote))
                 .collect()
         })
         .unwrap_or_default();
@@ -764,14 +712,14 @@ fn show_json_line(p: &str, head: &Value, end: &Value, mc: Option<usize>, pr: &Pr
         None => "null".to_string(),
     };
     let items = vec![
-        format!("\"file\": {}", json_str_escaped(p)),
+        format!("\"file\": {}", crate::json::quote(p)),
         format!(
             "\"map\": {}",
-            json_str_escaped(head.get("map").and_then(|v| v.as_str()).unwrap_or(""))
+            crate::json::quote(head.get("map").and_then(|v| v.as_str()).unwrap_or(""))
         ),
         format!(
             "\"difficulty\": {}",
-            json_str_escaped(
+            crate::json::quote(
                 head.get("difficulty")
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
@@ -779,31 +727,31 @@ fn show_json_line(p: &str, head: &Value, end: &Value, mc: Option<usize>, pr: &Pr
         ),
         format!(
             "\"subject\": {}",
-            json_str_escaped(head.get("subject").and_then(|v| v.as_str()).unwrap_or(""))
+            crate::json::quote(head.get("subject").and_then(|v| v.as_str()).unwrap_or(""))
         ),
         format!("\"cheats\": [{}]", cheats.join(", ")),
         format!("\"main_class\": {mc_s}"),
-        format!("\"minutes\": {}", py_json_f64(pr.minutes)),
+        format!("\"minutes\": {}", crate::json::num::float_json_plain(pr.minutes)),
         format!("\"kills\": {}", pr.kills),
         format!("\"deaths\": {}", pr.deaths),
-        format!("\"kd\": {}", py_json_f64(pr.kd)),
-        format!("\"kills_min\": {}", py_json_f64(pr.kills_min)),
+        format!("\"kd\": {}", crate::json::num::float_json_plain(pr.kd)),
+        format!("\"kills_min\": {}", crate::json::num::float_json_plain(pr.kills_min)),
         format!("\"shots\": {}", pr.shots),
         format!("\"hits\": {}", pr.hits),
-        format!("\"acc\": {}", py_json_f64(pr.acc)),
-        format!("\"sight_hit_s\": {}", py_json_f64(pr.sight_hit_s)),
+        format!("\"acc\": {}", crate::json::num::float_json_plain(pr.acc)),
+        format!("\"sight_hit_s\": {}", crate::json::num::float_json_plain(pr.sight_hit_s)),
         format!("\"sight_hit_n\": {}", pr.sight_hit_n),
-        format!("\"sight_conv\": {}", py_json_f64(pr.sight_conv)),
+        format!("\"sight_conv\": {}", crate::json::num::float_json_plain(pr.sight_conv)),
         format!("\"lives\": {}", pr.lives),
-        format!("\"life_s\": {}", py_json_f64(pr.life_s)),
-        format!("\"taken_min\": {}", py_json_f64(pr.taken_min)),
-        format!("\"dist_min\": {}", py_json_f64(pr.dist_min)),
-        format!("\"strafe_min\": {}", py_json_f64(pr.strafe_min)),
-        format!("\"strafe_share\": {}", py_json_f64(pr.strafe_share)),
-        format!("\"crouch_min\": {}", py_json_f64(pr.crouch_min)),
-        format!("\"crouch_share\": {}", py_json_f64(pr.crouch_share)),
-        format!("\"prone_min\": {}", py_json_f64(pr.prone_min)),
-        format!("\"prone_share\": {}", py_json_f64(pr.prone_share)),
+        format!("\"life_s\": {}", crate::json::num::float_json_plain(pr.life_s)),
+        format!("\"taken_min\": {}", crate::json::num::float_json_plain(pr.taken_min)),
+        format!("\"dist_min\": {}", crate::json::num::float_json_plain(pr.dist_min)),
+        format!("\"strafe_min\": {}", crate::json::num::float_json_plain(pr.strafe_min)),
+        format!("\"strafe_share\": {}", crate::json::num::float_json_plain(pr.strafe_share)),
+        format!("\"crouch_min\": {}", crate::json::num::float_json_plain(pr.crouch_min)),
+        format!("\"crouch_share\": {}", crate::json::num::float_json_plain(pr.crouch_share)),
+        format!("\"prone_min\": {}", crate::json::num::float_json_plain(pr.prone_min)),
+        format!("\"prone_share\": {}", crate::json::num::float_json_plain(pr.prone_share)),
     ];
     format!("{{{}}}", items.join(", "))
 }
@@ -912,11 +860,11 @@ fn range_bin(r: Option<f64>) -> Option<String> {
 
 type BinKey = Vec<Option<String>>;
 
-fn py_bin_tuple_str(k: &BinKey) -> String {
+fn bin_tuple_str(k: &BinKey) -> String {
     let parts: Vec<String> = k
         .iter()
         .map(|x| match x {
-            Some(s) => util::py_repr(s),
+            Some(s) => util::quote_repr(s),
             None => "None".to_string(),
         })
         .collect();
@@ -1042,7 +990,7 @@ pub fn bins(logs: &[String], proxy: Option<&[String]>) -> Result<String> {
         let b0 = b[0].as_deref().unwrap_or("");
         a0.cmp(b0)
             .then_with(|| a.len().cmp(&b.len()))
-            .then_with(|| py_bin_tuple_str(a).cmp(&py_bin_tuple_str(b)))
+            .then_with(|| bin_tuple_str(a).cmp(&bin_tuple_str(b)))
     });
     let mut out = String::new();
     out.push_str(&format!("{:<28}", "bin"));

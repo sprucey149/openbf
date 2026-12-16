@@ -1,16 +1,15 @@
-//! Ports of scripts/tests/test_world_fingerprint.py (one test per Python case)
-//! plus a load check of engine/xtask/data/alignment_known.toml.
+//! Unit tests for alignment/fingerprint.rs and alignment/known.rs.
 
 use crate::alignment::fingerprint as fp;
 use crate::alignment::known;
 use crate::gameplay::table::presentation_hashes;
-use crate::version::py_json::PyJson;
+use crate::json::{self, Style, Value};
 use mungefs::fnv1a_lowercase;
 use std::fs;
 use std::path::Path;
 use tempfile::TempDir;
 
-fn write_glb(path: &Path, positions: &[[f32; 3]], sphere: Option<&[f32; 4]>, node: Option<PyJson>) {
+fn write_glb(path: &Path, positions: &[[f32; 3]], sphere: Option<&[f32; 4]>, node: Option<Value>) {
     let mut data = Vec::new();
     for p in positions {
         for &c in p {
@@ -42,7 +41,8 @@ fn write_glb(path: &Path, positions: &[[f32; 3]], sphere: Option<&[f32; 4]>, nod
         "meshes": [mesh]
     });
     if let Some(n) = node {
-        let nv: serde_json::Value = serde_json::from_str(&n.dumps_compact().unwrap()).unwrap();
+        let nv: serde_json::Value =
+            serde_json::from_str(&json::to_string(&n, Style::compact()).unwrap()).unwrap();
         doc["nodes"] = serde_json::Value::Array(vec![nv]);
     }
     let mut text = serde_json::to_vec(&doc).unwrap();
@@ -64,38 +64,34 @@ fn write_glb(path: &Path, positions: &[[f32; 3]], sphere: Option<&[f32; 4]>, nod
     fs::write(path, out).unwrap();
 }
 
-// test_glb_decodes_only_positions_and_indices
+fn unit_tri() -> Vec<[f32; 3]> {
+    vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+}
+
 #[test]
 fn glb_decodes_only_positions_and_indices() {
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("mesh.glb");
-    let mut pts = vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let mut pts = unit_tri();
     write_glb(&path, &pts, None, None);
     let (pos, ix) = fp::glb_geometry(&path).unwrap();
     assert_eq!(pos, vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
     assert_eq!(ix, vec![0, 1, 2]);
-    let to_j = |(p, i): (Vec<[f64; 3]>, Vec<u32>)| {
-        PyJson::Arr(vec![
-            PyJson::Arr(
-                p.into_iter()
-                    .map(|v| PyJson::Arr(v.into_iter().map(PyJson::Float).collect()))
-                    .collect(),
-            ),
-            PyJson::Arr(i.into_iter().map(|x| PyJson::Int(i64::from(x))).collect()),
-        ])
-    };
-    let before = fp::digest(&to_j((pos, ix))).unwrap();
+    let before = fp::digest_sorted(&(pos, ix)).unwrap();
     pts[1][0] = 2.0;
     write_glb(&path, &pts, None, None);
     assert_ne!(
-        fp::digest(&to_j(fp::glb_geometry(&path).unwrap())).unwrap(),
+        fp::digest_sorted(&fp::glb_geometry(&path).unwrap()).unwrap(),
         before
     );
 }
 
-// test_playable_cells_include_outside_interpolation_corner
 #[test]
-fn playable_cells_include_outside_interpolation_corner() {
+fn playable_cells_crossing_edges_and_interpolation_corner() {
+    let strip = vec![vec![(-1.0, 0.4), (2.0, 0.4), (2.0, 0.6), (-1.0, 0.6)]];
+    assert!(fp::cell_in_play(&strip, 0.0, 0.0, 1.0, 1.0));
+    assert!(!fp::intersects((0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (3.0, 0.0)));
+
     let square = vec![vec![(0.25, 0.25), (0.75, 0.25), (0.75, 0.75), (0.25, 0.75)]];
     assert!(fp::cell_in_play(&square, 0.0, 0.0, 1.0, 1.0));
     assert!(!fp::cell_in_play(&square, 2.0, 2.0, 3.0, 3.0));
@@ -105,49 +101,48 @@ fn playable_cells_include_outside_interpolation_corner() {
         .flat_map(|z| (0..3).map(move |x| [x as f32, 0.0, z as f32]))
         .collect();
     write_glb(&path, &pts, None, None);
-    let nodes: Vec<PyJson> = square[0]
+    let nodes: Vec<Value> = square[0]
         .iter()
         .map(|&(x, z)| {
-            PyJson::Arr(vec![
-                PyJson::Arr(vec![PyJson::Float(x), PyJson::Float(0.0), PyJson::Float(z)]),
-                PyJson::Arr(vec![]),
+            Value::Arr(vec![
+                Value::Arr(vec![Value::Float(x), Value::Float(0.0), Value::Float(z)]),
+                Value::Arr(vec![]),
             ])
         })
         .collect();
-    let doc = PyJson::obj([
-        ("terrain_glb", PyJson::Str("t.glb".into())),
+    let doc = Value::obj([
+        ("terrain_glb", Value::Str("t.glb".into())),
         (
             "paths",
-            PyJson::Arr(vec![PyJson::obj([
-                ("name", PyJson::Str("boundary".into())),
-                ("nodes", PyJson::Arr(nodes)),
+            Value::Arr(vec![Value::obj([
+                ("name", Value::Str("boundary".into())),
+                ("nodes", Value::Arr(nodes)),
             ])]),
         ),
     ]);
     let res = fp::terrain(&doc, dir.path()).unwrap();
-    assert_eq!(res.playable.as_arr().unwrap().len(), 4);
-    assert_eq!(res.counts["boundary_paths"], PyJson::Int(1));
+    assert_eq!(res.playable.as_ref().unwrap().len(), 4);
+    assert_eq!(res.boundary_paths, 1);
     pts[0][1] = 4.0;
     write_glb(&path, &pts, None, None);
     assert_ne!(
-        fp::digest(&res.playable).unwrap(),
-        fp::digest(&fp::terrain(&doc, dir.path()).unwrap().playable).unwrap()
+        fp::digest_sorted(&res.playable).unwrap(),
+        fp::digest_sorted(&fp::terrain(&doc, dir.path()).unwrap().playable).unwrap()
     );
     pts[0][1] = 0.0;
     *pts.last_mut().unwrap() = [2.0, 7.0, 2.0];
     write_glb(&path, &pts, None, None);
     let after = fp::terrain(&doc, dir.path()).unwrap();
     assert_eq!(
-        fp::digest(&res.playable).unwrap(),
-        fp::digest(&after.playable).unwrap()
+        fp::digest_sorted(&res.playable).unwrap(),
+        fp::digest_sorted(&after.playable).unwrap()
     );
     assert_ne!(
-        fp::digest(&res.grid).unwrap(),
-        fp::digest(&after.grid).unwrap()
+        fp::digest_sorted(&res.grid).unwrap(),
+        fp::digest_sorted(&after.grid).unwrap()
     );
 }
 
-// test_canonical_query_window_keeps_render_extent_out_of_playable_hash
 #[test]
 fn canonical_query_window_keeps_render_extent_out_of_playable_hash() {
     let mk_pts = |n: i32| -> Vec<[f32; 3]> {
@@ -165,133 +160,101 @@ fn canonical_query_window_keeps_render_extent_out_of_playable_hash() {
     write_glb(&dir.path().join("ps2.glb"), &mk_pts(4), None, None);
     write_glb(&dir.path().join("pc.glb"), &mk_pts(8), None, None);
     let a = fp::terrain(
-        &PyJson::obj([("terrain_glb", PyJson::Str("ps2.glb".into()))]),
+        &Value::obj([("terrain_glb", Value::Str("ps2.glb".into()))]),
         dir.path(),
     )
     .unwrap();
     let b = fp::terrain(
-        &PyJson::obj([
-            ("terrain_glb", PyJson::Str("pc.glb".into())),
-            ("terrain_query_size", PyJson::Int(4)),
+        &Value::obj([
+            ("terrain_glb", Value::Str("pc.glb".into())),
+            ("terrain_query_size", Value::Int(4)),
         ]),
         dir.path(),
     )
     .unwrap();
     assert_eq!(a.playable, b.playable);
-    assert_ne!(fp::digest(&a.grid).unwrap(), fp::digest(&b.grid).unwrap());
+    assert_ne!(
+        fp::digest_sorted(&a.grid).unwrap(),
+        fp::digest_sorted(&b.grid).unwrap()
+    );
     for bad in [
-        PyJson::Int(1),
-        PyJson::Int(3),
-        PyJson::Int(9),
-        PyJson::Float(4.5),
-        PyJson::Float(f64::INFINITY),
-        PyJson::Float(f64::NAN),
+        Value::Int(1),
+        Value::Int(3),
+        Value::Int(9),
+        Value::Float(4.5),
+        Value::Float(f64::INFINITY),
+        Value::Float(f64::NAN),
     ] {
-        let d = PyJson::obj([
-            ("terrain_glb", PyJson::Str("pc.glb".into())),
+        let d = Value::obj([
+            ("terrain_glb", Value::Str("pc.glb".into())),
             ("terrain_query_size", bad),
         ]);
         assert!(fp::terrain(&d, dir.path()).is_err());
     }
 }
 
-// test_nav_sidecars_are_required_and_hashed
 #[test]
 fn nav_sidecars_are_required_and_hashed() {
     let dir = TempDir::new().unwrap();
-    let doc = PyJson::obj([(
-        "nav",
-        PyJson::obj([(
-            "plan",
-            PyJson::obj([
-                ("routes", PyJson::Str("route.bin".into())),
-                (
-                    "plnp",
-                    PyJson::obj([("records", PyJson::Str("patch.bin".into()))]),
-                ),
-            ]),
-        )]),
-    )]);
+    let doc = Value::parse(r#"{"nav":{"plan":{"routes":"route.bin","plnp":{"records":"patch.bin"}}}}"#).unwrap();
     let err = fp::world(&doc, dir.path()).unwrap_err().to_string();
     assert!(err.contains("required gameplay input missing"), "{err}");
     fs::write(dir.path().join("route.bin"), b"route-a").unwrap();
     fs::write(dir.path().join("patch.bin"), b"patch-a").unwrap();
-    let before = fp::digest(&fp::world(&doc, dir.path()).unwrap()).unwrap();
+    let before = fp::digest_val(&fp::world(&doc, dir.path()).unwrap()).unwrap();
     fs::write(dir.path().join("route.bin"), b"route-b").unwrap();
     assert_ne!(
         before,
-        fp::digest(&fp::world(&doc, dir.path()).unwrap()).unwrap()
+        fp::digest_val(&fp::world(&doc, dir.path()).unwrap()).unwrap()
     );
 }
 
-// test_presentation_values_are_excluded_but_setter_presence_remains
 #[test]
 fn presentation_values_are_excluded_but_setter_presence_remains() {
     let dir = TempDir::new().unwrap();
     let pkey = *presentation_hashes().iter().next().unwrap();
     let cls_path = dir.path().join("classes.ron");
-    fs::write(
-        &cls_path,
-        format!(r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "10"), ({pkey}, "sound_a")])]"#),
-    )
-    .unwrap();
-    let c0 = fp::digest(&fp::class_defs(&cls_path).unwrap()).unwrap();
-    fs::write(
-        &cls_path,
-        format!(r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "10"), ({pkey}, "sound_b")])]"#),
-    )
-    .unwrap();
-    assert_eq!(c0, fp::digest(&fp::class_defs(&cls_path).unwrap()).unwrap());
-    fs::write(
-        &cls_path,
-        format!(r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "20"), ({pkey}, "sound_b")])]"#),
-    )
-    .unwrap();
-    assert_ne!(c0, fp::digest(&fp::class_defs(&cls_path).unwrap()).unwrap());
-    fs::write(
-        &cls_path,
-        r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "10")])]"#,
-    )
-    .unwrap();
-    assert_ne!(c0, fp::digest(&fp::class_defs(&cls_path).unwrap()).unwrap());
+    let hash_with = |body: &str| {
+        fs::write(&cls_path, body).unwrap();
+        fp::digest_val(&fp::class_defs(&cls_path).unwrap()).unwrap()
+    };
+    let c0 = hash_with(&format!(
+        r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "10"), ({pkey}, "sound_a")])]"#
+    ));
+    assert_eq!(
+        c0,
+        hash_with(&format!(
+            r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "10"), ({pkey}, "sound_b")])]"#
+        ))
+    );
+    assert_ne!(
+        c0,
+        hash_with(&format!(
+            r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "20"), ({pkey}, "sound_b")])]"#
+        ))
+    );
+    assert_ne!(
+        c0,
+        hash_with(r#"[(name: "a", kind: "entc", base: "soldier", props: [(2822513700, "10")])]"#)
+    );
 }
 
-// test_station_blast_sphere_and_saber_poses_change_identity
 #[test]
-fn station_blast_sphere_and_saber_poses_change_identity() {
+fn station_blast_sphere_saber_poses_and_missing_inputs() {
     let dir = TempDir::new().unwrap();
     fs::create_dir_all(dir.path().join("models")).unwrap();
     let st = dir.path().join("models/station.glb");
-    let tri = vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-    let gdoc = PyJson::obj([(
-        "geometries",
-        PyJson::Arr(vec![PyJson::obj([
-            ("name", PyJson::Str("station".into())),
-            ("model", PyJson::Str("station".into())),
-        ])]),
-    )]);
-    let node0 = PyJson::obj([
-        ("name", PyJson::Str("bone_root".into())),
-        ("translation", PyJson::Arr(vec![PyJson::Float(0.0); 3])),
-    ]);
-    let node1 = PyJson::obj([
-        ("name", PyJson::Str("bone_root".into())),
-        (
-            "translation",
-            PyJson::Arr(vec![
-                PyJson::Float(0.0),
-                PyJson::Float(1.0),
-                PyJson::Float(0.0),
-            ]),
-        ),
-    ]);
+    let tri = unit_tri();
+    let gdoc = Value::parse(r#"{"geometries":[{"name":"station","model":"station"}]}"#).unwrap();
+    let node0 = Value::parse(r#"{"name":"bone_root","translation":[0.0,0.0,0.0]}"#).unwrap();
+    let node1 = Value::parse(r#"{"name":"bone_root","translation":[0.0,1.0,0.0]}"#).unwrap();
     write_glb(&st, &tri, Some(&[0.0, 0.0, 0.0, 1.0]), Some(node0));
-    let s0 = fp::digest(&fp::model_spheres(&gdoc, dir.path()).unwrap()).unwrap();
+    let s0 = fp::digest_val(&fp::model_spheres(&gdoc, dir.path()).unwrap()).unwrap();
     let p0 = fp::pose_hash(&st).unwrap();
     write_glb(&st, &tri, Some(&[0.0, 0.0, 0.0, 20.0]), Some(node1.clone()));
     assert_ne!(
         s0,
-        fp::digest(&fp::model_spheres(&gdoc, dir.path()).unwrap()).unwrap()
+        fp::digest_val(&fp::model_spheres(&gdoc, dir.path()).unwrap()).unwrap()
     );
     let p1 = fp::pose_hash(&st).unwrap();
     assert_ne!(p0, p1);
@@ -299,23 +262,14 @@ fn station_blast_sphere_and_saber_poses_change_identity() {
     tri2.extend_from_slice(&tri);
     write_glb(&st, &tri2, Some(&[0.0, 0.0, 0.0, 20.0]), Some(node1));
     assert_eq!(p1, fp::pose_hash(&st).unwrap());
-}
 
-// test_missing_saber_inputs_are_explicit
-#[test]
-fn missing_saber_inputs_are_explicit() {
+    // Missing heroes.ron is explicit
     let dir2 = TempDir::new().unwrap();
     let (data, missing) = fp::saber_inputs(dir2.path()).unwrap();
-    assert_eq!(data, PyJson::Arr(vec![]));
+    assert!(data.is_empty());
     assert_eq!(missing, vec!["side_bf2/heroes.ron".to_string()]);
-}
 
-// test_missing_saber_combo_and_weapon_nodes_are_required
-#[test]
-fn missing_saber_combo_and_weapon_nodes_are_required() {
-    let dir2 = TempDir::new().unwrap();
-    let tri = vec![[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
-
+    // Missing combo and weapon nodes are required
     let side = dir2.path().join("side_bf2");
     fs::create_dir_all(side.join("soldiers")).unwrap();
     fs::create_dir_all(dir2.path().join("classes")).unwrap();
@@ -341,96 +295,27 @@ fn missing_saber_combo_and_weapon_nodes_are_required() {
     assert!(miss2.contains(&"side_bf2/weapons/saber.nodes.ron".to_string()));
 }
 
-// test_collision_resource_order_is_lookup_only_but_body_order_matters
 #[test]
 fn collision_resource_order_is_lookup_only_but_body_order_matters() {
     let dir = TempDir::new().unwrap();
-    let a = PyJson::obj([
-        ("geometry", PyJson::Str("a".into())),
-        (
-            "prims",
-            PyJson::Arr(vec![
-                PyJson::obj([("name", PyJson::Str("first".into()))]),
-                PyJson::obj([("name", PyJson::Str("second".into()))]),
-            ]),
-        ),
-    ]);
-    let z = PyJson::obj([
-        ("geometry", PyJson::Str("z".into())),
-        ("prims", PyJson::Arr(vec![])),
-    ]);
-    let c_za = fp::digest(
-        &fp::collisions(
-            &PyJson::obj([("collision", PyJson::Arr(vec![z.clone(), a.clone()]))]),
-            dir.path(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let c_az = fp::digest(
-        &fp::collisions(
-            &PyJson::obj([("collision", PyJson::Arr(vec![a, z.clone()]))]),
-            dir.path(),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(c_za, c_az);
-    let a_rev = PyJson::obj([
-        ("geometry", PyJson::Str("a".into())),
-        (
-            "prims",
-            PyJson::Arr(vec![
-                PyJson::obj([("name", PyJson::Str("second".into()))]),
-                PyJson::obj([("name", PyJson::Str("first".into()))]),
-            ]),
-        ),
-    ]);
-    assert_ne!(
-        c_za,
-        fp::digest(
-            &fp::collisions(
-                &PyJson::obj([("collision", PyJson::Arr(vec![a_rev, z]))]),
-                dir.path()
-            )
-            .unwrap()
-        )
-        .unwrap()
-    );
-}
-
-// test_crossing_edges_are_not_missed
-#[test]
-fn crossing_edges_are_not_missed() {
-    let strip = vec![vec![(-1.0, 0.4), (2.0, 0.4), (2.0, 0.6), (-1.0, 0.6)]];
-    assert!(fp::cell_in_play(&strip, 0.0, 0.0, 1.0, 1.0));
-    assert!(!fp::intersects(
-        (0.0, 0.0),
-        (1.0, 0.0),
-        (2.0, 0.0),
-        (3.0, 0.0)
-    ));
+    let a = Value::parse(r#"{"geometry":"a","prims":[{"name":"first"},{"name":"second"}]}"#).unwrap();
+    let z = Value::parse(r#"{"geometry":"z","prims":[]}"#).unwrap();
+    let a_rev = Value::parse(r#"{"geometry":"a","prims":[{"name":"second"},{"name":"first"}]}"#).unwrap();
+    let hash_coll = |items: Vec<Value>| {
+        let doc = Value::obj([("collision", Value::Arr(items))]);
+        fp::digest_val(&fp::collisions(&doc, dir.path()).unwrap()).unwrap()
+    };
+    let c_za = hash_coll(vec![z.clone(), a.clone()]);
+    assert_eq!(c_za, hash_coll(vec![a, z.clone()]));
+    assert_ne!(c_za, hash_coll(vec![a_rev, z]));
 }
 
 #[test]
 fn alignment_known_toml_loads_all_entries() {
-    let rows = known::load_known(&known::default_known_path()).unwrap();
+    let rows = known::load_known_rows(&known::default_known_path()).unwrap();
     assert_eq!(rows.len(), 58);
-    assert_eq!(
-        rows[0].get("map").and_then(|v| v.as_str()),
-        Some("bf2_tat3")
-    );
-    assert_eq!(
-        rows.last()
-            .unwrap()
-            .get("geometry")
-            .and_then(|v| v.as_str()),
-        Some("water_sheet")
-    );
-    // Python had prior_extra_m=None on 11 rows; "none" in the TOML.
-    let nulls = rows
-        .iter()
-        .filter(|r| r.get("prior_extra_m") == Some(&PyJson::Null))
-        .count();
+    assert_eq!(rows[0].map, "bf2_tat3");
+    assert_eq!(rows.last().unwrap().geometry, "water_sheet");
+    let nulls = rows.iter().filter(|r| r.prior_extra_m == Some(None)).count();
     assert_eq!(nulls, 11);
 }

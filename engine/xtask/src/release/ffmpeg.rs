@@ -20,7 +20,7 @@
 //!     cargo xtask release ffmpeg notice --out FILE
 //!         Write the notice alone (versions, source links and hashes).
 
-use crate::util::{py_space, sha256_file, usage, which, Args};
+use crate::util::{is_space_any, sha256_file, usage, which, Args};
 use anyhow::{bail, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -412,7 +412,7 @@ pub fn build(
         let joined = |key: &str| {
             let old = std::env::var(key).unwrap_or_default();
             format!("{old} {min_flag}")
-                .trim_matches(py_space)
+                .trim_matches(is_space_any)
                 .to_string()
         };
         env.push(("CC".into(), Some("clang".into())));
@@ -542,7 +542,7 @@ pub fn notice_text(configure: Option<(&str, &[String])>, licences: &[(&str, Stri
         lines.push(String::new());
         lines.push(format!("{name} {} licence", source(name).version));
         lines.push("-".repeat(40));
-        lines.push(text.trim_end_matches(py_space).to_string());
+        lines.push(text.trim_end_matches(is_space_any).to_string());
     }
     lines.join("\n") + "\n"
 }

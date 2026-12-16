@@ -146,7 +146,7 @@ impl Patterns {
 fn read_lines(path: &Path) -> Result<Vec<String>> {
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     let text = String::from_utf8_lossy(&bytes);
-    Ok(util::py_splitlines(&text)
+    Ok(util::split_lines_all(&text)
         .into_iter()
         .map(|s| s.to_string())
         .collect())
@@ -299,18 +299,7 @@ pub fn ratio(a: f64, b: f64, scale: f64) -> f64 {
     }
 }
 
-fn median(mut vals: Vec<f64>) -> f64 {
-    vals.sort_by(|a, b| a.total_cmp(b));
-    let n = vals.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    if n % 2 == 1 {
-        vals[n / 2]
-    } else {
-        (vals[n / 2 - 1] + vals[n / 2]) / 2.0
-    }
-}
+use super::median;
 
 fn sample_variance(vals: &[f64]) -> f64 {
     let n = vals.len() as f64;

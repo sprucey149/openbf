@@ -3,12 +3,13 @@
 //!
 //!     cargo xtask gameplay table CENSUS.json ... --out DIRECTORY
 
+use crate::json::{self, Style, Value};
 use crate::util::usage;
-use crate::version::geometry;
-use crate::version::py_json::PyJson;
+use crate::version::geometry::{self, CountOrNm};
 use anyhow::{bail, Result};
 use mungefs::fnv1a_lowercase;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -184,6 +185,77 @@ const PRESENTATION_NAMES: &[&str] = &[
     "color",
 ];
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConvertedClass {
+    pub scope: Vec<i64>,
+    pub ordinal: i64,
+    pub kind: String,
+    pub name: String,
+    pub base: String,
+    pub properties: Vec<(i64, Value)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConvertedMission {
+    pub scope: Vec<i64>,
+    pub name: String,
+    pub ordinal: i64,
+    pub unresolved_arguments: CountOrNm,
+    pub facts: Value,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ConvertedFile {
+    pub classes: Vec<ConvertedClass>,
+    pub missions: Vec<ConvertedMission>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PooledClassRecord {
+    pub kind: String,
+    pub name: String,
+    pub base: String,
+    pub properties: Vec<(i64, Value)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PooledFile {
+    pub classes: Vec<(Vec<i64>, i64, i64)>,
+    pub missions: Vec<ConvertedMission>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GameplayTableDoc {
+    pub schema: i64,
+    pub game: String,
+    pub class_pool: Vec<PooledClassRecord>,
+    #[serde(with = "json::ordered_map")]
+    pub files: Vec<(String, PooledFile)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableSourceSummary {
+    pub game: String,
+    pub platform: String,
+    pub census_sha256: String,
+    pub table: String,
+    pub table_sha256: String,
+    pub source_files: i64,
+    pub class_definitions: i64,
+    pub distinct_class_records: i64,
+    pub missions: i64,
+    pub presentation_values_left_out: i64,
+    pub omitted_property_values: i64,
+    pub unmeasured_mission_fields: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TableManifest {
+    pub schema: i64,
+    pub status: String,
+    pub sources: Vec<TableSourceSummary>,
+}
+
 pub fn presentation_hashes() -> &'static BTreeSet<u32> {
     static SET: OnceLock<BTreeSet<u32>> = OnceLock::new();
     SET.get_or_init(|| {
@@ -222,15 +294,15 @@ pub fn validate_name(value: &str, spaces: bool) -> Result<String> {
     Ok(value.to_owned())
 }
 
-fn name_json(value: &PyJson, spaces: bool) -> Result<String> {
+fn name_val(value: &Value, spaces: bool) -> Result<String> {
     let Some(s) = value.as_str() else {
         bail!("invalid identifier in census");
     };
     validate_name(s, spaces)
 }
 
-fn integer(value: &PyJson, maximum: Option<i64>) -> Result<i64> {
-    let PyJson::Int(n) = value else {
+fn integer(value: &Value, maximum: Option<i64>) -> Result<i64> {
+    let Value::Int(n) = value else {
         bail!("invalid nonnegative integer in census");
     };
     if *n < 0 || maximum.is_some_and(|m| *n > m) {
@@ -239,66 +311,65 @@ fn integer(value: &PyJson, maximum: Option<i64>) -> Result<i64> {
     Ok(*n)
 }
 
-fn numeric(value: &PyJson) -> Result<PyJson> {
+fn numeric(value: &Value) -> Result<Value> {
     match value {
-        PyJson::Null => Ok(PyJson::Null),
-        PyJson::Str(s) if s == "NM" => Ok(PyJson::Str("NM".into())),
-        PyJson::Int(n) => Ok(PyJson::Int(*n)),
-        PyJson::BigInt(s) => Ok(PyJson::BigInt(s.clone())),
-        PyJson::Float(f) => {
+        Value::Null => Ok(Value::Null),
+        Value::Str(s) if s == "NM" => Ok(Value::Str("NM".into())),
+        Value::Int(n) => Ok(Value::Int(*n)),
+        Value::BigInt(s) => Ok(Value::BigInt(s.clone())),
+        Value::Float(f) => {
             if !f.is_finite() {
                 bail!("nonfinite number in census");
             }
-            Ok(PyJson::Float(*f))
+            Ok(Value::Float(*f))
         }
         _ => bail!("expected numeric census value"),
     }
 }
 
-pub fn scalar(value: &PyJson) -> Result<PyJson> {
+pub fn scalar(value: &Value) -> Result<Value> {
     match value {
-        PyJson::Arr(items) => {
+        Value::Arr(items) => {
             let mut out = Vec::with_capacity(items.len());
             for item in items {
-                if matches!(item, PyJson::Arr(_) | PyJson::Obj(_) | PyJson::ObjOrd(_)) {
+                if matches!(item, Value::Arr(_) | Value::Obj(_)) {
                     bail!("nested ODF property value");
                 }
                 out.push(scalar(item)?);
             }
-            Ok(PyJson::Arr(out))
+            Ok(Value::Arr(out))
         }
-        PyJson::Str(s) => Ok(PyJson::Str(validate_name(s, false)?)),
-        PyJson::Null => Ok(PyJson::Null),
-        PyJson::Bool(b) => Ok(PyJson::Bool(*b)),
+        Value::Str(s) => Ok(Value::Str(validate_name(s, false)?)),
+        Value::Null => Ok(Value::Null),
+        Value::Bool(b) => Ok(Value::Bool(*b)),
         _ => numeric(value),
     }
 }
 
-fn scope(value: &PyJson) -> Result<Vec<PyJson>> {
+fn scope(value: &Value) -> Result<Vec<i64>> {
     let Some(items) = value.as_arr() else {
         bail!("scope must be a list of sublevel hashes");
     };
     let mut out = Vec::with_capacity(items.len());
     for item in items {
-        out.push(PyJson::Int(integer(item, Some(0xFFFF_FFFF))?));
+        out.push(integer(item, Some(0xFFFF_FFFF))?);
     }
     Ok(out)
 }
 
-fn count_or_nm(value: &PyJson) -> Result<PyJson> {
+fn count_or_nm(value: &Value) -> Result<CountOrNm> {
     if value.as_str() == Some("NM") {
-        Ok(PyJson::Str("NM".into()))
+        Ok(CountOrNm::Nm("NM".into()))
     } else {
-        Ok(PyJson::Int(integer(value, None)?))
+        Ok(CountOrNm::Count(integer(value, None)?))
     }
 }
 
-pub fn count_nm(value: &PyJson) -> usize {
+pub fn count_nm(value: &Value) -> usize {
     match value {
-        PyJson::Obj(m) => m.values().map(count_nm).sum(),
-        PyJson::ObjOrd(v) => v.iter().map(|(_, val)| count_nm(val)).sum(),
-        PyJson::Arr(items) => items.iter().map(count_nm).sum(),
-        PyJson::Str(s) if s == "NM" => 1,
+        Value::Obj(v) => v.iter().map(|(_, val)| count_nm(val)).sum(),
+        Value::Arr(items) => items.iter().map(count_nm).sum(),
+        Value::Str(s) if s == "NM" => 1,
         _ => 0,
     }
 }
@@ -315,8 +386,8 @@ fn normalize_posix_path(value: &str) -> String {
     }
 }
 
-fn source_file(value: &PyJson) -> Result<String> {
-    let s = name_json(value, true)?;
+fn source_file(value: &Value) -> Result<String> {
+    let s = name_val(value, true)?;
     if s.is_empty()
         || s.starts_with('/')
         || s.contains('\\')
@@ -328,12 +399,12 @@ fn source_file(value: &PyJson) -> Result<String> {
     Ok(normalize_posix_path(&s))
 }
 
-fn validate_sequence<F>(v: &PyJson, validate: F) -> Result<PyJson>
+fn validate_sequence<F>(v: &Value, validate: F) -> Result<Value>
 where
-    F: Fn(&PyJson) -> Result<PyJson>,
+    F: Fn(&Value) -> Result<Value>,
 {
     if v.as_str() == Some("NM") {
-        return Ok(PyJson::Str("NM".into()));
+        return Ok(Value::Str("NM".into()));
     }
     let Some(items) = v.as_arr() else {
         bail!("expected mission list");
@@ -342,20 +413,18 @@ where
     for item in items {
         out.push(validate(item)?);
     }
-    Ok(PyJson::Arr(out))
+    Ok(Value::Arr(out))
 }
 
-fn validate_mapping<F>(v: &PyJson, validate: F, capture: bool) -> Result<PyJson>
+fn validate_mapping<F>(v: &Value, validate: F, capture: bool) -> Result<Value>
 where
-    F: Fn(&PyJson) -> Result<PyJson>,
+    F: Fn(&Value) -> Result<Value>,
 {
     if v.as_str() == Some("NM") {
-        return Ok(PyJson::Str("NM".into()));
+        return Ok(Value::Str("NM".into()));
     }
-    let entries: Vec<(&String, &PyJson)> = match v {
-        PyJson::Obj(m) => m.iter().collect(),
-        PyJson::ObjOrd(o) => o.iter().map(|(k, v)| (k, v)).collect(),
-        _ => bail!("expected mission map"),
+    let Some(entries) = v.as_obj() else {
+        bail!("expected mission map");
     };
     let mut out = Vec::with_capacity(entries.len());
     for (key, child) in entries {
@@ -373,158 +442,101 @@ where
         }
         out.push((key.clone(), validate(child)?));
     }
-    Ok(PyJson::ObjOrd(out))
+    Ok(Value::Obj(out))
 }
 
-fn validate_boolean(v: &PyJson) -> Result<PyJson> {
+fn validate_boolean(v: &Value) -> Result<Value> {
     if v.as_str() == Some("NM") {
-        Ok(PyJson::Str("NM".into()))
-    } else if let PyJson::Bool(b) = v {
-        Ok(PyJson::Bool(*b))
+        Ok(Value::Str("NM".into()))
+    } else if let Value::Bool(b) = v {
+        Ok(Value::Bool(*b))
     } else {
         bail!("expected mission boolean");
     }
 }
 
-fn validate_lua_team(v: &PyJson) -> Result<PyJson> {
+fn validate_lua_team(v: &Value) -> Result<Value> {
     if v.as_str() == Some("NM") {
-        return Ok(PyJson::Str("NM".into()));
+        return Ok(Value::Str("NM".into()));
     }
-    if let PyJson::Int(n) = v {
+    if let Value::Int(n) = v {
         if (1..=255).contains(n) {
-            return Ok(PyJson::Int(*n));
+            return Ok(Value::Int(*n));
         }
     }
     bail!("invalid Lua team number");
 }
 
-pub fn mission_facts(value: &PyJson) -> Result<PyJson> {
-    if value.as_str() == Some("NM") {
-        return Ok(PyJson::Str("NM".into()));
+fn validate_tuple(v: &Value, checks: &[fn(&Value) -> Result<Value>]) -> Result<Value> {
+    if v.as_str() == Some("NM") {
+        return Ok(Value::Str("NM".into()));
     }
-    let entries: Vec<(&String, &PyJson)> = match value {
-        PyJson::Obj(m) => m.iter().collect(),
-        PyJson::ObjOrd(o) => o.iter().map(|(k, v)| (k, v)).collect(),
-        _ => bail!("mission facts must be an object or NM"),
+    let Some(items) = v.as_arr() else {
+        bail!("invalid mission record shape");
     };
-    let ident = |v: &PyJson| Ok(PyJson::Str(name_json(v, true)?));
+    if items.len() != checks.len() {
+        bail!("invalid mission record shape");
+    }
+    let mut out = Vec::with_capacity(items.len());
+    for (item, check) in items.iter().zip(checks) {
+        out.push(check(item)?);
+    }
+    Ok(Value::Arr(out))
+}
+
+fn ident_val(v: &Value) -> Result<Value> {
+    Ok(Value::Str(name_val(v, true)?))
+}
+
+pub fn mission_facts(value: &Value) -> Result<Value> {
+    if value.as_str() == Some("NM") {
+        return Ok(Value::Str("NM".into()));
+    }
+    let Some(entries) = value.as_obj() else {
+        bail!("mission facts must be an object or NM");
+    };
     let mut out = Vec::with_capacity(entries.len());
     for (key, v) in entries {
         let converted = match key.as_str() {
             "attacking" | "numbots" | "ai_view" | "ai_snipe" | "fly" | "bird_count" | "fly_min"
             | "fly_ai_min" | "fly_ai_max" | "particle_lod_bias" => numeric(v)?,
             "units" | "tickets" | "ai_aggr" => validate_mapping(v, numeric, false)?,
-            "names" | "heroes" => validate_mapping(v, ident, false)?,
-            "death_regions" | "posts" | "killed" | "layers" => validate_sequence(v, ident)?,
+            "names" | "heroes" => validate_mapping(v, ident_val, false)?,
+            "death_regions" | "posts" | "killed" | "layers" => validate_sequence(v, ident_val)?,
             "spawn" => {
-                if matches!(v, PyJson::Null) {
-                    PyJson::Null
-                } else if v.as_str() == Some("NM") {
-                    PyJson::Str("NM".into())
+                if matches!(v, Value::Null) {
+                    Value::Null
                 } else {
-                    let Some(items) = v.as_arr() else {
-                        bail!("invalid mission record shape");
-                    };
-                    if items.len() != 2 {
-                        bail!("invalid mission record shape");
-                    }
-                    PyJson::Arr(vec![numeric(&items[0])?, numeric(&items[1])?])
+                    validate_tuple(v, &[numeric, numeric])?
                 }
             }
             "classes" => validate_mapping(
                 v,
-                |rows| {
-                    validate_sequence(rows, |r| {
-                        if r.as_str() == Some("NM") {
-                            return Ok(PyJson::Str("NM".into()));
-                        }
-                        let Some(items) = r.as_arr() else {
-                            bail!("invalid mission record shape");
-                        };
-                        if items.len() != 3 {
-                            bail!("invalid mission record shape");
-                        }
-                        Ok(PyJson::Arr(vec![
-                            ident(&items[0])?,
-                            numeric(&items[1])?,
-                            numeric(&items[2])?,
-                        ]))
-                    })
-                },
+                |rows| validate_sequence(rows, |r| validate_tuple(r, &[ident_val, numeric, numeric])),
                 false,
             )?,
-            "bird_types" => validate_mapping(
-                v,
-                |r| {
-                    if r.as_str() == Some("NM") {
-                        return Ok(PyJson::Str("NM".into()));
-                    }
-                    let Some(items) = r.as_arr() else {
-                        bail!("invalid mission record shape");
-                    };
-                    if items.len() != 2 {
-                        bail!("invalid mission record shape");
-                    }
-                    Ok(PyJson::Arr(vec![numeric(&items[0])?, ident(&items[1])?]))
-                },
-                false,
-            )?,
-            "cps" | "ai_damage" => validate_sequence(v, |r| {
-                if r.as_str() == Some("NM") {
-                    return Ok(PyJson::Str("NM".into()));
-                }
-                let Some(items) = r.as_arr() else {
-                    bail!("invalid mission record shape");
-                };
-                if items.len() != 2 {
-                    bail!("invalid mission record shape");
-                }
-                Ok(PyJson::Arr(vec![ident(&items[0])?, numeric(&items[1])?]))
-            })?,
+            "bird_types" => {
+                validate_mapping(v, |r| validate_tuple(r, &[numeric, ident_val]), false)?
+            }
+            "cps" | "ai_damage" => {
+                validate_sequence(v, |r| validate_tuple(r, &[ident_val, numeric]))?
+            }
             "local_team_relations" => validate_sequence(v, |r| {
-                if r.as_str() == Some("NM") {
-                    return Ok(PyJson::Str("NM".into()));
-                }
-                let Some(items) = r.as_arr() else {
-                    bail!("invalid mission record shape");
-                };
-                if items.len() != 3 {
-                    bail!("invalid mission record shape");
-                }
-                Ok(PyJson::Arr(vec![
-                    validate_lua_team(&items[0])?,
-                    validate_lua_team(&items[1])?,
-                    validate_boolean(&items[2])?,
-                ]))
+                validate_tuple(r, &[validate_lua_team, validate_lua_team, validate_boolean])
             })?,
-            "class_load_order" => validate_sequence(v, |r| {
-                if r.as_str() == Some("NM") {
-                    return Ok(PyJson::Str("NM".into()));
-                }
-                let Some(items) = r.as_arr() else {
-                    bail!("invalid mission record shape");
-                };
-                if items.len() != 2 {
-                    bail!("invalid mission record shape");
-                }
-                Ok(PyJson::Arr(vec![ident(&items[0])?, ident(&items[1])?]))
-            })?,
+            "class_load_order" => {
+                validate_sequence(v, |r| validate_tuple(r, &[ident_val, ident_val]))?
+            }
             "ai_capture" => validate_mapping(v, validate_boolean, true)?,
             _ => bail!("unsupported mission fact field"),
         };
         out.push((key.clone(), converted));
     }
-    Ok(PyJson::ObjOrd(out))
+    Ok(Value::Obj(out))
 }
 
-#[derive(Clone, Debug, Default)]
-pub struct ConvertedFile {
-    pub classes: Vec<PyJson>,
-    pub missions: Vec<PyJson>,
-}
-
-pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFile>, usize, usize)> {
-    if census.get("schema").and_then(PyJson::as_i64) != Some(1) {
+pub fn convert(census: &Value) -> Result<(String, BTreeMap<String, ConvertedFile>, usize, usize)> {
+    if census.get("schema").and_then(Value::as_i64) != Some(1) {
         bail!("unsupported census schema");
     }
     let source = census
@@ -532,11 +544,11 @@ pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFil
         .ok_or_else(|| anyhow::anyhow!("missing source"))?;
     let game = source
         .get("game")
-        .and_then(PyJson::as_str)
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing source.game"))?;
     let platform = source
         .get("platform")
-        .and_then(PyJson::as_str)
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing source.platform"))?;
     if platform != "ps2" || !matches!(game, "bf1" | "bf2") {
         bail!("reference tables require an identified PS2 census");
@@ -548,12 +560,12 @@ pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFil
 
     let entities = census
         .get("entities")
-        .and_then(PyJson::as_arr)
+        .and_then(Value::as_arr)
         .ok_or_else(|| anyhow::anyhow!("missing entities"))?;
     for row in entities {
         let kind = row
             .get("kind")
-            .and_then(PyJson::as_str)
+            .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("missing kind"))?;
         if !matches!(kind, "entc" | "wpnc" | "ordc" | "expc") {
             bail!("unsupported class kind");
@@ -565,7 +577,7 @@ pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFil
         let target = files.entry(file).or_default();
         let raw_props = row
             .get("properties")
-            .and_then(PyJson::as_arr)
+            .and_then(Value::as_arr)
             .ok_or_else(|| anyhow::anyhow!("missing properties"))?;
         let mut props = Vec::new();
         for pair in raw_props {
@@ -575,7 +587,7 @@ pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFil
             if arr.len() != 2 {
                 bail!("invalid property entry");
             }
-            let PyJson::Int(key) = arr[0] else {
+            let Value::Int(key) = arr[0] else {
                 bail!("invalid property hash");
             };
             if !(0..=0xFFFF_FFFF).contains(&key) {
@@ -588,46 +600,34 @@ pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFil
             if count_nm(&arr[1]) > 0 {
                 omitted += 1;
             }
-            props.push(PyJson::Arr(vec![PyJson::Int(key), scalar(&arr[1])?]));
+            props.push((key, scalar(&arr[1])?));
         }
-        target.classes.push(PyJson::obj_ord([
-            (
-                "scope",
-                PyJson::Arr(scope(
-                    row.get("scope")
-                        .ok_or_else(|| anyhow::anyhow!("missing scope"))?,
-                )?),
-            ),
-            (
-                "ordinal",
-                PyJson::Int(integer(
-                    row.get("ordinal")
-                        .ok_or_else(|| anyhow::anyhow!("missing ordinal"))?,
-                    None,
-                )?),
-            ),
-            ("kind", PyJson::Str(kind.to_owned())),
-            (
-                "name",
-                PyJson::Str(name_json(
-                    row.get("name")
-                        .ok_or_else(|| anyhow::anyhow!("missing name"))?,
-                    true,
-                )?),
-            ),
-            (
-                "base",
-                PyJson::Str(name_json(
-                    row.get("base")
-                        .ok_or_else(|| anyhow::anyhow!("missing base"))?,
-                    true,
-                )?),
-            ),
-            ("properties", PyJson::Arr(props)),
-        ]));
+        target.classes.push(ConvertedClass {
+            scope: scope(
+                row.get("scope")
+                    .ok_or_else(|| anyhow::anyhow!("missing scope"))?,
+            )?,
+            ordinal: integer(
+                row.get("ordinal")
+                    .ok_or_else(|| anyhow::anyhow!("missing ordinal"))?,
+                None,
+            )?,
+            kind: kind.to_owned(),
+            name: name_val(
+                row.get("name")
+                    .ok_or_else(|| anyhow::anyhow!("missing name"))?,
+                true,
+            )?,
+            base: name_val(
+                row.get("base")
+                    .ok_or_else(|| anyhow::anyhow!("missing base"))?,
+                true,
+            )?,
+            properties: props,
+        });
     }
 
-    if let Some(missions) = census.get("missions").and_then(PyJson::as_arr) {
+    if let Some(missions) = census.get("missions").and_then(Value::as_arr) {
         for row in missions {
             let file = source_file(
                 row.get("file")
@@ -640,60 +640,52 @@ pub fn convert(census: &PyJson) -> Result<(String, BTreeMap<String, ConvertedFil
             };
             let unres = match row.get("unresolved_arguments") {
                 Some(v) => count_or_nm(v)?,
-                None => PyJson::Str("NM".into()),
+                None => CountOrNm::Nm("NM".into()),
             };
-            target.missions.push(PyJson::obj_ord([
-                (
-                    "scope",
-                    PyJson::Arr(scope(
-                        row.get("scope")
-                            .ok_or_else(|| anyhow::anyhow!("missing scope"))?,
-                    )?),
-                ),
-                (
-                    "name",
-                    PyJson::Str(name_json(
-                        row.get("name")
-                            .ok_or_else(|| anyhow::anyhow!("missing name"))?,
-                        true,
-                    )?),
-                ),
-                ("ordinal", PyJson::Int(ord)),
-                ("unresolved_arguments", unres),
-                (
-                    "facts",
-                    mission_facts(
-                        row.get("facts")
-                            .ok_or_else(|| anyhow::anyhow!("missing facts"))?,
-                    )?,
-                ),
-            ]));
+            target.missions.push(ConvertedMission {
+                scope: scope(
+                    row.get("scope")
+                        .ok_or_else(|| anyhow::anyhow!("missing scope"))?,
+                )?,
+                name: name_val(
+                    row.get("name")
+                        .ok_or_else(|| anyhow::anyhow!("missing name"))?,
+                    true,
+                )?,
+                ordinal: ord,
+                unresolved_arguments: unres,
+                facts: mission_facts(
+                    row.get("facts")
+                        .ok_or_else(|| anyhow::anyhow!("missing facts"))?,
+                )?,
+            });
         }
     }
 
     Ok((game.to_owned(), files, omitted, dropped))
 }
 
-pub fn encoded(document: &PyJson) -> Result<Vec<u8>> {
-    let mut s = document.dumps_compact()?;
+pub fn encoded<T: Serialize>(document: &T) -> Result<Vec<u8>> {
+    let mut s = json::to_string(document, Style::compact())?;
     s.push('\n');
     Ok(s.into_bytes())
 }
 
-pub fn pooled(game: &str, files: &BTreeMap<String, ConvertedFile>) -> Result<PyJson> {
-    let mut pool: Vec<PyJson> = Vec::new();
+pub fn pooled(game: &str, files: &BTreeMap<String, ConvertedFile>) -> Result<GameplayTableDoc> {
+    let mut pool: Vec<PooledClassRecord> = Vec::new();
     let mut index: BTreeMap<String, usize> = BTreeMap::new();
-    let mut layout: Vec<(String, PyJson)> = Vec::new();
+    let mut layout: Vec<(String, PooledFile)> = Vec::new();
     for (file, rows) in files {
         let mut entries = Vec::with_capacity(rows.classes.len());
         for row in &rows.classes {
-            let record = PyJson::obj_ord([
-                ("kind", row.get("kind").unwrap().clone()),
-                ("name", row.get("name").unwrap().clone()),
-                ("base", row.get("base").unwrap().clone()),
-                ("properties", row.get("properties").unwrap().clone()),
-            ]);
-            let key = record.dumps_sorted_default()?;
+            let record = PooledClassRecord {
+                kind: row.kind.clone(),
+                name: row.name.clone(),
+                base: row.base.clone(),
+                properties: row.properties.clone(),
+            };
+            let key = Value::parse(&json::to_string(&record, Style::compact())?)?
+                .text(Style::line().sorted())?;
             let idx = match index.get(&key) {
                 Some(&i) => i,
                 None => {
@@ -703,26 +695,22 @@ pub fn pooled(game: &str, files: &BTreeMap<String, ConvertedFile>) -> Result<PyJ
                     i
                 }
             };
-            entries.push(PyJson::Arr(vec![
-                row.get("scope").unwrap().clone(),
-                row.get("ordinal").unwrap().clone(),
-                PyJson::Int(idx as i64),
-            ]));
+            entries.push((row.scope.clone(), row.ordinal, idx as i64));
         }
         layout.push((
             file.clone(),
-            PyJson::obj_ord([
-                ("classes", PyJson::Arr(entries)),
-                ("missions", PyJson::Arr(rows.missions.clone())),
-            ]),
+            PooledFile {
+                classes: entries,
+                missions: rows.missions.clone(),
+            },
         ));
     }
-    Ok(PyJson::obj_ord([
-        ("schema", PyJson::Int(2)),
-        ("game", PyJson::Str(game.to_owned())),
-        ("class_pool", PyJson::Arr(pool)),
-        ("files", PyJson::ObjOrd(layout)),
-    ]))
+    Ok(GameplayTableDoc {
+        schema: 2,
+        game: game.to_owned(),
+        class_pool: pool,
+        files: layout,
+    })
 }
 
 fn collect_all_entries(
@@ -751,15 +739,15 @@ fn collect_all_entries(
     Ok(())
 }
 
-pub fn generate(inputs: &[PathBuf], out: &Path) -> Result<PyJson> {
+pub fn generate(inputs: &[PathBuf], out: &Path) -> Result<TableManifest> {
     let mut prepared: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    let mut summaries: Vec<(String, PyJson)> = Vec::new();
+    let mut summaries: Vec<TableSourceSummary> = Vec::new();
     let mut games: BTreeSet<String> = BTreeSet::new();
 
     for path in inputs {
         let raw = std::fs::read(path)?;
         let text = std::str::from_utf8(&raw)?;
-        let census = PyJson::parse(text)?;
+        let census = Value::parse(text)?;
         let (game, files, omitted, dropped) = convert(&census)?;
         if !games.insert(game.clone()) {
             bail!("only one reference source per game");
@@ -768,50 +756,38 @@ pub fn generate(inputs: &[PathBuf], out: &Path) -> Result<PyJson> {
         let data = encoded(&document)?;
         let table_name = format!("{game}.json");
         let class_defs: usize = files.values().map(|r| r.classes.len()).sum();
-        let distinct = document
-            .get("class_pool")
-            .and_then(PyJson::as_arr)
-            .map_or(0, |a| a.len());
+        let distinct = document.class_pool.len();
         let missions_count: usize = files.values().map(|r| r.missions.len()).sum();
         let unmeasured: usize = files
             .values()
             .flat_map(|r| r.missions.iter())
-            .map(|m| count_nm(m.get("facts").unwrap_or(&PyJson::Null)))
+            .map(|m| count_nm(&m.facts))
             .sum();
         let table_sha = geometry::fingerprint(&data);
         prepared.insert(table_name.clone(), data);
-        summaries.push((
-            game.clone(),
-            PyJson::obj_ord([
-                ("game", PyJson::Str(game)),
-                ("platform", PyJson::Str("ps2".into())),
-                ("census_sha256", PyJson::Str(geometry::fingerprint(&raw))),
-                ("table", PyJson::Str(table_name)),
-                ("table_sha256", PyJson::Str(table_sha)),
-                ("source_files", PyJson::Int(files.len() as i64)),
-                ("class_definitions", PyJson::Int(class_defs as i64)),
-                ("distinct_class_records", PyJson::Int(distinct as i64)),
-                ("missions", PyJson::Int(missions_count as i64)),
-                ("presentation_values_left_out", PyJson::Int(dropped as i64)),
-                ("omitted_property_values", PyJson::Int(omitted as i64)),
-                ("unmeasured_mission_fields", PyJson::Int(unmeasured as i64)),
-            ]),
-        ));
+        summaries.push(TableSourceSummary {
+            game,
+            platform: "ps2".into(),
+            census_sha256: geometry::fingerprint(&raw),
+            table: table_name,
+            table_sha256: table_sha,
+            source_files: files.len() as i64,
+            class_definitions: class_defs as i64,
+            distinct_class_records: distinct as i64,
+            missions: missions_count as i64,
+            presentation_values_left_out: dropped as i64,
+            omitted_property_values: omitted as i64,
+            unmeasured_mission_fields: unmeasured as i64,
+        });
     }
 
-    summaries.sort_by(|a, b| a.0.cmp(&b.0));
-    let manifest = PyJson::obj_ord([
-        ("schema", PyJson::Int(2)),
-        (
-            "status",
-            PyJson::Str("reference_export_not_runtime_override".into()),
-        ),
-        (
-            "sources",
-            PyJson::Arr(summaries.into_iter().map(|(_, s)| s).collect()),
-        ),
-    ]);
-    let mut manifest_text = manifest.dumps_indent(2)?;
+    summaries.sort_by(|a, b| a.game.cmp(&b.game));
+    let manifest = TableManifest {
+        schema: 2,
+        status: "reference_export_not_runtime_override".into(),
+        sources: summaries,
+    };
+    let mut manifest_text = json::to_string(&manifest, Style::indent(2))?;
     manifest_text.push('\n');
     prepared.insert("manifest.json".into(), manifest_text.into_bytes());
 
@@ -844,45 +820,22 @@ pub fn generate(inputs: &[PathBuf], out: &Path) -> Result<PyJson> {
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
-    let mut inputs: Vec<PathBuf> = Vec::new();
-    let mut out: Option<PathBuf> = None;
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--out" => {
-                i += 1;
-                if i >= args.len() {
-                    return usage("--out needs a value");
-                }
-                out = Some(PathBuf::from(&args[i]));
-                i += 1;
-            }
-            "-h" | "--help" => {
-                println!("usage: cargo xtask gameplay table CENSUS.json ... --out DIRECTORY");
-                return Ok(0);
-            }
-            s if s.starts_with('-') => return usage(format!("unknown flag {s}")),
-            other => {
-                inputs.push(PathBuf::from(other));
-                i += 1;
-            }
-        }
+    let mut a = crate::util::Args::new(args);
+    if a.flag("-h") || a.flag("--help") {
+        println!("usage: cargo xtask gameplay table CENSUS.json ... --out DIRECTORY");
+        return Ok(0);
     }
+    let out = a.value("--out")?.map(PathBuf::from);
+    let inputs: Vec<PathBuf> = a.rest()?.into_iter().map(PathBuf::from).collect();
     let (Some(out), false) = (out, inputs.is_empty()) else {
         return usage("usage: cargo xtask gameplay table CENSUS.json ... --out DIRECTORY");
     };
     let manifest = generate(&inputs, &out)?;
-    let mut summary = BTreeMap::new();
-    if let Some(sources) = manifest.get("sources").and_then(PyJson::as_arr) {
-        for s in sources {
-            if let (Some(g), Some(d)) = (
-                s.get("game").and_then(PyJson::as_str),
-                s.get("distinct_class_records").and_then(PyJson::as_i64),
-            ) {
-                summary.insert(g.to_owned(), PyJson::Int(d));
-            }
-        }
-    }
-    println!("{}", PyJson::Obj(summary).dumps_sorted_default()?);
+    let summary: BTreeMap<&str, i64> = manifest
+        .sources
+        .iter()
+        .map(|s| (s.game.as_str(), s.distinct_class_records))
+        .collect();
+    println!("{}", json::to_string(&summary, Style::line().sorted())?);
     Ok(0)
 }

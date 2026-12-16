@@ -1,16 +1,14 @@
-//! Ports of scripts/tests/test_render_terrain_check.py, one test per Python case.
-//! Python patched read_ron, reference_data and measure; these ports write real
-//! manifests and GLBs instead (see each case comment).
+//! Tests for alignment terrain checks and terrain receipt validation.
 
-use crate::alignment::port_fixtures::{
-    at_mut, glb, ktx, ktx_default, pj, remove_key, s, to_ron, TempDir,
-};
+use crate::alignment::port_fixtures::{glb, ktx, ktx_default, TempDir};
 use crate::alignment::surface::Tri3;
 use crate::alignment::terrain_check::{
-    area, coverage_certificate, difference, height, nonempty_3d, partitions, plane, subtract,
-    terrain_map, terrain_problems, triangles, vertical_bound, Cutter, Grid, Poly3, MARGIN_M,
+    area, coverage_certificate_typed, difference, height, nonempty_3d, partitions, plane, subtract,
+    terrain_map_typed, terrain_problems_val, triangles, vertical_bound_typed, Cutter, Grid, Poly3,
+    TerrainReceipt, MARGIN_M,
 };
-use crate::version::py_json::PyJson;
+use crate::alignment::terrain_deps::to_value;
+use crate::json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -18,9 +16,51 @@ fn p(v: &[[f64; 3]]) -> Poly3 {
     v.to_vec()
 }
 
-// test_polygon_difference_does_not_turn_overlaps_into_missing_ground
+fn jv(text: &str) -> Value {
+    Value::parse(text).unwrap()
+}
+
+fn val_to_ron(value: &Value) -> String {
+    match value {
+        Value::Null => "None".into(),
+        Value::Bool(b) => b.to_string(),
+        Value::Int(i) => i.to_string(),
+        Value::BigInt(s) => s.clone(),
+        Value::Float(f) => format!("{f:?}"),
+        Value::Str(s) => format!("{s:?}"),
+        Value::Arr(a) => {
+            let items: Vec<String> = a.iter().map(val_to_ron).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Obj(m) => {
+            let items: Vec<String> = m
+                .iter()
+                .map(|(k, v)| format!("{k}: {}", val_to_ron(v)))
+                .collect();
+            format!("({})", items.join(", "))
+        }
+    }
+}
+
+fn val_at_mut<'a>(root: &'a mut Value, path: &[&str]) -> &'a mut Value {
+    let mut cur = root;
+    for key in path {
+        cur = match cur {
+            Value::Obj(entries) => &mut entries.iter_mut().find(|(k, _)| k == key).unwrap().1,
+            _ => panic!("expected object for {key}"),
+        };
+    }
+    cur
+}
+
+fn val_remove_key(obj: &mut Value, key: &str) {
+    if let Value::Obj(entries) = obj {
+        entries.retain(|(k, _)| k != key);
+    }
+}
+
 #[test]
-fn polygon_difference_does_not_turn_overlaps_into_missing_ground() {
+fn polygon_difference_and_coplanar_cutter() {
     let square = p(&[[0., 0., 0.], [2., 0., 0.], [2., 0., 2.], [0., 0., 2.]]);
     let faces = triangles(std::slice::from_ref(&square));
     let cutters: Vec<Poly3> = faces
@@ -35,11 +75,7 @@ fn polygon_difference_does_not_turn_overlaps_into_missing_ground() {
         .map(|x| area(x))
         .sum();
     assert!((total - 2.0).abs() < 1e-7);
-}
 
-// test_coplanar_cutter_boundary_survives_once
-#[test]
-fn coplanar_cutter_boundary_survives_once() {
     let poly = p(&[[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]]);
     let cutter = Cutter {
         planes: vec![[0., 1., 0., 0.], [1., 0., 0., -0.5]],
@@ -49,47 +85,37 @@ fn coplanar_cutter_boundary_survives_once() {
     assert_eq!(area(&result[0]), 0.5);
 }
 
-// test_continuous_partition_finds_an_interior_hill_missed_by_vertices
 #[test]
-fn continuous_partition_finds_an_interior_hill_missed_by_vertices() {
-    let mut positions = Vec::new();
+fn continuous_partition_hill_and_alternating_diagonals() {
+    let mut hill_pos = Vec::new();
+    let mut flat_pos = Vec::new();
     for z in 0..3 {
         for x in 0..3 {
             let y = if (x, z) == (1, 1) { 2.0 } else { 0.0 };
-            positions.push([x as f64, y, z as f64]);
+            hill_pos.push([x as f64, y, z as f64]);
+            flat_pos.push([x as f64, 0.0, z as f64]);
         }
     }
-    let mut grid = Grid::new(&positions, None).unwrap();
+    let mut hill = Grid::new(&hill_pos, None).unwrap();
     let tri: Tri3 = [[0., 0., 0.], [0., 0., 2.], [2., 0., 2.]];
     assert!(tri
         .iter()
-        .all(|q| q[1] == grid.point(q[0] as i64, q[2] as i64)[1]));
+        .all(|q| q[1] == hill.point(q[0] as i64, q[2] as i64)[1]));
     let mut worst = 0.0f64;
-    for (key, poly) in partitions(&tri, &mut grid) {
-        let target = plane(&grid.triangle(key)).unwrap();
+    for (key, poly) in partitions(&tri, &mut hill) {
+        let target = plane(&hill.triangle(key)).unwrap();
         for q in &poly {
             worst = worst.max((height(*q, target) - q[1]).abs());
         }
     }
     assert_eq!(worst, 2.0);
-}
 
-// test_split_at_each_alternating_diagonal
-#[test]
-fn split_at_each_alternating_diagonal() {
-    let mut positions = Vec::new();
-    for z in 0..3 {
-        for x in 0..3 {
-            positions.push([x as f64, 0.0, z as f64]);
-        }
-    }
-    let mut grid = Grid::new(&positions, None).unwrap();
+    let mut flat = Grid::new(&flat_pos, None).unwrap();
     for z in 0..2 {
         for half in [0u8, 1] {
             let key = (0, z, half);
-            let tri = grid.triangle(key);
-            let result = partitions(&tri, &mut grid);
-            assert_eq!(result, vec![(key, tri.to_vec())]);
+            let tri = flat.triangle(key);
+            assert_eq!(partitions(&tri, &mut flat), vec![(key, tri.to_vec())]);
         }
     }
 }
@@ -98,9 +124,8 @@ fn rectangle(x0: f64, z0: f64, x1: f64, z1: f64) -> Poly3 {
     p(&[[x0, 0., z0], [x1, 0., z0], [x1, 0., z1], [x0, 0., z1]])
 }
 
-// test_a_small_area_cannot_hide_a_hole_wider_than_the_margin
 #[test]
-fn a_small_area_cannot_hide_a_hole_wider_than_the_margin() {
+fn coverage_certificate_hole_and_micron_seam() {
     let r = 0.012;
     let hole = p(&[[-r, 0., -r], [r, 0., -r], [r, 0., r], [-r, 0., r]]);
     assert!(area(&hole) < 8.0 * 8.0 * 1e-5);
@@ -110,42 +135,33 @@ fn a_small_area_cannot_hide_a_hole_wider_than_the_margin() {
         rectangle(-r, -1., r, -r),
         rectangle(-r, r, r, 1.),
     ]);
-    let proof = coverage_certificate(&[hole], &candidates, MARGIN_M);
-    assert_eq!(proof.get("complete").and_then(PyJson::as_bool), Some(false));
-}
+    let proof = coverage_certificate_typed(&[hole], &candidates, MARGIN_M);
+    assert!(!proof.complete);
 
-// test_long_micron_seam_is_certified_by_convex_distance_not_area
-#[test]
-fn long_micron_seam_is_certified_by_convex_distance_not_area() {
     let seam = p(&[
         [0., 0., -0.00002],
         [8., 0., -0.00002],
         [8., 0., 0.],
         [0., 0., 0.],
     ]);
-    let candidates: Vec<Tri3> = vec![[[0., 0., 0.], [8., 0., 0.], [8., 0., 8.]]];
-    let proof = coverage_certificate(&[seam], &candidates, MARGIN_M);
-    assert_eq!(proof.get("complete").and_then(PyJson::as_bool), Some(true));
-    assert!(proof.get("upper_bound_m").and_then(PyJson::as_f64).unwrap() <= 0.00002);
+    let seam_cands: Vec<Tri3> = vec![[[0., 0., 0.], [8., 0., 0.], [8., 0., 8.]]];
+    let proof = coverage_certificate_typed(&[seam], &seam_cands, MARGIN_M);
+    assert!(proof.complete);
+    assert!(proof.upper_bound_m.unwrap() <= 0.00002);
 }
 
-// test_vertical_reference_facet_has_a_continuous_3d_bound
 #[test]
-fn vertical_reference_facet_has_a_continuous_3d_bound() {
+fn vertical_facet_bound_and_grid_validation() {
     let positions = [[0., 0., 0.], [1., 0., 0.], [0., 0., 1.], [1., 0., 1.]];
     let mut grid = Grid::new(&positions, None).unwrap();
     let tri: Tri3 = [[0., 0.005, 0.], [0., 0.005, 1.], [0., 0.004, 0.5]];
     assert!(plane(&tri).is_none());
     assert!(nonempty_3d(&tri));
-    let proof = vertical_bound(&tri, &mut grid, &[]).unwrap();
-    assert_eq!(proof.get("complete").and_then(PyJson::as_bool), Some(true));
-    assert!(proof.get("fragments").and_then(PyJson::as_f64).unwrap() > 0.0);
-    assert!((proof.get("upper_bound_m").and_then(PyJson::as_f64).unwrap() - 0.005).abs() < 5e-8);
-}
+    let proof = vertical_bound_typed(&tri, &mut grid, &[]).unwrap();
+    assert!(proof.complete);
+    assert!(proof.fragments > 0);
+    assert!((proof.upper_bound_m.unwrap() - 0.005).abs() < 5e-8);
 
-// test_uniform_grid_rejects_nan_and_missing_vertices
-#[test]
-fn uniform_grid_rejects_nan_and_missing_vertices() {
     assert!(Grid::new(&[[0., 0., 0.], [1., 0., 0.], [0., 0., 1.]], None).is_err());
     assert!(Grid::new(
         &[[0., 0., 0.], [1., 0., 0.], [0., f64::NAN, 1.], [1., 0., 1.]],
@@ -154,34 +170,11 @@ fn uniform_grid_rejects_nan_and_missing_vertices() {
     .is_err());
 }
 
-// test_truthy_string_cannot_exempt_a_large_donor_gap
-#[test]
-fn truthy_string_cannot_exempt_a_large_donor_gap() {
-    let receipt = pj(
-        r#"{"schema":1,"status":"pass","complete":true,"reference":{"kind":"heightfield"},
-        "margin_m":0.01,"worst_excess_m":0.0,"surfaces":[{"name":"terrain_base","status":"pass",
-        "complete":true,"triangles":1,"worst_m":100.0,"baseline_m":100.0,"excess_m":0.0,
-        "missing_area_m2":0.0,"overcut_area_m2":0.0,"reference_bytes_identical":"false",
-        "coverage_complete":true,"coverage_upper_bound_m":0.0}]}"#,
-    );
-    assert!(!terrain_problems(&receipt).is_empty());
-}
-
-// test_receipt_structure_does_not_turn_unknown_status_into_pass
-#[test]
-fn receipt_structure_does_not_turn_unknown_status_into_pass() {
-    let receipt = pj(
-        r#"{"schema":1,"complete":true,"status":"not_checked","reference":{},"margin_m":0.01,"surfaces":[]}"#,
-    );
-    assert!(!terrain_problems(&receipt).is_empty());
-}
-
-/// TerrainDrawIntegrationTests.setUp: real manifest.ron files replace the read_ron patch.
 struct Draw {
     _tmp: TempDir,
     reference: PathBuf,
     source: PathBuf,
-    manifest: PyJson,
+    manifest: Value,
 }
 
 impl Draw {
@@ -189,7 +182,7 @@ impl Draw {
         let tmp = TempDir::new("terrain_draw");
         let reference = tmp.0.join("ref");
         let source = tmp.0.join("src");
-        let manifest = pj(
+        let manifest = jv(
             r#"{"source_game":"bf1","terrain_glb":"base.glb","lowres_glb":"far.glb",
             "terrain_cutters":[],"textures":["ground","far_tex"],
             "sky":{"terrain_enable":1.0,"low_res_terrain":"far_tex","low_res_max_distance":2000.0},
@@ -220,22 +213,42 @@ impl Draw {
         self.source.join("map").join(rel)
     }
 
-    fn check(&self, source: Option<&PyJson>) -> PyJson {
+    fn check(&self, source: Option<&Value>) -> TerrainReceipt {
         write_manifest(&self.reference, &self.manifest);
         write_manifest(&self.source, source.unwrap_or(&self.manifest));
-        terrain_map(&self.reference, &self.source, "map")
+        terrain_map_typed(&self.reference, &self.source, "map")
     }
 }
 
-fn write_manifest(root: &Path, manifest: &PyJson) {
-    fs::write(root.join("map/manifest.ron"), to_ron(manifest)).unwrap();
+fn write_manifest(root: &Path, manifest: &Value) {
+    fs::write(root.join("map/manifest.ron"), val_to_ron(manifest)).unwrap();
 }
 
-// test_an_improvement_has_zero_excess_and_a_valid_receipt
-// Python patched measure/reference_data to give a 0.01 m reference residual and
-// a 0.001 m source residual on terrain_base. Here the same rule runs on real
-// geometry through the far terrain row: the reference far sheet sits 0.01 m off
-// the heightfield and the source far sheet 0.001 m.
+#[test]
+fn terrain_problems_rejects_forged_fields_and_missing_deps() {
+    let forged_ident = jv(
+        r#"{"schema":1,"status":"pass","complete":true,"reference":{"kind":"heightfield"},
+        "margin_m":0.01,"worst_excess_m":0.0,"surfaces":[{"name":"terrain_base","status":"pass",
+        "complete":true,"triangles":1,"worst_m":100.0,"baseline_m":100.0,"excess_m":0.0,
+        "missing_area_m2":0.0,"overcut_area_m2":0.0,"reference_bytes_identical":"false",
+        "coverage_complete":true,"coverage_upper_bound_m":0.0}]}"#,
+    );
+    assert!(!terrain_problems_val(&forged_ident).is_empty());
+
+    let unknown_status = jv(
+        r#"{"schema":1,"complete":true,"status":"not_checked","reference":{},"margin_m":0.01,"surfaces":[]}"#,
+    );
+    assert!(!terrain_problems_val(&unknown_status).is_empty());
+
+    let d = Draw::new();
+    let receipt = d.check(None);
+    assert_eq!(receipt.status, "pass");
+    let mut val = to_value(&receipt);
+    assert!(terrain_problems_val(&val).is_empty());
+    val_remove_key(&mut val, "dependencies");
+    assert!(!terrain_problems_val(&val).is_empty());
+}
+
 #[test]
 fn an_improvement_has_zero_excess_and_a_valid_receipt() {
     let d = Draw::new();
@@ -250,50 +263,145 @@ fn an_improvement_has_zero_excess_and_a_valid_receipt() {
     )
     .unwrap();
     let receipt = d.check(None);
-    let rows = receipt.get("surfaces").and_then(PyJson::as_arr).unwrap();
-    let far = rows.iter().find(|r| s(r, "name") == "terrain_far").unwrap();
-    assert!(far.get("worst_m").and_then(PyJson::as_f64).unwrap() > 0.0);
-    assert_eq!(far.get("excess_m").and_then(PyJson::as_f64), Some(0.0));
-    assert_eq!(s(&receipt, "status"), "pass");
-    assert!(terrain_problems(&receipt).is_empty());
+    let far = receipt
+        .surfaces
+        .iter()
+        .find(|r| r.name == "terrain_far")
+        .unwrap();
+    assert!(far.measure.worst_m > 0.0);
+    assert_eq!(far.excess_m, 0.0);
+    assert_eq!(receipt.status, "pass");
+    assert!(terrain_problems_val(&to_value(&receipt)).is_empty());
 }
 
-// test_identical_geometry_cannot_hide_disabled_terrain
 #[test]
-fn identical_geometry_cannot_hide_disabled_terrain() {
+fn draw_integration_disabled_unregistered_and_transparent_far() {
     let d = Draw::new();
     let mut source = d.manifest.clone();
-    *at_mut(&mut source, &["sky", "terrain_enable"]) = PyJson::Int(0);
+    *val_at_mut(&mut source, &["sky", "terrain_enable"]) = Value::Int(0);
     let result = d.check(Some(&source));
-    assert_eq!(s(&result, "status"), "offender");
-    assert_eq!(s(result.get("dependencies").unwrap(), "status"), "offender");
-}
+    assert_eq!(result.status, "offender");
+    assert_eq!(result.dependencies.status, "offender");
 
-// test_existing_texture_file_must_be_in_the_loaded_registry
-#[test]
-fn existing_texture_file_must_be_in_the_loaded_registry() {
-    let d = Draw::new();
     let mut source = d.manifest.clone();
-    *at_mut(&mut source, &["textures"]) = pj(r#"["far_tex"]"#);
+    *val_at_mut(&mut source, &["textures"]) = jv(r#"["far_tex"]"#);
     assert!(d.src("textures/ground.ktx2").is_file());
-    assert_eq!(s(&d.check(Some(&source)), "status"), "offender");
-}
+    assert_eq!(d.check(Some(&source)).status, "offender");
 
-// test_opaque_far_geometry_can_disappear_through_texture_alpha
-#[test]
-fn opaque_far_geometry_can_disappear_through_texture_alpha() {
-    let d = Draw::new();
     fs::write(d.src("textures/far_tex.ktx2"), ktx([0; 4], 0, 64)).unwrap();
-    assert_eq!(s(&d.check(None), "status"), "offender");
+    assert_eq!(d.check(None).status, "offender");
 }
 
-// test_passing_terrain_receipt_requires_render_dependencies
 #[test]
-fn passing_terrain_receipt_requires_render_dependencies() {
-    let d = Draw::new();
-    let mut receipt = d.check(None);
-    assert_eq!(s(&receipt, "status"), "pass");
-    assert!(terrain_problems(&receipt).is_empty());
-    remove_key(&mut receipt, "dependencies");
-    assert!(!terrain_problems(&receipt).is_empty());
+fn polygon_split_area_and_difference() {
+    use crate::alignment::terrain_check::{area, difference, split};
+    let sq = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    ];
+    let (a, b) = split(&sq, [1.0, 0.0, 0.0, -0.5]);
+    assert!((area(&a) - 0.5).abs() < 1e-12);
+    assert!((area(&b) - 0.5).abs() < 1e-12);
+    assert!(difference(vec![sq.clone()], &[sq]).is_empty());
+}
+
+// Restored from commit2_tests.rs (dropped in 057b4c46c).
+#[test]
+fn terrain_check_and_dependencies() {
+    use crate::alignment::fingerprint::read_ron_value;
+    use crate::alignment::port_fixtures::{write_raw_glb, write_rgba_ktx2};
+    use crate::alignment::terrain_check::measure_typed;
+    use crate::alignment::terrain_deps::{
+        alpha_info, ktx_descriptor, policy_typed, terrain_dependencies_typed,
+    };
+    use crate::alignment::terrain_deps_validate::dependency_problems_val;
+
+    let tmp = TempDir::new("terr_c2");
+    let ref_root = tmp.0.join("ref");
+    let src_root = tmp.0.join("src");
+    let flat = [
+        [0.0f32, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 1.0],
+    ];
+    for root in [&ref_root, &src_root] {
+        let map_dir = root.join("m1");
+        fs::create_dir_all(map_dir.join("textures")).unwrap();
+        fs::create_dir_all(root.join("common_bf1")).unwrap();
+        fs::write(
+            root.join("common_bf1/common.ron"),
+            "(models: [], textures: [])",
+        )
+        .unwrap();
+        write_rgba_ktx2(&map_dir.join("textures/ground.ktx2"), 2, 2, 128, 255);
+        write_raw_glb(
+            &map_dir.join("terrain.glb"),
+            &flat,
+            &[0, 2, 3, 0, 3, 1],
+            "ground",
+            "OPAQUE",
+        );
+        fs::write(
+            map_dir.join("manifest.ron"),
+            r#"(
+                source_game: "bf1",
+                terrain_glb: Some("terrain.glb"),
+                textures: ["ground"],
+                terrain_cutters: []
+            )"#,
+        )
+        .unwrap();
+    }
+    let ktx = ktx_descriptor(&ref_root.join("m1/textures/ground.ktx2")).unwrap();
+    assert_eq!((ktx.width, ktx.height, ktx.levels), (2, 2, 1));
+    let alpha = alpha_info(&ref_root.join("m1/textures/ground.ktx2")).unwrap();
+    assert_eq!((alpha.min_alpha, alpha.max_alpha), (255, 255));
+
+    let rm = read_ron_value(&ref_root.join("m1/manifest.ron")).unwrap();
+    let pol = policy_typed(&rm, false, false).unwrap();
+    assert!(pol.base);
+
+    let deps = terrain_dependencies_typed(&ref_root, &src_root, "m1", &rm, &rm);
+    assert_eq!(deps.status, "pass");
+    assert!(dependency_problems_val(&to_value(&deps)).is_empty());
+
+    let receipt = terrain_map_typed(&ref_root, &src_root, "m1");
+    assert_eq!(receipt.status, "pass");
+    assert!(terrain_problems_val(&to_value(&receipt)).is_empty());
+
+    // Raise source terrain above the 1 cm margin: offender, still a valid receipt.
+    let raised = flat.map(|p| [p[0], 0.05, p[2]]);
+    write_raw_glb(
+        &src_root.join("m1/terrain.glb"),
+        &raised,
+        &[0, 2, 3, 0, 3, 1],
+        "ground",
+        "OPAQUE",
+    );
+    let bad = terrain_map_typed(&ref_root, &src_root, "m1");
+    assert_eq!(bad.status, "offender");
+    assert!(terrain_problems_val(&to_value(&bad)).is_empty());
+
+    let mut grid = Grid::new(
+        &[
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+        ],
+        None,
+    )
+    .unwrap();
+    let (m_res, _) = measure_typed(
+        &src_root.join("m1/terrain.glb"),
+        &mut grid,
+        &[],
+        true,
+        MARGIN_M,
+    )
+    .unwrap();
+    assert!(m_res.height_worst_m > MARGIN_M);
 }

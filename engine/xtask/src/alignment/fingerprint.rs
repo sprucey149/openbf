@@ -6,13 +6,14 @@
 //! and classes/*.ron for CI/alignment gates; player binaries never read it.
 
 use crate::gameplay::table::presentation_hashes;
-use crate::version::census::property_value;
-use crate::version::py_json::PyJson;
+use crate::json::{self, Style, Value};
+use crate::util::{sha256_hex, Args};
+use crate::version::census::property_value_val;
 use crate::version::terrain_play::in_polygon;
 use anyhow::{bail, Result};
 use mungefs::fnv1a_lowercase;
 use regex::Regex;
-use sha2::{Digest, Sha256};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -38,11 +39,67 @@ pub const MAP_FIELDS: &[&str] = &[
 ];
 const CLASS_VISUAL: &[&str] = &["attach", "lights", "effects"];
 
-pub fn digest(value: &PyJson) -> Result<String> {
-    let text = value.dumps_sorted_compact()?;
-    let mut h = Sha256::new();
-    h.update(text.as_bytes());
-    Ok(format!("{:x}", h.finalize()))
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TerrainQueryFrame {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_offset_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_offset_z: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_unit: Option<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FingerprintCounts {
+    pub boundary_paths: i64,
+    pub class_files: i64,
+    pub missions: i64,
+    pub playable_vertices: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_offset_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_offset_z: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_unit: Option<f64>,
+    pub vehicle_files: i64,
+    pub vertices: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FingerprintDoc {
+    pub algorithm: String,
+    pub complete: bool,
+    pub components: BTreeMap<String, String>,
+    pub counts: FingerprintCounts,
+    pub coverage: String,
+    pub map: String,
+    pub missing_inputs: Vec<String>,
+    pub schema: i64,
+    pub sha256: String,
+    pub source_game: String,
+    pub terrain_all_sha256: String,
+}
+
+/// Hash canonical compact sorted JSON (all-float-key objects sort numerically via Value::sorted).
+pub fn digest_val(value: &Value) -> Result<String> {
+    let text = value.text(Style::compact().sorted())?;
+    Ok(sha256_hex(text.as_bytes()))
+}
+
+/// Hash a typed value whose keys are already in sorted order (or contains no unsorted maps).
+pub fn digest_sorted<T: Serialize>(value: &T) -> Result<String> {
+    let text = json::to_string(value, Style::compact().sorted())?;
+    Ok(sha256_hex(text.as_bytes()))
+}
+
+/// Hash any Serialize value in canonical compact sorted JSON form.
+pub fn digest_any<T: Serialize>(value: &T) -> Result<String> {
+    let text = json::to_string(value, Style::compact())?;
+    digest_val(&Value::parse(&text)?)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -63,9 +120,11 @@ fn ron_token_re() -> &'static Regex {
     })
 }
 
-/// Parse RON into PyJson preserving insertion order (ObjOrd) and exact Python
-/// float-key formatting so sha256 digests match scripts/world_fingerprint.py.
-pub fn parse_ron_pyjson(text: &str) -> Result<PyJson> {
+/// Parse RON into Value preserving insertion order and exact float text, so the
+/// fingerprint digests depend only on the RON input.
+// Kept over ron::Value and manifest::Manifest because ron::Value drops unit
+// variant names and unescapes strings, while manifest::Manifest narrows to f32.
+pub fn parse_ron_value(text: &str) -> Result<Value> {
     let re = ron_token_re();
     let mut tokens = Vec::new();
     let mut at = 0usize;
@@ -107,50 +166,50 @@ pub fn parse_ron_pyjson(text: &str) -> Result<PyJson> {
     parse_ron_val(&tokens, &mut pos)
 }
 
-fn ron_key_str(val: &PyJson) -> Result<String> {
+fn ron_key_str(val: &Value) -> Result<String> {
     match val {
-        PyJson::Str(s) => Ok(s.clone()),
-        PyJson::Float(_) => val.dumps_compact(),
-        PyJson::Int(n) => Ok(n.to_string()),
-        PyJson::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
-        PyJson::Null => Ok("null".to_string()),
+        Value::Str(s) => Ok(s.clone()),
+        Value::Float(_) => json::to_string(val, Style::compact()),
+        Value::Int(n) => Ok(n.to_string()),
+        Value::Bool(b) => Ok(if *b { "true" } else { "false" }.to_string()),
+        Value::Null => Ok("null".to_string()),
         _ => Ok(String::new()),
     }
 }
 
-fn parse_ron_val(tokens: &[RonTok], pos: &mut usize) -> Result<PyJson> {
+fn parse_ron_val(tokens: &[RonTok], pos: &mut usize) -> Result<Value> {
     if *pos >= tokens.len() {
         bail!("RON: unexpected end of input");
     }
     let tok = tokens[*pos].clone();
     *pos += 1;
     match tok {
-        RonTok::Str(s) => Ok(PyJson::Str(s)),
-        RonTok::Num(n) => Ok(PyJson::Float(n)),
+        RonTok::Str(s) => Ok(Value::Str(s)),
+        RonTok::Num(n) => Ok(Value::Float(n)),
         RonTok::Ident(v) => {
             if v == "true" {
-                return Ok(PyJson::Bool(true));
+                return Ok(Value::Bool(true));
             }
             if v == "false" {
-                return Ok(PyJson::Bool(false));
+                return Ok(Value::Bool(false));
             }
             if v == "None" {
-                return Ok(PyJson::Null);
+                return Ok(Value::Null);
             }
             if tokens.get(*pos) == Some(&RonTok::Punct('(')) {
                 *pos += 1;
                 let body = parse_ron_seq(tokens, pos, ')')?;
                 if v == "Some" {
-                    if let PyJson::Arr(mut items) = body {
+                    if let Value::Arr(mut items) = body {
                         if items.len() == 1 {
                             return Ok(items.pop().unwrap());
                         }
-                        return Ok(PyJson::ObjOrd(vec![(v, PyJson::Arr(items))]));
+                        return Ok(Value::Obj(vec![(v, Value::Arr(items))]));
                     }
                 }
-                return Ok(PyJson::ObjOrd(vec![(v, body)]));
+                return Ok(Value::Obj(vec![(v, body)]));
             }
-            Ok(PyJson::Str(v))
+            Ok(Value::Str(v))
         }
         RonTok::Punct(ch) => {
             let end = match ch {
@@ -164,10 +223,10 @@ fn parse_ron_val(tokens: &[RonTok], pos: &mut usize) -> Result<PyJson> {
     }
 }
 
-fn parse_ron_seq(tokens: &[RonTok], pos: &mut usize, end: char) -> Result<PyJson> {
+fn parse_ron_seq(tokens: &[RonTok], pos: &mut usize, end: char) -> Result<Value> {
     let mut items = Vec::new();
-    let mut fields: Vec<(String, PyJson)> = Vec::new();
-    let mut set_field = |k: String, v: PyJson| {
+    let mut fields: Vec<(String, Value)> = Vec::new();
+    let mut set_field = |k: String, v: Value| {
         if let Some((_, slot)) = fields.iter_mut().find(|(ek, _)| ek == &k) {
             *slot = v;
         } else {
@@ -203,26 +262,18 @@ fn parse_ron_seq(tokens: &[RonTok], pos: &mut usize, end: char) -> Result<PyJson
     }
     *pos += 1;
     if !fields.is_empty() {
-        Ok(PyJson::ObjOrd(fields))
+        Ok(Value::Obj(fields))
     } else {
-        Ok(PyJson::Arr(items))
+        Ok(Value::Arr(items))
     }
 }
 
-pub fn read_ron(path: &Path) -> Result<PyJson> {
+pub fn read_ron_value(path: &Path) -> Result<Value> {
     if !path.is_file() {
         bail!("required gameplay input missing: {}", path.display());
     }
     let text = fs::read_to_string(path)?;
-    parse_ron_pyjson(&text)
-}
-
-pub fn obj_entries(val: &PyJson) -> Option<Vec<(&str, &PyJson)>> {
-    match val {
-        PyJson::Obj(m) => Some(m.iter().map(|(k, v)| (k.as_str(), v)).collect()),
-        PyJson::ObjOrd(v) => Some(v.iter().map(|(k, v)| (k.as_str(), v)).collect()),
-        _ => None,
-    }
+    parse_ron_value(&text)
 }
 
 pub fn safe_child(folder: &Path, relative: &str) -> Result<PathBuf> {
@@ -237,13 +288,14 @@ pub fn safe_child(folder: &Path, relative: &str) -> Result<PathBuf> {
     Ok(result)
 }
 
-pub struct GlbDoc {
-    pub doc: PyJson,
+// Kept over gltf crate so JSON chunks parse via exact crate::json::Value without extra deps.
+pub struct GlbFile {
+    pub doc: Value,
     pub binary: Vec<u8>,
 }
 
-impl GlbDoc {
-    pub fn read(path: &Path) -> Result<Self> {
+impl GlbFile {
+    fn read_raw_json(path: &Path) -> Result<(Vec<u8>, Value, usize)> {
         let raw = fs::read(path)?;
         if raw.len() < 20 {
             bail!("invalid GLB: {}", path.display());
@@ -260,8 +312,16 @@ impl GlbDoc {
             bail!("missing GLB JSON: {}", path.display());
         }
         let doc_str = std::str::from_utf8(&raw[20..20 + size])?;
-        let doc = PyJson::parse(doc_str)?;
-        let start = 20 + size;
+        let doc = Value::parse(doc_str)?;
+        Ok((raw, doc, 20 + size))
+    }
+
+    pub fn read_json(path: &Path) -> Result<Value> {
+        Ok(Self::read_raw_json(path)?.1)
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        let (raw, doc, start) = Self::read_raw_json(path)?;
         if start + 8 > raw.len() {
             bail!("missing GLB binary: {}", path.display());
         }
@@ -274,11 +334,11 @@ impl GlbDoc {
         Ok(Self { doc, binary })
     }
 
-    pub fn accessor_json(&self, index: usize) -> Result<Vec<PyJson>> {
+    pub fn accessor_values(&self, index: usize) -> Result<Vec<Value>> {
         let accessors = self
             .doc
             .get("accessors")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .ok_or_else(|| anyhow::anyhow!("missing GLB accessors"))?;
         let a = accessors
             .get(index)
@@ -288,20 +348,20 @@ impl GlbDoc {
         }
         let bv_idx = a
             .get("bufferView")
-            .and_then(|v| v.as_i64())
+            .and_then(Value::as_i64)
             .ok_or_else(|| anyhow::anyhow!("missing bufferView"))? as usize;
         let bvs = self
             .doc
             .get("bufferViews")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .ok_or_else(|| anyhow::anyhow!("missing bufferViews"))?;
         let view = bvs
             .get(bv_idx)
             .ok_or_else(|| anyhow::anyhow!("bufferView index out of range"))?;
-        if view.get("buffer").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
+        if view.get("buffer").and_then(Value::as_i64).unwrap_or(0) != 0 {
             bail!("external gameplay buffer is unsupported");
         }
-        let n: usize = match a.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+        let n: usize = match a.get("type").and_then(Value::as_str).unwrap_or("") {
             "SCALAR" => 1,
             "VEC2" => 2,
             "VEC3" => 3,
@@ -311,7 +371,7 @@ impl GlbDoc {
         };
         let comp = a
             .get("componentType")
-            .and_then(|v| v.as_i64())
+            .and_then(Value::as_i64)
             .ok_or_else(|| anyhow::anyhow!("missing componentType"))?;
         let elem_sz: usize = match comp {
             5121 => 1,
@@ -322,14 +382,14 @@ impl GlbDoc {
         let width = elem_sz * n;
         let stride = view
             .get("byteStride")
-            .and_then(|v| v.as_i64())
+            .and_then(Value::as_i64)
             .map(|v| v as usize)
             .unwrap_or(width);
-        let at = view.get("byteOffset").and_then(|v| v.as_i64()).unwrap_or(0) as usize
-            + a.get("byteOffset").and_then(|v| v.as_i64()).unwrap_or(0) as usize;
+        let at = view.get("byteOffset").and_then(Value::as_i64).unwrap_or(0) as usize
+            + a.get("byteOffset").and_then(Value::as_i64).unwrap_or(0) as usize;
         let count = a
             .get("count")
-            .and_then(|v| v.as_i64())
+            .and_then(Value::as_i64)
             .ok_or_else(|| anyhow::anyhow!("missing count"))? as usize;
         if count > 0 && at + (count - 1) * stride + width > self.binary.len() {
             bail!("truncated gameplay accessor");
@@ -341,27 +401,27 @@ impl GlbDoc {
             for k in 0..n {
                 let off = base + k * elem_sz;
                 let val = match comp {
-                    5121 => PyJson::Int(i64::from(self.binary[off])),
-                    5123 => PyJson::Int(i64::from(u16::from_le_bytes(
+                    5121 => Value::Int(i64::from(self.binary[off])),
+                    5123 => Value::Int(i64::from(u16::from_le_bytes(
                         self.binary[off..off + 2].try_into().unwrap(),
                     ))),
-                    5125 => PyJson::Int(i64::from(u32::from_le_bytes(
+                    5125 => Value::Int(i64::from(u32::from_le_bytes(
                         self.binary[off..off + 4].try_into().unwrap(),
                     ))),
-                    5126 => PyJson::Float(f64::from(f32::from_le_bytes(
+                    5126 => Value::Float(f64::from(f32::from_le_bytes(
                         self.binary[off..off + 4].try_into().unwrap(),
                     ))),
                     _ => unreachable!(),
                 };
                 row.push(val);
             }
-            out.push(PyJson::Arr(row));
+            out.push(Value::Arr(row));
         }
         Ok(out)
     }
 
     pub fn accessor_vec3(&self, index: usize) -> Result<Vec<[f64; 3]>> {
-        let rows = self.accessor_json(index)?;
+        let rows = self.accessor_values(index)?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let arr = row
@@ -380,7 +440,7 @@ impl GlbDoc {
     }
 
     pub fn accessor_u32(&self, index: usize) -> Result<Vec<u32>> {
-        let rows = self.accessor_json(index)?;
+        let rows = self.accessor_values(index)?;
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let arr = row
@@ -393,32 +453,23 @@ impl GlbDoc {
 }
 
 pub fn glb_geometry(path: &Path) -> Result<(Vec<[f64; 3]>, Vec<u32>)> {
-    let glb = GlbDoc::read(path)?;
+    let glb = GlbFile::read(path)?;
     let mut positions: Vec<[f64; 3]> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
-    for mesh in glb
-        .doc
-        .get("meshes")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[])
-    {
-        for p in mesh
-            .get("primitives")
-            .and_then(|v| v.as_arr())
-            .unwrap_or(&[])
-        {
-            if p.get("mode").and_then(|v| v.as_i64()).unwrap_or(4) != 4 {
+    for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
+        for p in mesh.get("primitives").and_then(Value::as_arr).unwrap_or(&[]) {
+            if p.get("mode").and_then(Value::as_i64).unwrap_or(4) != 4 {
                 bail!("gameplay GLB must contain triangles");
             }
             let pos_acc = p
                 .get("attributes")
                 .and_then(|a| a.get("POSITION"))
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .ok_or_else(|| anyhow::anyhow!("missing POSITION attribute"))?
                 as usize;
             let vertices = glb.accessor_vec3(pos_acc)?;
             let base = positions.len() as u32;
-            let ix: Vec<u32> = if let Some(idx_acc) = p.get("indices").and_then(|v| v.as_i64()) {
+            let ix: Vec<u32> = if let Some(idx_acc) = p.get("indices").and_then(Value::as_i64) {
                 glb.accessor_u32(idx_acc as usize)?
             } else {
                 (0..vertices.len() as u32).collect()
@@ -433,42 +484,29 @@ pub fn glb_geometry(path: &Path) -> Result<(Vec<[f64; 3]>, Vec<u32>)> {
     Ok((positions, indices))
 }
 
-pub fn model_spheres(doc: &PyJson, folder: &Path) -> Result<PyJson> {
+pub fn model_spheres(doc: &Value, folder: &Path) -> Result<Value> {
     let mut out = Vec::new();
-    for geometry in doc
-        .get("geometries")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[])
-    {
+    for geometry in doc.get("geometries").and_then(Value::as_arr).unwrap_or(&[]) {
         let model = geometry
             .get("model")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("geometry missing model"))?;
-        let name = geometry.get("name").cloned().unwrap_or(PyJson::Null);
+        let name = geometry.get("name").cloned().unwrap_or(Value::Null);
         let path = safe_child(folder, &format!("models/{model}.glb"))?;
-        let glb = GlbDoc::read(&path)?;
-        let mut sphere = PyJson::Null;
-        for mesh in glb
-            .doc
-            .get("meshes")
-            .and_then(|v| v.as_arr())
-            .unwrap_or(&[])
-        {
+        let glb = GlbFile::read(&path)?;
+        let mut sphere = Value::Null;
+        for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
             if let Some(s) = mesh.get("extras").and_then(|e| e.get("sphere")) {
                 sphere = s.clone();
             }
         }
-        out.push(PyJson::Arr(vec![
-            name,
-            PyJson::Str(model.to_string()),
-            sphere,
-        ]));
+        out.push(Value::Arr(vec![name, Value::Str(model.to_string()), sphere]));
     }
-    Ok(PyJson::Arr(out))
+    Ok(Value::Arr(out))
 }
 
 pub fn pose_hash(path: &Path) -> Result<String> {
-    let glb = GlbDoc::read(path)?;
+    let glb = GlbFile::read(path)?;
     let keep = [
         "name",
         "matrix",
@@ -478,69 +516,68 @@ pub fn pose_hash(path: &Path) -> Result<String> {
         "children",
     ];
     let mut nodes = Vec::new();
-    for node in glb.doc.get("nodes").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+    for node in glb.doc.get("nodes").and_then(Value::as_arr).unwrap_or(&[]) {
         if let Some(m) = node.as_obj() {
-            let mut filtered = BTreeMap::new();
-            for (k, v) in m {
-                if keep.contains(&k.as_str()) {
-                    filtered.insert(k.clone(), v.clone());
-                }
-            }
-            nodes.push(PyJson::Obj(filtered));
+            let filtered: Vec<(String, Value)> = m
+                .iter()
+                .filter(|(k, _)| keep.contains(&k.as_str()))
+                .cloned()
+                .collect();
+            nodes.push(Value::Obj(filtered));
         }
     }
     let mut skins = Vec::new();
-    for skin in glb.doc.get("skins").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+    for skin in glb.doc.get("skins").and_then(Value::as_arr).unwrap_or(&[]) {
         if let Some(m) = skin.as_obj() {
-            let mut out_skin = BTreeMap::new();
+            let mut out_skin = Vec::with_capacity(m.len());
             for (k, v) in m {
                 if k == "inverseBindMatrices" {
                     let idx = v.as_i64().unwrap_or(0) as usize;
-                    out_skin.insert(k.clone(), PyJson::Arr(glb.accessor_json(idx)?));
+                    out_skin.push((k.clone(), Value::Arr(glb.accessor_values(idx)?)));
                 } else {
-                    out_skin.insert(k.clone(), v.clone());
+                    out_skin.push((k.clone(), v.clone()));
                 }
             }
-            skins.push(PyJson::Obj(out_skin));
+            skins.push(Value::Obj(out_skin));
         }
     }
     let mut animations = Vec::new();
     for anim in glb
         .doc
         .get("animations")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[])
     {
         let mut samplers = Vec::new();
-        for row in anim.get("samplers").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for row in anim.get("samplers").and_then(Value::as_arr).unwrap_or(&[]) {
             if let Some(m) = row.as_obj() {
-                let mut out_s = BTreeMap::new();
+                let mut out_s = Vec::with_capacity(m.len());
                 for (k, v) in m {
                     if k == "input" || k == "output" {
                         let idx = v.as_i64().unwrap_or(0) as usize;
-                        out_s.insert(k.clone(), PyJson::Arr(glb.accessor_json(idx)?));
+                        out_s.push((k.clone(), Value::Arr(glb.accessor_values(idx)?)));
                     } else {
-                        out_s.insert(k.clone(), v.clone());
+                        out_s.push((k.clone(), v.clone()));
                     }
                 }
-                samplers.push(PyJson::Obj(out_s));
+                samplers.push(Value::Obj(out_s));
             }
         }
-        animations.push(PyJson::obj([
-            ("name", anim.get("name").cloned().unwrap_or(PyJson::Null)),
+        animations.push(Value::obj([
+            ("name", anim.get("name").cloned().unwrap_or(Value::Null)),
             (
                 "channels",
                 anim.get("channels")
                     .cloned()
-                    .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                    .unwrap_or_else(|| Value::Arr(Vec::new())),
             ),
-            ("samplers", PyJson::Arr(samplers)),
+            ("samplers", Value::Arr(samplers)),
         ]));
     }
-    digest(&PyJson::obj([
-        ("nodes", PyJson::Arr(nodes)),
-        ("skins", PyJson::Arr(skins)),
-        ("animations", PyJson::Arr(animations)),
+    digest_val(&Value::obj([
+        ("nodes", Value::Arr(nodes)),
+        ("skins", Value::Arr(skins)),
+        ("animations", Value::Arr(animations)),
     ]))
 }
 
@@ -568,62 +605,56 @@ fn sorted_ron_files(dir: &Path, prefix: Option<&str>, suffix: &str) -> Vec<PathB
     out
 }
 
-pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
+pub type SaberInputs = (Vec<(String, String)>, Vec<String>);
+
+pub fn saber_inputs(assets: &Path) -> Result<SaberInputs> {
     let side = assets.join("side_bf2");
     let hero_path = side.join("heroes.ron");
     if !hero_path.is_file() {
-        return Ok((
-            PyJson::Arr(Vec::new()),
-            vec!["side_bf2/heroes.ron".to_string()],
-        ));
+        return Ok((Vec::new(), vec!["side_bf2/heroes.ron".to_string()]));
     }
-    let heroes = read_ron(&hero_path)?;
-    let hero_rows = heroes.get("heroes").and_then(|v| v.as_arr()).unwrap_or(&[]);
+    let heroes = read_ron_value(&hero_path)?;
+    let hero_rows = heroes.get("heroes").and_then(Value::as_arr).unwrap_or(&[]);
     let geometries: BTreeSet<String> = hero_rows
         .iter()
-        .filter_map(|r| r.get("geometry").and_then(|v| v.as_str()))
-        .map(|s| s.to_string())
+        .filter_map(|r| r.get("geometry").and_then(Value::as_str))
+        .map(str::to_owned)
         .collect();
     let mut missing: BTreeSet<String> = BTreeSet::new();
-    let mut out: Vec<PyJson> = vec![PyJson::Arr(vec![
-        PyJson::Str("heroes.ron".to_string()),
-        PyJson::Str(digest(&heroes)?),
-    ])];
+    let mut out: Vec<(String, String)> = vec![("heroes.ron".to_string(), digest_val(&heroes)?)];
     for geom in &geometries {
         let body = side.join("soldiers").join(format!("{geom}.glb"));
         if !body.is_file() {
-            missing.insert(crate::alignment::pynum::slash(
+            missing.insert(crate::alignment::fmath_exact::slash(
                 body.strip_prefix(assets).unwrap(),
             ));
             continue;
         }
-        out.push(PyJson::Arr(vec![
-            PyJson::Str(crate::alignment::pynum::slash(
-                body.strip_prefix(assets).unwrap(),
-            )),
-            PyJson::Str(pose_hash(&body)?),
-        ]));
+        out.push((
+            crate::alignment::fmath_exact::slash(body.strip_prefix(assets).unwrap()),
+            pose_hash(&body)?,
+        ));
         for suffix in ["sets.ron", "motion.ron"] {
             let p = side.join("soldiers").join(format!("{geom}.{suffix}"));
             if !p.is_file() {
-                missing.insert(crate::alignment::pynum::slash(
+                missing.insert(crate::alignment::fmath_exact::slash(
                     p.strip_prefix(assets).unwrap(),
                 ));
             }
         }
     }
-    let mut definitions: HashMap<String, PyJson> = HashMap::new();
+    let mut definitions: HashMap<String, Value> = HashMap::new();
     for path in sorted_ron_files(&assets.join("classes"), Some("bf2_"), ".ron") {
-        let list = read_ron(&path)?;
+        let list = read_ron_value(&path)?;
         for row in list.as_arr().unwrap_or(&[]) {
-            if let Some(nm) = row.get("name").and_then(|v| v.as_str()) {
+            if let Some(nm) = row.get("name").and_then(Value::as_str) {
                 definitions
                     .entry(nm.to_ascii_lowercase())
                     .or_insert_with(|| row.clone());
             }
         }
     }
-    let chain = |start: &str| -> Vec<&PyJson> {
+    let chain = |start: &str| -> Vec<&Value> {
         let mut res = Vec::new();
         let mut seen = HashSet::new();
         let mut cur = start.to_ascii_lowercase();
@@ -634,7 +665,7 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
             res.push(row);
             cur = row
                 .get("base")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
         }
@@ -647,7 +678,7 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
     }
     let combo_key = fnv1a_lowercase("ComboAnimationBank");
     for hero in hero_rows {
-        let cls = hero.get("class").and_then(|v| v.as_str()).unwrap_or("");
+        let cls = hero.get("class").and_then(Value::as_str).unwrap_or("");
         let ancestors = chain(cls);
         if ancestors.is_empty() {
             missing.insert(format!("hero_class:{cls}"));
@@ -655,7 +686,7 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
         }
         let mut weapons = Vec::new();
         for row in &ancestors {
-            for prop in row.get("props").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+            for prop in row.get("props").and_then(Value::as_arr).unwrap_or(&[]) {
                 if let Some(pair) = prop.as_arr() {
                     if pair.len() == 2 {
                         let k = pair[0].as_f64().unwrap_or(0.0) as u32;
@@ -671,7 +702,7 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
         let mut has_combo = false;
         for w in &weapons {
             for row in chain(w) {
-                for prop in row.get("props").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+                for prop in row.get("props").and_then(Value::as_arr).unwrap_or(&[]) {
                     if let Some(pair) = prop.as_arr() {
                         if pair.len() == 2 {
                             let k = pair[0].as_f64().unwrap_or(0.0) as u32;
@@ -685,23 +716,19 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
                 }
             }
         }
-        let geom = hero.get("geometry").and_then(|v| v.as_str()).unwrap_or("");
+        let geom = hero.get("geometry").and_then(Value::as_str).unwrap_or("");
         let combo = side.join("soldiers").join(format!("{geom}.combos.ron"));
         if has_combo && !combo.is_file() {
-            missing.insert(crate::alignment::pynum::slash(
+            missing.insert(crate::alignment::fmath_exact::slash(
                 combo.strip_prefix(assets).unwrap(),
             ));
         }
     }
-    for model in heroes
-        .get("weapons")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[])
-    {
+    for model in heroes.get("weapons").and_then(Value::as_arr).unwrap_or(&[]) {
         if let Some(m) = model.as_str() {
             let nodes = side.join("weapons").join(format!("{m}.nodes.ron"));
             if !nodes.is_file() {
-                missing.insert(crate::alignment::pynum::slash(
+                missing.insert(crate::alignment::fmath_exact::slash(
                     nodes.strip_prefix(assets).unwrap(),
                 ));
             }
@@ -716,66 +743,60 @@ pub fn saber_inputs(assets: &Path) -> Result<(PyJson, Vec<String>)> {
     ];
     for &(sub, suf) in patterns {
         for p in sorted_ron_files(&side.join(sub), None, suf) {
-            out.push(PyJson::Arr(vec![
-                PyJson::Str(crate::alignment::pynum::slash(
-                    p.strip_prefix(assets).unwrap(),
-                )),
-                PyJson::Str(digest(&read_ron(&p)?)?),
-            ]));
+            out.push((
+                crate::alignment::fmath_exact::slash(p.strip_prefix(assets).unwrap()),
+                digest_val(&read_ron_value(&p)?)?,
+            ));
         }
     }
-    Ok((PyJson::Arr(out), missing.into_iter().collect()))
+    Ok((out, missing.into_iter().collect()))
 }
 
-pub fn classes(rows: &[PyJson]) -> PyJson {
-    let out: Vec<PyJson> = rows
+pub fn classes(rows: &[Value]) -> Value {
+    let out: Vec<Value> = rows
         .iter()
-        .map(|row| match obj_entries(row) {
-            Some(m) => {
-                let mut f = BTreeMap::new();
-                for (k, v) in m {
-                    if !CLASS_VISUAL.contains(&k) {
-                        f.insert(k.to_string(), v.clone());
-                    }
-                }
-                PyJson::Obj(f)
-            }
+        .map(|row| match row.as_obj() {
+            Some(m) => Value::Obj(
+                m.iter()
+                    .filter(|(k, _)| !CLASS_VISUAL.contains(&k.as_str()))
+                    .cloned()
+                    .collect(),
+            ),
             None => row.clone(),
         })
         .collect();
-    PyJson::Arr(out)
+    Value::Arr(out)
 }
 
-pub fn world(doc: &PyJson, folder: &Path) -> Result<PyJson> {
-    let mut out = BTreeMap::new();
-    if let Some(m) = obj_entries(doc) {
-        let map: HashMap<&str, &PyJson> = m.into_iter().collect();
+pub fn world(doc: &Value, folder: &Path) -> Result<Value> {
+    let mut out = Vec::new();
+    if let Some(m) = doc.as_obj() {
+        let map: HashMap<&str, &Value> = m.iter().map(|(k, v)| (k.as_str(), v)).collect();
         for &key in MAP_FIELDS {
             if let Some(v) = map.get(key) {
-                out.insert(key.to_string(), (*v).clone());
+                out.push((key.to_string(), (*v).clone()));
             }
         }
     }
-    let cls_rows = doc.get("classes").and_then(|v| v.as_arr()).unwrap_or(&[]);
-    out.insert("classes".to_string(), classes(cls_rows));
+    let cls_rows = doc.get("classes").and_then(Value::as_arr).unwrap_or(&[]);
+    let mut obj = Value::obj(out);
+    obj.set("classes", classes(cls_rows));
     let mut nav_sidecars = Vec::new();
-    fn collect_sidecars(val: Option<&PyJson>, folder: &Path, out: &mut Vec<PyJson>) -> Result<()> {
+    fn collect_sidecars(val: Option<&Value>, folder: &Path, out: &mut Vec<Value>) -> Result<()> {
         let Some(val) = val else { return Ok(()) };
-        if let Some(entries) = obj_entries(val) {
+        if let Some(entries) = val.as_obj() {
             for (k, child) in entries {
                 if (k == "routes" || k == "records") && child.as_str().is_some() {
                     let p = safe_child(folder, child.as_str().unwrap())?;
-                    let mut h = Sha256::new();
-                    h.update(fs::read(&p)?);
-                    out.push(PyJson::Arr(vec![
-                        PyJson::Str(k.to_string()),
-                        PyJson::Str(format!("{:x}", h.finalize())),
+                    out.push(Value::Arr(vec![
+                        Value::Str(k.clone()),
+                        Value::Str(sha256_hex(&fs::read(&p)?)),
                     ]));
                 } else {
                     collect_sidecars(Some(child), folder, out)?;
                 }
             }
-        } else if let PyJson::Arr(arr) = val {
+        } else if let Value::Arr(arr) = val {
             for child in arr {
                 collect_sidecars(Some(child), folder, out)?;
             }
@@ -784,74 +805,65 @@ pub fn world(doc: &PyJson, folder: &Path) -> Result<PyJson> {
     }
     collect_sidecars(doc.get("nav"), folder, &mut nav_sidecars)?;
     collect_sidecars(doc.get("layers"), folder, &mut nav_sidecars)?;
-    out.insert("nav_sidecars".to_string(), PyJson::Arr(nav_sidecars));
-    Ok(PyJson::Obj(out))
+    obj.set("nav_sidecars", Value::Arr(nav_sidecars));
+    Ok(obj)
 }
 
-pub fn collisions(doc: &PyJson, folder: &Path) -> Result<PyJson> {
-    let mut out: Vec<(String, PyJson)> = Vec::new();
-    for row in doc.get("collision").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-        let mut entry = BTreeMap::new();
-        if let Some(m) = obj_entries(row) {
+pub fn collisions(doc: &Value, folder: &Path) -> Result<Value> {
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for row in doc.get("collision").and_then(Value::as_arr).unwrap_or(&[]) {
+        let mut entry = Value::Obj(Vec::new());
+        if let Some(m) = row.as_obj() {
             for (k, v) in m {
                 if k != "glb" && k != "node" {
-                    entry.insert(k.to_string(), v.clone());
+                    entry.set(k, v.clone());
                 }
             }
         }
-        let prims: Vec<PyJson> = row
+        let prims: Vec<Value> = row
             .get("prims")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
-            .map(|p| match obj_entries(p) {
-                Some(pm) => {
-                    let mut fp = BTreeMap::new();
-                    for (k, v) in pm {
-                        if k != "mask_own" {
-                            fp.insert(k.to_string(), v.clone());
-                        }
-                    }
-                    PyJson::Obj(fp)
-                }
+            .map(|p| match p.as_obj() {
+                Some(pm) => Value::Obj(
+                    pm.iter()
+                        .filter(|(k, _)| k != "mask_own")
+                        .cloned()
+                        .collect(),
+                ),
                 None => p.clone(),
             })
             .collect();
-        entry.insert("prims".to_string(), PyJson::Arr(prims));
+        entry.set("prims", Value::Arr(prims));
         let mesh = match row
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             Some(rel) => {
                 let (pos, idx) = glb_geometry(&safe_child(folder, rel)?)?;
-                let pos_j = PyJson::Arr(
+                let pos_j = Value::Arr(
                     pos.into_iter()
-                        .map(|p| {
-                            PyJson::Arr(vec![
-                                PyJson::Float(p[0]),
-                                PyJson::Float(p[1]),
-                                PyJson::Float(p[2]),
-                            ])
-                        })
+                        .map(|p| Value::Arr(vec![Value::Float(p[0]), Value::Float(p[1]), Value::Float(p[2])]))
                         .collect(),
                 );
                 let idx_j =
-                    PyJson::Arr(idx.into_iter().map(|i| PyJson::Int(i64::from(i))).collect());
-                PyJson::Arr(vec![pos_j, idx_j])
+                    Value::Arr(idx.into_iter().map(|i| Value::Int(i64::from(i))).collect());
+                Value::Arr(vec![pos_j, idx_j])
             }
-            None => PyJson::Null,
+            None => Value::Null,
         };
-        entry.insert("mesh".to_string(), mesh);
+        entry.set("mesh", mesh);
         let key = row
             .get("geometry")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
-        out.push((key, PyJson::Obj(entry)));
+        out.push((key, entry));
     }
     out.sort_by(|a, b| a.0.cmp(&b.0));
-    Ok(PyJson::Arr(out.into_iter().map(|(_, v)| v).collect()))
+    Ok(Value::Arr(out.into_iter().map(|(_, v)| v).collect()))
 }
 
 pub fn intersects(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
@@ -903,25 +915,27 @@ pub fn cell_in_play(polygons: &[Vec<(f64, f64)>], x0: f64, z0: f64, x1: f64, z1:
 }
 
 pub struct TerrainFingerprint {
-    pub grid: PyJson,
-    pub playable: PyJson,
-    pub counts: BTreeMap<String, PyJson>,
+    pub grid: Option<Vec<[f64; 3]>>,
+    pub playable: Option<Vec<[f64; 3]>>,
+    pub vertices: i64,
+    pub playable_vertices: i64,
+    pub boundary_paths: i64,
+    pub query_frame: TerrainQueryFrame,
 }
 
-pub fn terrain(doc: &PyJson, folder: &Path) -> Result<TerrainFingerprint> {
+pub fn terrain(doc: &Value, folder: &Path) -> Result<TerrainFingerprint> {
     let Some(t_rel) = doc
         .get("terrain_glb")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     else {
-        let mut counts = BTreeMap::new();
-        counts.insert("vertices".into(), PyJson::Int(0));
-        counts.insert("playable_vertices".into(), PyJson::Int(0));
-        counts.insert("boundary_paths".into(), PyJson::Int(0));
         return Ok(TerrainFingerprint {
-            grid: PyJson::Null,
-            playable: PyJson::Null,
-            counts,
+            grid: None,
+            playable: None,
+            vertices: 0,
+            playable_vertices: 0,
+            boundary_paths: 0,
+            query_frame: TerrainQueryFrame::default(),
         });
     };
     let (positions, _) = glb_geometry(&safe_child(folder, t_rel)?)?;
@@ -934,7 +948,7 @@ pub fn terrain(doc: &PyJson, folder: &Path) -> Result<TerrainFingerprint> {
     let grid = &positions[..n * n];
     let requested = doc
         .get("terrain_query_size")
-        .filter(|v| !matches!(v, PyJson::Null));
+        .filter(|v| !matches!(v, Value::Null));
     let query_n = if let Some(req) = requested {
         let Some(f) = req.as_f64() else {
             bail!("invalid terrain query size");
@@ -964,14 +978,14 @@ pub fn terrain(doc: &PyJson, folder: &Path) -> Result<TerrainFingerprint> {
         bail!("terrain query grid does not use the canonical world frame");
     }
     let mut polygons: Vec<Vec<(f64, f64)>> = Vec::new();
-    for row in doc.get("paths").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-        let nm = row.get("name").and_then(|v| v.as_str()).unwrap_or("");
-        let nodes = row.get("nodes").and_then(|v| v.as_arr()).unwrap_or(&[]);
+    for row in doc.get("paths").and_then(Value::as_arr).unwrap_or(&[]) {
+        let nm = row.get("name").and_then(Value::as_str).unwrap_or("");
+        let nodes = row.get("nodes").and_then(Value::as_arr).unwrap_or(&[]);
         if nm.to_ascii_lowercase().starts_with("boundary") && nodes.len() >= 3 {
             let mut poly = Vec::with_capacity(nodes.len());
             for node in nodes {
                 if let Some(pair) = node.as_arr() {
-                    if let Some(p) = pair.first().and_then(|v| v.as_arr()) {
+                    if let Some(p) = pair.first().and_then(Value::as_arr) {
                         if p.len() >= 3 {
                             poly.push((p[0].as_f64().unwrap_or(0.0), p[2].as_f64().unwrap_or(0.0)));
                         }
@@ -996,45 +1010,33 @@ pub fn terrain(doc: &PyJson, folder: &Path) -> Result<TerrainFingerprint> {
     }
     let mut playable_pts: Vec<[f64; 3]> = selected.into_iter().map(|i| query[i]).collect();
     playable_pts.sort_by(|a, b| a[2].total_cmp(&b[2]).then_with(|| a[0].total_cmp(&b[0])));
-    let pt_to_json = |p: &[f64; 3]| -> PyJson {
-        PyJson::Arr(vec![
-            PyJson::Float(p[0]),
-            PyJson::Float(p[1]),
-            PyJson::Float(p[2]),
-        ])
-    };
-    let grid_j = PyJson::Arr(grid.iter().map(pt_to_json).collect());
-    let play_j = PyJson::Arr(playable_pts.iter().map(pt_to_json).collect());
-    let mut counts = BTreeMap::new();
-    counts.insert("vertices".into(), PyJson::Int(grid.len() as i64));
-    counts.insert(
-        "playable_vertices".into(),
-        PyJson::Int(playable_pts.len() as i64),
-    );
-    counts.insert("boundary_paths".into(), PyJson::Int(polygons.len() as i64));
-    counts.insert("query_size".into(), PyJson::Int(query_n as i64));
-    counts.insert("query_unit".into(), PyJson::Float(unit));
-    counts.insert("query_offset_x".into(), PyJson::Float(-query[0][0]));
-    counts.insert("query_offset_z".into(), PyJson::Float(-query[0][2]));
     Ok(TerrainFingerprint {
-        grid: grid_j,
-        playable: play_j,
-        counts,
+        vertices: grid.len() as i64,
+        playable_vertices: playable_pts.len() as i64,
+        boundary_paths: polygons.len() as i64,
+        grid: Some(grid.to_vec()),
+        playable: Some(playable_pts),
+        query_frame: TerrainQueryFrame {
+            query_offset_x: Some(-query[0][0]),
+            query_offset_z: Some(-query[0][2]),
+            query_size: Some(query_n as i64),
+            query_unit: Some(unit),
+        },
     })
 }
 
-pub fn class_defs(path: &Path) -> Result<PyJson> {
-    let doc = read_ron(path)?;
+pub fn class_defs(path: &Path) -> Result<Value> {
+    let doc = read_ron_value(path)?;
     let pres = presentation_hashes();
-    fn filter_record(val: &PyJson, pres: &BTreeSet<u32>) -> PyJson {
-        if let Some(m) = obj_entries(val) {
-            let mut out = BTreeMap::new();
+    fn filter_record(val: &Value, pres: &BTreeSet<u32>) -> Value {
+        if let Some(m) = val.as_obj() {
+            let mut out = Vec::with_capacity(m.len());
             for (k, v) in m {
                 if k == "source" {
                     continue;
                 }
                 if k == "props" {
-                    let props: Vec<PyJson> = v
+                    let props: Vec<Value> = v
                         .as_arr()
                         .unwrap_or(&[])
                         .iter()
@@ -1044,28 +1046,28 @@ pub fn class_defs(path: &Path) -> Result<PyJson> {
                             let s_val = arr[1].as_str().unwrap_or("");
                             let key_u32 = h_val.as_f64().unwrap_or(0.0) as u32;
                             if pres.contains(&key_u32) {
-                                PyJson::Arr(vec![
+                                Value::Arr(vec![
                                     h_val.clone(),
-                                    PyJson::obj([("presentation", PyJson::Bool(true))]),
+                                    Value::obj([("presentation", Value::Bool(true))]),
                                 ])
                             } else {
-                                let parsed = property_value(key_u32, s_val);
+                                let parsed = property_value_val(key_u32, s_val);
                                 let kept = match &parsed {
-                                    PyJson::Str(s) if s == "NM" => PyJson::Str(s_val.to_string()),
+                                    Value::Str(s) if s == "NM" => Value::Str(s_val.to_string()),
                                     _ => parsed,
                                 };
-                                PyJson::Arr(vec![h_val.clone(), kept])
+                                Value::Arr(vec![h_val.clone(), kept])
                             }
                         })
                         .collect();
-                    out.insert(k.to_string(), PyJson::Arr(props));
+                    out.push((k.clone(), Value::Arr(props)));
                 } else {
-                    out.insert(k.to_string(), filter_record(v, pres));
+                    out.push((k.clone(), filter_record(v, pres)));
                 }
             }
-            PyJson::Obj(out)
-        } else if let PyJson::Arr(arr) = val {
-            PyJson::Arr(arr.iter().map(|v| filter_record(v, pres)).collect())
+            Value::Obj(out)
+        } else if let Value::Arr(arr) = val {
+            Value::Arr(arr.iter().map(|v| filter_record(v, pres)).collect())
         } else {
             val.clone()
         }
@@ -1073,16 +1075,16 @@ pub fn class_defs(path: &Path) -> Result<PyJson> {
     Ok(filter_record(&doc, pres))
 }
 
-pub fn fingerprint(assets: &Path, missions: &Path, key: &str) -> Result<PyJson> {
+pub fn fingerprint(assets: &Path, missions: &Path, key: &str) -> Result<FingerprintDoc> {
     let folder = assets.join(key);
-    let doc = read_ron(&folder.join("manifest.ron"))?;
+    let doc = read_ron_value(&folder.join("manifest.ron"))?;
     let game = doc
         .get("source_game")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("bf1")
         .to_string();
     let common_dir = assets.join(format!("common_{game}"));
-    let common = read_ron(&common_dir.join("common.ron"))?;
+    let common = read_ron_value(&common_dir.join("common.ron"))?;
     let definitions = sorted_ron_files(&assets.join("classes"), None, ".ron");
     if definitions.is_empty() {
         bail!("no baked class definitions");
@@ -1095,30 +1097,23 @@ pub fn fingerprint(assets: &Path, missions: &Path, key: &str) -> Result<PyJson> 
     let mut class_defs_arr = Vec::with_capacity(definitions.len());
     for p in &definitions {
         let nm = p.file_name().unwrap().to_string_lossy().into_owned();
-        class_defs_arr.push(PyJson::Arr(vec![PyJson::Str(nm), class_defs(p)?]));
+        class_defs_arr.push(Value::Arr(vec![Value::Str(nm), class_defs(p)?]));
     }
     let mut missions_arr = Vec::with_capacity(mission_paths.len());
     for p in &mission_paths {
         let nm = p.file_name().unwrap().to_string_lossy().into_owned();
-        let mdoc = read_ron(p)?;
-        let mut filtered = BTreeMap::new();
-        if let Some(m) = obj_entries(&mdoc) {
-            for (k, v) in m {
-                if !matches!(k, "source" | "voice" | "music") {
-                    filtered.insert(k.to_string(), v.clone());
-                }
-            }
-        }
-        missions_arr.push(PyJson::Arr(vec![PyJson::Str(nm), PyJson::Obj(filtered)]));
+        let mdoc = read_ron_value(p)?;
+        let filtered: Vec<(String, Value)> = mdoc
+            .as_obj()
+            .unwrap_or(&[])
+            .iter()
+            .filter(|(k, _)| !matches!(k.as_str(), "source" | "voice" | "music"))
+            .cloned()
+            .collect();
+        missions_arr.push(Value::Arr(vec![Value::Str(nm), Value::Obj(filtered)]));
     }
 
     let terr = terrain(&doc, &folder)?;
-    let mut query_frame = BTreeMap::new();
-    for (k, v) in &terr.counts {
-        if k.starts_with("query_") {
-            query_frame.insert(k.clone(), v.clone());
-        }
-    }
 
     let mut vehicles = Vec::new();
     let veh_root = assets.join(format!("side_{game}/vehicles"));
@@ -1133,21 +1128,22 @@ pub fn fingerprint(assets: &Path, missions: &Path, key: &str) -> Result<PyJson> 
         subdirs.sort();
         for p in subdirs {
             let parent = p.parent().unwrap();
-            let vdoc = read_ron(&p)?;
-            let mut filtered = BTreeMap::new();
-            if let Some(m) = obj_entries(&vdoc) {
-                for (k, v) in m {
-                    if !matches!(
-                        k,
+            let vdoc = read_ron_value(&p)?;
+            let filtered: Vec<(String, Value)> = vdoc
+                .as_obj()
+                .unwrap_or(&[])
+                .iter()
+                .filter(|(k, _)| {
+                    !matches!(
+                        k.as_str(),
                         "source" | "models" | "textures" | "geometries" | "collision"
-                    ) {
-                        filtered.insert(k.to_string(), v.clone());
-                    }
-                }
-            }
-            vehicles.push(PyJson::Arr(vec![
-                PyJson::Str(parent.file_name().unwrap().to_string_lossy().into_owned()),
-                PyJson::Obj(filtered),
+                    )
+                })
+                .cloned()
+                .collect();
+            vehicles.push(Value::Arr(vec![
+                Value::Str(parent.file_name().unwrap().to_string_lossy().into_owned()),
+                Value::Obj(filtered),
                 collisions(&vdoc, parent)?,
             ]));
         }
@@ -1155,90 +1151,95 @@ pub fn fingerprint(assets: &Path, missions: &Path, key: &str) -> Result<PyJson> 
 
     let (saber, missing) = saber_inputs(assets)?;
 
-    let common_cls = common
-        .get("classes")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[]);
-    let mut sections: BTreeMap<&str, PyJson> = BTreeMap::new();
-    sections.insert("map", world(&doc, &folder)?);
-    sections.insert("common_classes", classes(common_cls));
-    sections.insert("map_collision", collisions(&doc, &folder)?);
-    sections.insert("common_collision", collisions(&common, &common_dir)?);
-    sections.insert("map_blast_spheres", model_spheres(&doc, &folder)?);
-    sections.insert("common_blast_spheres", model_spheres(&common, &common_dir)?);
-    sections.insert("class_definitions", PyJson::Arr(class_defs_arr));
-    sections.insert(
-        "map_class_definitions",
-        class_defs(&folder.join("classes.ron"))?,
+    let common_cls = common.get("classes").and_then(Value::as_arr).unwrap_or(&[]);
+    let mut components: BTreeMap<String, String> = BTreeMap::new();
+    components.insert("map".into(), digest_val(&world(&doc, &folder)?)?);
+    components.insert("common_classes".into(), digest_val(&classes(common_cls))?);
+    components.insert(
+        "map_collision".into(),
+        digest_val(&collisions(&doc, &folder)?)?,
     );
-    sections.insert("missions", PyJson::Arr(missions_arr));
-    sections.insert("terrain_playable", terr.playable);
-    sections.insert("terrain_query_frame", PyJson::Obj(query_frame));
-    sections.insert("vehicles", PyJson::Arr(vehicles.clone()));
-    sections.insert("saber_inputs", saber);
+    components.insert(
+        "common_collision".into(),
+        digest_val(&collisions(&common, &common_dir)?)?,
+    );
+    components.insert(
+        "map_blast_spheres".into(),
+        digest_val(&model_spheres(&doc, &folder)?)?,
+    );
+    components.insert(
+        "common_blast_spheres".into(),
+        digest_val(&model_spheres(&common, &common_dir)?)?,
+    );
+    components.insert(
+        "class_definitions".into(),
+        digest_val(&Value::Arr(class_defs_arr))?,
+    );
+    components.insert(
+        "map_class_definitions".into(),
+        digest_val(&class_defs(&folder.join("classes.ron"))?)?,
+    );
+    components.insert("missions".into(), digest_val(&Value::Arr(missions_arr))?);
+    components.insert("terrain_playable".into(), digest_sorted(&terr.playable)?);
+    components.insert(
+        "terrain_query_frame".into(),
+        digest_sorted(&terr.query_frame)?,
+    );
+    components.insert("vehicles".into(), digest_val(&Value::Arr(vehicles.clone()))?);
+    components.insert("saber_inputs".into(), digest_sorted(&saber)?);
 
-    let mut hashes = BTreeMap::new();
-    for (k, v) in &sections {
-        hashes.insert((*k).to_string(), PyJson::Str(digest(v)?));
-    }
-    let hashes_j = PyJson::Obj(hashes);
-    let top_sha = digest(&hashes_j)?;
-    let terrain_all_sha = digest(&terr.grid)?;
+    let top_sha = digest_sorted(&components)?;
+    let terrain_all_sha = digest_sorted(&terr.grid)?;
 
-    let mut counts = terr.counts;
-    counts.insert("class_files".into(), PyJson::Int(definitions.len() as i64));
-    counts.insert("missions".into(), PyJson::Int(mission_paths.len() as i64));
-    counts.insert("vehicle_files".into(), PyJson::Int(vehicles.len() as i64));
-
-    Ok(PyJson::obj([
-        ("schema", PyJson::Int(SCHEMA)),
-        ("algorithm", PyJson::Str("sha256".into())),
-        ("map", PyJson::Str(key.into())),
-        ("source_game", PyJson::Str(game)),
-        ("sha256", PyJson::Str(top_sha)),
-        ("components", hashes_j),
-        ("complete", PyJson::Bool(missing.is_empty())),
-        (
-            "missing_inputs",
-            PyJson::Arr(missing.into_iter().map(PyJson::Str).collect()),
-        ),
-        ("terrain_all_sha256", PyJson::Str(terrain_all_sha)),
-        ("counts", PyJson::Obj(counts)),
-        (
-            "coverage",
-            PyJson::Str("conservative_baked_gameplay_inputs_v1".into()),
-        ),
-    ]))
+    Ok(FingerprintDoc {
+        algorithm: "sha256".into(),
+        complete: missing.is_empty(),
+        components,
+        counts: FingerprintCounts {
+            boundary_paths: terr.boundary_paths,
+            class_files: definitions.len() as i64,
+            missions: mission_paths.len() as i64,
+            playable_vertices: terr.playable_vertices,
+            query_offset_x: terr.query_frame.query_offset_x,
+            query_offset_z: terr.query_frame.query_offset_z,
+            query_size: terr.query_frame.query_size,
+            query_unit: terr.query_frame.query_unit,
+            vehicle_files: vehicles.len() as i64,
+            vertices: terr.vertices,
+        },
+        coverage: "conservative_baked_gameplay_inputs_v1".into(),
+        map: key.into(),
+        missing_inputs: missing,
+        schema: SCHEMA,
+        sha256: top_sha,
+        source_game: game,
+        terrain_all_sha256: terrain_all_sha,
+    })
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
-    if args.iter().any(|a| a == "-h" || a == "--help") {
+    let mut a = Args::new(args);
+    if a.flag("-h") || a.flag("--help") {
         println!("Usage: cargo xtask alignment fingerprint ASSETS MISSIONS MAP [--out FILE]");
         return Ok(0);
     }
-    let mut pos = Vec::new();
-    let mut out_path: Option<PathBuf> = None;
-    let mut i = 0usize;
-    while i < args.len() {
-        if args[i] == "--out" {
-            i += 1;
-            if i >= args.len() {
-                eprintln!("world fingerprint: --out requires a path");
-                return Ok(2);
-            }
-            out_path = Some(PathBuf::from(&args[i]));
-        } else {
-            pos.push(args[i].clone());
+    let out_path = match a.value("--out") {
+        Ok(v) => v.map(PathBuf::from),
+        Err(_) => {
+            eprintln!("world fingerprint: --out requires a path");
+            return Ok(2);
         }
-        i += 1;
-    }
-    if pos.len() != 3 {
-        eprintln!("world fingerprint: expected ASSETS MISSIONS MAP");
-        return Ok(2);
-    }
+    };
+    let pos = match a.positional(3, "ASSETS MISSIONS MAP") {
+        Ok(p) => p,
+        Err(_) => {
+            eprintln!("world fingerprint: expected ASSETS MISSIONS MAP");
+            return Ok(2);
+        }
+    };
     match fingerprint(Path::new(&pos[0]), Path::new(&pos[1]), &pos[2]) {
         Ok(res) => {
-            let text = format!("{}\n", res.dumps_sorted_indent2()?);
+            let text = format!("{}\n", json::to_string(&res, Style::indent(2).sorted())?);
             if let Some(p) = out_path {
                 if let Some(parent) = p.parent() {
                     fs::create_dir_all(parent)?;

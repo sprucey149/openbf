@@ -184,7 +184,7 @@ fn fmt_point(pt: &Point) -> String {
     }
     let items: Vec<String> = pt
         .iter()
-        .map(|(k, v)| format!("{}: {}", util::py_repr(k), util::py_repr(v)))
+        .map(|(k, v)| format!("{}: {}", util::quote_repr(k), util::quote_repr(v)))
         .collect();
     format!("{{{}}}", items.join(", "))
 }

@@ -23,10 +23,11 @@
 //! the modules their entry modules reach; extract-iso on the shared set plus
 //! bake/src/xbox.rs. Test-only files and versions.rs itself are left out.
 
-use super::json::{str_text, J};
+use crate::json::{self, Style};
 use crate::util::{repo_root, usage};
 use anyhow::{bail, Context, Result};
 use regex::Regex;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -85,10 +86,6 @@ fn test_only(relative: &str) -> bool {
         || name.ends_with("_tests.rs")
 }
 
-fn py_strip_empty(s: &str) -> bool {
-    s.chars().all(crate::util::py_space)
-}
-
 /// Drop a `#[cfg(test)] mod name { ... }` that ends the file: editing a test
 /// changes no output. Only when the brace count closes exactly at the end.
 pub fn strip_trailing_tests(text: &str) -> &str {
@@ -114,7 +111,7 @@ pub fn strip_trailing_tests(text: &str) -> &str {
         }
     }
     match end {
-        Some(e) if py_strip_empty(&text[e..]) => &text[..m.start()],
+        Some(e) if text[e..].trim().is_empty() => &text[..m.start()],
         _ => text,
     }
 }
@@ -212,7 +209,7 @@ pub fn lock_closure(root: &Path) -> Result<String> {
             .captures(block)
             .map(|d| str_rx.captures_iter(&d[1]).map(|c| c[1].to_string()).collect())
             .unwrap_or_default();
-        let stripped = block.trim_matches(crate::util::py_space).to_string();
+        let stripped = block.trim().to_string();
         packages.entry(name).or_default().push((version, stripped, listed));
     }
     let mut seen = BTreeSet::new();
@@ -371,21 +368,8 @@ pub fn closures(root: &Path) -> Result<BTreeMap<String, String>> {
         for p in files.iter().filter(|p| !same_file(p, &versions)) {
             rows.insert(file_digest(&root, p)?);
         }
-        // json.dumps([rows, lock]) as Python writes it.
-        let mut text = String::from("[[");
-        for (i, (path, digest)) in rows.iter().enumerate() {
-            if i > 0 {
-                text.push_str(", ");
-            }
-            text.push('[');
-            str_text(&mut text, path);
-            text.push_str(", ");
-            str_text(&mut text, digest);
-            text.push(']');
-        }
-        text.push_str("], ");
-        str_text(&mut text, &lock);
-        text.push(']');
+        // json.dumps([rows, lock]): the text these digests were first taken of.
+        let text = crate::json::to_string(&(&rows, &lock), crate::json::Style::line())?;
         out.insert(group.to_string(), sha(text.as_bytes()));
     }
     Ok(out)
@@ -477,24 +461,39 @@ pub fn read_lock(root: &Path) -> BTreeMap<String, LockEntry> {
         .collect()
 }
 
+#[derive(Serialize)]
+struct LockEntryOut<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closure: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct LockDoc<'a> {
+    groups: BTreeMap<&'a str, LockEntryOut<'a>>,
+    schema: i64,
+}
+
 fn write_lock(root: &Path, groups: &BTreeMap<String, LockEntry>) -> Result<()> {
-    let g = J::Obj(
-        groups
-            .iter()
-            .map(|(k, e)| {
-                let mut o = Vec::new();
-                if let Some(c) = &e.closure {
-                    o.push(("closure".to_string(), J::s(c)));
-                }
-                if let Some(v) = e.version {
-                    o.push(("version".to_string(), J::Int(v)));
-                }
-                (k.clone(), J::Obj(o))
-            })
-            .collect(),
-    );
-    let doc = J::Obj(vec![("schema".into(), J::Int(SCHEMA)), ("groups".into(), g)]);
-    std::fs::write(root.join(LOCK), doc.dumps(Some(1), true) + "\n")?;
+    let g = groups
+        .iter()
+        .map(|(k, e)| {
+            (
+                k.as_str(),
+                LockEntryOut {
+                    closure: e.closure.as_deref(),
+                    version: e.version,
+                },
+            )
+        })
+        .collect();
+    let doc = LockDoc {
+        groups: g,
+        schema: SCHEMA,
+    };
+    let text = json::to_string(&doc, Style::indent(1).sorted())?;
+    std::fs::write(root.join(LOCK), text + "\n")?;
     Ok(())
 }
 
@@ -513,7 +512,7 @@ pub fn declared_rebake(root: &Path, card: Option<&str>, declares: Option<&str>) 
 }
 
 fn sorted_list(items: &BTreeSet<String>) -> String {
-    let inner: Vec<String> = items.iter().map(|s| crate::util::py_repr(s)).collect();
+    let inner: Vec<String> = items.iter().map(|s| crate::util::quote_repr(s)).collect();
     format!("[{}]", inner.join(", "))
 }
 

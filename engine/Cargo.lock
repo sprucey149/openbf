@@ -5456,6 +5456,7 @@ dependencies = [
  "num-rational",
  "num-traits",
  "regex",
+ "serde",
  "serde_json",
  "sha1",
  "sha2",

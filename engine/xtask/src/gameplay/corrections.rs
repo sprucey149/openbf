@@ -4,21 +4,324 @@
 //!     cargo xtask gameplay corrections REF DONOR --out TABLE.json --programs-out PROG.json
 //!         [--reference-census C.json] [--donor-census C.json] [--report R.json]
 
-use super::corrections_terrain::{exact, terrain_record, water_mask_record};
-use super::programs::{self, digest, py_sigfigs};
-use super::table;
+pub use super::corrections_terrain::ResLoc;
+use super::corrections_terrain::{
+    exact, terrain_record, water_mask_record, TerrainRecord, TerrainSummary, WaterMaskRecord,
+};
+use super::programs::{
+    self, digest, BankProgram, CollisionProgram, RouteProgram, SkeletonProgram,
+};
+use super::table::{self, ConvertedMission};
+use crate::json::num::round_sigfigs;
+use crate::json::{self, Style, Value};
 use crate::util::{usage, Args};
 use crate::version::census;
-use crate::version::geometry;
-use crate::version::py_json::PyJson;
+use crate::version::geometry::{self, AnimRoot};
 use anyhow::{bail, Result};
 use mungefs::fnv1a_lowercase;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 const SCHEMA: i64 = 2;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ConfigArg {
+    Str(String),
+    Float(f64),
+}
+
+impl ConfigArg {
+    fn as_str(&self) -> Option<&str> {
+        match self {
+            ConfigArg::Str(s) => Some(s.as_str()),
+            ConfigArg::Float(_) => None,
+        }
+    }
+
+    fn as_f64(&self) -> Option<f64> {
+        match self {
+            ConfigArg::Float(f) => Some(*f),
+            ConfigArg::Str(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ConfigNode {
+    pub hash: i64,
+    pub arguments: Vec<ConfigArg>,
+    pub children: Vec<ConfigNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ClassRecord {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub kind: String,
+    pub base: String,
+    pub properties: Vec<(i64, Value)>,
+    pub preserve_hashes: Vec<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrimitiveEntry {
+    pub name: String,
+    pub model: String,
+    pub parent: String,
+    pub mask_own: i64,
+    pub transform: Vec<f64>,
+    pub kind: i64,
+    pub dimensions: Vec<f64>,
+    pub mask: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrimitiveGroup {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub records: Vec<PrimitiveEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldEntry {
+    pub kind: String,
+    pub name: String,
+    pub class: String,
+    pub transform: Vec<f64>,
+    pub properties: Vec<(i64, Value)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
+    pub ordinal: i64,
+    pub preserve_hashes: Vec<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preserve_name_from: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region_setting: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldRecord {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub terrain_name: String,
+    pub sky_name: String,
+    pub records: Vec<WorldEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldPatch {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub terrain_name: String,
+    pub sky_name: String,
+    pub patch_records: bool,
+    pub records: Vec<WorldEntry>,
+    pub record_order: Vec<(String, i64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelBoundsRecord {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub sphere: Option<Vec<f64>>,
+    pub vis_box: [Vec<f64>; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyRecord {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub nodes: Vec<ConfigNode>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResourceRef {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub kind: String,
+    pub program: i64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionRef {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub program: i64,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemovedRef {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub kind: String,
+}
+
+enum FileSection {
+    Classes(Vec<ClassRecord>),
+    World(Vec<WorldPatch>),
+    Primitives(Vec<PrimitiveGroup>),
+    Models(Vec<ModelBoundsRecord>),
+    Sky(Vec<SkyRecord>),
+    RemoveWater(Vec<ResLoc>),
+    Terrain(Vec<TerrainRecord>),
+    WaterMask(WaterMaskRecord),
+    Resources(Vec<ResourceRef>),
+    Collision(Vec<CollisionRef>),
+    RemoveClasses(Vec<RemovedRef>),
+    RemoveCollision(Vec<RemovedRef>),
+    RemovePrimitives(Vec<RemovedRef>),
+    RemoveResources(Vec<RemovedRef>),
+    Missions(Vec<ConvertedMission>),
+}
+
+struct FileCorrectionRow {
+    file: String,
+    sha256: String,
+    sections: Vec<FileSection>,
+}
+
+macro_rules! push_section {
+    ($fn_name:ident, $variant:ident, $ty:ty) => {
+        fn $fn_name(&mut self, item: $ty) {
+            if let Some(FileSection::$variant(v)) = self
+                .sections
+                .iter_mut()
+                .find(|s| matches!(s, FileSection::$variant(_)))
+            {
+                v.push(item);
+            } else {
+                self.sections.push(FileSection::$variant(vec![item]));
+            }
+        }
+    };
+}
+
+impl FileCorrectionRow {
+    fn new(file: String, sha256: String) -> Self {
+        Self {
+            file,
+            sha256,
+            sections: Vec::new(),
+        }
+    }
+
+    push_section!(push_class, Classes, ClassRecord);
+    push_section!(push_world, World, WorldPatch);
+    push_section!(push_primitive, Primitives, PrimitiveGroup);
+    push_section!(push_model, Models, ModelBoundsRecord);
+    push_section!(push_sky, Sky, SkyRecord);
+    push_section!(push_remove_water, RemoveWater, ResLoc);
+    push_section!(push_terrain, Terrain, TerrainRecord);
+    push_section!(push_resource, Resources, ResourceRef);
+    push_section!(push_collision, Collision, CollisionRef);
+    push_section!(push_remove_class, RemoveClasses, RemovedRef);
+    push_section!(push_remove_collision, RemoveCollision, RemovedRef);
+    push_section!(push_remove_primitive, RemovePrimitives, RemovedRef);
+    push_section!(push_remove_resource, RemoveResources, RemovedRef);
+
+    fn push_removed(&mut self, cat: &str, item: RemovedRef) {
+        match cat {
+            "remove_classes" => self.push_remove_class(item),
+            "remove_collision" => self.push_remove_collision(item),
+            "remove_primitives" => self.push_remove_primitive(item),
+            "remove_resources" => self.push_remove_resource(item),
+            _ => unreachable!("unexpected removal category"),
+        }
+    }
+}
+
+impl Serialize for FileCorrectionRow {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(2 + self.sections.len()))?;
+        map.serialize_entry("file", &self.file)?;
+        map.serialize_entry("sha256", &self.sha256)?;
+        for sec in &self.sections {
+            match sec {
+                FileSection::Classes(v) => map.serialize_entry("classes", v)?,
+                FileSection::World(v) => map.serialize_entry("world", v)?,
+                FileSection::Primitives(v) => map.serialize_entry("primitives", v)?,
+                FileSection::Models(v) => map.serialize_entry("models", v)?,
+                FileSection::Sky(v) => map.serialize_entry("sky", v)?,
+                FileSection::RemoveWater(v) => map.serialize_entry("remove_water", v)?,
+                FileSection::Terrain(v) => map.serialize_entry("terrain", v)?,
+                FileSection::WaterMask(v) => map.serialize_entry("water_mask", v)?,
+                FileSection::Resources(v) => map.serialize_entry("resources", v)?,
+                FileSection::Collision(v) => map.serialize_entry("collision", v)?,
+                FileSection::RemoveClasses(v) => map.serialize_entry("remove_classes", v)?,
+                FileSection::RemoveCollision(v) => map.serialize_entry("remove_collision", v)?,
+                FileSection::RemovePrimitives(v) => map.serialize_entry("remove_primitives", v)?,
+                FileSection::RemoveResources(v) => map.serialize_entry("remove_resources", v)?,
+                FileSection::Missions(v) => map.serialize_entry("missions", v)?,
+            }
+        }
+        map.end()
+    }
+}
+
+#[derive(Serialize)]
+struct CorrectionsDoc {
+    schema: i64,
+    reference: String,
+    game: String,
+    platform: String,
+    presentation_hashes: Vec<i64>,
+    files: Vec<FileCorrectionRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProgramsDoc {
+    pub schema: i64,
+    pub reference: String,
+    pub game: String,
+    pub platform: String,
+    pub collision: Vec<CollisionProgram>,
+    pub skeleton: Vec<SkeletonProgram>,
+    pub route: Vec<RouteProgram>,
+    pub bank: Vec<BankProgram>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProgramCounts {
+    pub collision: i64,
+    pub skeleton: i64,
+    pub route: i64,
+    pub bank: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CorrectionsReport {
+    pub game: String,
+    pub platform: String,
+    #[serde(with = "json::ordered_map")]
+    pub maps: Vec<(String, TerrainSummary)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mission_facts_added: Option<i64>,
+    pub table_bytes: i64,
+    pub table_sha256: String,
+    pub program_bytes: i64,
+    pub program_sha256: String,
+    pub programs: ProgramCounts,
+    pub program_bytes_by_kind: ProgramCounts,
+    pub instructions: BTreeMap<String, i64>,
+}
 
 fn region_setting_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
@@ -35,11 +338,11 @@ fn long_token_re() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"[^_./\\:;<>+@*?=|() -]{32,}").unwrap())
 }
 
-fn known_property_tokens(key: u32, raw: &str) -> Option<PyJson> {
+fn known_property_tokens(key: u32, raw: &str) -> Option<Value> {
     if key == 0xC130_68B6 && raw == "turret_whir_end defer" {
-        Some(PyJson::Arr(vec![
-            PyJson::Str("turret_whir_end".into()),
-            PyJson::Str("defer".into()),
+        Some(Value::Arr(vec![
+            Value::Str("turret_whir_end".into()),
+            Value::Str("defer".into()),
         ]))
     } else {
         None
@@ -47,47 +350,44 @@ fn known_property_tokens(key: u32, raw: &str) -> Option<PyJson> {
 }
 
 /// Nine decimal digits preserve a decoded f32 exactly without f64 padding.
-pub fn compact_numbers(value: &PyJson) -> PyJson {
+pub fn compact_numbers(value: &Value) -> Value {
     match value {
-        PyJson::Obj(map) => PyJson::Obj(
-            map.iter()
-                .map(|(k, v)| (k.clone(), compact_numbers(v)))
-                .collect(),
-        ),
-        PyJson::ObjOrd(entries) => PyJson::ObjOrd(
+        Value::Obj(entries) => Value::Obj(
             entries
                 .iter()
                 .map(|(k, v)| (k.clone(), compact_numbers(v)))
                 .collect(),
         ),
-        PyJson::Arr(items) => PyJson::Arr(items.iter().map(compact_numbers).collect()),
-        PyJson::Float(f) if f.is_finite() => {
+        Value::Arr(items) => Value::Arr(items.iter().map(compact_numbers).collect()),
+        Value::Float(f) if f.is_finite() => {
             let as_f32 = *f as f32;
             if as_f32.is_finite() && f64::from(as_f32) == *f {
-                let shorter = py_sigfigs(*f, 9);
+                let shorter = round_sigfigs(*f, 9);
                 let shorter_f32 = shorter as f32;
                 if shorter_f32.is_finite() && f64::from(shorter_f32) == *f {
-                    return PyJson::Float(shorter);
+                    return Value::Float(shorter);
                 }
             }
-            PyJson::Float(*f)
+            Value::Float(*f)
         }
         other => other.clone(),
     }
 }
 
-pub fn encoded(value: &PyJson) -> Result<Vec<u8>> {
-    let mut s = compact_numbers(value).dumps_compact()?;
+pub fn encoded<T: Serialize>(value: &T) -> Result<Vec<u8>> {
+    let raw = json::to_string(value, Style::compact())?;
+    let val = Value::parse(&raw)?;
+    let mut s = json::to_string(&compact_numbers(&val), Style::compact())?;
     s.push('\n');
     Ok(s.into_bytes())
 }
 
 /// Equal down to the sign of a zero: -0.0 == 0.0 in Python, and the sim's first tick can tell them apart.
-pub fn same(a: &PyJson, b: &PyJson) -> Result<bool> {
+pub fn same<T: Serialize>(a: &T, b: &T) -> Result<bool> {
     Ok(encoded(a)? == encoded(b)?)
 }
 
-pub fn props(payload: &[u8]) -> Result<Vec<PyJson>> {
+pub fn props(payload: &[u8]) -> Result<Vec<(i64, Value)>> {
     let pres = table::presentation_hashes();
     let mut out = Vec::new();
     for (tag, value) in geometry::chunks(payload, false)? {
@@ -102,22 +402,22 @@ pub fn props(payload: &[u8]) -> Result<Vec<PyJson>> {
             continue;
         }
         let raw = census::cstr(&value[4..])?;
-        let parsed =
-            known_property_tokens(key, &raw).unwrap_or_else(|| census::property_value(key, &raw));
+        let parsed = known_property_tokens(key, &raw)
+            .unwrap_or_else(|| census::property_value_val(key, &raw));
         if parsed.as_str() == Some("NM") {
             continue;
         }
-        let stored = if matches!(parsed, PyJson::Arr(_)) {
+        let stored = if matches!(parsed, Value::Arr(_)) {
             parsed
         } else {
-            PyJson::Str(raw)
+            Value::Str(raw)
         };
-        out.push(PyJson::Arr(vec![PyJson::Int(i64::from(key)), stored]));
+        out.push((i64::from(key), stored));
     }
     Ok(out)
 }
 
-pub fn preserve_hashes(payload: &[u8]) -> Result<Vec<PyJson>> {
+pub fn preserve_hashes(payload: &[u8]) -> Result<Vec<i64>> {
     let pres = table::presentation_hashes();
     let mut set = BTreeSet::new();
     for (tag, value) in geometry::chunks(payload, false)? {
@@ -132,15 +432,15 @@ pub fn preserve_hashes(payload: &[u8]) -> Result<Vec<PyJson>> {
         if known_property_tokens(key, &raw).is_some() {
             continue;
         }
-        if census::property_value(key, &raw).as_str() == Some("NM") {
+        if census::property_value_val(key, &raw).as_str() == Some("NM") {
             set.insert(key);
         }
     }
-    Ok(set.into_iter().map(|h| PyJson::Int(i64::from(h))).collect())
+    Ok(set.into_iter().map(i64::from).collect())
 }
 
-pub fn config_nodes(payload: &[u8]) -> Result<Vec<PyJson>> {
-    let mut out: Vec<(u32, Vec<PyJson>, Vec<PyJson>)> = Vec::new();
+pub fn config_nodes(payload: &[u8]) -> Result<Vec<ConfigNode>> {
+    let mut out: Vec<ConfigNode> = Vec::new();
     for (tag, value) in geometry::chunks(payload, false)? {
         if &tag == b"DATA" {
             if value.len() < 9 {
@@ -164,58 +464,28 @@ pub fn config_nodes(payload: &[u8]) -> Result<Vec<PyJson>> {
                 if offset >= 0 && (offset as usize) < blob.len() {
                     let raw = census::cstr(&blob[offset as usize..])?;
                     table::validate_name(&raw, true)?;
-                    args.push(PyJson::Str(raw));
+                    args.push(ConfigArg::Str(raw));
                 } else {
                     let number = f32::from_bits(word);
                     if !number.is_finite() {
                         bail!("nonfinite config argument");
                     }
-                    args.push(PyJson::Float(f64::from(number)));
+                    args.push(ConfigArg::Float(f64::from(number)));
                 }
             }
-            out.push((key, args, Vec::new()));
+            out.push(ConfigNode {
+                hash: i64::from(key),
+                arguments: args,
+                children: Vec::new(),
+            });
         } else if &tag == b"SCOP" {
             let Some(last) = out.last_mut() else {
                 bail!("config scope without DATA");
             };
-            last.2 = config_nodes(value)?;
+            last.children = config_nodes(value)?;
         }
     }
-    Ok(out
-        .into_iter()
-        .map(|(key, args, children)| {
-            PyJson::obj_ord([
-                ("hash", PyJson::Int(i64::from(key))),
-                ("arguments", PyJson::Arr(args)),
-                ("children", PyJson::Arr(children)),
-            ])
-        })
-        .collect())
-}
-
-#[derive(Clone, Debug)]
-struct ResLoc {
-    scope: Vec<u32>,
-    name: String,
-    ordinal: usize,
-}
-
-impl ResLoc {
-    fn to_entries(&self) -> Vec<(String, PyJson)> {
-        vec![
-            (
-                "scope".into(),
-                PyJson::Arr(
-                    self.scope
-                        .iter()
-                        .map(|&s| PyJson::Int(i64::from(s)))
-                        .collect(),
-                ),
-            ),
-            ("name".into(), PyJson::Str(self.name.clone())),
-            ("ordinal".into(), PyJson::Int(self.ordinal as i64)),
-        ]
-    }
+    Ok(out)
 }
 
 type ResIdentity = (Vec<u32>, [u8; 4], String, usize);
@@ -338,42 +608,25 @@ fn boundaries(res_list: &[ResItem<'_>], game: &str) -> Result<Vec<Vec<(f64, f64)
                 }
             } else {
                 for node in config_nodes(record)? {
-                    if node.get("hash").and_then(PyJson::as_i64) != Some(h_path) {
+                    if node.hash != h_path {
                         continue;
                     }
-                    let Some(args) = node.get("arguments").and_then(PyJson::as_arr) else {
+                    let Some(first) = node.arguments.first().and_then(ConfigArg::as_str) else {
                         continue;
                     };
-                    let Some(first) = args.first() else {
-                        continue;
-                    };
-                    let name_s = match first {
-                        PyJson::Str(s) => s.to_ascii_lowercase(),
-                        _ => continue,
-                    };
-                    if !name_s.starts_with("boundary") {
+                    if !first.to_ascii_lowercase().starts_with("boundary") {
                         continue;
                     }
                     let mut poly = Vec::new();
-                    for group in node.get("children").and_then(PyJson::as_arr).unwrap_or(&[]) {
-                        if group.get("hash").and_then(PyJson::as_i64) != Some(h_nodes) {
+                    for group in &node.children {
+                        if group.hash != h_nodes {
                             continue;
                         }
-                        for point in group
-                            .get("children")
-                            .and_then(PyJson::as_arr)
-                            .unwrap_or(&[])
-                        {
-                            for field in point
-                                .get("children")
-                                .and_then(PyJson::as_arr)
-                                .unwrap_or(&[])
-                            {
-                                if field.get("hash").and_then(PyJson::as_i64) == Some(h_pos) {
-                                    let pa =
-                                        field.get("arguments").and_then(PyJson::as_arr).unwrap();
-                                    let x = pa[0].as_f64().unwrap();
-                                    let z = pa[2].as_f64().unwrap();
+                        for point in &group.children {
+                            for field in &point.children {
+                                if field.hash == h_pos {
+                                    let x = field.arguments[0].as_f64().unwrap();
+                                    let z = field.arguments[2].as_f64().unwrap();
                                     poly.push((x, if game == "bf2" { -z } else { z }));
                                 }
                             }
@@ -389,181 +642,107 @@ fn boundaries(res_list: &[ResItem<'_>], game: &str) -> Result<Vec<Vec<(f64, f64)
     Ok(polygons)
 }
 
-fn class_record(loc: &ResLoc, tag: &[u8; 4], payload: &[u8]) -> Result<PyJson> {
-    let mut out = loc.to_entries();
-    out.push((
-        "kind".into(),
-        PyJson::Str(std::str::from_utf8(tag)?.to_owned()),
-    ));
-    out.push((
-        "base".into(),
-        PyJson::Str(census::cstr(
-            geometry::child(payload, b"BASE")?.unwrap_or(b"\0"),
-        )?),
-    ));
-    out.push(("properties".into(), PyJson::Arr(props(payload)?)));
-    out.push((
-        "preserve_hashes".into(),
-        PyJson::Arr(preserve_hashes(payload)?),
-    ));
-    Ok(PyJson::ObjOrd(out))
+fn class_record(loc: &ResLoc, tag: &[u8; 4], payload: &[u8]) -> Result<ClassRecord> {
+    Ok(ClassRecord {
+        scope: loc.scope.clone(),
+        name: loc.name.clone(),
+        ordinal: loc.ordinal as i64,
+        kind: std::str::from_utf8(tag)?.to_owned(),
+        base: census::cstr(geometry::child(payload, b"BASE")?.unwrap_or(b"\0"))?,
+        properties: props(payload)?,
+        preserve_hashes: preserve_hashes(payload)?,
+    })
 }
 
-fn primitive_records(payload: &[u8]) -> Result<Vec<PyJson>> {
-    let base_rows = geometry::primitives(payload)?;
+fn primitive_records(payload: &[u8]) -> Result<Vec<PrimitiveEntry>> {
+    let base_rows = geometry::parse_primitives(payload)?;
     let model = census::cstr(geometry::child(payload, b"INFO")?.unwrap_or(b"\0"))?;
-    // Preserve exact insertion order of version_geometry.primitives in Python:
-    // name, model, parent, mask_own, transform, kind, dimensions, mask
-    let mut rows: Vec<Vec<(String, PyJson)>> = base_rows
+    let mut rows: Vec<PrimitiveEntry> = base_rows
         .into_iter()
-        .map(|m| {
-            let mut v = Vec::new();
-            for k in [
-                "name",
-                "model",
-                "parent",
-                "mask_own",
-                "transform",
-                "kind",
-                "dimensions",
-                "mask",
-            ] {
-                if let Some(val) = m.get(k) {
-                    v.push((k.to_owned(), val.clone()));
-                }
-            }
-            for (k, val) in m {
-                if !v.iter().any(|(ek, _)| ek == &k) {
-                    v.push((k, val));
-                }
-            }
-            v
+        .map(|r| PrimitiveEntry {
+            name: r.name,
+            model: r.model,
+            parent: r.parent,
+            mask_own: r.mask_own,
+            transform: r.transform,
+            kind: r.kind,
+            dimensions: r.dimensions,
+            mask: r.mask,
         })
         .collect();
-    let set_field = |row: &mut Vec<(String, PyJson)>, key: &str, val: PyJson| {
-        if let Some((_, slot)) = row.iter_mut().find(|(k, _)| k == key) {
-            *slot = val;
-        } else {
-            row.push((key.to_owned(), val));
-        }
-    };
     let mut index: isize = -1;
     for (tag, raw) in geometry::chunks(payload, false)? {
         if &tag == b"NAME" {
             index += 1;
             let row = &mut rows[index as usize];
-            set_field(row, "name", PyJson::Str(census::cstr(raw)?));
-            set_field(row, "model", PyJson::Str(model.clone()));
+            row.name = census::cstr(raw)?;
+            row.model = model.clone();
         } else if &tag == b"PRNT" && index >= 0 {
-            set_field(
-                &mut rows[index as usize],
-                "parent",
-                PyJson::Str(census::cstr(raw)?),
-            );
+            rows[index as usize].parent = census::cstr(raw)?;
         } else if &tag == b"XFRM" && index >= 0 {
-            set_field(
-                &mut rows[index as usize],
-                "transform",
-                PyJson::Arr(exact(raw)),
-            );
+            rows[index as usize].transform = exact(raw);
         } else if &tag == b"DATA" && index >= 0 {
-            set_field(
-                &mut rows[index as usize],
-                "dimensions",
-                PyJson::Arr(exact(&raw[4..])),
-            );
+            rows[index as usize].dimensions = exact(&raw[4..]);
         }
     }
-    Ok(rows.into_iter().map(PyJson::ObjOrd).collect())
+    Ok(rows)
 }
 
-fn world_record(loc: &ResLoc, payload: &[u8]) -> Result<PyJson> {
-    let base_rows = geometry::world(payload)?;
+fn world_record(loc: &ResLoc, payload: &[u8]) -> Result<WorldRecord> {
+    let base_rows = geometry::parse_world(payload)?;
     let raw_rows: Vec<&[u8]> = geometry::chunks(payload, false)?
         .into_iter()
         .filter_map(|(t, p)| matches!(&t, b"inst" | b"regn" | b"Hint" | b"BARR").then_some(p))
         .collect();
     let mut counts: HashMap<(String, String), i64> = HashMap::new();
     let mut rows = Vec::with_capacity(base_rows.len());
-    for (row_map, raw) in base_rows.into_iter().zip(raw_rows) {
+    for (row_data, raw) in base_rows.into_iter().zip(raw_rows) {
         let info = geometry::child(raw, b"INFO")?.unwrap_or(b"");
-        let kind = row_map
-            .get("kind")
-            .and_then(PyJson::as_str)
-            .unwrap_or_default()
-            .to_owned();
         let name = census::cstr(geometry::child(info, b"NAME")?.unwrap_or(b"\0"))?;
         let class = census::cstr(geometry::child(info, b"TYPE")?.unwrap_or(b"\0"))?;
-        let key = (kind.clone(), name.clone());
+        let key = (row_data.kind.clone(), name.clone());
         let ordinal = *counts.get(&key).unwrap_or(&0);
         counts.insert(key, ordinal + 1);
-
-        // Preserve exact Python version_geometry.world + world_record key insertion order:
-        // kind, name, class, transform, properties, [size], [flags], ordinal, preserve_hashes
-        let mut entries: Vec<(String, PyJson)> = Vec::new();
-        entries.push(("kind".into(), PyJson::Str(kind)));
-        entries.push(("name".into(), PyJson::Str(name)));
-        entries.push(("class".into(), PyJson::Str(class)));
         let xfrm = geometry::child(info, b"XFRM")?
             .ok_or_else(|| anyhow::anyhow!("missing world record XFRM"))?;
-        entries.push(("transform".into(), PyJson::Arr(exact(xfrm))));
-        entries.push(("properties".into(), PyJson::Arr(props(raw)?)));
-        if let Some(size_raw) = geometry::child(info, b"SIZE")? {
+        let size = geometry::child(info, b"SIZE")?.map(|size_raw| {
             let mut sz = exact(size_raw);
             sz.truncate(3);
-            entries.push(("size".into(), PyJson::Arr(sz)));
-        }
-        // Any remaining fields from geometry::world (like flags on BARR) except world/properties.
-        for (k, v) in row_map {
-            if matches!(
-                k.as_str(),
-                "world" | "kind" | "name" | "class" | "transform" | "properties" | "size"
-            ) {
-                continue;
-            }
-            entries.push((k, v));
-        }
-        entries.push(("ordinal".into(), PyJson::Int(ordinal)));
-        entries.push(("preserve_hashes".into(), PyJson::Arr(preserve_hashes(raw)?)));
-        rows.push(PyJson::ObjOrd(entries));
+            sz
+        });
+        rows.push(WorldEntry {
+            kind: row_data.kind,
+            name,
+            class,
+            transform: exact(xfrm),
+            properties: props(raw)?,
+            size,
+            flags: row_data.flags,
+            ordinal,
+            preserve_hashes: preserve_hashes(raw)?,
+            preserve_name_from: None,
+            region_setting: None,
+        });
     }
-    let mut out = loc.to_entries();
-    out.push((
-        "terrain_name".into(),
-        PyJson::Str(census::cstr(
-            geometry::child(payload, b"TNAM")?.unwrap_or(b"\0"),
-        )?),
-    ));
-    out.push((
-        "sky_name".into(),
-        PyJson::Str(census::cstr(
-            geometry::child(payload, b"SNAM")?.unwrap_or(b"\0"),
-        )?),
-    ));
-    out.push(("records".into(), PyJson::Arr(rows)));
-    Ok(PyJson::ObjOrd(out))
+    Ok(WorldRecord {
+        scope: loc.scope.clone(),
+        name: loc.name.clone(),
+        ordinal: loc.ordinal as i64,
+        terrain_name: census::cstr(geometry::child(payload, b"TNAM")?.unwrap_or(b"\0"))?,
+        sky_name: census::cstr(geometry::child(payload, b"SNAM")?.unwrap_or(b"\0"))?,
+        records: rows,
+    })
 }
 
-pub fn world_difference(target: &PyJson, existing: Option<&PyJson>) -> Result<Option<PyJson>> {
-    let row_key = |r: &PyJson| -> (String, String, i64) {
-        (
-            r.get("kind")
-                .and_then(PyJson::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            r.get("name")
-                .and_then(PyJson::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            r.get("ordinal").and_then(PyJson::as_i64).unwrap_or(0),
-        )
+pub fn world_difference(
+    target: &WorldRecord,
+    existing: Option<&WorldRecord>,
+) -> Result<Option<WorldPatch>> {
+    let row_key = |r: &WorldEntry| -> (String, String, i64) {
+        (r.kind.clone(), r.name.clone(), r.ordinal)
     };
-    let empty: &[PyJson] = &[];
-    let existing_records = existing
-        .and_then(|e| e.get("records"))
-        .and_then(PyJson::as_arr)
-        .unwrap_or(empty);
-    let mut before: HashMap<(String, String, i64), &PyJson> = HashMap::new();
+    let existing_records: &[WorldEntry] = existing.map_or(&[], |e| e.records.as_slice());
+    let mut before: HashMap<(String, String, i64), &WorldEntry> = HashMap::new();
     let mut donor_indexes: HashMap<(String, String, i64), usize> = HashMap::new();
     for (idx, row) in existing_records.iter().enumerate() {
         let k = row_key(row);
@@ -571,15 +750,11 @@ pub fn world_difference(target: &PyJson, existing: Option<&PyJson>) -> Result<Op
         donor_indexes.insert(k, idx);
     }
 
-    let target_records = target
-        .get("records")
-        .and_then(PyJson::as_arr)
-        .unwrap_or(empty);
-    let mut records: Vec<PyJson> = Vec::new();
-    let mut order: Vec<PyJson> = Vec::new();
+    let mut records: Vec<WorldEntry> = Vec::new();
+    let mut order: Vec<(String, i64)> = Vec::new();
     let mut identity_order = true;
 
-    for (pos, row) in target_records.iter().enumerate() {
+    for (pos, row) in target.records.iter().enumerate() {
         let k = row_key(row);
         if let Some(&prev) = before.get(&k) {
             if same(row, prev)? {
@@ -587,106 +762,68 @@ pub fn world_difference(target: &PyJson, existing: Option<&PyJson>) -> Result<Op
                 if di != pos {
                     identity_order = false;
                 }
-                order.push(PyJson::Arr(vec![
-                    PyJson::Str("donor".into()),
-                    PyJson::Int(di as i64),
-                ]));
+                order.push(("donor".into(), di as i64));
                 continue;
             }
         }
         identity_order = false;
-        order.push(PyJson::Arr(vec![
-            PyJson::Str("target".into()),
-            PyJson::Int(records.len() as i64),
-        ]));
-        let mut patch_entries: Vec<(String, PyJson)> = match row {
-            PyJson::ObjOrd(v) => v.clone(),
-            PyJson::Obj(m) => m.iter().map(|(kk, vv)| (kk.clone(), vv.clone())).collect(),
-            _ => bail!("world record must be an object"),
-        };
-        let title = row
-            .get("name")
-            .and_then(PyJson::as_str)
-            .unwrap_or_default()
-            .to_owned();
+        order.push(("target".into(), records.len() as i64));
+        let mut patched = row.clone();
+        let title = row.name.clone();
         if title.len() > 200
             || !world_name_re().is_match(&title)
             || title.split_whitespace().count() > 4
             || long_token_re().is_match(&title)
         {
-            if let Some((_, slot)) = patch_entries.iter_mut().find(|(kk, _)| kk == "name") {
-                *slot = PyJson::Str(String::new());
-            }
+            patched.name.clear();
             if let Some(&di) = donor_indexes.get(&k) {
-                patch_entries.push(("preserve_name_from".into(), PyJson::Int(di as i64)));
+                patched.preserve_name_from = Some(di as i64);
             } else if region_setting_re().is_match(&title) {
-                patch_entries.push(("region_setting".into(), PyJson::Str(title)));
+                patched.region_setting = Some(title);
             } else {
                 bail!("unsupported new world name cannot pass public scrub");
             }
         }
-        records.push(PyJson::ObjOrd(patch_entries));
+        records.push(patched);
     }
 
-    let same_meta = match existing {
-        None => true,
-        Some(ex) => {
-            target.get("terrain_name") == ex.get("terrain_name")
-                && target.get("sky_name") == ex.get("sky_name")
-        }
-    };
+    let same_meta = existing.is_none_or(|ex| {
+        target.terrain_name == ex.terrain_name && target.sky_name == ex.sky_name
+    });
     if records.is_empty() && identity_order && order.len() == existing_records.len() && same_meta {
         return Ok(None);
     }
 
-    let mut out = Vec::new();
-    match target {
-        PyJson::ObjOrd(entries) => {
-            for (k, v) in entries {
-                if k != "records" {
-                    out.push((k.clone(), v.clone()));
-                }
-            }
-        }
-        PyJson::Obj(map) => {
-            for (k, v) in map {
-                if k != "records" {
-                    out.push((k.clone(), v.clone()));
-                }
-            }
-        }
-        _ => {}
-    }
-    out.push(("patch_records".into(), PyJson::Bool(true)));
-    out.push(("records".into(), PyJson::Arr(records)));
-    out.push(("record_order".into(), PyJson::Arr(order)));
-    Ok(Some(PyJson::ObjOrd(out)))
+    Ok(Some(WorldPatch {
+        scope: target.scope.clone(),
+        name: target.name.clone(),
+        ordinal: target.ordinal,
+        terrain_name: target.terrain_name.clone(),
+        sky_name: target.sky_name.clone(),
+        patch_records: true,
+        records,
+        record_order: order,
+    }))
 }
 
-pub fn root_motion_signature(payload: &[u8], game: &str) -> Result<Vec<(i64, usize, i64, PyJson)>> {
+pub type RootMotionRow = (i64, usize, i64, Vec<AnimRoot>);
+
+pub fn root_motion_signature(payload: &[u8], game: &str) -> Result<Vec<RootMotionRow>> {
     let mut counts: HashMap<i64, usize> = HashMap::new();
     let mut rows = Vec::new();
-    for clip in geometry::animations(payload, game)? {
-        let crc = clip.get("name_crc").and_then(PyJson::as_i64).unwrap_or(0);
+    for clip in geometry::parse_animations(payload, game)? {
+        let crc = clip.name_crc;
         let ordinal = *counts.get(&crc).unwrap_or(&0);
         counts.insert(crc, ordinal + 1);
-        let roots = clip.get("roots").cloned().unwrap_or(PyJson::Null);
-        let non_empty = match &roots {
-            PyJson::Arr(a) => !a.is_empty(),
-            PyJson::Obj(m) => !m.is_empty(),
-            PyJson::ObjOrd(v) => !v.is_empty(),
-            _ => false,
-        };
-        if non_empty {
-            let frames = clip.get("frames").and_then(PyJson::as_i64).unwrap_or(0);
-            rows.push((crc, ordinal, frames, roots));
+        if !clip.roots.is_empty() {
+            rows.push((crc, ordinal, clip.frames, clip.roots));
         }
     }
     rows.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
     Ok(rows)
 }
 
-pub fn model_bounds(loc: &[(String, PyJson)], payload: &[u8]) -> Result<PyJson> {
+pub fn model_bounds(loc: &ResLoc, payload: &[u8]) -> Result<ModelBoundsRecord> {
     let Some(info) = geometry::child(payload, b"INFO")? else {
         bail!("short model INFO");
     };
@@ -694,21 +831,19 @@ pub fn model_bounds(loc: &[(String, PyJson)], payload: &[u8]) -> Result<PyJson> 
         bail!("short model INFO");
     }
     let base = if info.len() >= 72 { 16 } else { 12 };
-    let sphere = geometry::child(payload, b"SPHR")?;
-    let sphere_json = match sphere {
-        Some(s) if s.len() >= 16 => PyJson::Arr(exact(&s[..16])),
-        _ => PyJson::Null,
-    };
-    let mut out = loc.to_vec();
-    out.push(("sphere".into(), sphere_json));
-    out.push((
-        "vis_box".into(),
-        PyJson::Arr(vec![
-            PyJson::Arr(exact(&info[base + 24..base + 36])),
-            PyJson::Arr(exact(&info[base + 36..base + 48])),
-        ]),
-    ));
-    Ok(PyJson::ObjOrd(out))
+    let sphere = geometry::child(payload, b"SPHR")?
+        .filter(|s| s.len() >= 16)
+        .map(|s| exact(&s[..16]));
+    Ok(ModelBoundsRecord {
+        scope: loc.scope.clone(),
+        name: loc.name.clone(),
+        ordinal: loc.ordinal as i64,
+        sphere,
+        vis_box: [
+            exact(&info[base + 24..base + 36]),
+            exact(&info[base + 36..base + 48]),
+        ],
+    })
 }
 
 #[path = "corrections_missions.rs"]
@@ -717,10 +852,10 @@ use missions::mission_differences;
 
 struct ProgramBook {
     game: String,
-    collision: Vec<PyJson>,
-    skeleton: Vec<PyJson>,
-    route: Vec<PyJson>,
-    bank: Vec<PyJson>,
+    collision: Vec<CollisionProgram>,
+    skeleton: Vec<SkeletonProgram>,
+    route: Vec<RouteProgram>,
+    bank: Vec<BankProgram>,
     seen: HashMap<(String, String), usize>,
     stats: BTreeMap<String, i64>,
 }
@@ -738,21 +873,21 @@ impl ProgramBook {
         }
     }
 
-    fn add(&mut self, kind: &str, program: PyJson) -> Result<usize> {
-        let key = (kind.to_owned(), program.dumps_sorted_default()?);
-        if let Some(&idx) = self.seen.get(&key) {
+    fn insert_dedup<T: Serialize>(
+        seen: &mut HashMap<(String, String), usize>,
+        kind: &str,
+        list: &mut Vec<T>,
+        program: T,
+    ) -> Result<usize> {
+        let sorted_key = Value::parse(&json::to_string(&program, Style::compact())?)?
+            .text(Style::line().sorted())?;
+        let key = (kind.to_owned(), sorted_key);
+        if let Some(&idx) = seen.get(&key) {
             return Ok(idx);
         }
-        let list = match kind {
-            "collision" => &mut self.collision,
-            "skeleton" => &mut self.skeleton,
-            "route" => &mut self.route,
-            "bank" => &mut self.bank,
-            _ => bail!("unknown program kind {kind}"),
-        };
         let idx = list.len();
         list.push(program);
-        self.seen.insert(key, idx);
+        seen.insert(key, idx);
         Ok(idx)
     }
 
@@ -767,7 +902,8 @@ impl ProgramBook {
         match kind {
             "coll" => {
                 let (program, built) = programs::collision(payload, donor, &mut self.stats)?;
-                let idx = self.add("collision", program)?;
+                let idx =
+                    Self::insert_dedup(&mut self.seen, "collision", &mut self.collision, program)?;
                 Ok((idx, digest(&built)))
             }
             "skel" => {
@@ -775,7 +911,8 @@ impl ProgramBook {
                 if built != whole {
                     bail!("skeleton program does not reproduce the reference");
                 }
-                let idx = self.add("skeleton", program)?;
+                let idx =
+                    Self::insert_dedup(&mut self.seen, "skeleton", &mut self.skeleton, program)?;
                 Ok((idx, digest(&built)))
             }
             "zaa_" => {
@@ -787,12 +924,12 @@ impl ProgramBook {
                 {
                     bail!("bank program does not reproduce the reference's root motion");
                 }
-                let idx = self.add("bank", program)?;
+                let idx = Self::insert_dedup(&mut self.seen, "bank", &mut self.bank, program)?;
                 Ok((idx, digest(&built)))
             }
             _ => {
                 let prog = programs::route(payload, donor, &mut self.stats)?;
-                let idx = self.add("route", prog)?;
+                let idx = Self::insert_dedup(&mut self.seen, "route", &mut self.route, prog)?;
                 Ok((idx, digest(&whole)))
             }
         }
@@ -830,12 +967,9 @@ fn collect_donor_lvl_paths(
     Ok(())
 }
 
-fn push_row_field(row: &mut Vec<(String, PyJson)>, key: &str, item: PyJson) {
-    if let Some((_, PyJson::Arr(arr))) = row.iter_mut().find(|(k, _)| k == key) {
-        arr.push(item);
-    } else {
-        row.push((key.to_owned(), PyJson::Arr(vec![item])));
-    }
+fn scan_to_value(root: &Path) -> Result<Value> {
+    let doc = census::scan_doc(root, false)?;
+    Value::parse(&json::to_string(&doc, Style::compact().sorted())?)
 }
 
 pub fn generate(
@@ -843,16 +977,16 @@ pub fn generate(
     donor_root: &Path,
     out: &Path,
     program_out: &Path,
-    reference_census: Option<PyJson>,
-    donor_census: Option<PyJson>,
-) -> Result<PyJson> {
+    reference_census: Option<Value>,
+    donor_census: Option<Value>,
+) -> Result<CorrectionsReport> {
     let reference = match reference_census {
         Some(c) => c,
-        None => census::scan(reference_root, false)?,
+        None => scan_to_value(reference_root)?,
     };
     let donor = match donor_census {
         Some(c) => c,
-        None => census::scan(donor_root, false)?,
+        None => scan_to_value(donor_root)?,
     };
     let ref_src = reference
         .get("source")
@@ -862,16 +996,16 @@ pub fn generate(
         .ok_or_else(|| anyhow::anyhow!("missing donor source"))?;
     let game = ref_src
         .get("game")
-        .and_then(PyJson::as_str)
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing game"))?
         .to_owned();
     let platform = donor_src
         .get("platform")
-        .and_then(PyJson::as_str)
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing platform"))?
         .to_owned();
-    if ref_src.get("platform").and_then(PyJson::as_str) != Some("ps2")
-        || donor_src.get("game").and_then(PyJson::as_str) != Some(game.as_str())
+    if ref_src.get("platform").and_then(Value::as_str) != Some("ps2")
+        || donor_src.get("game").and_then(Value::as_str) != Some(game.as_str())
         || !matches!(platform.as_str(), "pc" | "xbox")
     {
         bail!("need a PS2 reference and a same-game PC/Xbox donor");
@@ -879,7 +1013,7 @@ pub fn generate(
 
     let ref_files: HashMap<String, String> = reference
         .get("files")
-        .and_then(PyJson::as_arr)
+        .and_then(Value::as_arr)
         .unwrap_or(&[])
         .iter()
         .map(|r| {
@@ -891,7 +1025,7 @@ pub fn generate(
         .collect();
     let mut donor_files_vec: Vec<(String, String)> = donor
         .get("files")
-        .and_then(PyJson::as_arr)
+        .and_then(Value::as_arr)
         .unwrap_or(&[])
         .iter()
         .map(|r| {
@@ -913,8 +1047,8 @@ pub fn generate(
     }
 
     let mut book = ProgramBook::new(game.clone());
-    let mut files: Vec<(String, Vec<(String, PyJson)>)> = Vec::new();
-    let mut report_maps: Vec<(String, PyJson)> = Vec::new();
+    let mut files: Vec<FileCorrectionRow> = Vec::new();
+    let mut report_maps: Vec<(String, TerrainSummary)> = Vec::new();
 
     let mut donor_paths: HashMap<String, PathBuf> = HashMap::new();
     if donor_root.is_dir() {
@@ -924,10 +1058,7 @@ pub fn generate(
     let donor_name_set: BTreeSet<String> = donor_files.keys().cloned().collect();
     for (file, raw_reference) in census::input_files(reference_root, Some(&donor_name_set))? {
         let donor_sha = donor_files[&file].clone();
-        let mut row: Vec<(String, PyJson)> = vec![
-            ("file".into(), PyJson::Str(file.clone())),
-            ("sha256".into(), PyJson::Str(donor_sha.clone())),
-        ];
+        let mut row = FileCorrectionRow::new(file.clone(), donor_sha.clone());
         let raw_donor = if let Some(dp) = donor_paths.get(&file) {
             std::fs::read(dp)?
         } else {
@@ -966,7 +1097,7 @@ pub fn generate(
                     None => None,
                 };
                 if existing.as_ref() != Some(&target) {
-                    push_row_field(&mut row, "classes", target);
+                    row.push_class(target);
                 }
             } else if tag == b"wrld" {
                 let target = world_record(loc, payload)?;
@@ -975,71 +1106,85 @@ pub fn generate(
                     None => None,
                 };
                 if let Some(patch) = world_difference(&target, existing.as_ref())? {
-                    push_row_field(&mut row, "world", patch);
+                    row.push_world(patch);
                 }
             } else if tag == b"prim" {
-                let mut t_ent = loc.to_entries();
-                t_ent.push(("records".into(), PyJson::Arr(primitive_records(payload)?)));
-                let target = PyJson::ObjOrd(t_ent);
+                let target = PrimitiveGroup {
+                    scope: loc.scope.clone(),
+                    name: loc.name.clone(),
+                    ordinal: loc.ordinal as i64,
+                    records: primitive_records(payload)?,
+                };
                 let changed = match other {
                     None => true,
                     Some((ol, _, op)) => {
-                        let mut e_ent = ol.to_entries();
-                        e_ent.push(("records".into(), PyJson::Arr(primitive_records(op)?)));
-                        !same(&target, &PyJson::ObjOrd(e_ent))?
+                        let ex = PrimitiveGroup {
+                            scope: ol.scope.clone(),
+                            name: ol.name.clone(),
+                            ordinal: ol.ordinal as i64,
+                            records: primitive_records(op)?,
+                        };
+                        !same(&target, &ex)?
                     }
                 };
                 if changed {
-                    push_row_field(&mut row, "primitives", target);
+                    row.push_primitive(target);
                 }
             } else if tag == b"modl" {
                 if let Some((ol, _, op)) = other {
-                    let target = model_bounds(&loc.to_entries(), payload)?;
-                    let ex = model_bounds(&ol.to_entries(), op)?;
+                    let target = model_bounds(loc, payload)?;
+                    let ex = model_bounds(ol, op)?;
                     if !same(&target, &ex)? {
-                        push_row_field(&mut row, "models", target);
+                        row.push_model(target);
                     }
                 }
             } else if tag == b"sky_" {
-                let mut t_ent = loc.to_entries();
-                t_ent.push(("nodes".into(), PyJson::Arr(config_nodes(payload)?)));
-                let target = PyJson::ObjOrd(t_ent);
+                let target = SkyRecord {
+                    scope: loc.scope.clone(),
+                    name: loc.name.clone(),
+                    ordinal: loc.ordinal as i64,
+                    nodes: config_nodes(payload)?,
+                };
                 let existing = match other {
-                    Some((ol, _, op)) => {
-                        let mut e_ent = ol.to_entries();
-                        e_ent.push(("nodes".into(), PyJson::Arr(config_nodes(op)?)));
-                        Some(PyJson::ObjOrd(e_ent))
-                    }
+                    Some((ol, _, op)) => Some(SkyRecord {
+                        scope: ol.scope.clone(),
+                        name: ol.name.clone(),
+                        ordinal: ol.ordinal as i64,
+                        nodes: config_nodes(op)?,
+                    }),
                     None => None,
                 };
                 if existing.as_ref() != Some(&target) {
-                    push_row_field(&mut row, "sky", target);
+                    row.push_sky(target);
                 }
             } else if tag == b"tern" {
                 if let Some((_, _, op)) = other {
                     if geometry::child(payload, b"WATR")?.is_none()
                         && geometry::child(op, b"WATR")?.is_some()
                     {
-                        push_row_field(&mut row, "remove_water", PyJson::ObjOrd(loc.to_entries()));
+                        row.push_remove_water(loc.clone());
                     }
-                    let (target, summary) =
-                        terrain_record(&loc.to_entries(), payload, op, &polygon)?;
+                    let (target, summary) = terrain_record(loc, payload, op, &polygon)?;
                     if let Some((_, slot)) = report_maps.iter_mut().find(|(k, _)| k == &file) {
                         *slot = summary;
                     } else {
                         report_maps.push((file.clone(), summary));
                     }
                     if let Some(t) = target {
-                        push_row_field(&mut row, "terrain", t);
+                        row.push_terrain(t);
                     }
                     if game == "bf1" && matches!(file.as_str(), "kas/kas1.lvl" | "nab/nab2.lvl") {
-                        if row.iter().any(|(k, _)| k == "water_mask") {
+                        if row
+                            .sections
+                            .iter()
+                            .any(|s| matches!(s, FileSection::WaterMask(_)))
+                        {
                             bail!("multiple {file} water corrections");
                         }
-                        row.push((
-                            "water_mask".into(),
-                            water_mask_record(payload, op, &polygon)?,
-                        ));
+                        row.sections
+                            .push(FileSection::WaterMask(water_mask_record(
+                                payload, op, &polygon,
+                            )?));
                     }
                 }
             } else if matches!(
@@ -1060,21 +1205,27 @@ pub fn generate(
                 }
                 let kind = std::str::from_utf8(tag)?;
                 let (prog_idx, sha) = book.resource(kind, payload, other.map(|(_, _, op)| *op))?;
-                let mut ent = loc.to_entries();
-                ent.push(("kind".into(), PyJson::Str(kind.to_owned())));
-                ent.push(("program".into(), PyJson::Int(prog_idx as i64)));
-                ent.push(("sha256".into(), PyJson::Str(sha)));
-                push_row_field(&mut row, "resources", PyJson::ObjOrd(ent));
+                row.push_resource(ResourceRef {
+                    scope: loc.scope.clone(),
+                    name: loc.name.clone(),
+                    ordinal: loc.ordinal as i64,
+                    kind: kind.to_owned(),
+                    program: prog_idx as i64,
+                    sha256: sha,
+                });
             } else if tag == b"coll" {
                 if other.is_some_and(|(_, _, op)| *op == *payload) {
                     continue;
                 }
                 let (prog_idx, sha) =
                     book.resource("coll", payload, other.map(|(_, _, op)| *op))?;
-                let mut ent = loc.to_entries();
-                ent.push(("program".into(), PyJson::Int(prog_idx as i64)));
-                ent.push(("sha256".into(), PyJson::Str(sha)));
-                push_row_field(&mut row, "collision", PyJson::ObjOrd(ent));
+                row.push_collision(CollisionRef {
+                    scope: loc.scope.clone(),
+                    name: loc.name.clone(),
+                    ordinal: loc.ordinal as i64,
+                    program: prog_idx as i64,
+                    sha256: sha,
+                });
             }
         }
 
@@ -1092,43 +1243,42 @@ pub fn generate(
                     }
                 };
                 if let Some(cat) = category {
-                    let mut ent = loc.to_entries();
-                    ent.push((
-                        "kind".into(),
-                        PyJson::Str(std::str::from_utf8(tag)?.to_owned()),
-                    ));
-                    push_row_field(&mut row, cat, PyJson::ObjOrd(ent));
+                    row.push_removed(
+                        cat,
+                        RemovedRef {
+                            scope: loc.scope.clone(),
+                            name: loc.name.clone(),
+                            ordinal: loc.ordinal as i64,
+                            kind: std::str::from_utf8(tag)?.to_owned(),
+                        },
+                    );
                 }
             }
         }
-        files.push((file, row));
+        files.push(row);
     }
 
-    let indexed: BTreeSet<String> = files.iter().map(|(f, _)| f.clone()).collect();
+    let indexed: BTreeSet<String> = files.iter().map(|r| r.file.clone()).collect();
     for (file, sha) in donor_files_vec.drain(..) {
         if !indexed.contains(&file) {
-            files.push((
-                file.clone(),
-                vec![
-                    ("file".into(), PyJson::Str(file)),
-                    ("sha256".into(), PyJson::Str(sha)),
-                ],
-            ));
+            files.push(FileCorrectionRow::new(file, sha));
         }
     }
 
     let (_, target_files, _, _) = table::convert(&reference)?;
     let mut mission_facts_added: Option<i64> = None;
-    for (file, row) in &mut files {
-        if let Some(cf) = target_files.get(file) {
+    for row in &mut files {
+        if let Some(cf) = target_files.get(&row.file) {
             if !cf.missions.is_empty() {
-                row.push(("missions".into(), PyJson::Arr(cf.missions.clone())));
+                row.sections.push(FileSection::Missions(cf.missions.clone()));
             }
         }
     }
-    if let Some((_, mission_row)) = files.iter_mut().find(|(f, _)| f == "mission.lvl") {
-        if let Some((_, PyJson::Arr(missions))) =
-            mission_row.iter_mut().find(|(k, _)| k == "missions")
+    if let Some(mission_row) = files.iter_mut().find(|r| r.file == "mission.lvl") {
+        if let Some(FileSection::Missions(missions)) = mission_row
+            .sections
+            .iter_mut()
+            .find(|s| matches!(s, FileSection::Missions(_)))
         {
             if !missions.is_empty() {
                 let one = BTreeSet::from(["mission.lvl".to_owned()]);
@@ -1148,22 +1298,19 @@ pub fn generate(
         }
     }
 
-    files.sort_by(|a, b| a.0.cmp(&b.0));
-    let pres_sorted: Vec<PyJson> = table::presentation_hashes()
+    files.sort_by(|a, b| a.file.cmp(&b.file));
+    let pres_sorted: Vec<i64> = table::presentation_hashes()
         .iter()
-        .map(|&h| PyJson::Int(i64::from(h)))
+        .map(|&h| i64::from(h))
         .collect();
-    let document = PyJson::obj_ord([
-        ("schema", PyJson::Int(SCHEMA)),
-        ("reference", PyJson::Str("ps2-v1".into())),
-        ("game", PyJson::Str(game.clone())),
-        ("platform", PyJson::Str(platform.clone())),
-        ("presentation_hashes", PyJson::Arr(pres_sorted)),
-        (
-            "files",
-            PyJson::Arr(files.into_iter().map(|(_, r)| PyJson::ObjOrd(r)).collect()),
-        ),
-    ]);
+    let document = CorrectionsDoc {
+        schema: SCHEMA,
+        reference: "ps2-v1".into(),
+        game: game.clone(),
+        platform: platform.clone(),
+        presentation_hashes: pres_sorted,
+        files,
+    };
     let data = encoded(&document)?;
     if let Some(parent) = out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1172,16 +1319,16 @@ pub fn generate(
     }
     std::fs::write(out, &data)?;
 
-    let prog_doc = PyJson::obj_ord([
-        ("schema", PyJson::Int(SCHEMA)),
-        ("reference", PyJson::Str("ps2-v1".into())),
-        ("game", PyJson::Str(game.clone())),
-        ("platform", PyJson::Str(platform.clone())),
-        ("collision", PyJson::Arr(book.collision.clone())),
-        ("skeleton", PyJson::Arr(book.skeleton.clone())),
-        ("route", PyJson::Arr(book.route.clone())),
-        ("bank", PyJson::Arr(book.bank.clone())),
-    ]);
+    let prog_doc = ProgramsDoc {
+        schema: SCHEMA,
+        reference: "ps2-v1".into(),
+        game: game.clone(),
+        platform: platform.clone(),
+        collision: book.collision,
+        skeleton: book.skeleton,
+        route: book.route,
+        bank: book.bank,
+    };
     let program_data = encoded(&prog_doc)?;
     if let Some(parent) = program_out.parent() {
         if !parent.as_os_str().is_empty() {
@@ -1190,61 +1337,31 @@ pub fn generate(
     }
     std::fs::write(program_out, &program_data)?;
 
-    let mut report = vec![
-        ("game".into(), PyJson::Str(game)),
-        ("platform".into(), PyJson::Str(platform)),
-        ("maps".into(), PyJson::ObjOrd(report_maps)),
-    ];
-    if let Some(added) = mission_facts_added {
-        report.push(("mission_facts_added".into(), PyJson::Int(added)));
-    }
-    report.push(("table_bytes".into(), PyJson::Int(data.len() as i64)));
-    report.push(("table_sha256".into(), PyJson::Str(digest(&data))));
-    report.push((
-        "program_bytes".into(),
-        PyJson::Int(program_data.len() as i64),
-    ));
-    report.push(("program_sha256".into(), PyJson::Str(digest(&program_data))));
-    report.push((
-        "programs".into(),
-        PyJson::obj_ord([
-            ("collision", PyJson::Int(book.collision.len() as i64)),
-            ("skeleton", PyJson::Int(book.skeleton.len() as i64)),
-            ("route", PyJson::Int(book.route.len() as i64)),
-            ("bank", PyJson::Int(book.bank.len() as i64)),
-        ]),
-    ));
-    report.push((
-        "program_bytes_by_kind".into(),
-        PyJson::obj_ord([
-            (
-                "collision",
-                PyJson::Int(encoded(&PyJson::Arr(book.collision))?.len() as i64),
-            ),
-            (
-                "skeleton",
-                PyJson::Int(encoded(&PyJson::Arr(book.skeleton))?.len() as i64),
-            ),
-            (
-                "route",
-                PyJson::Int(encoded(&PyJson::Arr(book.route))?.len() as i64),
-            ),
-            (
-                "bank",
-                PyJson::Int(encoded(&PyJson::Arr(book.bank))?.len() as i64),
-            ),
-        ]),
-    ));
-    report.push((
-        "instructions".into(),
-        PyJson::Obj(
-            book.stats
-                .into_iter()
-                .map(|(k, v)| (k, PyJson::Int(v)))
-                .collect(),
-        ),
-    ));
-    Ok(PyJson::ObjOrd(report))
+    let programs = ProgramCounts {
+        collision: prog_doc.collision.len() as i64,
+        skeleton: prog_doc.skeleton.len() as i64,
+        route: prog_doc.route.len() as i64,
+        bank: prog_doc.bank.len() as i64,
+    };
+    let program_bytes_by_kind = ProgramCounts {
+        collision: encoded(&prog_doc.collision)?.len() as i64,
+        skeleton: encoded(&prog_doc.skeleton)?.len() as i64,
+        route: encoded(&prog_doc.route)?.len() as i64,
+        bank: encoded(&prog_doc.bank)?.len() as i64,
+    };
+    Ok(CorrectionsReport {
+        game,
+        platform,
+        maps: report_maps,
+        mission_facts_added,
+        table_bytes: data.len() as i64,
+        table_sha256: digest(&data),
+        program_bytes: program_data.len() as i64,
+        program_sha256: digest(&program_data),
+        programs,
+        program_bytes_by_kind,
+        instructions: book.stats,
+    })
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
@@ -1269,11 +1386,11 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         );
     };
     let ref_c = match reference_census {
-        Some(p) => Some(PyJson::parse(&std::fs::read_to_string(p)?)?),
+        Some(p) => Some(Value::parse(&std::fs::read_to_string(p)?)?),
         None => None,
     };
     let donor_c = match donor_census {
-        Some(p) => Some(PyJson::parse(&std::fs::read_to_string(p)?)?),
+        Some(p) => Some(Value::parse(&std::fs::read_to_string(p)?)?),
         None => None,
     };
     let report = generate(&reference, &donor, &out, &programs_out, ref_c, donor_c)?;
@@ -1285,6 +1402,8 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         }
         std::fs::write(&rp, encoded(&report)?)?;
     }
-    println!("{}", report.dumps_sorted_default()?);
+    let sorted = Value::parse(&json::to_string(&report, Style::compact())?)?
+        .text(Style::line().sorted())?;
+    println!("{sorted}");
     Ok(0)
 }

@@ -1,22 +1,24 @@
 //! Absolute active-contact proxy, all-placement group bounds, and contact
-//! certificates (ported from scripts/render_contact_proxy.py,
-//! scripts/render_contact_groups.py, and scripts/render_contact_check.py).
+//! certificates.
 
-use crate::alignment::collision_check::certificate_problems;
-use crate::alignment::fingerprint::{digest, obj_entries, safe_child, GlbDoc};
-use crate::alignment::model_deps::model_descriptor;
-use crate::alignment::pynum::{self, py_sum};
-use crate::alignment::query_frame::{f32_checked, query_frame, Transform3};
+use crate::alignment::class_inputs::StaticLifetimeProof;
+use crate::alignment::collision_cli::certificate_problems;
+use crate::alignment::fingerprint::{digest_any, digest_val, safe_child, GlbFile};
+use crate::alignment::fmath_exact;
+use crate::alignment::model_deps::model_descriptor_typed;
+use crate::alignment::query_frame::{f32_checked, query_frame, QueryFrameReceipt, Transform3};
 use crate::alignment::scene::{
-    camera_descriptor, load_surface, parse_transform, surface_from_triangles, InstanceId,
-    MissingClass, Scene,
+    load_surface, parse_transform_val, surface_from_triangles, InstanceId, MissingClass, Scene,
 };
+use crate::alignment::scene_surface::camera_descriptor_typed;
 use crate::alignment::surface::{
-    art_certificate, placed, primitive_patches, require_rigid, triangle_patch, v_dot, v_sub, Patch,
-    Surface, Tri3, Vec3,
+    art_certificate_typed, placed, primitive_patches_val, require_rigid, triangle_patch_val, v_dot,
+    v_sub, Patch, PatchDomain, Surface, SurfaceCert, Tri3, Vec3,
 };
-use crate::version::py_json::PyJson;
+use crate::json::num::fsum;
+use crate::json::{self, value::Value, Style};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::fs;
@@ -24,6 +26,216 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const BODY_BASIS: &str = "assets::body_layers ordered soldier|ordnance; vehicles/flyers world contacts use soldier; hover ground/bolts use ordnance; VEHICLE is reserved";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct DrawSurfaceRecord {
+    pub model: String,
+    pub primitive: i64,
+    pub tiers: Vec<String>,
+    pub coverage: Vec<String>,
+    pub triangles: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BodyCatalogMesh {
+    pub name: String,
+    pub kind: String,
+    pub soldier: bool,
+    pub ordnance: bool,
+    pub runtime_built: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct BodyCatalogPrim {
+    pub name: Value,
+    pub kind: String,
+    pub mask: Value,
+    pub soldier: bool,
+    pub ordnance: bool,
+    pub runtime_built: bool,
+    pub location: Value,
+    pub dims: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum BodyCatalogRow {
+    Mesh(BodyCatalogMesh),
+    Prim(BodyCatalogPrim),
+}
+
+impl BodyCatalogRow {
+    pub fn runtime_built(&self) -> bool {
+        match self {
+            BodyCatalogRow::Mesh(m) => m.runtime_built,
+            BodyCatalogRow::Prim(p) => p.runtime_built,
+        }
+    }
+
+    pub fn soldier(&self) -> bool {
+        match self {
+            BodyCatalogRow::Mesh(m) => m.soldier,
+            BodyCatalogRow::Prim(p) => p.soldier,
+        }
+    }
+
+    pub fn ordnance(&self) -> bool {
+        match self {
+            BodyCatalogRow::Mesh(m) => m.ordnance,
+            BodyCatalogRow::Prim(p) => p.ordnance,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProxyFrameMesh {
+    pub body: Value,
+    pub primitive_index: Option<i64>,
+    pub radius_m: f64,
+    pub error_m: f64,
+    #[serde(flatten)]
+    pub query_frame: QueryFrameReceipt,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProxyFramePrim {
+    pub body: Value,
+    pub primitive_index: i64,
+    pub radius_m: f64,
+    pub proxy_local_error_m: f64,
+    pub error_m: f64,
+    #[serde(flatten)]
+    pub query_frame: QueryFrameReceipt,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ProxyFrame {
+    Mesh(Box<ProxyFrameMesh>),
+    Prim(Box<ProxyFramePrim>),
+}
+
+impl ProxyFrame {
+    fn primitive_index(&self) -> Option<i64> {
+        match self {
+            ProxyFrame::Mesh(m) => m.primitive_index,
+            ProxyFrame::Prim(p) => Some(p.primitive_index),
+        }
+    }
+
+    fn radius_m(&self) -> f64 {
+        match self {
+            ProxyFrame::Mesh(m) => m.radius_m,
+            ProxyFrame::Prim(p) => p.radius_m,
+        }
+    }
+
+    fn body(&self) -> &Value {
+        match self {
+            ProxyFrame::Mesh(m) => &m.body,
+            ProxyFrame::Prim(p) => &p.body,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WorstQueryFrame {
+    pub identity: [usize; 2],
+    pub body: Value,
+    #[serde(flatten)]
+    pub query_frame: QueryFrameReceipt,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ContactLifetime {
+    pub reference: StaticLifetimeProof,
+    pub source: StaticLifetimeProof,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlacementBoundRow {
+    pub identity: [usize; 2],
+    pub stretch_upper: f64,
+    pub query_error_m: f64,
+    pub draw_error_m: f64,
+    pub combined_error_m: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AbsoluteContactEarlyFail {
+    pub method: String,
+    pub status: String,
+    pub complete: bool,
+    pub body_basis: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AbsoluteContactDomainFail {
+    pub method: String,
+    pub status: String,
+    pub complete: bool,
+    pub body_basis: String,
+    pub body_catalog: Vec<BodyCatalogRow>,
+    pub query_domains_identical: bool,
+    pub query_domains: Vec<String>,
+    pub domain_relation: String,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AbsoluteContactFull {
+    pub method: String,
+    pub status: String,
+    pub complete: bool,
+    pub body_basis: String,
+    pub body_catalog: Vec<BodyCatalogRow>,
+    pub query_domains_identical: bool,
+    pub query_domains: Vec<String>,
+    pub domain_relation: String,
+    pub collision_to_art: SurfaceCert,
+    pub art_to_collision: SurfaceCert,
+    pub numeric_guard_m: f64,
+    pub stretch_upper: f64,
+    pub lifetime: ContactLifetime,
+    pub query_frames: String,
+    pub camera_fade_absent: bool,
+    pub body_catalog_sha256: String,
+    pub draws: Vec<DrawSurfaceRecord>,
+    pub analytic_proxy_error_m: f64,
+    pub query_frame_evidence: Vec<ProxyFrame>,
+    pub placement_bounds: Vec<PlacementBoundRow>,
+    pub placement_ids: Vec<[usize; 2]>,
+    pub domain_instances_sha256: String,
+    pub worst_query_frame: Option<WorstQueryFrame>,
+    pub residual_increase_certified_upper_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_art_attempt: Option<Value>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AbsoluteContactReceipt {
+    EarlyFail(AbsoluteContactEarlyFail),
+    DomainFail(AbsoluteContactDomainFail),
+    Full(Box<AbsoluteContactFull>),
+}
+
+impl AbsoluteContactReceipt {
+    pub fn status(&self) -> &str {
+        match self {
+            AbsoluteContactReceipt::EarlyFail(x) => &x.status,
+            AbsoluteContactReceipt::DomainFail(x) => &x.status,
+            AbsoluteContactReceipt::Full(x) => &x.status,
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        Value::parse(&json::to_string(self, Style::compact()).unwrap()).unwrap()
+    }
+}
 
 pub fn layer_bodies(bodies: &[(String, u8)], props: &[(String, String)], layer: &str) -> Vec<bool> {
     let bit: u8 = if layer == "soldier" { 1 } else { 16 };
@@ -51,9 +263,9 @@ pub fn layer_bodies(bodies: &[(String, u8)], props: &[(String, String)], layer: 
     kept
 }
 
-pub fn parse_collision_props(cls: &PyJson) -> Vec<(String, String)> {
+pub fn parse_collision_props(cls: &Value) -> Vec<(String, String)> {
     cls.get("collision")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[])
         .iter()
         .filter_map(|p| {
@@ -74,20 +286,20 @@ pub fn axis_frame(tr: &Transform3) -> bool {
                 return false;
             }
         }
-        if py_sum(col.iter().map(|v| v.abs())) != 1.0 {
+        if fsum(col.iter().map(|v| v.abs())) != 1.0 {
             return false;
         }
     }
     for r in 0..3 {
-        if py_sum(cols.iter().map(|col| col[r].abs())) != 1.0 {
+        if fsum(cols.iter().map(|col| col[r].abs())) != 1.0 {
             return false;
         }
     }
     true
 }
 
-pub type DrawSurfacesResult = (Option<Arc<Surface>>, Option<Arc<Surface>>, Vec<PyJson>);
-pub type ProxySurfaceResult = (Arc<Surface>, f64, Vec<PyJson>, Vec<PyJson>);
+pub type DrawSurfacesResult = (Option<Arc<Surface>>, Option<Arc<Surface>>, Vec<DrawSurfaceRecord>);
+pub type ProxySurfaceResult = (Arc<Surface>, f64, Vec<BodyCatalogRow>, Vec<ProxyFrame>);
 
 pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurfacesResult> {
     let mut potential = Vec::new();
@@ -99,45 +311,41 @@ pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurface
         &["ps2", "pc"]
     };
     for path in paths {
-        let desc = model_descriptor(path, scene)?;
-        let glb = GlbDoc::read(path)?;
+        let desc = model_descriptor_typed(path, scene)?;
+        let glb = GlbFile::read(path)?;
         let mut parts = Vec::new();
         for mesh in glb
             .doc
             .get("meshes")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
             for p in mesh
                 .get("primitives")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
             {
                 parts.push(p);
             }
         }
-        let desc_recs = desc.get("records").and_then(|v| v.as_arr()).unwrap_or(&[]);
         for (ordinal, part) in parts.iter().enumerate() {
-            let pos_i =
-                part.get("attributes")
-                    .and_then(|a| a.get("POSITION"))
-                    .and_then(|v| v.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!("missing POSITION"))? as usize;
-            let idx_i =
-                part.get("indices")
-                    .and_then(|v| v.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!("missing indices"))? as usize;
+            let pos_i = part
+                .get("attributes")
+                .and_then(|a| a.get("POSITION"))
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow::anyhow!("missing POSITION"))? as usize;
+            let idx_i = part
+                .get("indices")
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow::anyhow!("missing indices"))? as usize;
             let positions = glb.accessor_vec3(pos_i)?;
             let indices = glb.accessor_u32(idx_i)?;
             let tris = Surface::new(&positions, &indices)?.triangles;
-            let states: Vec<String> = desc_recs
+            let states: Vec<String> = desc
+                .records
                 .iter()
-                .filter(|r| r.get("primitive").and_then(|v| v.as_i64()) == Some(ordinal as i64))
-                .filter_map(|r| {
-                    r.get("coverage")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string)
-                })
+                .filter(|r| r.primitive == ordinal)
+                .map(|r| r.coverage.clone())
                 .collect();
             if states.len() != tiers.len() {
                 bail!("incomplete effective draw tier proof");
@@ -153,24 +361,13 @@ pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurface
                 .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .to_string();
-            records.push(PyJson::obj_ord([
-                ("model", PyJson::Str(fname)),
-                ("primitive", PyJson::Int(ordinal as i64)),
-                (
-                    "tiers",
-                    PyJson::Arr(
-                        tiers
-                            .iter()
-                            .map(|t| PyJson::Str((*t).to_string()))
-                            .collect(),
-                    ),
-                ),
-                (
-                    "coverage",
-                    PyJson::Arr(states.into_iter().map(PyJson::Str).collect()),
-                ),
-                ("triangles", PyJson::Int(tris.len() as i64)),
-            ]));
+            records.push(DrawSurfaceRecord {
+                model: fname,
+                primitive: ordinal as i64,
+                tiers: tiers.iter().map(|t| (*t).to_string()).collect(),
+                coverage: states,
+                triangles: tris.len() as i64,
+            });
         }
     }
     Ok((
@@ -181,7 +378,7 @@ pub fn draw_surfaces(scene: &mut Scene, paths: &[PathBuf]) -> Result<DrawSurface
 }
 
 pub struct ContactSurface {
-    pub catalog: Vec<PyJson>,
+    pub catalog: Vec<BodyCatalogRow>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub patches: Vec<Patch>,
     #[cfg_attr(not(test), allow(dead_code))]
@@ -200,7 +397,7 @@ impl ContactSurface {
         let mut triangles = Vec::new();
         let base = cls
             .get("base")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
         let Some(geometry) = geom_opt else {
@@ -220,9 +417,9 @@ impl ContactSurface {
         let (folder, entry) = &scene.collisions[&geometry];
         let has_glb = entry
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty());
-        let prims = entry.get("prims").and_then(|v| v.as_arr()).unwrap_or(&[]);
+        let prims = entry.get("prims").and_then(Value::as_arr).unwrap_or(&[]);
         let mut rows: Vec<(String, u8)> = Vec::new();
         if has_glb {
             rows.push(("collisionmesh".to_string(), 0));
@@ -230,7 +427,7 @@ impl ContactSurface {
         for p in prims {
             let name = p
                 .get("name")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let mask_f = p
@@ -263,13 +460,13 @@ impl ContactSurface {
                     bail!("collision mesh has a degenerate face; runtime acceptance not proved");
                 }
             }
-            catalog.push(PyJson::obj_ord([
-                ("name", PyJson::Str("collisionmesh".to_string())),
-                ("kind", PyJson::Str("mesh".to_string())),
-                ("soldier", PyJson::Bool(soldier[0])),
-                ("ordnance", PyJson::Bool(ordnance[0])),
-                ("runtime_built", PyJson::Bool(active)),
-            ]));
+            catalog.push(BodyCatalogRow::Mesh(BodyCatalogMesh {
+                name: "collisionmesh".to_string(),
+                kind: "mesh".to_string(),
+                soldier: soldier[0],
+                ordnance: ordnance[0],
+                runtime_built: active,
+            }));
             if active {
                 triangles.extend(mesh.triangles.iter().copied());
                 loaded_mesh = Some(mesh);
@@ -278,34 +475,31 @@ impl ContactSurface {
         }
         for (i, prim) in prims.iter().enumerate() {
             let active = soldier[offset + i] || ordnance[offset + i];
-            let kind = prim.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = prim.get("kind").and_then(Value::as_str).unwrap_or("");
             let built = active && matches!(kind, "box" | "sphere" | "cylinder");
-            catalog.push(PyJson::obj_ord([
-                ("name", prim.get("name").cloned().unwrap_or(PyJson::Null)),
-                ("kind", PyJson::Str(kind.to_string())),
-                ("mask", prim.get("mask").cloned().unwrap_or(PyJson::Int(0))),
-                ("soldier", PyJson::Bool(soldier[offset + i])),
-                ("ordnance", PyJson::Bool(ordnance[offset + i])),
-                ("runtime_built", PyJson::Bool(built)),
-                (
-                    "location",
-                    prim.get("translation").cloned().unwrap_or(PyJson::Null),
-                ),
-                ("dims", prim.get("dims").cloned().unwrap_or(PyJson::Null)),
-            ]));
+            catalog.push(BodyCatalogRow::Prim(BodyCatalogPrim {
+                name: prim.get("name").cloned().unwrap_or(Value::Null),
+                kind: kind.to_string(),
+                mask: prim.get("mask").cloned().unwrap_or(Value::Int(0)),
+                soldier: soldier[offset + i],
+                ordnance: ordnance[offset + i],
+                runtime_built: built,
+                location: prim.get("translation").cloned().unwrap_or(Value::Null),
+                dims: prim.get("dims").cloned().unwrap_or(Value::Null),
+            }));
             if !built {
                 continue;
             }
             if strict_frame {
-                let tr = parse_transform(prim)?;
+                let tr = parse_transform_val(prim)?;
                 if !axis_frame(&tr) {
                     bail!("absolute contact requires a proved primitive query frame");
                 }
             }
-            let p_patches = primitive_patches(prim, i)?;
+            let p_patches = primitive_patches_val(prim, i)?;
             if kind == "box" {
                 for p in &p_patches {
-                    if let crate::alignment::surface::PatchDomain::Triangle(t) = &p.domain {
+                    if let PatchDomain::Triangle(t) = &p.domain {
                         triangles.push(*t);
                     }
                 }
@@ -314,11 +508,11 @@ impl ContactSurface {
         }
         if let Some(m) = loaded_mesh {
             for (i, &tri) in m.triangles.iter().enumerate() {
-                patches.push(triangle_patch(
+                patches.push(triangle_patch_val(
                     tri,
                     vec![
-                        PyJson::Str("active_collision_triangle".to_string()),
-                        PyJson::Int(i as i64),
+                        Value::Str("active_collision_triangle".to_string()),
+                        Value::Int(i as i64),
                     ],
                 ));
             }
@@ -330,8 +524,6 @@ impl ContactSurface {
         })
     }
 }
-
-// ---- render_contact_proxy.py ----
 
 fn norm3(v: Vec3) -> f64 {
     v_dot(v, v).sqrt()
@@ -348,46 +540,27 @@ fn unit3(v: Vec3) -> Result<Vec3> {
 pub fn analytic_proxy(kind: &str, dims: [f64; 3], budget: f64) -> Result<(Vec<Tri3>, f64)> {
     let r = dims[0];
     if kind == "box" {
-        let p = PyJson::obj_ord([
-            ("kind", PyJson::Str("box".to_string())),
-            ("name", PyJson::Str("proxy".to_string())),
-            (
-                "dims",
-                PyJson::Arr(dims.into_iter().map(PyJson::Float).collect()),
-            ),
+        let p = Value::obj([
+            ("kind", Value::Str("box".to_string())),
+            ("name", Value::Str("proxy".to_string())),
+            ("dims", Value::Arr(dims.into_iter().map(Value::Float).collect())),
             (
                 "rotation",
-                PyJson::Arr(vec![
-                    PyJson::Arr(vec![
-                        PyJson::Float(1.0),
-                        PyJson::Float(0.0),
-                        PyJson::Float(0.0),
-                    ]),
-                    PyJson::Arr(vec![
-                        PyJson::Float(0.0),
-                        PyJson::Float(1.0),
-                        PyJson::Float(0.0),
-                    ]),
-                    PyJson::Arr(vec![
-                        PyJson::Float(0.0),
-                        PyJson::Float(0.0),
-                        PyJson::Float(1.0),
-                    ]),
+                Value::Arr(vec![
+                    Value::Arr(vec![Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]),
+                    Value::Arr(vec![Value::Float(0.0), Value::Float(1.0), Value::Float(0.0)]),
+                    Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(1.0)]),
                 ]),
             ),
             (
                 "translation",
-                PyJson::Arr(vec![
-                    PyJson::Float(0.0),
-                    PyJson::Float(0.0),
-                    PyJson::Float(0.0),
-                ]),
+                Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)]),
             ),
         ]);
-        let tris = primitive_patches(&p, 0)?
+        let tris = primitive_patches_val(&p, 0)?
             .into_iter()
             .filter_map(|patch| match patch.domain {
-                crate::alignment::surface::PatchDomain::Triangle(t) => Some(t),
+                PatchDomain::Triangle(t) => Some(t),
                 _ => None,
             })
             .collect();
@@ -505,7 +678,7 @@ pub fn proxy_surface(
         bail!("missing geometry");
     };
     let (folder, entry) = &scene.collisions[&geometry];
-    let inst_tr = parse_transform(inst)?;
+    let inst_tr = parse_transform_val(inst)?;
     let mut triangles = Vec::new();
     let mut worst = 0.0_f64;
     let mut frames = Vec::new();
@@ -513,14 +686,10 @@ pub fn proxy_surface(
 
     if let Some(rel) = entry
         .get("glb")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
     {
-        if selection.catalog[0]
-            .get("runtime_built")
-            .and_then(|v| v.as_bool())
-            == Some(true)
-        {
+        if selection.catalog[0].runtime_built() {
             let local = load_surface(&safe_child(folder, rel)?)?;
             let qf = query_frame(&inst_tr, None)?;
             let radius = local
@@ -541,40 +710,30 @@ pub fn proxy_surface(
                 ]);
             }
             worst = worst.max(error);
-            let mut entries = vec![
-                ("body".to_string(), PyJson::Str("collisionmesh".to_string())),
-                ("primitive_index".to_string(), PyJson::Null),
-                ("radius_m".to_string(), PyJson::Float(radius)),
-                ("error_m".to_string(), PyJson::Float(error)),
-            ];
-            let qj = qf.to_json();
-            if let Some(fe) = obj_entries(&qj) {
-                for (k, v) in fe {
-                    entries.push((k.to_string(), v.clone()));
-                }
-            }
-            frames.push(PyJson::ObjOrd(entries));
+            frames.push(ProxyFrame::Mesh(Box::new(ProxyFrameMesh {
+                body: Value::Str("collisionmesh".to_string()),
+                primitive_index: None,
+                radius_m: radius,
+                error_m: error,
+                query_frame: qf.to_receipt(),
+            })));
         }
         offset = 1;
     }
 
     for (i, p) in entry
         .get("prims")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[])
         .iter()
         .enumerate()
     {
-        if selection.catalog[offset + i]
-            .get("runtime_built")
-            .and_then(|v| v.as_bool())
-            != Some(true)
-        {
+        if !selection.catalog[offset + i].runtime_built() {
             continue;
         }
         let d_arr = p
             .get("dims")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .ok_or_else(|| anyhow::anyhow!("missing dims"))?;
         if d_arr.len() != 3 {
             bail!("invalid dims");
@@ -584,11 +743,11 @@ pub fn proxy_surface(
             f32_checked(d_arr[1].as_f64().unwrap_or(f64::NAN))?,
             f32_checked(d_arr[2].as_f64().unwrap_or(f64::NAN))?,
         ];
-        let ptr = parse_transform(p)?;
+        let ptr = parse_transform_val(p)?;
         let qf = query_frame(&inst_tr, Some(&ptr))?;
         let stretch = qf.rotation.iter().flat_map(|c| c.iter()).map(|&v| v * v);
-        let stretch = py_sum(stretch).sqrt();
-        let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let stretch = fsum(stretch).sqrt();
+        let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
         let (local_tris, proxy_err) =
             analytic_proxy(kind, dims, tolerance / (16.0 * 1.0_f64.max(stretch)))?;
         let radius = if kind == "box" {
@@ -596,7 +755,7 @@ pub fn proxy_surface(
         } else if kind == "sphere" {
             dims[0]
         } else {
-            pynum::hypot(&[dims[0], dims[1] / 2.0])
+            fmath_exact::hypot(&[dims[0], dims[1] / 2.0])
         };
         let bound = proxy_err * stretch
             + qf.rotation_error_per_unit * radius
@@ -614,24 +773,14 @@ pub fn proxy_surface(
             ]);
         }
         worst = worst.max(bound);
-        let mut entries = vec![
-            (
-                "body".to_string(),
-                p.get("name").cloned().unwrap_or(PyJson::Null),
-            ),
-            ("primitive_index".to_string(), PyJson::Int(i as i64)),
-            ("radius_m".to_string(), PyJson::Float(radius)),
-            ("proxy_local_error_m".to_string(), PyJson::Float(proxy_err)),
-            ("error_m".to_string(), PyJson::Float(bound)),
-        ];
-        // to_json returns a sorted Obj; copy its fields like the mesh branch.
-        let qj = qf.to_json();
-        if let Some(fe) = obj_entries(&qj) {
-            for (k, v) in fe {
-                entries.push((k.to_string(), v.clone()));
-            }
-        }
-        frames.push(PyJson::ObjOrd(entries));
+        frames.push(ProxyFrame::Prim(Box::new(ProxyFramePrim {
+            body: p.get("name").cloned().unwrap_or(Value::Null),
+            primitive_index: i as i64,
+            radius_m: radius,
+            proxy_local_error_m: proxy_err,
+            error_m: bound,
+            query_frame: qf.to_receipt(),
+        })));
         if triangles.len() > 1_000_000 {
             bail!("complete active collision proxy work limit");
         }
@@ -642,22 +791,20 @@ pub fn proxy_surface(
     Ok((result, worst.next_up(), selection.catalog, frames))
 }
 
-// ---- render_contact_groups.py + absolute_contact ----
-
 struct GroupContext {
     proxy: Arc<Surface>,
     potential: Arc<Surface>,
     covered: Arc<Surface>,
-    draws: Vec<PyJson>,
-    catalog: Vec<PyJson>,
-    frames: Vec<PyJson>,
+    draws: Vec<DrawSurfaceRecord>,
+    catalog: Vec<BodyCatalogRow>,
+    frames: Vec<ProxyFrame>,
     error: f64,
     stretch: f64,
-    lifetime: PyJson,
-    placement_bounds: Vec<PyJson>,
-    placement_ids: Vec<PyJson>,
+    lifetime: ContactLifetime,
+    placement_bounds: Vec<PlacementBoundRow>,
+    placement_ids: Vec<[usize; 2]>,
     domain_instances_sha256: String,
-    worst_query_frame: PyJson,
+    worst_query_frame: Option<WorstQueryFrame>,
     proxy_error: f64,
 }
 
@@ -682,18 +829,16 @@ fn group_context(
     let (Some(src_geom), _) = source.resolve(&src_inst)? else {
         bail!("missing source geometry");
     };
-    let policy = reference.collision_policy(&inst)?;
+    let policy = reference.collision_policy_typed(&inst)?;
     if source.collision_identity(&src_geom)? != reference.collision_identity(&geometry)? {
         bail!("absolute contact source collision differs");
     }
-    if source.collision_policy(&src_inst)? != policy {
+    if source.collision_policy_typed(&src_inst)? != policy {
         bail!("absolute contact source body policy differs");
     }
 
     let wanted: Vec<Option<PathBuf>> = paths.iter().cloned().map(Some).collect();
     let mut members: Vec<InstanceId> = Vec::new();
-    // Python skipped only KeyError here (no class key, no source placement);
-    // an unresolved or non-string class or other error fails the proof.
     let skip = |e: anyhow::Error| -> Result<()> {
         if e.is::<MissingClass>() {
             Ok(())
@@ -709,7 +854,7 @@ fn group_context(
                 continue;
             }
         };
-        if rg.as_ref() != Some(&geometry) || reference.collision_policy(instance)? != policy {
+        if rg.as_ref() != Some(&geometry) || reference.collision_policy_typed(instance)? != policy {
             continue;
         }
         let Some(other) = source.get_instance(key) else {
@@ -725,7 +870,7 @@ fn group_context(
         let Some(sg) = sg.filter(|g| *g == src_geom) else {
             continue;
         };
-        if source.collision_policy(other)? != policy {
+        if source.collision_policy_typed(other)? != policy {
             continue;
         }
         let variants = source.render_states(&sg, Some(other));
@@ -743,32 +888,16 @@ fn group_context(
 
     let mut local_scene = reference.clone();
     let mut identity_inst = inst.clone();
-    if let PyJson::ObjOrd(ref mut entries) = identity_inst {
+    if let Value::Obj(ref mut entries) = identity_inst {
         for (k, v) in entries.iter_mut() {
             if k == "rotation" {
-                *v = PyJson::Arr(vec![
-                    PyJson::Arr(vec![
-                        PyJson::Float(1.0),
-                        PyJson::Float(0.0),
-                        PyJson::Float(0.0),
-                    ]),
-                    PyJson::Arr(vec![
-                        PyJson::Float(0.0),
-                        PyJson::Float(1.0),
-                        PyJson::Float(0.0),
-                    ]),
-                    PyJson::Arr(vec![
-                        PyJson::Float(0.0),
-                        PyJson::Float(0.0),
-                        PyJson::Float(1.0),
-                    ]),
+                *v = Value::Arr(vec![
+                    Value::Arr(vec![Value::Float(1.0), Value::Float(0.0), Value::Float(0.0)]),
+                    Value::Arr(vec![Value::Float(0.0), Value::Float(1.0), Value::Float(0.0)]),
+                    Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(1.0)]),
                 ]);
             } else if k == "translation" {
-                *v = PyJson::Arr(vec![
-                    PyJson::Float(0.0),
-                    PyJson::Float(0.0),
-                    PyJson::Float(0.0),
-                ]);
+                *v = Value::Arr(vec![Value::Float(0.0), Value::Float(0.0), Value::Float(0.0)]);
             }
         }
     }
@@ -787,37 +916,35 @@ fn group_context(
     let collision = reference.collisions[&geometry].1.clone();
     let prims = collision
         .get("prims")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[]);
 
     let mut bounds_rows = Vec::new();
     let mut worst_error = 0.0_f64;
     let mut stretch_max = 1.0_f64;
     let mut raw_inputs = Vec::new();
-    let mut lifetimes = PyJson::Null;
-    let mut worst_frame = PyJson::Null;
+    let mut lifetimes: Option<ContactLifetime> = None;
+    let mut worst_frame: Option<WorstQueryFrame> = None;
 
     for &key in &members {
         let a = reference.get_instance(key).unwrap().clone();
         let b = source.get_instance(key).unwrap().clone();
-        let lr = reference.borrow_lifetime(&a);
-        let ls = source.borrow_lifetime(&b);
-        let life = PyJson::obj_ord([("reference", lr.clone()), ("source", ls.clone())]);
-        if lr.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-            || ls.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-        {
+        let lr = reference.borrow_lifetime_typed(&a);
+        let ls = source.borrow_lifetime_typed(&b);
+        if !lr.eligible || !ls.eligible {
             bail!("contact group contains an unproved lifetime");
         }
-        if camera_descriptor(source, &b)?
-            .get("can_fade")
-            .and_then(|v| v.as_bool())
-            == Some(true)
-        {
+        if camera_descriptor_typed(source, &b)?.can_fade {
             bail!("contact group contains camera-fadable source art");
         }
-        lifetimes = life.clone();
-        let tra = parse_transform(&a)?;
-        let trb = parse_transform(&b)?;
+        let life = ContactLifetime {
+            reference: lr,
+            source: ls,
+        };
+        let life_val = Value::parse(&json::to_string(&life, Style::compact())?)?;
+        lifetimes = Some(life);
+        let tra = parse_transform_val(&a)?;
+        let trb = parse_transform_val(&b)?;
         require_rigid(&tra)?;
         require_rigid(&trb)?;
         let mut cols = [[0.0_f64; 3]; 3];
@@ -828,44 +955,29 @@ fn group_context(
         }
         let mut max_gram = 0.0_f64;
         for i in 0..3 {
-            let s = py_sum((0..3).map(|j| v_dot(cols[i], cols[j]).abs()));
+            let s = fsum((0..3).map(|j| v_dot(cols[i], cols[j]).abs()));
             max_gram = max_gram.max(s);
         }
         let stretch = 1.0_f64.max(max_gram.sqrt() + 1e-12);
         stretch_max = stretch_max.max(stretch);
 
         let mut body_error = 0.0_f64;
-        let mut body_at: Option<Vec<(String, PyJson)>> = None;
+        let mut body_at: Option<(Value, QueryFrameReceipt)> = None;
         for frame in &frames {
-            let prim_idx = frame.get("primitive_index").and_then(|v| v.as_i64());
-            let prim_tr = match prim_idx {
-                Some(idx) => Some(parse_transform(&prims[idx as usize])?),
+            let prim_tr = match frame.primitive_index() {
+                Some(idx) => Some(parse_transform_val(&prims[idx as usize])?),
                 None => None,
             };
             let actual = query_frame(&tra, prim_tr.as_ref())?;
-            let radius = frame
-                .get("radius_m")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            let err = actual.rotation_error_per_unit * radius + actual.translation_error_m;
+            let err = actual.rotation_error_per_unit * frame.radius_m() + actual.translation_error_m;
             if err >= body_error {
                 body_error = err;
-                let mut e = vec![(
-                    "body".to_string(),
-                    frame.get("body").cloned().unwrap_or(PyJson::Null),
-                )];
-                let aj = actual.to_json();
-                if let Some(ae) = obj_entries(&aj) {
-                    for (k, v) in ae {
-                        e.push((k.to_string(), v.clone()));
-                    }
-                }
-                body_at = Some(e);
+                body_at = Some((frame.body().clone(), actual.to_receipt()));
             }
         }
         let mut row_sum = 0.0_f64;
         for r in 0..3 {
-            row_sum = row_sum.max(py_sum(cols.iter().map(|col| col[r].abs())));
+            row_sum = row_sum.max(fsum(cols.iter().map(|col| col[r].abs())));
         }
         let max_tr = f32_checked(tra.translation[0])?
             .abs()
@@ -873,29 +985,33 @@ fn group_context(
             .max(f32_checked(tra.translation[2])?.abs());
         let draw_error = (32.0 * 2.0_f64.powi(-23) * (row_sum * extent + max_tr + 1.0)).next_up();
         let error = body_error + proxy_error * stretch + draw_error;
-        let id_json = PyJson::Arr(vec![PyJson::Int(key.0 as i64), PyJson::Int(key.1 as i64)]);
+        let id_arr = [key.0, key.1];
         if error >= worst_error {
             worst_error = error;
-            let mut we = vec![("identity".to_string(), id_json.clone())];
-            if let Some(ba) = body_at {
-                we.extend(ba);
+            if let Some((body, qf)) = body_at {
+                worst_frame = Some(WorstQueryFrame {
+                    identity: id_arr,
+                    body,
+                    query_frame: qf,
+                });
             }
-            worst_frame = PyJson::ObjOrd(we);
         }
-        bounds_rows.push(PyJson::obj_ord([
-            ("identity", id_json.clone()),
-            ("stretch_upper", PyJson::Float(stretch)),
-            ("query_error_m", PyJson::Float(body_error)),
-            ("draw_error_m", PyJson::Float(draw_error)),
-            ("combined_error_m", PyJson::Float(error)),
+        bounds_rows.push(PlacementBoundRow {
+            identity: id_arr,
+            stretch_upper: stretch,
+            query_error_m: body_error,
+            draw_error_m: draw_error,
+            combined_error_m: error,
+        });
+        raw_inputs.push(Value::Arr(vec![
+            Value::Arr(vec![Value::Int(key.0 as i64), Value::Int(key.1 as i64)]),
+            a,
+            b,
+            life_val,
         ]));
-        raw_inputs.push(PyJson::Arr(vec![id_json, a, b, life]));
     }
-    let placement_ids: Vec<PyJson> = members
-        .iter()
-        .map(|&(o, i)| PyJson::Arr(vec![PyJson::Int(o as i64), PyJson::Int(i as i64)]))
-        .collect();
-    let domain_sha = digest(&PyJson::Arr(raw_inputs))?;
+    let placement_ids: Vec<[usize; 2]> = members.iter().map(|&(o, i)| [o, i]).collect();
+    let domain_sha = digest_val(&Value::Arr(raw_inputs))?;
     Ok(GroupContext {
         proxy,
         potential,
@@ -905,7 +1021,7 @@ fn group_context(
         frames,
         error: worst_error,
         stretch: stretch_max,
-        lifetime: lifetimes,
+        lifetime: lifetimes.ok_or_else(|| anyhow::anyhow!("empty contact group"))?,
         placement_bounds: bounds_rows,
         placement_ids,
         domain_instances_sha256: domain_sha,
@@ -921,20 +1037,9 @@ pub fn absolute_contact(
     paths: &[PathBuf],
     tolerance: f64,
     max_cells: usize,
-) -> PyJson {
-    let mut base = vec![
-        (
-            "method".to_string(),
-            PyJson::Str("absolute_active_contact_bound".to_string()),
-        ),
-        ("status".to_string(), PyJson::Str("unmeasured".to_string())),
-        ("complete".to_string(), PyJson::Bool(false)),
-        (
-            "body_basis".to_string(),
-            PyJson::Str(BODY_BASIS.to_string()),
-        ),
-    ];
-    let res: Result<PyJson> = (|| {
+) -> AbsoluteContactReceipt {
+    let mut domain_catalog: Option<(Vec<BodyCatalogRow>, bool)> = None;
+    let res: Result<AbsoluteContactReceipt> = (|| {
         let a = reference
             .get_instance(identity)
             .ok_or_else(|| anyhow::anyhow!("missing reference instance"))?
@@ -943,41 +1048,20 @@ pub fn absolute_contact(
             .get_instance(identity)
             .ok_or_else(|| anyhow::anyhow!("missing source instance"))?
             .clone();
-        let lr = reference.borrow_lifetime(&a);
-        let ls = source.borrow_lifetime(&b);
-        if lr.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-            || ls.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-        {
+        let lr = reference.borrow_lifetime_typed(&a);
+        let ls = source.borrow_lifetime_typed(&b);
+        if !lr.eligible || !ls.eligible {
             bail!("absolute contact requires static lifetime in reference and source");
         }
-        if camera_descriptor(source, &b)?
-            .get("can_fade")
-            .and_then(|v| v.as_bool())
-            == Some(true)
-        {
+        if camera_descriptor_typed(source, &b)?.can_fade {
             bail!("absolute contact cannot borrow a camera-hidden own surface");
         }
         let inventory = ContactSurface::build(reference, identity, false)?.catalog;
         let identical = inventory
             .iter()
-            .filter(|r| r.get("runtime_built").and_then(|v| v.as_bool()) == Some(true))
-            .all(|r| r.get("soldier") == r.get("ordnance"));
-        base.push(("body_catalog".to_string(), PyJson::Arr(inventory)));
-        base.push((
-            "query_domains_identical".to_string(),
-            PyJson::Bool(identical),
-        ));
-        base.push((
-            "query_domains".to_string(),
-            PyJson::Arr(vec![
-                PyJson::Str("soldier".to_string()),
-                PyJson::Str("ordnance".to_string()),
-            ]),
-        ));
-        base.push((
-            "domain_relation".to_string(),
-            PyJson::Str("identical_runtime_body_membership".to_string()),
-        ));
+            .filter(|r| r.runtime_built())
+            .all(|r| r.soldier() == r.ordnance());
+        domain_catalog = Some((inventory, identical));
         if !identical {
             bail!("soldier and ordnance contact domains differ; a union cannot prove either layer");
         }
@@ -987,14 +1071,14 @@ pub fn absolute_contact(
         let mut path_sig = String::new();
         for p in paths {
             let meta = fs::metadata(p)?;
-            let mns = crate::alignment::pynum::mtime_ns(&meta);
+            let mns = fmath_exact::mtime_ns(&meta);
             path_sig.push_str(&format!("{}|{mns}|{};", p.display(), meta.len()));
         }
         let cache_key = format!(
             "{}|{:?}|{}|{path_sig}|{tolerance}|{max_cells}",
             geometry,
             reference.collision_identity(&geometry)?,
-            digest(&reference.collision_policy(&a)?)?
+            digest_any(&reference.collision_policy_typed(&a)?)?
         );
         if let Some(hit) = source.contact_group_cache.get(&cache_key) {
             return Ok(hit.clone());
@@ -1004,133 +1088,106 @@ pub fn absolute_contact(
         if budget <= 0.0 {
             bail!("query/analytic/draw bounds consume absolute contact budget");
         }
-        let forward = art_certificate(&ctx.proxy, &*ctx.covered, budget, max_cells)?;
-        let reverse = art_certificate(&ctx.potential, &*ctx.proxy, budget, max_cells)?;
-        let passed = forward.get("status").and_then(|v| v.as_str()) == Some("pass")
-            && reverse.get("status").and_then(|v| v.as_str()) == Some("pass");
-        let cat_sha = digest(&PyJson::Arr(ctx.catalog.clone()))?;
+        let forward = art_certificate_typed(&ctx.proxy, &*ctx.covered, budget, max_cells)?;
+        let reverse = art_certificate_typed(&ctx.potential, &*ctx.proxy, budget, max_cells)?;
+        let passed = forward.status == "pass" && reverse.status == "pass";
+        let cat_sha = digest_any(&ctx.catalog)?;
         let residual_upper = if passed {
-            let fu = forward
-                .get("certified_upper_m")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(f64::INFINITY);
-            let ru = reverse
-                .get("certified_upper_m")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(f64::INFINITY);
-            PyJson::Float(fu.max(ru) * ctx.stretch + ctx.error)
+            let fu = forward.certified_upper_m.flatten().unwrap_or(f64::INFINITY);
+            let ru = reverse.certified_upper_m.flatten().unwrap_or(f64::INFINITY);
+            Some(fu.max(ru) * ctx.stretch + ctx.error)
         } else {
-            PyJson::Null
+            None
         };
-        let mut out = vec![
-            (
-                "method".to_string(),
-                PyJson::Str("absolute_active_contact_bound".to_string()),
-            ),
-            (
-                "status".to_string(),
-                PyJson::Str(if passed { "pass" } else { "unmeasured" }.to_string()),
-            ),
-            ("complete".to_string(), PyJson::Bool(passed)),
-            (
-                "body_basis".to_string(),
-                PyJson::Str(BODY_BASIS.to_string()),
-            ),
-            ("body_catalog".to_string(), PyJson::Arr(ctx.catalog)),
-            ("query_domains_identical".to_string(), PyJson::Bool(true)),
-            (
-                "query_domains".to_string(),
-                PyJson::Arr(vec![
-                    PyJson::Str("soldier".to_string()),
-                    PyJson::Str("ordnance".to_string()),
-                ]),
-            ),
-            (
-                "domain_relation".to_string(),
-                PyJson::Str("identical_runtime_body_membership".to_string()),
-            ),
-            ("collision_to_art".to_string(), forward),
-            ("art_to_collision".to_string(), reverse),
-            ("numeric_guard_m".to_string(), PyJson::Float(ctx.error)),
-            ("stretch_upper".to_string(), PyJson::Float(ctx.stretch)),
-            ("lifetime".to_string(), ctx.lifetime),
-            (
-                "query_frames".to_string(),
-                PyJson::Str("outward_f32_all_query_frame_intervals_v2".to_string()),
-            ),
-            ("camera_fade_absent".to_string(), PyJson::Bool(true)),
-            ("body_catalog_sha256".to_string(), PyJson::Str(cat_sha)),
-            ("draws".to_string(), PyJson::Arr(ctx.draws)),
-            (
-                "analytic_proxy_error_m".to_string(),
-                PyJson::Float(ctx.proxy_error),
-            ),
-            ("query_frame_evidence".to_string(), PyJson::Arr(ctx.frames)),
-            (
-                "placement_bounds".to_string(),
-                PyJson::Arr(ctx.placement_bounds),
-            ),
-            ("placement_ids".to_string(), PyJson::Arr(ctx.placement_ids)),
-            (
-                "domain_instances_sha256".to_string(),
-                PyJson::Str(ctx.domain_instances_sha256),
-            ),
-            ("worst_query_frame".to_string(), ctx.worst_query_frame),
-            (
-                "residual_increase_certified_upper_m".to_string(),
-                residual_upper,
-            ),
-        ];
-        if !passed {
-            out.push((
-                "reason".to_string(),
-                PyJson::Str(
-                    "absolute contact bound unresolved; this does not prove a regression over PS2"
-                        .to_string(),
-                ),
-            ));
-        }
-        let val = PyJson::ObjOrd(out);
-        source.contact_group_cache.insert(cache_key, val.clone());
-        Ok(val)
+        let full = AbsoluteContactReceipt::Full(Box::new(AbsoluteContactFull {
+            method: "absolute_active_contact_bound".to_string(),
+            status: if passed { "pass" } else { "unmeasured" }.to_string(),
+            complete: passed,
+            body_basis: BODY_BASIS.to_string(),
+            body_catalog: ctx.catalog,
+            query_domains_identical: true,
+            query_domains: vec!["soldier".to_string(), "ordnance".to_string()],
+            domain_relation: "identical_runtime_body_membership".to_string(),
+            collision_to_art: forward,
+            art_to_collision: reverse,
+            numeric_guard_m: ctx.error,
+            stretch_upper: ctx.stretch,
+            lifetime: ctx.lifetime,
+            query_frames: "outward_f32_all_query_frame_intervals_v2".to_string(),
+            camera_fade_absent: true,
+            body_catalog_sha256: cat_sha,
+            draws: ctx.draws,
+            analytic_proxy_error_m: ctx.proxy_error,
+            query_frame_evidence: ctx.frames,
+            placement_bounds: ctx.placement_bounds,
+            placement_ids: ctx.placement_ids,
+            domain_instances_sha256: ctx.domain_instances_sha256,
+            worst_query_frame: ctx.worst_query_frame,
+            residual_increase_certified_upper_m: residual_upper,
+            reason: (!passed).then(|| {
+                "absolute contact bound unresolved; this does not prove a regression over PS2"
+                    .to_string()
+            }),
+            reference_art_attempt: None,
+        }));
+        source.contact_group_cache.insert(cache_key, full.clone());
+        Ok(full)
     })();
     match res {
         Ok(v) => v,
-        Err(exc) => {
-            base.push(("reason".to_string(), PyJson::Str(exc.to_string())));
-            PyJson::ObjOrd(base)
-        }
+        Err(exc) => match domain_catalog {
+            Some((body_catalog, query_domains_identical)) => {
+                AbsoluteContactReceipt::DomainFail(AbsoluteContactDomainFail {
+                    method: "absolute_active_contact_bound".to_string(),
+                    status: "unmeasured".to_string(),
+                    complete: false,
+                    body_basis: BODY_BASIS.to_string(),
+                    body_catalog,
+                    query_domains_identical,
+                    query_domains: vec!["soldier".to_string(), "ordnance".to_string()],
+                    domain_relation: "identical_runtime_body_membership".to_string(),
+                    reason: exc.to_string(),
+                })
+            }
+            None => AbsoluteContactReceipt::EarlyFail(AbsoluteContactEarlyFail {
+                method: "absolute_active_contact_bound".to_string(),
+                status: "unmeasured".to_string(),
+                complete: false,
+                body_basis: BODY_BASIS.to_string(),
+                reason: exc.to_string(),
+            }),
+        },
     }
 }
 
-pub fn contact_problems(receipt: &PyJson, tolerance: f64) -> Vec<String> {
+pub fn contact_problems(receipt: &Value, tolerance: f64) -> Vec<String> {
     let qd_ok = receipt
         .get("query_domains")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .is_some_and(|a| {
             a.len() == 2 && a[0].as_str() == Some("soldier") && a[1].as_str() == Some("ordnance")
         });
-    if receipt.get("status").and_then(|v| v.as_str()) != Some("pass")
-        || receipt.get("complete").and_then(|v| v.as_bool()) != Some(true)
-        || receipt.get("body_basis").and_then(|v| v.as_str()) != Some(BODY_BASIS)
-        || receipt.get("query_frames").and_then(|v| v.as_str())
+    if receipt.get("status").and_then(Value::as_str) != Some("pass")
+        || receipt.get("complete").and_then(Value::as_bool) != Some(true)
+        || receipt.get("body_basis").and_then(Value::as_str) != Some(BODY_BASIS)
+        || receipt.get("query_frames").and_then(Value::as_str)
             != Some("outward_f32_all_query_frame_intervals_v2")
-        || receipt.get("camera_fade_absent").and_then(|v| v.as_bool()) != Some(true)
+        || receipt.get("camera_fade_absent").and_then(Value::as_bool) != Some(true)
         || receipt
             .get("query_domains_identical")
-            .and_then(|v| v.as_bool())
+            .and_then(Value::as_bool)
             != Some(true)
         || !qd_ok
-        || receipt.get("domain_relation").and_then(|v| v.as_str())
+        || receipt.get("domain_relation").and_then(Value::as_str)
             != Some("identical_runtime_body_membership")
     {
         return vec!["incomplete absolute active contact proof".to_string()];
     }
-    let guard = receipt.get("numeric_guard_m").and_then(|v| v.as_f64());
+    let guard = receipt.get("numeric_guard_m").and_then(Value::as_f64);
     let upper = receipt
         .get("residual_increase_certified_upper_m")
-        .and_then(|v| v.as_f64());
-    let stretch = receipt.get("stretch_upper").and_then(|v| v.as_f64());
+        .and_then(Value::as_f64);
+    let stretch = receipt.get("stretch_upper").and_then(Value::as_f64);
     let (Some(guard), Some(upper), Some(stretch)) = (guard, upper, stretch) else {
         return vec!["invalid absolute contact bound/float guard".to_string()];
     };
@@ -1143,36 +1200,34 @@ pub fn contact_problems(receipt: &PyJson, tolerance: f64) -> Vec<String> {
     {
         return vec!["invalid absolute contact bound/float guard".to_string()];
     }
-    let catalog = receipt.get("body_catalog").and_then(|v| v.as_arr());
+    let catalog = receipt.get("body_catalog").and_then(Value::as_arr);
     let life = receipt.get("lifetime");
-    let draws = receipt.get("draws").and_then(|v| v.as_arr());
-    let qfe = receipt.get("query_frame_evidence").and_then(|v| v.as_arr());
-    let life_ok = life
-        .and_then(crate::alignment::fingerprint::obj_entries)
-        .is_some_and(|e| {
-            let keys: BTreeSet<&str> = e.iter().map(|(k, _)| *k).collect();
-            let exp: BTreeSet<&str> = ["reference", "source"].into_iter().collect();
-            keys == exp
-                && e.iter().all(|(_, v)| {
-                    v.get("eligible").and_then(|x| x.as_bool()) == Some(true)
-                        && v.get("class_inputs_sha256")
-                            .and_then(|x| x.as_str())
-                            .is_some_and(|s| s.len() == 64)
-                        && v.get("class_files")
-                            .and_then(|x| x.as_i64())
-                            .is_some_and(|n| n >= 1)
-                })
-        });
+    let draws = receipt.get("draws").and_then(Value::as_arr);
+    let qfe = receipt.get("query_frame_evidence").and_then(Value::as_arr);
+    let life_ok = life.and_then(Value::as_obj).is_some_and(|e| {
+        let keys: BTreeSet<&str> = e.iter().map(|(k, _)| k.as_str()).collect();
+        let exp: BTreeSet<&str> = ["reference", "source"].into_iter().collect();
+        keys == exp
+            && e.iter().all(|(_, v)| {
+                v.get("eligible").and_then(Value::as_bool) == Some(true)
+                    && v.get("class_inputs_sha256")
+                        .and_then(Value::as_str)
+                        .is_some_and(|s| s.len() == 64)
+                    && v.get("class_files")
+                        .and_then(Value::as_i64)
+                        .is_some_and(|n| n >= 1)
+            })
+    });
     let cat_ok = catalog.is_some_and(|c| {
         !c.is_empty()
-            && digest(&PyJson::Arr(c.to_vec())).ok().as_deref()
-                == receipt.get("body_catalog_sha256").and_then(|v| v.as_str())
+            && digest_val(&Value::Arr(c.to_vec())).ok().as_deref()
+                == receipt.get("body_catalog_sha256").and_then(Value::as_str)
             && c.iter()
-                .any(|r| r.get("runtime_built").and_then(|v| v.as_bool()) == Some(true))
+                .any(|r| r.get("runtime_built").and_then(Value::as_bool) == Some(true))
             && c.iter().all(|r| {
-                let s = r.get("soldier").and_then(|v| v.as_bool());
-                let o = r.get("ordnance").and_then(|v| v.as_bool());
-                let rb = r.get("runtime_built").and_then(|v| v.as_bool());
+                let s = r.get("soldier").and_then(Value::as_bool);
+                let o = r.get("ordnance").and_then(Value::as_bool);
+                let rb = r.get("runtime_built").and_then(Value::as_bool);
                 matches!((s, o, rb), (Some(s), Some(o), Some(rb)) if !rb || s == o)
             })
     });
@@ -1180,13 +1235,13 @@ pub fn contact_problems(receipt: &PyJson, tolerance: f64) -> Vec<String> {
     {
         return vec!["missing actual collision, draw or lifetime domain evidence".to_string()];
     }
-    let placements = receipt.get("placement_bounds").and_then(|v| v.as_arr());
-    let ids = receipt.get("placement_ids").and_then(|v| v.as_arr());
+    let placements = receipt.get("placement_bounds").and_then(Value::as_arr);
+    let ids = receipt.get("placement_ids").and_then(Value::as_arr);
     let p_ok = match (placements, ids) {
         (Some(p), Some(id_list)) if !p.is_empty() => {
-            let p_ids: Vec<PyJson> = p
+            let p_ids: Vec<Value> = p
                 .iter()
-                .map(|r| r.get("identity").cloned().unwrap_or(PyJson::Null))
+                .map(|r| r.get("identity").cloned().unwrap_or(Value::Null))
                 .collect();
             let mut seen = BTreeSet::new();
             let uniq = id_list.iter().all(|v| {
@@ -1197,11 +1252,11 @@ pub fn contact_problems(receipt: &PyJson, tolerance: f64) -> Vec<String> {
                 && uniq
                 && receipt
                     .get("domain_instances_sha256")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .is_some_and(|s| s.len() == 64)
                 && p.iter().all(|r| {
-                    let ce = r.get("combined_error_m").and_then(|v| v.as_f64());
-                    let st = r.get("stretch_upper").and_then(|v| v.as_f64());
+                    let ce = r.get("combined_error_m").and_then(Value::as_f64);
+                    let st = r.get("stretch_upper").and_then(Value::as_f64);
                     ce.is_some_and(|v| (0.0..=guard).contains(&v))
                         && st.is_some_and(|v| (1.0..=stretch).contains(&v))
                 })
@@ -1213,16 +1268,16 @@ pub fn contact_problems(receipt: &PyJson, tolerance: f64) -> Vec<String> {
     }
     let Some(proxy) = receipt
         .get("analytic_proxy_error_m")
-        .and_then(|v| v.as_f64())
+        .and_then(Value::as_f64)
         .filter(|v| v.is_finite() && *v >= 0.0)
     else {
         return vec!["invalid analytic proxy error bound".to_string()];
     };
     for row in placements.unwrap() {
-        let qe = row.get("query_error_m").and_then(|v| v.as_f64());
-        let de = row.get("draw_error_m").and_then(|v| v.as_f64());
-        let ce = row.get("combined_error_m").and_then(|v| v.as_f64());
-        let st = row.get("stretch_upper").and_then(|v| v.as_f64());
+        let qe = row.get("query_error_m").and_then(Value::as_f64);
+        let de = row.get("draw_error_m").and_then(Value::as_f64);
+        let ce = row.get("combined_error_m").and_then(Value::as_f64);
+        let st = row.get("stretch_upper").and_then(Value::as_f64);
         let ok = matches!((qe, de, ce, st), (Some(qe), Some(de), Some(ce), Some(st))
             if qe.is_finite() && qe >= 0.0 && de.is_finite() && de >= 0.0 && ce >= qe + proxy * st + de);
         if !ok {
@@ -1235,7 +1290,7 @@ pub fn contact_problems(receipt: &PyJson, tolerance: f64) -> Vec<String> {
     let mut probs = Vec::new();
     for name in ["collision_to_art", "art_to_collision"] {
         probs.extend(certificate_problems(
-            receipt.get(name).unwrap_or(&PyJson::Null),
+            receipt.get(name).unwrap_or(&Value::Null),
             sub_budget,
         ));
     }
@@ -1248,19 +1303,15 @@ pub fn supplement_states(
     source: &mut Scene,
     identity: InstanceId,
     source_states: &BTreeMap<String, Vec<Option<PathBuf>>>,
-    proofs: &BTreeMap<String, PyJson>,
-    opacity: &BTreeMap<String, PyJson>,
+    proofs: &BTreeMap<String, Value>,
+    opacity_pass: &BTreeMap<String, bool>,
     tolerance: f64,
     max_cells: usize,
-) -> BTreeMap<String, PyJson> {
+) -> BTreeMap<String, Value> {
     let mut result = proofs.clone();
     for (state, proof) in proofs {
-        let proof_pass = proof.get("status").and_then(|v| v.as_str()) == Some("pass");
-        let op_pass = opacity
-            .get(state)
-            .and_then(|v| v.get("status"))
-            .and_then(|v| v.as_str())
-            == Some("pass");
+        let proof_pass = proof.get("status").and_then(Value::as_str) == Some("pass");
+        let op_pass = opacity_pass.get(state).copied().unwrap_or(false);
         if proof_pass && op_pass {
             continue;
         }
@@ -1270,16 +1321,16 @@ pub fn supplement_states(
         }
         let paths: Vec<PathBuf> = paths_opt.iter().map(|p| p.clone().unwrap()).collect();
         let abs = absolute_contact(reference, source, identity, &paths, tolerance, max_cells);
-        if abs.get("status").and_then(|v| v.as_str()) == Some("pass") {
-            let mut merged = abs;
-            if let PyJson::ObjOrd(ref mut e) = merged {
+        if abs.status() == "pass" {
+            let mut merged = abs.to_value();
+            if let Value::Obj(ref mut e) = merged {
                 e.push(("reference_art_attempt".to_string(), proof.clone()));
             }
             result.insert(state.clone(), merged);
         } else {
             let mut merged = proof.clone();
-            if let PyJson::ObjOrd(ref mut e) = merged {
-                e.push(("absolute_contact_attempt".to_string(), abs));
+            if let Value::Obj(ref mut e) = merged {
+                e.push(("absolute_contact_attempt".to_string(), abs.to_value()));
             }
             result.insert(state.clone(), merged);
         }

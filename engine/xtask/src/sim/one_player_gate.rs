@@ -30,9 +30,9 @@
 //!   saber hits test), a new field of the weapons digest group. The three scenarios' sim hashes,
 //!   deaths and spawns did not move.
 
+use crate::json::{self, Style, Value};
 use crate::util::{repo_root, Args};
 use anyhow::{bail, Result};
-use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -98,15 +98,16 @@ fn run_scenario(bin: &Path, assets: &Path, map_name: &str, mode: &str) -> Result
             tail(&res.stderr)
         );
     }
-    let r: Value = serde_json::from_str(&std::fs::read_to_string(&out)?)?;
+    let r = Value::parse(&std::fs::read_to_string(&out)?)?;
     let _ = std::fs::remove_dir_all(&tmp);
-    Ok(json!({
-        "initial_hash": r["initial_hash"],
-        "sim_hash": r["sim_hash"],
-        "tick_hashes": r["tick_hashes"],
-        "player_deaths": r["player_deaths"],
-        "player_spawns": r["player_spawns"],
-    }))
+    let get = |k: &str| r.get(k).cloned().unwrap_or(Value::Null);
+    Ok(Value::obj([
+        ("initial_hash", get("initial_hash")),
+        ("player_deaths", get("player_deaths")),
+        ("player_spawns", get("player_spawns")),
+        ("sim_hash", get("sim_hash")),
+        ("tick_hashes", get("tick_hashes")),
+    ]))
 }
 
 fn run_soak(bin: &Path, assets: &Path) -> Result<Value> {
@@ -139,87 +140,36 @@ fn run_soak(bin: &Path, assets: &Path) -> Result<Value> {
             tail(&res.stderr)
         );
     }
-    let r: Value = serde_json::from_str(&std::fs::read_to_string(&out)?)?;
+    let r = Value::parse(&std::fs::read_to_string(&out)?)?;
     let _ = std::fs::remove_dir_all(&tmp);
-    let failures_empty = r["failures"].as_array().is_some_and(Vec::is_empty);
+    let failures_empty = r
+        .get("failures")
+        .and_then(Value::as_arr)
+        .is_some_and(|a| a.is_empty());
     let ok = res.status.success()
         && failures_empty
-        && r["mismatches"].as_i64() == Some(0)
-        && r["desync_events"].as_i64() == Some(0)
-        && r["static_digests_equal"].as_bool() == Some(true);
-    Ok(json!({
-        "ok": ok,
-        "ticks": r["ticks"],
-        "hash_checks": r["hash_checks"],
-        "static_digest": r["static_digest"],
-        "map": r["map"],
-    }))
+        && r.get("mismatches").and_then(Value::as_i64) == Some(0)
+        && r.get("desync_events").and_then(Value::as_i64) == Some(0)
+        && r.get("static_digests_equal").and_then(Value::as_bool) == Some(true);
+    let get = |k: &str| r.get(k).cloned().unwrap_or(Value::Null);
+    Ok(Value::obj([
+        ("hash_checks", get("hash_checks")),
+        ("map", get("map")),
+        ("ok", Value::Bool(ok)),
+        ("static_digest", get("static_digest")),
+        ("ticks", get("ticks")),
+    ]))
 }
 
-/// Format JSON matching Python json.dumps(value, indent=1, sort_keys=True) + "\n".
-pub fn dumps_indent1_sorted(val: &Value) -> String {
-    fn write_val(v: &Value, out: &mut String, depth: usize) {
-        match v {
-            Value::Null => out.push_str("null"),
-            Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-            Value::Number(n) => out.push_str(&n.to_string()),
-            Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
-            Value::Array(arr) => {
-                if arr.is_empty() {
-                    out.push_str("[]");
-                    return;
-                }
-                out.push('[');
-                for (i, item) in arr.iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                    for _ in 0..=depth {
-                        out.push(' ');
-                    }
-                    write_val(item, out, depth + 1);
-                }
-                out.push('\n');
-                for _ in 0..depth {
-                    out.push(' ');
-                }
-                out.push(']');
-            }
-            Value::Object(map) => {
-                if map.is_empty() {
-                    out.push_str("{}");
-                    return;
-                }
-                let sorted: BTreeMap<&String, &Value> = map.iter().collect();
-                out.push('{');
-                for (i, (k, val)) in sorted.into_iter().enumerate() {
-                    if i > 0 {
-                        out.push(',');
-                    }
-                    out.push('\n');
-                    for _ in 0..=depth {
-                        out.push(' ');
-                    }
-                    out.push_str(&serde_json::to_string(k).unwrap());
-                    out.push_str(": ");
-                    write_val(val, out, depth + 1);
-                }
-                out.push('\n');
-                for _ in 0..depth {
-                    out.push(' ');
-                }
-                out.push('}');
-            }
-        }
-    }
-    let mut out = String::new();
-    write_val(val, &mut out, 0);
-    out.push('\n');
-    out
+fn compact_text(v: &Value) -> String {
+    v.text(Style::compact().sorted())
+        .unwrap_or_else(|_| format!("{v:?}"))
 }
 
-pub fn check_against(got: &Map<String, Value>, want: &Map<String, Value>) -> Vec<String> {
+pub fn check_against(
+    got: &BTreeMap<String, Value>,
+    want: &BTreeMap<String, Value>,
+) -> Vec<String> {
     let mut bad = Vec::new();
     for (k, w) in want {
         let Some(g) = got.get(k) else {
@@ -232,7 +182,9 @@ pub fn check_against(got: &Map<String, Value>, want: &Map<String, Value>) -> Vec
             }
             if g != w {
                 bad.push(format!(
-                    "lan_soak: differs from the pinned run ({g} vs {w})"
+                    "lan_soak: differs from the pinned run ({} vs {})",
+                    compact_text(g),
+                    compact_text(w)
                 ));
             }
             continue;
@@ -242,13 +194,13 @@ pub fn check_against(got: &Map<String, Value>, want: &Map<String, Value>) -> Vec
         {
             let first = g
                 .get("tick_hashes")
-                .and_then(Value::as_array)
-                .zip(w.get("tick_hashes").and_then(Value::as_array))
+                .and_then(Value::as_arr)
+                .zip(w.get("tick_hashes").and_then(Value::as_arr))
                 .and_then(|(ga, wa)| {
                     ga.iter()
                         .zip(wa.iter())
                         .find(|(a, b)| a != b)
-                        .and_then(|(_, b)| b.as_array()?.first()?.as_i64())
+                        .and_then(|(_, b)| b.as_arr()?.first()?.as_i64())
                 });
             let suffix = match first {
                 Some(t) => format!(", first at tick {t}"),
@@ -285,34 +237,36 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     let update = p.flag("--update");
     p.positional(0, "")?;
 
-    let mut got = Map::new();
+    let mut got: BTreeMap<String, Value> = BTreeMap::new();
     for (m, mode) in SCENARIOS {
         let key = format!("{m}:{mode}");
         let v = run_scenario(&bin, &assets, m, mode)?;
+        let deaths = v.get("player_deaths").map(compact_text).unwrap_or_default();
+        let spawns = v.get("player_spawns").map(compact_text).unwrap_or_default();
         println!(
-            "{key}: sim {} deaths {} spawns {}",
-            v["sim_hash"].as_str().unwrap_or(""),
-            v["player_deaths"],
-            v["player_spawns"]
+            "{key}: sim {} deaths {deaths} spawns {spawns}",
+            v.get("sim_hash").and_then(Value::as_str).unwrap_or(""),
         );
         got.insert(key, v);
     }
     let soak = run_soak(&bin, &assets)?;
-    println!("lan_soak: {soak}");
+    println!("lan_soak: {}", compact_text(&soak));
     got.insert("lan_soak".into(), soak);
 
     let golden_path = root.join(GOLDEN_REL);
     if update {
-        let text = dumps_indent1_sorted(&Value::Object(got));
+        let style = Style::indent(1).sorted();
+        let text = json::to_string(&got, style)? + "\n";
         std::fs::write(&golden_path, text)?;
         println!("wrote {GOLDEN_REL}");
         return Ok(0);
     }
-    let want: Value = serde_json::from_str(&std::fs::read_to_string(&golden_path)?)?;
-    let want_map = want
-        .as_object()
+    let want = Value::parse(&std::fs::read_to_string(&golden_path)?)?;
+    let want_entries = want
+        .as_obj()
         .ok_or_else(|| anyhow::anyhow!("one_player_gate.json root must be an object"))?;
-    let bad = check_against(&got, want_map);
+    let want_map: BTreeMap<String, Value> = want_entries.iter().cloned().collect();
+    let bad = check_against(&got, &want_map);
     if !bad.is_empty() {
         eprintln!("one-player gate FAILED:\n  {}", bad.join("\n  "));
         return Ok(1);

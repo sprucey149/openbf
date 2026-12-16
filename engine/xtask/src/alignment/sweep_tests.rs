@@ -1,18 +1,16 @@
-//! Ports of scripts/tests/test_render_alignment_probe.py and
-//! test_render_alignment_sweep.py, one test per Python case.
-//! Python used a duck-typed FlatContact (three points on y=0, distance |y|).
-//! LayerContact is concrete here, so FlatContact is a 2x2 m y=0 collision mesh:
-//! its samples lie on y=0 inside the tested planes, distance |y| above it.
+//! Alignment probe, scene-composition sweep, and regression gate tests.
 
-use crate::alignment::port_fixtures::{glb, pj, s, TempDir};
+use crate::alignment::port_fixtures::{glb, s_val, val, TempDir};
 use crate::alignment::probe::{measure_layer, LayerContact};
 use crate::alignment::scene::Scene;
 use crate::alignment::surface::Surface;
 use crate::alignment::sweep::{
     local_witnesses, CollisionItem, Collisions, ProviderItem, Providers, Terrain,
 };
-use crate::alignment::sweep_gate::{gate_problems, GATE_SLACK_M};
-use crate::version::py_json::PyJson;
+use crate::alignment::sweep_gate::{
+    default_gate_known, default_gate_unmeasured, gate_problems, GATE_CEILING_M, GATE_SLACK_M,
+};
+use crate::json::value::Value;
 use std::collections::HashMap;
 use std::fs;
 use std::sync::Arc;
@@ -42,9 +40,8 @@ fn close(a: f64, b: f64) -> bool {
     (a - b).abs() < 5e-8
 }
 
-// test_uses_ps2_residual_instead_of_zero
 #[test]
-fn uses_ps2_residual_instead_of_zero() {
+fn probe_measure_layer_residuals_offender_and_missing_art() {
     let (result, _) = measure_layer(
         &flat_contact(),
         Some(&plane(1.0)),
@@ -53,18 +50,10 @@ fn uses_ps2_residual_instead_of_zero() {
         32,
     )
     .unwrap();
-    assert_eq!(s(&result, "status"), "sample_clear");
-    let extra = result
-        .get("worst")
-        .and_then(|w| w.get("extra_gap_m"))
-        .and_then(PyJson::as_f64)
-        .unwrap();
+    assert_eq!(result.status(), "sample_clear");
+    let extra = result.worst_extra_gap_m().unwrap();
     assert!(close(extra, 0.005), "{extra}");
-}
 
-// test_metres_of_missing_wall_fail
-#[test]
-fn metres_of_missing_wall_fail() {
     let (result, _) = measure_layer(
         &flat_contact(),
         Some(&plane(1.0)),
@@ -73,19 +62,11 @@ fn metres_of_missing_wall_fail() {
         32,
     )
     .unwrap();
-    assert_eq!(s(&result, "status"), "offender");
-    let extra = result
-        .get("worst")
-        .and_then(|w| w.get("extra_gap_m"))
-        .and_then(PyJson::as_f64)
-        .unwrap();
+    assert_eq!(result.status(), "offender");
+    let extra = result.worst_extra_gap_m().unwrap();
     assert!(close(extra, 2.0), "{extra}");
-    assert!(result.get("samples").and_then(PyJson::as_i64).unwrap() > 0);
-}
+    assert!(result.samples() > 0);
 
-// test_missing_guaranteed_art_stays_unknown
-#[test]
-fn missing_guaranteed_art_stays_unknown() {
     let (result, _) = measure_layer(
         &flat_contact(),
         Some(&plane(0.0)),
@@ -94,12 +75,9 @@ fn missing_guaranteed_art_stays_unknown() {
         32,
     )
     .unwrap();
-    assert_eq!(s(&result, "status"), "unknown");
+    assert_eq!(result.status(), "unknown");
 }
 
-// test_layers_do_not_borrow_each_others_bodies
-// Python stubbed the scene; this writes a one-instance bake with the same
-// prims and class collision list and loads it.
 #[test]
 fn layers_do_not_borrow_each_others_bodies() {
     let tmp = TempDir::new("layers");
@@ -149,15 +127,15 @@ fn layers_do_not_borrow_each_others_bodies() {
             .unwrap()
             .primitives
             .iter()
-            .map(|p| s(p, "name"))
+            .map(|p| s_val(p, "name"))
             .collect()
     };
     assert_eq!(names("soldier"), vec!["foot"]);
     assert_eq!(names("ordnance"), vec!["bolt"]);
 }
 
-fn placed(x: f64) -> PyJson {
-    pj(&format!(
+fn placed(x: f64) -> Value {
+    val(&format!(
         r#"{{"rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],"translation":[{x:?},0.0,0.0]}}"#
     ))
 }
@@ -192,51 +170,37 @@ fn no_terrain(surface: Option<Arc<Surface>>) -> Terrain {
     }
 }
 
-// test_neighbour_covers_a_local_gap
 #[test]
-fn neighbour_covers_a_local_gap() {
+fn scene_provider_composition_terrain_and_layer_isolation() {
+    // Neighbour covers a local gap.
     let t = no_terrain(None);
     let ps2 = providers(&[(0.0, plane(0.0)), (1.0, plane_at(0.0, 3.0, 0.0))], &t);
     let source = providers(&[(0.0, plane(2.0)), (1.0, plane_at(0.0, 3.0, 0.0))], &t);
     assert!(close(source.nearest([0.0; 3], 0, true, None).0, 0.0));
     assert!(close(ps2.nearest([0.0; 3], 0, true, None).0, 0.0));
-}
 
-// test_uncovered_gap_survives_composition
-#[test]
-fn uncovered_gap_survives_composition() {
-    let t = no_terrain(None);
+    // Uncovered gap survives composition.
     let ps2 = providers(&[(0.0, plane(0.0)), (20.0, plane(0.0))], &t);
     let source = providers(&[(0.0, plane(2.0)), (20.0, plane(0.0))], &t);
     let (gap, by) = source.nearest([0.0; 3], 0, true, None);
     assert!(close(gap - ps2.nearest([0.0; 3], 0, true, None).0, 2.0));
     assert_eq!(by, "g0");
-}
 
-// test_terrain_draw_counts_as_cover
-#[test]
-fn terrain_draw_counts_as_cover() {
-    let t = no_terrain(Some(plane_at(0.0, 50.0, 0.0)));
-    let source = providers(&[(0.0, plane(2.0))], &t);
+    // Terrain draw counts as cover.
+    let terr = no_terrain(Some(plane_at(0.0, 50.0, 0.0)));
+    let source = providers(&[(0.0, plane(2.0))], &terr);
     assert_eq!(
         source.nearest([0.0; 3], 0, true, None),
         (0.0, "terrain".to_string())
     );
-}
 
-// test_other_mode_layers_never_cover
-#[test]
-fn other_mode_layers_never_cover() {
-    let t = no_terrain(None);
+    // Other mode layers never cover.
     let mut p = providers(&[(0.0, plane(2.0)), (0.0, plane(0.0))], &t);
     p.items[1].identity = (2, 0);
     assert!(close(p.nearest([0.0; 3], 1, true, None).0, 2.0));
     assert!(close(p.nearest([0.0; 3], 2, true, None).0, 0.0));
-}
 
-// test_ps2_residual_is_the_baseline
-#[test]
-fn ps2_residual_is_the_baseline() {
+    // PS2 residual is the baseline and reverse uses whole-scene collision.
     let all = local_witnesses(
         &flat_contact(),
         &plane(1.0),
@@ -255,12 +219,8 @@ fn ps2_residual_is_the_baseline() {
         .iter()
         .filter(|w| w.direction == "reverse")
         .all(|w| w.opaque));
-}
 
-// test_reverse_uses_the_whole_scene_collision
-#[test]
-fn reverse_uses_the_whole_scene_collision() {
-    let t = no_terrain(Some(plane_at(-5.0, 50.0, 0.0)));
+    let terr_low = no_terrain(Some(plane_at(-5.0, 50.0, 0.0)));
     let c = Collisions {
         items: vec![CollisionItem {
             identity: (0, 0),
@@ -269,7 +229,7 @@ fn reverse_uses_the_whole_scene_collision() {
             box_: [-2.0, 0.0, -2.0, 2.0, 0.0, 2.0],
             geometry: "g".into(),
         }],
-        terrain: &t,
+        terrain: &terr_low,
     };
     assert!(close(c.nearest([0.0, 3.0, 0.0], 0).0, 3.0));
     assert_eq!(c.nearest([0.0, -4.0, 0.0], 0), (1.0, "terrain".to_string()));
@@ -281,7 +241,7 @@ fn key(a: &str, b: &str, c: &str) -> (String, String, String) {
     (a.into(), b.into(), c.into())
 }
 
-fn gate(report: &PyJson, known: &Known) -> Vec<String> {
+fn gate(report: &Value, known: &Known) -> Vec<String> {
     gate_problems(report, 0.25, known, &HashMap::new(), GATE_SLACK_M)
 }
 
@@ -291,16 +251,22 @@ fn witness(geometry: &str, extra: f64, playable: bool) -> String {
     )
 }
 
-fn report(source: &str, map: &str, witnesses: &[String]) -> PyJson {
-    pj(&format!(
+fn state_witness(geometry: &str, state: &str, extra: f64) -> String {
+    format!(
+        r#"{{"geometry":"{geometry}","state":"{state}","scene_extra_m":{extra:?},"in_playable_boundary":true,"below_all_ps2_terrain":false,"world":[0,0,0]}}"#
+    )
+}
+
+fn report(source: &str, map: &str, witnesses: &[String]) -> Value {
+    val(&format!(
         r#"{{"maps":[{{"source":"{source}","map":"{map}","objects":{{"witnesses":[{}],"unknown":[]}},"terrain":{{"worst_excess_m":0.0}}}}]}}"#,
         witnesses.join(",")
     ))
 }
 
-// test_gate_reports_only_unlisted_offenders_above_the_ceiling
 #[test]
-fn gate_reports_only_unlisted_offenders_above_the_ceiling() {
+fn gate_ceiling_known_slack_near_limits_and_unmeasured() {
+    // Only unlisted offenders above ceiling fail.
     let r = report(
         "xbox",
         "bf2_pol1",
@@ -315,78 +281,51 @@ fn gate_reports_only_unlisted_offenders_above_the_ceiling() {
     let problems = gate(&r, &known);
     assert_eq!(problems.len(), 1);
     assert!(problems[0].contains(" a "), "{problems:?}");
-}
 
-// test_gate_fails_a_listed_offender_that_grew
-#[test]
-fn gate_fails_a_listed_offender_that_grew() {
-    let known: Known = [(key("xbox", "bf2_pol1", "k"), (0.9, "listed".into()))].into();
-    assert!(gate(
-        &report("xbox", "bf2_pol1", &[witness("k", 0.94, true)]),
-        &known
-    )
-    .is_empty());
-    let problems = gate(
-        &report("xbox", "bf2_pol1", &[witness("k", 3.0, true)]),
-        &known,
-    );
+    // Listed offender that grew past slack fails.
+    assert!(gate(&report("xbox", "bf2_pol1", &[witness("k", 0.94, true)]), &known).is_empty());
+    let problems = gate(&report("xbox", "bf2_pol1", &[witness("k", 3.0, true)]), &known);
     assert_eq!(problems.len(), 1);
     assert!(
         problems[0].contains("past its listed 0.900 m"),
         "{problems:?}"
     );
-}
 
-fn state_witness(geometry: &str, state: &str, extra: f64) -> String {
-    format!(
-        r#"{{"geometry":"{geometry}","state":"{state}","scene_extra_m":{extra:?},"in_playable_boundary":true,"below_all_ps2_terrain":false,"world":[0,0,0]}}"#
-    )
-}
-
-// test_near_repair_limit_cannot_hide_below_the_general_ceiling
-#[test]
-fn near_repair_limit_cannot_hide_below_the_general_ceiling() {
-    // A broad known exception must not mask a repaired near model either.
-    let known: Known = [(
+    // Near repair limit cannot hide below general ceiling.
+    let near_known: Known = [(
         key("xbox", "bf2_fel1", "fel1_bldg_bladder"),
         (1.0, "distant model".into()),
     )]
     .into();
-    let r = |state: &str, extra: f64| {
+    let nr = |state: &str, extra: f64| {
         report(
             "xbox",
             "bf2_fel1",
             &[state_witness("fel1_bldg_bladder", state, extra)],
         )
     };
-    assert_eq!(gate(&r("model", 0.20), &known).len(), 1);
-    assert!(gate(&r("model", 0.14), &known).is_empty());
-    assert!(gate(&r("lowd", 0.20), &known).is_empty());
-}
+    assert_eq!(gate(&nr("model", 0.20), &near_known).len(), 1);
+    assert!(gate(&nr("model", 0.14), &near_known).is_empty());
+    assert!(gate(&nr("lowd", 0.20), &near_known).is_empty());
 
-// test_new_maps_allow_only_five_mm_growth_of_an_outstanding_row
-#[test]
-fn new_maps_allow_only_five_mm_growth_of_an_outstanding_row() {
-    let known: Known = [(
+    // New maps allow only 5 mm growth of an outstanding row.
+    let rhn_known: Known = [(
         key("xbox", "bf1_rhn2", "remaining"),
         (0.5, "outstanding".into()),
     )]
     .into();
-    let r = |extra: f64| {
+    let rr = |extra: f64| {
         report(
             "xbox",
             "bf1_rhn2",
             &[state_witness("remaining", "model", extra)],
         )
     };
-    assert!(gate(&r(0.504), &known).is_empty());
-    assert_eq!(gate(&r(0.506), &known).len(), 1);
-}
+    assert!(gate(&rr(0.504), &rhn_known).is_empty());
+    assert_eq!(gate(&rr(0.506), &rhn_known).len(), 1);
 
-// test_gate_fails_an_unlisted_unmeasured_placement
-#[test]
-fn gate_fails_an_unlisted_unmeasured_placement() {
-    let r = pj(
+    // Unlisted unmeasured placement or provider drawing fails.
+    let r = val(
         r#"{"maps":[{"source":"pc1","map":"bf1_bes2","objects":{"witnesses":[],"unknown":[
         {"identity":[0,1],"name":"listed","reason":"source placement differs from PS2"},
         {"identity":[0,2],"name":"new","reason":"source placement differs from PS2"}],
@@ -399,11 +338,29 @@ fn gate_fails_an_unlisted_unmeasured_placement() {
     assert_eq!(problems.len(), 2, "{problems:?}");
     assert!(problems[0].contains("placement new"));
     assert!(problems[1].contains("source drawing drawn"));
+
+    // Default gate tables allow known bes2_bldg_mall and flag unlisted_wall.
+    let def_known = default_gate_known();
+    let def_unm = default_gate_unmeasured();
+    let sweep_rep = val(r#"{"maps":[{"source":"xbox","map":"bf1_bes2","objects":{"witnesses":[
+        {"geometry":"bes2_bldg_mall","state":"model","scene_extra_m":0.45,
+         "in_playable_boundary":true,"below_all_ps2_terrain":false,"instant_action":true,"world":[1.0,2.0,3.0]},
+        {"geometry":"unlisted_wall","state":"model","scene_extra_m":0.50,
+         "in_playable_boundary":true,"below_all_ps2_terrain":false,"instant_action":true,"world":[4.0,5.0,6.0]}
+    ]},"terrain":{"worst_excess_m":0.0}}]}"#);
+    let probs = gate_problems(&sweep_rep, GATE_CEILING_M, &def_known, &def_unm, GATE_SLACK_M);
+    assert_eq!(probs.len(), 1);
+    assert!(probs[0].contains("unlisted_wall"));
+    assert!(gate_problems(
+        &val(r#"{"maps":[]}"#),
+        GATE_CEILING_M,
+        &HashMap::new(),
+        &HashMap::new(),
+        GATE_SLACK_M,
+    )
+    .is_empty());
 }
 
-// test_gate_maps_have_no_new_scene_offender
-// Opt-in like Python: runs only when OPENBF_ALIGNMENT_REFERENCE and
-// OPENBF_ALIGNMENT_CASES (space-separated NAME=DIR) name real gate-map bakes.
 #[test]
 fn gate_maps_have_no_new_scene_offender() {
     let (Ok(reference), Ok(cases)) = (
@@ -433,13 +390,13 @@ fn gate_maps_have_no_new_scene_offender() {
         args.push(case.into());
     }
     assert_eq!(crate::alignment::sweep_gate::run_sweep(args).unwrap(), 0);
-    let report = PyJson::parse(&fs::read_to_string(&out).unwrap()).unwrap();
+    let report = Value::parse(&fs::read_to_string(&out).unwrap()).unwrap();
     let mut maps: Vec<String> = report
         .get("maps")
-        .and_then(PyJson::as_arr)
+        .and_then(Value::as_arr)
         .unwrap()
         .iter()
-        .map(|r| s(r, "map"))
+        .map(|r| s_val(r, "map"))
         .collect();
     maps.sort();
     maps.dedup();

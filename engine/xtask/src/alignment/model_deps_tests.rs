@@ -1,25 +1,37 @@
-//! Ports of scripts/tests/test_render_model_dependencies.py, one test per Python case.
+//! Tests for world model render dependency proofs and validator.
 
 use crate::alignment::model_deps::{
-    dependency_problems, model_dependencies, model_descriptor, DrawSceneCache, DrawSceneContext,
-    DANGLING,
+    dependency_problems_val, model_dependencies_typed, model_descriptor_typed, DrawSceneCache,
+    DrawSceneContext, ModelDepReceipt, DANGLING,
 };
-use crate::alignment::port_fixtures::{
-    arr_mut, glb as textured_glb, ktx, ktx_default, pj, s, TempDir,
-};
+use crate::alignment::port_fixtures::{glb as textured_glb, ktx, ktx_default, TempDir};
 use crate::alignment::scene_tests::{cglb, edit_glb};
-use crate::version::py_json::PyJson;
+use crate::alignment::terrain_deps::to_value;
+use crate::json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// The SimpleNamespace scene of ModelDependencyTests.setUp.
+fn jv(text: &str) -> Value {
+    Value::parse(text).unwrap()
+}
+
+fn val_set(obj: &mut Value, key: &str, val: Value) {
+    if let Value::Obj(entries) = obj {
+        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == key) {
+            *slot = val;
+        } else {
+            entries.push((key.to_string(), val));
+        }
+    }
+}
+
 #[derive(Clone)]
-pub(crate) struct Stub {
-    pub assets: PathBuf,
-    pub folder: PathBuf,
-    pub doc: PyJson,
-    pub reference_art: bool,
-    pub cache: DrawSceneCache,
+struct Stub {
+    assets: PathBuf,
+    folder: PathBuf,
+    doc: Value,
+    reference_art: bool,
+    cache: DrawSceneCache,
 }
 
 impl DrawSceneContext for Stub {
@@ -29,8 +41,8 @@ impl DrawSceneContext for Stub {
     fn folder(&self) -> &Path {
         &self.folder
     }
-    fn doc(&self) -> &PyJson {
-        &self.doc
+    fn doc_value(&self) -> Value {
+        self.doc.clone()
     }
     fn reference_art(&self) -> bool {
         self.reference_art
@@ -38,19 +50,19 @@ impl DrawSceneContext for Stub {
     fn draw_cache_mut(&mut self) -> &mut DrawSceneCache {
         &mut self.cache
     }
-    fn world_instance_consumers(&self, _expected: &Path) -> Vec<PyJson> {
+    fn world_instance_consumers_val(&self, _expected: &Path) -> Vec<Value> {
         Vec::new()
     }
 }
 
-pub(crate) struct Md {
+struct Md {
     _tmp: TempDir,
-    pub a: Stub,
-    pub b: Stub,
+    a: Stub,
+    b: Stub,
 }
 
 impl Md {
-    pub fn new() -> Self {
+    fn new() -> Self {
         let tmp = TempDir::new("model_deps");
         let mut scenes = Vec::new();
         for (name, reference) in [("ref", true), ("src", false)] {
@@ -72,7 +84,7 @@ impl Md {
             scenes.push(Stub {
                 assets: root,
                 folder,
-                doc: pj(r#"{"source_game":"bf1","models":["m"],"textures":["noicon"]}"#),
+                doc: jv(r#"{"source_game":"bf1","models":["m"],"textures":["noicon"]}"#),
                 reference_art: reference,
                 cache: DrawSceneCache::default(),
             });
@@ -86,14 +98,14 @@ impl Md {
         stub.folder.join("models/m.glb")
     }
 
-    fn try_check(&mut self) -> anyhow::Result<PyJson> {
+    fn try_check(&mut self) -> anyhow::Result<ModelDepReceipt> {
         let (pa, pb) = (Self::m(&self.a), Self::m(&self.b));
-        model_dependencies(&mut self.a, &mut self.b, &[pa], &[pb])
+        model_dependencies_typed(&mut self.a, &mut self.b, &[pa], &[pb])
     }
 
-    fn check(&mut self) -> PyJson {
+    fn check(&mut self) -> ModelDepReceipt {
         let r = self.try_check().unwrap();
-        assert_eq!(dependency_problems(&r), Vec::<String>::new());
+        assert_eq!(dependency_problems_val(&to_value(&r)), Vec::<String>::new());
         r
     }
 
@@ -105,7 +117,6 @@ impl Md {
         }
     }
 
-    /// add_common_bad_uv: a loadable common model with one NaN texture coordinate.
     fn add_common_bad_uv(&self) -> PathBuf {
         let common = self.b.assets.join("common_bf1");
         fs::create_dir_all(common.join("models")).unwrap();
@@ -130,45 +141,47 @@ impl Md {
     }
 }
 
-fn source0(r: &PyJson) -> &PyJson {
-    &r.get("source").and_then(PyJson::as_arr).unwrap()[0]
-}
-
-fn record0(r: &PyJson) -> &PyJson {
-    &source0(r).get("records").and_then(PyJson::as_arr).unwrap()[0]
-}
-
-fn flag(v: &PyJson, key: &str) -> Option<bool> {
-    v.get(key).and_then(PyJson::as_bool)
-}
-
-fn err_text(r: anyhow::Result<PyJson>) -> String {
-    r.unwrap_err().to_string()
-}
-
-// test_opaque_loaded_file_removed_from_registry_cannot_pass
 #[test]
-fn opaque_loaded_file_removed_from_registry_cannot_pass() {
+fn registry_skip_unregistered_gray_and_lowrez_routes() {
     let mut t = Md::new();
-    t.b.doc.set("textures", pj("[]")); // File still exists. Actual renderer skips noicon.
+    val_set(&mut t.b.doc, "textures", jv("[]"));
     let r = t.check();
-    assert_eq!(s(&r, "status"), "unmeasured");
-    assert_eq!(s(record0(&r), "route"), "dangling_skip");
-    assert_eq!(flag(source0(&r), "borrow_opaque"), Some(false));
-}
+    assert_eq!(r.status, "unmeasured");
+    assert_eq!(r.source[0].records[0].route, "dangling_skip");
+    assert!(!r.source[0].borrow_opaque);
 
-// test_unregistered_model_file_cannot_supply_a_surface
-#[test]
-fn unregistered_model_file_cannot_supply_a_surface() {
     let mut t = Md::new();
-    t.b.doc.set("models", pj("[]"));
-    let err = err_text(t.try_check());
+    val_set(&mut t.b.doc, "models", jv("[]"));
+    let err = t.try_check().unwrap_err().to_string();
     assert!(err.contains("not the model loaded"), "{err}");
+
+    let mut t = Md::new();
+    val_set(&mut t.b.doc, "textures", jv("[]"));
+    edit_glb(&Md::m(&t.b), |doc| {
+        doc["materials"][0]["name"] = serde_json::json!("real_missing")
+    });
+    let r = t.check();
+    assert_eq!(r.status, "pass");
+    assert_eq!(r.source[0].records[0].route, "lookup_failed_gray");
+    assert!(r.source[0].borrow_opaque);
+
+    let mut t = Md::new();
+    edit_glb(&Md::m(&t.b), |doc| {
+        doc["materials"][0]["name"] = serde_json::json!("noicon_lowrez")
+    });
+    assert_eq!(t.check().status, "pass");
+
+    let mut t = Md::new();
+    val_set(&mut t.a.doc, "textures", jv("[]"));
+    val_set(&mut t.b.doc, "textures", jv("[]"));
+    let r = t.check();
+    assert_eq!(r.status, "pass");
+    assert!(!r.source[0].all_surfaces_covered);
+    assert!(!r.source[0].borrow_opaque);
 }
 
-// test_rgb_only_texture_change_preserves_nonuniform_alpha_cutout
 #[test]
-fn rgb_only_texture_change_preserves_nonuniform_alpha_cutout() {
+fn mask_alpha_rgb_mip_and_tier2_baseline_rules() {
     let mut t = Md::new();
     t.mode("MASK");
     for (stub, rgb) in [(&t.a, 8), (&t.b, 240)] {
@@ -179,13 +192,9 @@ fn rgb_only_texture_change_preserves_nonuniform_alpha_cutout() {
         .unwrap();
     }
     let r = t.check();
-    assert_eq!(s(&r, "status"), "pass");
-    assert_eq!(flag(source0(&r), "borrow_opaque"), Some(false));
-}
+    assert_eq!(r.status, "pass");
+    assert!(!r.source[0].borrow_opaque);
 
-// test_changed_alpha_or_last_mip_prevents_a_coverage_pass
-#[test]
-fn changed_alpha_or_last_mip_prevents_a_coverage_pass() {
     let mut t = Md::new();
     t.mode("MASK");
     fs::write(
@@ -193,12 +202,8 @@ fn changed_alpha_or_last_mip_prevents_a_coverage_pass() {
         ktx([255; 4], 0, 64),
     )
     .unwrap();
-    assert_eq!(s(&t.check(), "status"), "unmeasured");
-}
+    assert_eq!(t.check().status, "unmeasured");
 
-// test_fully_covered_mask_ignores_texture_rgb_and_size
-#[test]
-fn fully_covered_mask_ignores_texture_rgb_and_size() {
     let mut t = Md::new();
     t.mode("MASK");
     fs::write(
@@ -206,16 +211,10 @@ fn fully_covered_mask_ignores_texture_rgb_and_size() {
         ktx([255; 4], 255, 254),
     )
     .unwrap();
-    assert_eq!(s(&t.check(), "status"), "pass");
-    assert_eq!(
-        flag(source0(&t.check()), "all_surfaces_covered"),
-        Some(true)
-    );
-}
+    let r = t.check();
+    assert_eq!(r.status, "pass");
+    assert!(r.source[0].all_surfaces_covered);
 
-// test_reference_never_uses_enhanced_alpha_as_baseline
-#[test]
-fn reference_never_uses_enhanced_alpha_as_baseline() {
     let mut t = Md::new();
     t.mode("MASK");
     fs::write(
@@ -227,109 +226,56 @@ fn reference_never_uses_enhanced_alpha_as_baseline() {
     source.reference_art = false;
     source.cache = DrawSceneCache::default();
     let m = Md::m(&t.a);
-    let r = model_dependencies(
+    let r = model_dependencies_typed(
         &mut t.a,
         &mut source,
         std::slice::from_ref(&m),
         std::slice::from_ref(&m),
     )
     .unwrap();
-    assert_eq!(s(&r, "status"), "unmeasured");
+    assert_eq!(r.status, "unmeasured");
 }
 
-// test_named_unloaded_material_is_drawn_gray_unless_census_skips
-#[test]
-fn named_unloaded_material_is_drawn_gray_unless_census_skips() {
-    let mut t = Md::new();
-    t.b.doc.set("textures", pj("[]"));
-    edit_glb(&Md::m(&t.b), |doc| {
-        doc["materials"][0]["name"] = serde_json::json!("real_missing")
-    });
-    let r = t.check();
-    assert_eq!(s(&r, "status"), "pass");
-    assert_eq!(s(record0(&r), "route"), "lookup_failed_gray");
-    assert_eq!(flag(source0(&r), "borrow_opaque"), Some(true));
-}
-
-// test_lowrez_lookup_uses_registered_full_sheet
-#[test]
-fn lowrez_lookup_uses_registered_full_sheet() {
-    let mut t = Md::new();
-    edit_glb(&Md::m(&t.b), |doc| {
-        doc["materials"][0]["name"] = serde_json::json!("noicon_lowrez")
-    });
-    assert_eq!(s(&t.check(), "status"), "pass");
-}
-
-// test_same_skip_is_baseline_identity_but_never_borrowed
-#[test]
-fn same_skip_is_baseline_identity_but_never_borrowed() {
-    let mut t = Md::new();
-    t.a.doc.set("textures", pj("[]"));
-    t.b.doc.set("textures", pj("[]"));
-    let r = t.check();
-    assert_eq!(s(&r, "status"), "pass");
-    assert_eq!(flag(source0(&r), "all_surfaces_covered"), Some(false));
-    assert_eq!(flag(source0(&r), "borrow_opaque"), Some(false));
-}
-
-// test_receipt_cannot_drop_tier_or_forge_coverage
 #[test]
 fn receipt_cannot_drop_tier_or_forge_coverage() {
     let mut t = Md::new();
     let mut r = t.check();
-    arr_mut(&mut arr_mut(&mut r, &["source"])[0], &["records"]).pop();
-    assert!(!dependency_problems(&r).is_empty());
+    r.source[0].records.pop();
+    assert!(!dependency_problems_val(&to_value(&r)).is_empty());
+
     let mut r = t.check();
-    arr_mut(&mut arr_mut(&mut r, &["source"])[0], &["records"])[0]
-        .set("coverage", PyJson::Str("absent".into()));
-    assert!(!dependency_problems(&r).is_empty());
+    r.source[0].records[0].coverage = "absent".into();
+    assert!(!dependency_problems_val(&to_value(&r)).is_empty());
 }
 
-// test_loadable_unrelated_nan_uv_does_not_invent_a_common_abort
 #[test]
-fn loadable_unrelated_nan_uv_does_not_invent_a_common_abort() {
+fn common_nan_uv_and_strict_metadata_guards() {
     let mut t = Md::new();
-    t.add_common_bad_uv();
+    let bad_path = t.add_common_bad_uv();
     let row = t.check();
-    assert_eq!(s(&row, "status"), "pass");
-    let notes = source0(&row)
-        .get("model_load_notes")
-        .and_then(|n| n.get("ps2"))
-        .and_then(PyJson::as_arr)
+    assert_eq!(row.status, "pass");
+    let notes = row.source[0]
+        .model_load_notes
+        .get("ps2")
+        .and_then(Value::as_arr)
         .unwrap();
     assert_eq!(notes.len(), 1);
-    assert_eq!(
-        notes[0].get("nonfinite_uv_rows").and_then(PyJson::as_i64),
-        Some(1)
-    );
-    assert_eq!(notes[0].get("world_instance_ids"), Some(&pj("[]")));
-}
+    assert_eq!(notes[0].get("nonfinite_uv_rows").and_then(Value::as_i64), Some(1));
+    assert_eq!(notes[0].get("world_instance_ids"), Some(&jv("[]")));
 
-// test_actually_selected_nan_uv_model_still_fails_its_own_draw_receipt
-#[test]
-fn actually_selected_nan_uv_model_still_fails_its_own_draw_receipt() {
-    let mut t = Md::new();
-    let path = t.add_common_bad_uv();
-    let err = model_descriptor(&path, &mut t.b).unwrap_err().to_string();
+    let err = model_descriptor_typed(&bad_path, &mut t.b)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("texture coordinates"), "{err}");
-}
 
-// test_invalid_common_render_grid_cannot_supply_phantom_common_textures
-#[test]
-fn invalid_common_render_grid_cannot_supply_phantom_common_textures() {
     let mut t = Md::new();
     let path = t.add_common_bad_uv();
     edit_glb(&path, |doc| {
         doc["meshes"][0]["extras"] = serde_json::json!({"render_grid_offset": -1})
     });
-    let err = err_text(t.try_check());
+    let err = t.try_check().unwrap_err().to_string();
     assert!(err.contains("uncertified"), "{err}");
-}
 
-// test_actual_common_abort_cannot_supply_an_opaque_noicon_binding
-#[test]
-fn actual_common_abort_cannot_supply_an_opaque_noicon_binding() {
     let mut t = Md::new();
     let common = t.b.assets.join("common_bf1");
     fs::create_dir_all(common.join("models")).unwrap();
@@ -346,22 +292,15 @@ fn actual_common_abort_cannot_supply_an_opaque_noicon_binding() {
         &[0, 1, 2],
         None,
     );
-    edit_glb(
-        &grid,
-        |doc| {
-            doc["meshes"][0]["extras"] =
-                serde_json::json!({"render_grid_offset": -1, "render_grid_size": 2})
-        },
-    );
+    edit_glb(&grid, |doc| {
+        doc["meshes"][0]["extras"] =
+            serde_json::json!({"render_grid_offset": -1, "render_grid_size": 2})
+    });
     fs::write(common.join("textures/noicon.ktx2"), ktx_default()).unwrap();
-    t.b.doc.set("textures", pj("[]"));
-    let err = err_text(t.try_check());
+    val_set(&mut t.b.doc, "textures", jv("[]"));
+    let err = t.try_check().unwrap_err().to_string();
     assert!(err.contains("uncertified"), "{err}");
-}
 
-// test_unused_common_contact_metadata_must_still_be_a_strict_bool
-#[test]
-fn unused_common_contact_metadata_must_still_be_a_strict_bool() {
     let mut t = Md::new();
     for value in [serde_json::json!("true"), serde_json::Value::Null] {
         let path = if t.b.assets.join("common_bf1").exists() {
@@ -373,12 +312,11 @@ fn unused_common_contact_metadata_must_still_be_a_strict_bool() {
             doc["meshes"][0]["extras"] = serde_json::json!({ "contact_surface": value })
         });
         t.b.cache = DrawSceneCache::default();
-        let err = err_text(t.try_check());
+        let err = t.try_check().unwrap_err().to_string();
         assert!(err.contains("uncertified"), "{err}");
     }
 }
 
-// test_census_route_matches_actual_renderer_list
 #[test]
 fn census_route_matches_actual_renderer_list() {
     let text =
@@ -391,4 +329,76 @@ fn census_route_matches_actual_renderer_list() {
     let block = block.split_once("];").unwrap().0;
     let names: Vec<&str> = block.split('"').skip(1).step_by(2).collect();
     assert_eq!(names, DANGLING);
+}
+
+#[test]
+fn route_and_coverage_classification() {
+    use crate::alignment::model_deps::{coverage, route};
+    assert_eq!(route("foo", true), "textured");
+    assert_eq!(route("", false), "disc_untextured_skip");
+    assert_eq!(route("noicon", false), "dangling_skip");
+    assert_eq!(route("missing", false), "lookup_failed_gray");
+    assert_eq!(
+        coverage("OPAQUE", "lit", 255, 255, Some((0, 0)), "textured"),
+        "full"
+    );
+    assert_eq!(
+        coverage("MASK", "lit", 255, 255, Some((255, 255)), "textured"),
+        "full"
+    );
+    assert_eq!(
+        coverage("MASK", "lit", 255, 255, Some((0, 0)), "textured"),
+        "absent"
+    );
+    assert_eq!(
+        coverage("BLEND", "glow", 255, 255, Some((0, 0)), "textured"),
+        "full"
+    );
+}
+
+// Restored from commit2_tests.rs (dropped in 057b4c46c).
+#[test]
+fn model_dependencies_receipt_passes_on_identical_scenes() {
+    use crate::alignment::port_fixtures::{write_raw_glb, write_rgba_ktx2};
+    let tmp = TempDir::new("mdeps_c2");
+    let dir = tmp.0.clone();
+    let map_dir = dir.join("m1");
+    fs::create_dir_all(map_dir.join("models")).unwrap();
+    fs::create_dir_all(map_dir.join("textures")).unwrap();
+    fs::create_dir_all(dir.join("common_bf1")).unwrap();
+    fs::write(
+        dir.join("common_bf1/common.ron"),
+        "(models: [], textures: [])",
+    )
+    .unwrap();
+    write_rgba_ktx2(&map_dir.join("textures/wall.ktx2"), 2, 2, 128, 255);
+    let glb_path = map_dir.join("models/box.glb");
+    write_raw_glb(
+        &glb_path,
+        &[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+        &[0, 1, 2],
+        "wall",
+        "OPAQUE",
+    );
+    let doc = jv(r#"{"source_game":"bf1","models":["box"],"textures":["wall"]}"#);
+    let mut ref_scene = Stub {
+        assets: dir.clone(),
+        folder: map_dir.clone(),
+        doc: doc.clone(),
+        reference_art: true,
+        cache: DrawSceneCache::default(),
+    };
+    let mut src_scene = Stub {
+        reference_art: false,
+        ..ref_scene.clone()
+    };
+    let receipt = model_dependencies_typed(
+        &mut ref_scene,
+        &mut src_scene,
+        std::slice::from_ref(&glb_path),
+        std::slice::from_ref(&glb_path),
+    )
+    .unwrap();
+    assert_eq!(receipt.status, "pass");
+    assert!(dependency_problems_val(&to_value(&receipt)).is_empty());
 }

@@ -2,12 +2,11 @@
 //! (ported from scripts/tests/test_fdiff.py and scripts/tests/test_round_goldens.py).
 
 use super::fdiff::{run_with_writers, schema_for, ENCODING, GROUPS};
-use super::one_player_gate::{check_against, dumps_indent1_sorted};
+use super::one_player_gate::check_against;
 use super::round_goldens::{
     check_one, first_moved, goldens, judge, make_space_inputs, missing_text, parse_ground,
     parse_pins_toml, parse_space, Golden, PinEntry, RunConfig, RunSample, SPACE_CHECKPOINTS,
 };
-use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -546,7 +545,12 @@ fn round_goldens_parsing_missing_verdicts_and_order() {
 
     let pins_path = crate::util::repo_root().join("engine/artifacts/loop/round_goldens.toml");
     if pins_path.exists() {
-        let parsed = parse_pins_toml(&std::fs::read_to_string(&pins_path).unwrap()).unwrap();
+        let text = std::fs::read_to_string(&pins_path).unwrap();
+        // The line parser skips stray prose; a real TOML reader must accept the file too.
+        if let Err(e) = text.parse::<toml_edit::DocumentMut>() {
+            panic!("round_goldens.toml is not valid TOML: {e}");
+        }
+        let parsed = parse_pins_toml(&text).unwrap();
         assert!(parsed.pins.contains_key("tat1_easy"));
         assert!(parsed.pins.contains_key("bf2_kas2_ctf"));
     }
@@ -554,21 +558,38 @@ fn round_goldens_parsing_missing_verdicts_and_order() {
 
 #[test]
 fn one_player_gate_json_roundtrip_and_checks() {
+    use crate::json::{self, Style, Value as JVal};
+    use std::collections::BTreeMap;
+
     let golden_path =
         crate::util::repo_root().join("engine/crates/game/tests/data/one_player_gate.json");
     let raw = std::fs::read_to_string(&golden_path).unwrap();
-    let parsed: Value = serde_json::from_str(&raw).unwrap();
-    assert_eq!(dumps_indent1_sorted(&parsed), raw);
-    let want = parsed.as_object().unwrap();
-    assert!(check_against(want, want).is_empty());
+    let parsed = JVal::parse(&raw).unwrap();
+    let want: BTreeMap<String, JVal> = parsed.as_obj().unwrap().iter().cloned().collect();
+    assert_eq!(
+        json::to_string(&want, Style::indent(1).sorted()).unwrap() + "\n",
+        raw
+    );
+    assert!(check_against(&want, &want).is_empty());
 
     let mut broken = want.clone();
-    broken["bf1_hot1:con"]["player_deaths"] = json!(0);
-    let errs = check_against(&broken, want);
+    broken
+        .get_mut("bf1_hot1:con")
+        .unwrap()
+        .set("player_deaths", JVal::Int(0));
+    let errs = check_against(&broken, &want);
     assert!(errs.iter().any(|e| e.contains("no longer reaches a death")));
 
     let mut hash_broken = want.clone();
-    hash_broken["bf1_hot1:con"]["tick_hashes"][0][1] = json!("deadbeefdeadbeef");
-    let errs2 = check_against(&hash_broken, want);
+    if let Some(JVal::Arr(ticks)) = hash_broken
+        .get_mut("bf1_hot1:con")
+        .unwrap()
+        .get_mut("tick_hashes")
+    {
+        if let Some(JVal::Arr(first)) = ticks.get_mut(0) {
+            first[1] = JVal::Str("deadbeefdeadbeef".into());
+        }
+    }
+    let errs2 = check_against(&hash_broken, &want);
     assert!(errs2.iter().any(|e| e.contains("first at tick 30")));
 }

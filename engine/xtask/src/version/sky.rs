@@ -1,12 +1,11 @@
-//! Read authored fog and scene ranges directly from munged sky configs
-//! (ported from scripts/version_sky.py).
+//! Read authored fog and scene ranges directly from munged sky configs.
 //!
 //! Only selected named numeric fields are returned. Values use the same DATA
 //! slot layout as mungefs::config; absent fields stay absent rather than zero.
 
 use super::geometry::{self, GeometryError};
-use super::py_json::PyJson;
 use mungefs::fnv1a_lowercase;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const SKY_FIELDS: &[(&str, &str)] = &[
@@ -25,6 +24,20 @@ const LOWRES_FIELDS: &[(&str, &str)] = &[
     ("fog_color", "FogColor"),
     ("max_distance", "MaxDistance"),
 ];
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SkyVal {
+    Single(f64),
+    Many(Vec<f64>),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SkyParsed {
+    pub low_res_terrain: BTreeMap<String, SkyVal>,
+    pub name: String,
+    pub sky_info: BTreeMap<String, SkyVal>,
+}
 
 #[derive(Debug, Clone)]
 pub struct SkyNode {
@@ -92,7 +105,7 @@ pub fn config_tree(payload: &[u8], depth: usize) -> Result<Vec<SkyNode>, Geometr
 fn selected(
     nodes: &[SkyNode],
     fields: &[(&str, &str)],
-) -> Result<BTreeMap<String, PyJson>, GeometryError> {
+) -> Result<BTreeMap<String, SkyVal>, GeometryError> {
     let mut wanted: BTreeMap<u32, &str> = BTreeMap::new();
     for &(name, label) in fields {
         wanted.insert(fnv1a_lowercase(label), name);
@@ -110,21 +123,16 @@ fn selected(
             return Err(GeometryError(format!("invalid numeric sky field {field}")));
         }
         let val = if values.len() == 1 {
-            PyJson::Float(f64::from(values[0].unwrap()))
+            SkyVal::Single(f64::from(values[0].unwrap()))
         } else {
-            PyJson::Arr(
-                values
-                    .iter()
-                    .map(|v| PyJson::Float(f64::from(v.unwrap())))
-                    .collect(),
-            )
+            SkyVal::Many(values.iter().map(|v| f64::from(v.unwrap())).collect())
         };
         out.insert(field.to_string(), val);
     }
     Ok(out)
 }
 
-pub fn parse(payload: &[u8]) -> Result<BTreeMap<String, PyJson>, GeometryError> {
+pub fn parse(payload: &[u8]) -> Result<SkyParsed, GeometryError> {
     let raw_name = geometry::child(payload, b"NAME")?.unwrap_or(&[]);
     let name = if raw_name.len() == 4 {
         format!(
@@ -150,11 +158,11 @@ pub fn parse(payload: &[u8]) -> Result<BTreeMap<String, PyJson>, GeometryError> 
             }
         }
     }
-    let mut out = BTreeMap::new();
-    out.insert("name".into(), PyJson::Str(name));
-    out.insert("sky_info".into(), PyJson::Obj(sky_info));
-    out.insert("low_res_terrain".into(), PyJson::Obj(low_res_terrain));
-    Ok(out)
+    Ok(SkyParsed {
+        low_res_terrain,
+        name,
+        sky_info,
+    })
 }
 
 #[cfg(test)]
@@ -192,22 +200,16 @@ mod tests {
         payload.extend(chunk(b"SCOP", &scop_body));
 
         let row = parse(&payload).unwrap();
-        assert_eq!(row["name"], PyJson::Str("hash_a0975b56".into()));
-        let info = row["sky_info"].as_obj().unwrap();
+        assert_eq!(row.name, "hash_a0975b56");
         assert_eq!(
-            info["near_scene_range"],
-            PyJson::Arr(vec![
-                PyJson::Float(20.0),
-                PyJson::Float(30.0),
-                PyJson::Float(60.0),
-                PyJson::Float(80.0),
-            ])
+            row.sky_info["near_scene_range"],
+            SkyVal::Many(vec![20.0, 30.0, 60.0, 80.0])
         );
         assert_eq!(
-            info["far_scene_range"],
-            PyJson::Arr(vec![PyJson::Float(300.0), PyJson::Float(1000.0)])
+            row.sky_info["far_scene_range"],
+            SkyVal::Many(vec![300.0, 1000.0])
         );
-        assert!(!info.contains_key("fog_range"));
+        assert!(!row.sky_info.contains_key("fog_range"));
     }
 
     #[test]
@@ -215,7 +217,7 @@ mod tests {
         let mut payload = chunk(b"NAME", b"sky\0");
         payload.extend(record("SkyInfo", &[]));
         let row = parse(&payload).unwrap();
-        assert!(row["sky_info"].as_obj().unwrap().is_empty());
+        assert!(row.sky_info.is_empty());
 
         let mut bad = payload;
         bad.extend(chunk(b"SCOP", &record("FogRange", &[0.0, f32::NAN])));

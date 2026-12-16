@@ -1,10 +1,10 @@
 //! Annotate FNV name-hash literals without changing decomp line numbers
 //! (port of scripts/annotate_hashes.py).
 
-use crate::util::Json;
+use crate::json::{self, ordered_map, Style};
 use anyhow::{bail, Result};
 use regex::Regex;
-use sha2::{Digest, Sha256};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -157,29 +157,10 @@ fn is_hex_byte(b: u8) -> bool {
     b.is_ascii_hexdigit()
 }
 
-fn json_string_array_ascii(items: &[String]) -> String {
-    let mut s = String::from("[");
-    for (idx, item) in items.iter().enumerate() {
-        if idx > 0 {
-            s.push_str(", ");
-        }
-        s.push('"');
-        for ch in item.chars() {
-            match ch {
-                '"' => s.push_str("\\\""),
-                '\\' => s.push_str("\\\\"),
-                c if c.is_ascii() && !c.is_ascii_control() => s.push(c),
-                c => {
-                    for code in c.encode_utf16(&mut [0; 2]) {
-                        s.push_str(&format!("\\u{code:04x}"));
-                    }
-                }
-            }
-        }
-        s.push('"');
-    }
-    s.push(']');
-    s
+/// Names as one-line JSON with ", " between items. Strings are raw UTF-8;
+/// only quote, backslash and control characters are escaped.
+fn json_string_array(items: &[String]) -> String {
+    crate::json::to_string(items, crate::json::Style::line()).expect("strings always write")
 }
 
 /// Annotate FNV literals in text while keeping line numbers identical.
@@ -210,7 +191,7 @@ pub fn annotate(
                 if let Some(names) = table.get(&addr) {
                     *counts.get_mut("pointer").unwrap() += 1;
                     out.push_str("/* FNV: ");
-                    out.push_str(&json_string_array_ascii(names));
+                    out.push_str(&json_string_array(names));
                     out.push_str(" */");
                 }
             }
@@ -334,7 +315,7 @@ pub fn annotate(
                         if let Some(names) = table.get(&val) {
                             *counts.get_mut(form).unwrap() += 1;
                             out.push_str("/* FNV: ");
-                            out.push_str(&json_string_array_ascii(names));
+                            out.push_str(&json_string_array(names));
                             out.push_str(" */");
                         }
                     }
@@ -411,32 +392,17 @@ pub fn strip_markers(text: &str) -> String {
     re.replace_all(text, "").into_owned()
 }
 
-pub fn sha256_hex(data: &[u8]) -> String {
-    let mut h = Sha256::new();
-    h.update(data);
-    format!("{:x}", h.finalize())
-}
+pub use crate::util::sha256_hex;
 
 pub fn annotated_path(source: &Path) -> PathBuf {
     let name = source.file_name().unwrap().to_string_lossy();
     source.with_file_name(name.replace("-decomp.c", "-decomp.annotated.c"))
 }
 
-fn python_compact_table_json(table: &BTreeMap<u32, Vec<String>>) -> String {
-    // Python json.dumps(table, sort_keys=True) sorts the int keys numerically
+fn python_compact_table_json(table: &BTreeMap<u32, Vec<String>>) -> Result<String> {
+    // Python json.dumps(table, sort_keys=True) sorted the int keys numerically
     // before turning them into strings, so keep the BTreeMap order.
-    let mut out = String::from("{");
-    for (idx, (k, v)) in table.iter().enumerate() {
-        if idx > 0 {
-            out.push_str(", ");
-        }
-        out.push('"');
-        out.push_str(&k.to_string());
-        out.push_str("\": ");
-        out.push_str(&json_string_array_ascii(v));
-    }
-    out.push('}');
-    out
+    crate::json::to_string(table, crate::json::Style::line())
 }
 
 pub fn write_corpus(
@@ -453,32 +419,30 @@ pub fn write_corpus(
     fs::write(&target, data)?;
     let mut excluded_sorted: Vec<u32> = excluded.iter().copied().collect();
     excluded_sorted.sort_unstable();
-    let names_json = python_compact_table_json(table);
+    let names_json = python_compact_table_json(table)?;
     // Python key order: version, hashes, excluded_words, counts in FORMS order.
-    let counts_obj = FORMS
-        .iter()
-        .map(|&f| (f.to_string(), Json::Int(counts[f] as u64)))
-        .collect();
-    let meta = Json::Obj(vec![
-        ("version".into(), Json::Int(1)),
-        ("source_sha256".into(), Json::Str(sha256_hex(&original))),
-        ("annotated_sha256".into(), Json::Str(sha256_hex(data))),
-        (
-            "names_sha256".into(),
-            Json::Str(sha256_hex(names_json.as_bytes())),
-        ),
-        (
-            "excluded_words".into(),
-            Json::Arr(
-                excluded_sorted
-                    .iter()
-                    .map(|&w| Json::Int(w.into()))
-                    .collect(),
-            ),
-        ),
-        ("counts".into(), Json::Obj(counts_obj)),
-    ]);
-    let mut meta_text = meta.dumps();
+    #[derive(Serialize)]
+    struct AnnotatedMeta {
+        version: u64,
+        source_sha256: String,
+        annotated_sha256: String,
+        names_sha256: String,
+        excluded_words: Vec<u32>,
+        #[serde(with = "ordered_map")]
+        counts: Vec<(String, u64)>,
+    }
+    let meta = AnnotatedMeta {
+        version: 1,
+        source_sha256: sha256_hex(&original),
+        annotated_sha256: sha256_hex(data),
+        names_sha256: sha256_hex(names_json.as_bytes()),
+        excluded_words: excluded_sorted,
+        counts: FORMS
+            .iter()
+            .map(|&f| (f.to_string(), counts[f] as u64))
+            .collect(),
+    };
+    let mut meta_text = json::to_string(&meta, Style::indent(2))?;
     meta_text.push('\n');
     fs::write(target.with_extension("json"), meta_text)?;
     Ok(counts)

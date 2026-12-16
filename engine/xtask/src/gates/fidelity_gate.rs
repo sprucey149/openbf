@@ -2,16 +2,23 @@
 //! sweep, compare with gates.toml [fidelity], confirm noisy failures on a
 //! second seed block.
 
-use super::fidelity::{self as fid, FidValues, Item};
+use super::fidelity::{self as fid, FidValues, Item, MetricJson};
 use super::groups::Gates;
-use super::json::J;
 use super::toml::Tv;
+use crate::json::{self, Style};
 use anyhow::Result;
-use std::collections::BTreeSet;
+use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+#[derive(Serialize)]
+struct ConfirmReceipt {
+    seeds: String,
+    values: BTreeMap<String, MetricJson>,
+}
+
 fn sweep_cmd(cfg: &Tv, out: &std::path::Path, seeds: &str, target: &std::path::Path) -> String {
-    let g = |k: &str, d: &str| cfg.get(k).map(Tv::py_str).unwrap_or_else(|| d.to_string());
+    let g = |k: &str, d: &str| cfg.get(k).map(Tv::as_text).unwrap_or_else(|| d.to_string());
     [
         "cargo".to_string(),
         "xtask".into(),
@@ -72,8 +79,8 @@ impl Gates {
             );
             return Ok(());
         };
-        let seeds = cfg.get("seeds").map(Tv::py_str).unwrap_or_else(|| "1-8".into());
-        let confirm = cfg.get("confirm_seeds").filter(|c| c.truthy()).map(Tv::py_str);
+        let seeds = cfg.get("seeds").map(Tv::as_text).unwrap_or_else(|| "1-8".into());
+        let confirm = cfg.get("confirm_seeds").filter(|c| c.truthy()).map(Tv::as_text);
         let eng = self.tree.join("engine");
         let d: PathBuf = match &self.fidelity_dir {
             Some(d) => d.clone(),
@@ -109,7 +116,7 @@ impl Gates {
         std::fs::create_dir_all(self.p("fidelity"))?;
         std::fs::write(
             self.out.join("fidelity").join("fidelity_new.json"),
-            fid::values_json(&new).dumps(Some(1), true),
+            json::to_string(&fid::values_json(&new), Style::indent(1).sorted().allow_nan())?,
         )?;
         let missing = fid::fidelity_missing(&cfg, &new);
         if !missing.is_empty() {
@@ -178,8 +185,14 @@ impl Gates {
                     );
                     return Ok(());
                 }
-                let body = J::Obj(vec![("seeds".into(), J::s(cs.clone())), ("values".into(), fid::values_json(&new2))]);
-                std::fs::write(&receipt, body.dumps(Some(1), true))?;
+                let body = ConfirmReceipt {
+                    seeds: cs.clone(),
+                    values: fid::values_json(&new2),
+                };
+                std::fs::write(
+                    &receipt,
+                    json::to_string(&body, Style::indent(1).sorted().allow_nan())?,
+                )?;
             }
         }
         let allow: BTreeSet<String> = match &self.fidelity_allow {
@@ -243,7 +256,7 @@ impl Gates {
                 format!(" (declared: {})", allow.iter().cloned().collect::<Vec<_>>().join(","))
             }
         );
-        let source = cfg.get("source").map(Tv::py_str).unwrap_or_else(|| "?".into());
+        let source = cfg.get("source").map(Tv::as_text).unwrap_or_else(|| "?".into());
         let mut val = if res.checked > 0 {
             format!("{} values vs baseline ({source})", res.checked)
         } else {

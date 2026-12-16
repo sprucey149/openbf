@@ -1,17 +1,17 @@
-//! Whole-scene drawn-surface vs PS2 collision sweep
-//! (port of scripts/render_alignment_sweep.py).
+//! Whole-scene drawn-surface vs PS2 collision sweep.
 
 use crate::alignment::contact::{draw_surfaces, layer_bodies, parse_collision_props};
-use crate::alignment::fingerprint::{glb_geometry, read_ron, safe_child};
-use crate::alignment::probe::{set_field, vec3_json, LayerContact, MARGIN_M};
-use crate::alignment::scene::{load_surface, parse_transform, InstanceId, Scene};
+use crate::alignment::fingerprint::{glb_geometry, read_ron_value, safe_child};
+use crate::alignment::probe::{vec3_val, LayerContact, MARGIN_M};
+use crate::alignment::scene::{load_surface, parse_transform_val, InstanceId, Scene};
 use crate::alignment::surface::{
-    bounds, box_distance2, placed, primitive_distance, primitive_samples, require_rigid,
+    bounds, box_distance2, placed, primitive_distance_val, primitive_samples_val, require_rigid,
     surface_samples, v_dot, v_sub, Aabb, Surface, Vec3,
 };
-use crate::alignment::terrain_check::terrain_map;
-use crate::version::py_json::PyJson;
+use crate::alignment::terrain_check::terrain_map_typed;
+use crate::json::{self, value::Value, Style};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -20,10 +20,83 @@ use std::sync::Arc;
 pub const SWEEP_METHOD: &str = "scene_composed_ordinary_float_samples";
 pub const SCENE_WITNESSES: usize = 24;
 
-// ---- render_alignment_sweep.py ----
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderUnknownRow {
+    pub identity: [usize; 2],
+    pub name: Value,
+    pub reason: String,
+}
 
-fn local_point(point: Vec3, inst: &PyJson) -> Result<Vec3> {
-    let tr = parse_transform(inst)?;
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProviderUnknownPair {
+    pub reference: Vec<ProviderUnknownRow>,
+    pub source: Vec<ProviderUnknownRow>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CoverageRow {
+    pub identity: [usize; 2],
+    pub geometry: String,
+    pub state: String,
+    pub ps2_opaque_triangles: i64,
+    pub source_opaque_triangles: i64,
+    pub triangles: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SweepStateUnknownRow {
+    pub identity: [usize; 2],
+    pub geometry: String,
+    pub state: String,
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SweepObjectsReport {
+    pub witnesses: Vec<Value>,
+    pub art_only: Vec<Value>,
+    pub coverage: Vec<CoverageRow>,
+    pub unknown: Vec<Value>,
+    pub extra_source_placements: Vec<[usize; 2]>,
+    pub provider_unknown: ProviderUnknownPair,
+    pub placements: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SweepTerrainSurface {
+    pub name: String,
+    pub status: String,
+    pub excess_m: f64,
+    pub height_worst_m: f64,
+    pub worst_at: Option<Vec3>,
+    pub identical: bool,
+    pub coverage_upper_bound_m: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SweepTerrainReport {
+    pub status: String,
+    pub worst_excess_m: f64,
+    pub worst_at: Option<Vec3>,
+    pub error: Option<String>,
+    pub surfaces: Vec<SweepTerrainSurface>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct VehicleWorst {
+    direction: String,
+    local_point: Vec3,
+    extra_m: f64,
+    ps2_m: f64,
+    source_m: f64,
+}
+
+fn to_value<T: Serialize>(v: &T) -> Value {
+    Value::parse(&json::to_string(v, Style::compact().allow_nan()).unwrap()).unwrap()
+}
+
+fn local_point(point: Vec3, inst: &Value) -> Result<Vec3> {
+    let tr = parse_transform_val(inst)?;
     let delta = v_sub(point, tr.translation);
     Ok([
         v_dot(tr.rotation[0], delta),
@@ -39,48 +112,50 @@ pub struct Terrain {
 
 impl Terrain {
     pub fn build(scene: &Scene) -> Result<Self> {
-        let surface = match scene
-            .doc
-            .get("terrain_glb")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.is_empty())
-        {
-            Some(name) => Some(load_surface(&safe_child(&scene.folder, name)?)?),
-            None => None,
+        let name = scene.doc.get("terrain_glb").and_then(Value::as_str);
+        let surface = match name {
+            Some(n) if !n.is_empty() => Some(load_surface(&safe_child(&scene.folder, n)?)?),
+            _ => None,
         };
-        let cutters = scene
+        let cutters = !scene
             .doc
             .get("terrain_cutters")
-            .and_then(|v| v.as_arr())
-            .is_some_and(|a| !a.is_empty());
+            .and_then(Value::as_arr)
+            .unwrap_or(&[])
+            .is_empty();
         Ok(Self { surface, cutters })
     }
 
     pub fn distance(&self, point: Vec3) -> f64 {
-        self.surface
-            .as_ref()
-            .map_or(f64::INFINITY, |s| s.distance(point))
+        match &self.surface {
+            Some(s) => s.distance(point),
+            None => f64::INFINITY,
+        }
     }
 
     pub fn heights(&self, x: f64, z: f64) -> Vec<f64> {
-        let Some(surf) = &self.surface else {
+        let Some(ref surf) = self.surface else {
             return Vec::new();
         };
-        let lo = surf.bounds[1] - 1.0;
-        let hi = surf.bounds[4] + 1.0;
         let mut found = Vec::new();
-        for face in surf.nearby_faces(&[x, lo, z, x, hi, z]) {
-            let [a, b, c] = surf.triangles[face];
-            let det = (b[0] - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (b[2] - a[2]);
-            if det == 0.0 {
+        for &[a, b, c] in &surf.triangles {
+            if x < a[0].min(b[0]).min(c[0]) - 1e-6
+                || x > a[0].max(b[0]).max(c[0]) + 1e-6
+                || z < a[2].min(b[2]).min(c[2]) - 1e-6
+                || z > a[2].max(b[2]).max(c[2]) + 1e-6
+            {
                 continue;
             }
-            let u = ((x - a[0]) * (c[2] - a[2]) - (c[0] - a[0]) * (z - a[2])) / det;
-            let v = ((b[0] - a[0]) * (z - a[2]) - (x - a[0]) * (b[2] - a[2])) / det;
-            if u < -1e-9 || v < -1e-9 || u + v > 1.0 + 1e-9 {
+            let d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
+            if d.abs() < 1e-12 {
                 continue;
             }
-            found.push(a[1] + u * (b[1] - a[1]) + v * (c[1] - a[1]));
+            let w0 = ((b[2] - c[2]) * (x - c[0]) + (c[0] - b[0]) * (z - c[2])) / d;
+            let w1 = ((c[2] - a[2]) * (x - c[0]) + (a[0] - c[0]) * (z - c[2])) / d;
+            let w2 = 1.0 - w0 - w1;
+            if w0 >= -1e-6 && w1 >= -1e-6 && w2 >= -1e-6 {
+                found.push(w0 * a[1] + w1 * b[1] + w2 * c[1]);
+            }
         }
         found
     }
@@ -88,7 +163,7 @@ impl Terrain {
 
 pub(crate) struct ProviderItem {
     pub(crate) identity: InstanceId,
-    pub(crate) inst: PyJson,
+    pub(crate) inst: Value,
     pub(crate) potential: Arc<Surface>,
     pub(crate) covered: Option<Arc<Surface>>,
     pub(crate) box_: Aabb,
@@ -97,7 +172,7 @@ pub(crate) struct ProviderItem {
 
 pub(crate) struct Providers<'a> {
     pub(crate) items: Vec<ProviderItem>,
-    pub(crate) unknown: Vec<PyJson>,
+    pub(crate) unknown: Vec<ProviderUnknownRow>,
     pub(crate) terrain: &'a Terrain,
 }
 
@@ -110,7 +185,7 @@ impl<'a> Providers<'a> {
         let all = scene.instances.clone();
         for (identity, inst) in all {
             let step: Result<()> = (|| {
-                let tr = parse_transform(&inst)?;
+                let tr = parse_transform_val(&inst)?;
                 require_rigid(&tr)?;
                 let (geom_opt, path_opt) = scene.resolve(&inst)?;
                 if path_opt.is_none() {
@@ -153,17 +228,11 @@ impl<'a> Providers<'a> {
                 Ok(())
             })();
             if let Err(err) = step {
-                unknown.push(PyJson::obj_ord([
-                    (
-                        "identity",
-                        PyJson::Arr(vec![
-                            PyJson::Int(identity.0 as i64),
-                            PyJson::Int(identity.1 as i64),
-                        ]),
-                    ),
-                    ("name", inst.get("name").cloned().unwrap_or(PyJson::Null)),
-                    ("reason", PyJson::Str(err.to_string())),
-                ]));
+                unknown.push(ProviderUnknownRow {
+                    identity: [identity.0, identity.1],
+                    name: inst.get("name").cloned().unwrap_or(Value::Null),
+                    reason: err.to_string(),
+                });
             }
         }
         Self {
@@ -218,7 +287,7 @@ impl<'a> Providers<'a> {
 
 pub(crate) struct CollisionItem {
     pub(crate) identity: InstanceId,
-    pub(crate) inst: PyJson,
+    pub(crate) inst: Value,
     pub(crate) contact: LayerContact,
     pub(crate) box_: Aabb,
     pub(crate) geometry: String,
@@ -235,13 +304,14 @@ impl<'a> Collisions<'a> {
         let mut cache: HashMap<(String, String), Option<LayerContact>> = HashMap::new();
         for &(identity, ref inst) in &scene.instances {
             let step: Result<()> = (|| {
-                let tr = parse_transform(inst)?;
+                let tr = parse_transform_val(inst)?;
                 require_rigid(&tr)?;
                 let (geom_opt, _) = scene.resolve(inst)?;
                 let Some(geometry) = geom_opt else {
                     return Ok(());
                 };
-                let pol_str = scene.collision_policy(inst)?.dumps_sorted_compact()?;
+                let pol_str =
+                    json::to_string(&scene.collision_policy_typed(inst)?, Style::compact())?;
                 let key = (geometry.clone(), pol_str);
                 if !cache.contains_key(&key) {
                     let c = LayerContact::build(scene, inst, "soldier")?;
@@ -260,7 +330,7 @@ impl<'a> Collisions<'a> {
                     pts.extend(m.vertices.iter().copied());
                 }
                 for prim in &contact.primitives {
-                    pts.extend(primitive_samples(prim)?);
+                    pts.extend(primitive_samples_val(prim)?);
                 }
                 let local = bounds(&pts);
                 let mut corners = Vec::with_capacity(8);
@@ -367,35 +437,23 @@ pub(crate) fn local_witnesses(
     Ok(out)
 }
 
-fn place_witness(mut row: PyJson, world: Vec3, terrain: &Terrain, scene: &Scene) -> PyJson {
+fn place_witness(mut row: Value, world: Vec3, terrain: &Terrain, scene: &Scene) -> Value {
     let heights = terrain.heights(world[0], world[2]);
     let layer_low = row
         .get("layer")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("")
         .to_ascii_lowercase();
-    set_field(
-        &mut row,
-        "in_playable_boundary",
-        PyJson::Bool(scene.in_play(world)),
-    );
-    set_field(
-        &mut row,
-        "instant_action",
-        PyJson::Bool(!layer_low.contains("campaign")),
-    );
+    row.set("in_playable_boundary", Value::Bool(scene.in_play(world)));
+    row.set("instant_action", Value::Bool(!layer_low.contains("campaign")));
     let above = heights
         .iter()
         .map(|&h| world[1] - h)
         .min_by(|a, b| a.abs().total_cmp(&b.abs()));
-    set_field(
-        &mut row,
-        "above_ps2_terrain_m",
-        above.map_or(PyJson::Null, PyJson::Float),
-    );
+    row.set("above_ps2_terrain_m", above.map_or(Value::Null, Value::Float));
     let below_all =
         !heights.is_empty() && heights.iter().all(|&h| world[1] < h - 0.05) && !terrain.cutters;
-    set_field(&mut row, "below_all_ps2_terrain", PyJson::Bool(below_all));
+    row.set("below_all_ps2_terrain", Value::Bool(below_all));
     row
 }
 
@@ -405,7 +463,11 @@ struct SweepLocalEntry {
     reason: Option<String>,
 }
 
-pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) -> Result<PyJson> {
+pub fn sweep_objects(
+    reference: &mut Scene,
+    source: &mut Scene,
+    samples: usize,
+) -> Result<SweepObjectsReport> {
     let ref_terrain = Terrain::build(reference)?;
     let src_terrain = Terrain::build(source)?;
     let ref_draw = Providers::build(reference, &ref_terrain);
@@ -425,7 +487,7 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
             let Some(other) = source.get_instance(identity).cloned() else {
                 bail!("placement missing from source");
             };
-            let tr = parse_transform(&inst)?;
+            let tr = parse_transform_val(&inst)?;
             require_rigid(&tr)?;
             if inst != other {
                 bail!("source placement differs from PS2");
@@ -437,8 +499,8 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
             };
             let src_geom =
                 src_geom_opt.ok_or_else(|| anyhow::anyhow!("missing source geometry"))?;
-            let pol_r = reference.collision_policy(&inst)?;
-            let pol_s = source.collision_policy(&other)?;
+            let pol_r = reference.collision_policy_typed(&inst)?;
+            let pol_s = source.collision_policy_typed(&other)?;
             if pol_r != pol_s
                 || reference.collision_identity(&geometry)?
                     != source.collision_identity(&src_geom)?
@@ -447,7 +509,7 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
             }
             let states = reference.render_states(&geometry, Some(&inst));
             let src_states = source.render_states(&src_geom, Some(&other));
-            let pol_str = pol_r.dumps_sorted_compact()?;
+            let pol_str = json::to_string(&pol_r, Style::compact())?;
             for state in ["model", "lowd"] {
                 let a = states.get(state).unwrap_or(&states["model"]);
                 let b = src_states.get(state).unwrap_or(&src_states["model"]);
@@ -473,13 +535,10 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
                     let contact = LayerContact::build(reference, &inst, "soldier")?;
                     let (ref_pot, ref_cov, ref_recs) = draw_surfaces(reference, &ap)?;
                     let (pot, cov, recs) = draw_surfaces(source, &bp)?;
-                    let partial = ref_recs.iter().chain(recs.iter()).any(|r| {
-                        r.get("coverage")
-                            .and_then(|v| v.as_arr())
-                            .unwrap_or(&[])
-                            .iter()
-                            .any(|c| c.as_str() == Some("partial"))
-                    });
+                    let partial = ref_recs
+                        .iter()
+                        .chain(recs.iter())
+                        .any(|r| r.coverage.iter().any(|c| c == "partial"));
                     let mut geom_a = Vec::with_capacity(ap.len());
                     for p in &ap {
                         geom_a.push(glb_geometry(p)?);
@@ -493,25 +552,14 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
                     let op1 = cov.as_ref().map_or(0, |s| s.triangles.len());
                     let entry = if same {
                         if op0 != op1 {
-                            coverage_rows.push(PyJson::obj_ord([
-                                (
-                                    "identity",
-                                    PyJson::Arr(vec![
-                                        PyJson::Int(identity.0 as i64),
-                                        PyJson::Int(identity.1 as i64),
-                                    ]),
-                                ),
-                                ("geometry", PyJson::Str(geometry.clone())),
-                                ("state", PyJson::Str(state.to_string())),
-                                ("ps2_opaque_triangles", PyJson::Int(op0 as i64)),
-                                ("source_opaque_triangles", PyJson::Int(op1 as i64)),
-                                (
-                                    "triangles",
-                                    PyJson::Int(
-                                        pot.as_ref().map_or(0, |s| s.triangles.len() as i64),
-                                    ),
-                                ),
-                            ]));
+                            coverage_rows.push(CoverageRow {
+                                identity: [identity.0, identity.1],
+                                geometry: geometry.clone(),
+                                state: state.to_string(),
+                                ps2_opaque_triangles: op0 as i64,
+                                source_opaque_triangles: op1 as i64,
+                                triangles: pot.as_ref().map_or(0, |s| s.triangles.len() as i64),
+                            });
                         }
                         SweepLocalEntry {
                             witnesses: Some(Vec::new()),
@@ -565,24 +613,12 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
                 }
                 let local = &local_cache[&ckey];
                 let Some(ref wits) = local.witnesses else {
-                    unknown.push(PyJson::obj_ord([
-                        (
-                            "identity",
-                            PyJson::Arr(vec![
-                                PyJson::Int(identity.0 as i64),
-                                PyJson::Int(identity.1 as i64),
-                            ]),
-                        ),
-                        ("geometry", PyJson::Str(geometry.clone())),
-                        ("state", PyJson::Str(state.to_string())),
-                        (
-                            "reason",
-                            local
-                                .reason
-                                .as_ref()
-                                .map_or(PyJson::Null, |s| PyJson::Str(s.clone())),
-                        ),
-                    ]));
+                    unknown.push(to_value(&SweepStateUnknownRow {
+                        identity: [identity.0, identity.1],
+                        geometry: geometry.clone(),
+                        state: state.to_string(),
+                        reason: local.reason.clone(),
+                    }));
                     continue;
                 };
                 let mut flagged: Vec<&LocalWitness> =
@@ -591,39 +627,35 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
                 flagged.truncate(SCENE_WITNESSES);
                 for w in flagged {
                     let world = placed(w.point, &tr);
-                    let mut row = PyJson::obj_ord([
+                    let mut row = Value::obj([
                         (
                             "identity",
-                            PyJson::Arr(vec![
-                                PyJson::Int(identity.0 as i64),
-                                PyJson::Int(identity.1 as i64),
+                            Value::Arr(vec![
+                                Value::Int(identity.0 as i64),
+                                Value::Int(identity.1 as i64),
                             ]),
                         ),
-                        (
-                            "layer",
-                            PyJson::Str(reference.layer_names[identity.0].clone()),
-                        ),
-                        ("name", inst.get("name").cloned().unwrap_or(PyJson::Null)),
-                        ("geometry", PyJson::Str(geometry.clone())),
-                        ("state", PyJson::Str(state.to_string())),
-                        ("direction", PyJson::Str(w.direction.to_string())),
-                        ("local_point", vec3_json(w.point)),
-                        ("world", vec3_json(world)),
-                        ("local_ps2_m", PyJson::Float(w.ps2_m)),
-                        ("local_source_m", PyJson::Float(w.source_m)),
-                        ("local_extra_m", PyJson::Float(w.extra_m)),
-                        ("partial_alpha", PyJson::Bool(local.partial)),
+                        ("layer", Value::Str(reference.layer_names[identity.0].clone())),
+                        ("name", inst.get("name").cloned().unwrap_or(Value::Null)),
+                        ("geometry", Value::Str(geometry.clone())),
+                        ("state", Value::Str(state.to_string())),
+                        ("direction", Value::Str(w.direction.to_string())),
+                        ("local_point", vec3_val(w.point)),
+                        ("world", vec3_val(world)),
+                        ("local_ps2_m", Value::Float(w.ps2_m)),
+                        ("local_source_m", Value::Float(w.source_m)),
+                        ("local_extra_m", Value::Float(w.extra_m)),
+                        ("partial_alpha", Value::Bool(local.partial)),
                         (
                             "local_opaque_extra_m",
-                            w.opaque_extra_m.map_or(PyJson::Null, PyJson::Float),
+                            w.opaque_extra_m.map_or(Value::Null, Value::Float),
                         ),
                     ]);
                     if w.direction == "art_only" {
-                        set_field(&mut row, "scene_extra_m", PyJson::Float(w.extra_m));
-                        set_field(
-                            &mut row,
+                        row.set("scene_extra_m", Value::Float(w.extra_m));
+                        row.set(
                             "note",
-                            PyJson::Str(
+                            Value::Str(
                                 "drawn without soldier collision on every source; distance to PS2 art"
                                     .to_string(),
                             ),
@@ -644,36 +676,32 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
                             src_pot = w.source_m;
                             src_by = geometry.clone();
                         }
-                        set_field(&mut row, "ps2_scene_m", PyJson::Float(ps2_pot));
-                        set_field(&mut row, "source_scene_m", PyJson::Float(src_pot));
-                        set_field(&mut row, "ps2_scene_by", PyJson::Str(ps2_by));
-                        set_field(&mut row, "source_scene_by", PyJson::Str(src_by));
-                        set_field(&mut row, "scene_extra_m", PyJson::Float(src_pot - ps2_pot));
+                        row.set("ps2_scene_m", Value::Float(ps2_pot));
+                        row.set("source_scene_m", Value::Float(src_pot));
+                        row.set("ps2_scene_by", Value::Str(ps2_by));
+                        row.set("source_scene_by", Value::Str(src_by));
+                        row.set("scene_extra_m", Value::Float(src_pot - ps2_pot));
                     } else if w.direction == "forward" {
                         let (ps2_pot, ps2_by) = ref_draw.nearest(world, identity.0, false, None);
                         let (src_pot, src_by) = src_draw.nearest(world, identity.0, false, None);
                         let (ps2_cov, _) = ref_draw.nearest(world, identity.0, true, None);
                         let (src_cov, _) = src_draw.nearest(world, identity.0, true, None);
-                        set_field(&mut row, "ps2_scene_m", PyJson::Float(ps2_pot));
-                        set_field(&mut row, "source_scene_m", PyJson::Float(src_pot));
-                        set_field(&mut row, "ps2_scene_by", PyJson::Str(ps2_by));
-                        set_field(&mut row, "source_scene_by", PyJson::Str(src_by));
-                        set_field(&mut row, "scene_extra_m", PyJson::Float(src_pot - ps2_pot));
-                        set_field(
-                            &mut row,
-                            "scene_extra_opaque_m",
-                            PyJson::Float(src_cov - ps2_cov),
-                        );
+                        row.set("ps2_scene_m", Value::Float(ps2_pot));
+                        row.set("source_scene_m", Value::Float(src_pot));
+                        row.set("ps2_scene_by", Value::Str(ps2_by));
+                        row.set("source_scene_by", Value::Str(src_by));
+                        row.set("scene_extra_m", Value::Float(src_pot - ps2_pot));
+                        row.set("scene_extra_opaque_m", Value::Float(src_cov - ps2_cov));
                     } else {
-                        set_field(&mut row, "opaque_art", PyJson::Bool(w.opaque));
+                        row.set("opaque_art", Value::Bool(w.opaque));
                         let ps2_pt = placed(w.ps2_point.unwrap(), &tr);
                         let (src_d, src_by) = collisions.nearest(world, identity.0);
                         let (ps2_d, ps2_by) = collisions.nearest(ps2_pt, identity.0);
-                        set_field(&mut row, "ps2_scene_m", PyJson::Float(ps2_d));
-                        set_field(&mut row, "source_scene_m", PyJson::Float(src_d));
-                        set_field(&mut row, "ps2_scene_by", PyJson::Str(ps2_by));
-                        set_field(&mut row, "source_scene_by", PyJson::Str(src_by));
-                        set_field(&mut row, "scene_extra_m", PyJson::Float(src_d - ps2_d));
+                        row.set("ps2_scene_m", Value::Float(ps2_d));
+                        row.set("source_scene_m", Value::Float(src_d));
+                        row.set("ps2_scene_by", Value::Str(ps2_by));
+                        row.set("source_scene_by", Value::Str(src_by));
+                        row.set("scene_extra_m", Value::Float(src_d - ps2_d));
                     }
                     rows.push(place_witness(row, world, &ref_terrain, reference));
                 }
@@ -681,17 +709,11 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
             Ok(())
         })();
         if let Err(err) = step {
-            unknown.push(PyJson::obj_ord([
-                (
-                    "identity",
-                    PyJson::Arr(vec![
-                        PyJson::Int(identity.0 as i64),
-                        PyJson::Int(identity.1 as i64),
-                    ]),
-                ),
-                ("name", inst.get("name").cloned().unwrap_or(PyJson::Null)),
-                ("reason", PyJson::Str(err.to_string())),
-            ]));
+            unknown.push(to_value(&ProviderUnknownRow {
+                identity: [identity.0, identity.1],
+                name: inst.get("name").cloned().unwrap_or(Value::Null),
+                reason: err.to_string(),
+            }));
         }
     }
 
@@ -702,98 +724,49 @@ pub fn sweep_objects(reference: &mut Scene, source: &mut Scene, samples: usize) 
         .filter(|id| !reference.instance_index.contains_key(id))
         .collect();
     extra.sort();
-    Ok(PyJson::obj_ord([
-        ("witnesses", PyJson::Arr(rows)),
-        ("art_only", PyJson::Arr(art_only)),
-        ("coverage", PyJson::Arr(coverage_rows)),
-        ("unknown", PyJson::Arr(unknown)),
-        (
-            "extra_source_placements",
-            PyJson::Arr(
-                extra
-                    .into_iter()
-                    .map(|(a, b)| PyJson::Arr(vec![PyJson::Int(a as i64), PyJson::Int(b as i64)]))
-                    .collect(),
-            ),
-        ),
-        (
-            "provider_unknown",
-            PyJson::obj_ord([
-                ("reference", PyJson::Arr(ref_draw.unknown)),
-                ("source", PyJson::Arr(src_draw.unknown)),
-            ]),
-        ),
-        ("placements", PyJson::Int(reference.instances.len() as i64)),
-    ]))
+    Ok(SweepObjectsReport {
+        witnesses: rows,
+        art_only,
+        coverage: coverage_rows,
+        unknown,
+        extra_source_placements: extra.into_iter().map(|(a, b)| [a, b]).collect(),
+        provider_unknown: ProviderUnknownPair {
+            reference: ref_draw.unknown,
+            source: src_draw.unknown,
+        },
+        placements: reference.instances.len() as i64,
+    })
 }
 
-pub fn sweep_terrain(reference_root: &Path, source_root: &Path, key: &str) -> PyJson {
-    let receipt = terrain_map(reference_root, source_root, key);
-    let surfaces: Vec<PyJson> = receipt
-        .get("surfaces")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[])
-        .iter()
-        .map(|s| {
-            PyJson::obj_ord([
-                ("name", s.get("name").cloned().unwrap_or(PyJson::Null)),
-                ("status", s.get("status").cloned().unwrap_or(PyJson::Null)),
-                (
-                    "excess_m",
-                    s.get("excess_m").cloned().unwrap_or(PyJson::Null),
-                ),
-                (
-                    "height_worst_m",
-                    s.get("height_worst_m").cloned().unwrap_or(PyJson::Null),
-                ),
-                (
-                    "worst_at",
-                    s.get("worst_at").cloned().unwrap_or(PyJson::Null),
-                ),
-                (
-                    "identical",
-                    s.get("reference_bytes_identical")
-                        .cloned()
-                        .unwrap_or(PyJson::Null),
-                ),
-                (
-                    "coverage_upper_bound_m",
-                    s.get("coverage_upper_bound_m")
-                        .cloned()
-                        .unwrap_or(PyJson::Null),
-                ),
-            ])
+pub fn sweep_terrain(reference_root: &Path, source_root: &Path, key: &str) -> SweepTerrainReport {
+    let receipt = terrain_map_typed(reference_root, source_root, key);
+    let surfaces = receipt
+        .surfaces
+        .into_iter()
+        .map(|s| SweepTerrainSurface {
+            name: s.name,
+            status: s.status,
+            excess_m: s.excess_m,
+            height_worst_m: s.measure.height_worst_m,
+            worst_at: s.measure.worst_at,
+            identical: s.reference_bytes_identical,
+            coverage_upper_bound_m: s.measure.coverage_upper_bound_m,
         })
         .collect();
-    PyJson::obj_ord([
-        (
-            "status",
-            receipt.get("status").cloned().unwrap_or(PyJson::Null),
-        ),
-        (
-            "worst_excess_m",
-            receipt
-                .get("worst_excess_m")
-                .cloned()
-                .unwrap_or(PyJson::Null),
-        ),
-        (
-            "worst_at",
-            receipt.get("worst_at").cloned().unwrap_or(PyJson::Null),
-        ),
-        (
-            "error",
-            receipt.get("error").cloned().unwrap_or(PyJson::Null),
-        ),
-        ("surfaces", PyJson::Arr(surfaces)),
-    ])
+    SweepTerrainReport {
+        status: receipt.status,
+        worst_excess_m: receipt.worst_excess_m,
+        worst_at: receipt.worst_at,
+        error: receipt.error,
+        surfaces,
+    }
 }
 
 pub fn sweep_vehicles(
     reference_root: &Path,
     source_root: &Path,
     samples: usize,
-) -> Result<Vec<PyJson>> {
+) -> Result<Vec<Value>> {
     let mut manifests = Vec::new();
     if let Ok(rd) = fs::read_dir(reference_root) {
         for entry in rd.flatten() {
@@ -824,52 +797,52 @@ pub fn sweep_vehicles(
             .into_owned();
         let other = source_root.join(&rel);
         if !other.is_file() {
-            rows.push(PyJson::obj_ord([
-                ("manifest", PyJson::Str(rel)),
-                ("status", PyJson::Str("unknown".to_string())),
+            rows.push(Value::obj([
+                ("manifest", Value::Str(rel)),
+                ("status", Value::Str("unknown".to_string())),
                 (
                     "reason",
-                    PyJson::Str("source vehicle manifest missing".to_string()),
+                    Value::Str("source vehicle manifest missing".to_string()),
                 ),
             ]));
             continue;
         }
-        let doc = read_ron(&manifest)?;
-        let src_doc = read_ron(&other)?;
-        let mut geometries: HashMap<String, &PyJson> = HashMap::new();
+        let doc = read_ron_value(&manifest)?;
+        let src_doc = read_ron_value(&other)?;
+        let mut geometries: HashMap<String, &Value> = HashMap::new();
         for g in doc
             .get("geometries")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            if let Some(n) = g.get("name").and_then(|v| v.as_str()) {
+            if let Some(n) = g.get("name").and_then(Value::as_str) {
                 geometries.insert(n.to_ascii_lowercase(), g);
             }
         }
-        let mut collisions: HashMap<String, &PyJson> = HashMap::new();
-        for c in doc.get("collision").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-            if let Some(g) = c.get("geometry").and_then(|v| v.as_str()) {
+        let mut collisions: HashMap<String, &Value> = HashMap::new();
+        for c in doc.get("collision").and_then(Value::as_arr).unwrap_or(&[]) {
+            if let Some(g) = c.get("geometry").and_then(Value::as_str) {
                 collisions.insert(g.to_ascii_lowercase(), c);
             }
         }
-        let mut src_collisions: HashMap<String, &PyJson> = HashMap::new();
+        let mut src_collisions: HashMap<String, &Value> = HashMap::new();
         for c in src_doc
             .get("collision")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            if let Some(g) = c.get("geometry").and_then(|v| v.as_str()) {
+            if let Some(g) = c.get("geometry").and_then(Value::as_str) {
                 src_collisions.insert(g.to_ascii_lowercase(), c);
             }
         }
         let mut seen = BTreeSet::new();
-        for vrow in doc.get("vehicles").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for vrow in doc.get("vehicles").and_then(Value::as_arr).unwrap_or(&[]) {
             let Some(cls) = vrow.get("class") else {
                 continue;
             };
             let geometry = cls
                 .get("geometry")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if geometry.is_empty() || !geometries.contains_key(&geometry) {
@@ -878,7 +851,7 @@ pub fn sweep_vehicles(
             let g = geometries[&geometry];
             let model = g
                 .get("lods")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .and_then(|arr| {
                     arr.iter().find_map(|item| {
                         let pair = item.as_arr()?;
@@ -891,40 +864,37 @@ pub fn sweep_vehicles(
                 })
                 .unwrap_or_else(|| {
                     g.get("model")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_string()
                 });
             let coll_key = cls
                 .get("collision")
-                .and_then(|v| v.dumps_compact().ok())
+                .and_then(|v| json::to_string(v, Style::compact()).ok())
                 .unwrap_or_else(|| "[]".to_string());
             if !seen.insert((model.clone(), coll_key)) {
                 continue;
             }
-            let mut record = PyJson::obj_ord([
-                ("manifest", PyJson::Str(rel.clone())),
-                ("vehicle", cls.get("name").cloned().unwrap_or(PyJson::Null)),
-                ("model", PyJson::Str(model.clone())),
+            let mut record = Value::obj([
+                ("manifest", Value::Str(rel.clone())),
+                ("vehicle", cls.get("name").cloned().unwrap_or(Value::Null)),
+                ("model", Value::Str(model.clone())),
             ]);
             let step: Result<()> = (|| {
                 let Some(&entry) = collisions.get(&geometry) else {
-                    set_field(
-                        &mut record,
-                        "status",
-                        PyJson::Str("no_collision".to_string()),
-                    );
+                    record.set("status", Value::Str("no_collision".to_string()));
                     return Ok(());
                 };
                 let sc = src_collisions.get(&geometry).copied();
                 if sc.is_none()
-                    || entry.dumps_sorted_compact()? != sc.unwrap().dumps_sorted_compact()?
+                    || json::to_string(&entry.sorted(), Style::compact().sorted())?
+                        != json::to_string(&sc.unwrap().sorted(), Style::compact().sorted())?
                 {
                     bail!("source vehicle collision differs from PS2");
                 }
                 if let Some(glb_rel) = entry
                     .get("glb")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
                     if glb_geometry(&safe_child(manifest.parent().unwrap(), glb_rel)?)?
@@ -944,14 +914,14 @@ pub fn sweep_vehicles(
                     .join("models")
                     .join(format!("{model}.glb"));
                 if fs::read(&ref_model)? == fs::read(&src_model)? {
-                    set_field(&mut record, "status", PyJson::Str("identical".to_string()));
+                    record.set("status", Value::Str("identical".to_string()));
                     return Ok(());
                 }
                 let has_glb = entry
                     .get("glb")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .is_some_and(|s| !s.is_empty());
-                let prims = entry.get("prims").and_then(|v| v.as_arr()).unwrap_or(&[]);
+                let prims = entry.get("prims").and_then(Value::as_arr).unwrap_or(&[]);
                 let mut bodies = Vec::new();
                 if has_glb {
                     bodies.push(("collisionmesh".to_string(), 0u8));
@@ -959,10 +929,10 @@ pub fn sweep_vehicles(
                 for p in prims {
                     let n = p
                         .get("name")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_ascii_lowercase();
-                    let m = p.get("mask").and_then(|v| v.as_f64()).unwrap_or(0.0) as u8;
+                    let m = p.get("mask").and_then(Value::as_f64).unwrap_or(0.0) as u8;
                     bodies.push((n, m));
                 }
                 let active = layer_bodies(&bodies, &parse_collision_props(cls), "soldier");
@@ -975,24 +945,20 @@ pub fn sweep_vehicles(
                 } else {
                     None
                 };
-                let active_prims: Vec<&PyJson> = prims
+                let active_prims: Vec<&Value> = prims
                     .iter()
                     .enumerate()
                     .filter(|(i, p)| {
                         active[offset + i]
                             && matches!(
-                                p.get("kind").and_then(|v| v.as_str()),
+                                p.get("kind").and_then(Value::as_str),
                                 Some("box" | "sphere" | "cylinder")
                             )
                     })
                     .map(|(_, p)| p)
                     .collect();
                 if mesh.is_none() && active_prims.is_empty() {
-                    set_field(
-                        &mut record,
-                        "status",
-                        PyJson::Str("no_active_contact".to_string()),
-                    );
+                    record.set("status", Value::Str("no_active_contact".to_string()));
                     return Ok(());
                 }
                 let ref_art = load_surface(&ref_model)?;
@@ -1000,7 +966,7 @@ pub fn sweep_vehicles(
                 let contact_dist = |pt: Vec3| -> Result<f64> {
                     let mut best = mesh.as_ref().map_or(f64::INFINITY, |m| m.distance(pt));
                     for p in &active_prims {
-                        best = best.min(primitive_distance(pt, p)?);
+                        best = best.min(primitive_distance_val(pt, p)?);
                     }
                     Ok(best)
                 };
@@ -1009,9 +975,9 @@ pub fn sweep_vehicles(
                     None => Vec::new(),
                 };
                 for p in &active_prims {
-                    pts.extend(primitive_samples(p)?);
+                    pts.extend(primitive_samples_val(p)?);
                 }
-                let mut best: Option<(f64, PyJson)> = None;
+                let mut best: Option<(f64, VehicleWorst)> = None;
                 for pt in pts {
                     let ps2_m = ref_art.distance(pt);
                     let src_m = src_art.distance(pt);
@@ -1019,13 +985,13 @@ pub fn sweep_vehicles(
                     if best.as_ref().is_none_or(|(be, _)| extra > *be) {
                         best = Some((
                             extra,
-                            PyJson::obj_ord([
-                                ("direction", PyJson::Str("forward".to_string())),
-                                ("local_point", vec3_json(pt)),
-                                ("extra_m", PyJson::Float(extra)),
-                                ("ps2_m", PyJson::Float(ps2_m)),
-                                ("source_m", PyJson::Float(src_m)),
-                            ]),
+                            VehicleWorst {
+                                direction: "forward".to_string(),
+                                local_point: pt,
+                                extra_m: extra,
+                                ps2_m,
+                                source_m: src_m,
+                            },
                         ));
                     }
                 }
@@ -1037,21 +1003,20 @@ pub fn sweep_vehicles(
                     if best.as_ref().is_none_or(|(be, _)| extra > *be) {
                         best = Some((
                             extra,
-                            PyJson::obj_ord([
-                                ("direction", PyJson::Str("reverse".to_string())),
-                                ("local_point", vec3_json(pt)),
-                                ("extra_m", PyJson::Float(extra)),
-                                ("ps2_m", PyJson::Float(ps2_m)),
-                                ("source_m", PyJson::Float(src_m)),
-                            ]),
+                            VehicleWorst {
+                                direction: "reverse".to_string(),
+                                local_point: pt,
+                                extra_m: extra,
+                                ps2_m,
+                                source_m: src_m,
+                            },
                         ));
                     }
                 }
-                if let Some((be, bj)) = best {
-                    set_field(
-                        &mut record,
+                if let Some((be, bw)) = best {
+                    record.set(
                         "status",
-                        PyJson::Str(
+                        Value::Str(
                             if be > MARGIN_M {
                                 "offender"
                             } else {
@@ -1060,13 +1025,13 @@ pub fn sweep_vehicles(
                             .to_string(),
                         ),
                     );
-                    set_field(&mut record, "worst", bj);
+                    record.set("worst", to_value(&bw));
                 }
                 Ok(())
             })();
             if let Err(err) = step {
-                set_field(&mut record, "status", PyJson::Str("unknown".to_string()));
-                set_field(&mut record, "reason", PyJson::Str(err.to_string()));
+                record.set("status", Value::Str("unknown".to_string()));
+                record.set("reason", Value::Str(err.to_string()));
             }
             rows.push(record);
         }

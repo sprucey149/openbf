@@ -2,22 +2,30 @@
 //! (ported from scripts/tests/test_version_collision.py and test_version_terrain_play.py).
 
 use super::collision::{nearest_gap, rigid_offset};
-use super::py_json::PyJson;
-use super::report::py_fmt_g;
-use super::terrain_play::{analyse, is_cut, painted, parse_ron, Cover, Grid, RonVal};
-use std::collections::BTreeMap;
+use super::geometry::TerrainRow;
+use super::terrain_play::{analyse, is_cut, painted, Cover, Grid, TerrainPlayReport};
+use crate::alignment::fingerprint::parse_ron_value;
+use crate::json::{self, Style, Value};
 use std::path::Path;
 
-fn make_row(n: usize, unit: f64, heights: Option<Vec<f64>>) -> BTreeMap<String, PyJson> {
-    let vals = heights.unwrap_or_else(|| vec![0.0; n * n]);
-    let mut map = BTreeMap::new();
-    map.insert("grid_size".into(), PyJson::Int(n as i64));
-    map.insert("grid_unit".into(), PyJson::Float(unit));
-    map.insert(
-        "_samples".into(),
-        PyJson::Arr(vals.into_iter().map(PyJson::Float).collect()),
-    );
-    map
+fn make_row(n: usize, unit: f64, heights: Option<Vec<f64>>) -> TerrainRow {
+    TerrainRow {
+        samples_data: Some(heights.unwrap_or_else(|| vec![0.0; n * n])),
+        cutters: None,
+        cutters_sha256: None,
+        file: None,
+        grid_size: Some(n as i64),
+        grid_unit: Some(unit),
+        height_scale: None,
+        heightfield: 1,
+        heights_sha256: None,
+        max_height: None,
+        min_height: None,
+        name: String::new(),
+        ordinal: None,
+        samples: None,
+        scope: None,
+    }
 }
 
 fn make_glb(low: [f64; 3], high: [f64; 3]) -> Vec<u8> {
@@ -61,7 +69,7 @@ fn rigid_offset_only_for_one_translation() {
 }
 
 #[test]
-fn ron_reads_what_the_bake_writes() {
+fn ron_reads_bake_syntax_and_non_finite_floats() {
     let text = r#"(
         map: "tat1", // a comment
         terrain_name: Some("tat1"), sky: None,
@@ -69,66 +77,59 @@ fn ron_reads_what_the_bake_writes() {
         props: [(2734521612, "1")], flag: true,
         water: Some((level: -1.0)),
     )"#;
-    let value = parse_ron(text).unwrap();
-    assert_eq!(value.get("map").and_then(RonVal::as_str), Some("tat1"));
+    let value = parse_ron_value(text).unwrap();
+    assert_eq!(value.get("map").and_then(Value::as_str), Some("tat1"));
     assert_eq!(
-        value.get("terrain_name").and_then(RonVal::as_str),
+        value.get("terrain_name").and_then(Value::as_str),
         Some("tat1")
     );
-    assert!(matches!(value.get("sky"), Some(RonVal::Null)));
-    let node0 = value.get("nodes").unwrap().as_seq().unwrap()[0]
-        .as_seq()
+    assert!(matches!(value.get("sky"), Some(Value::Null)));
+    let node0 = value.get("nodes").unwrap().as_arr().unwrap()[0]
+        .as_arr()
         .unwrap()[0]
-        .as_seq()
+        .as_arr()
         .unwrap();
     assert_eq!(node0[0].as_f64(), Some(1.5));
     assert_eq!(node0[1].as_f64(), Some(-2.0));
     assert_eq!(node0[2].as_f64(), Some(300.0));
-    let prop_key = value.get("props").unwrap().as_seq().unwrap()[0]
-        .as_seq()
+    let prop_key = value.get("props").unwrap().as_arr().unwrap()[0]
+        .as_arr()
         .unwrap()[0]
         .as_f64()
         .unwrap() as u64;
     assert_eq!(prop_key, 2734521612);
-    assert_eq!(value.get("flag").and_then(RonVal::as_bool), Some(true));
+    assert_eq!(value.get("flag").and_then(Value::as_bool), Some(true));
     assert_eq!(
         value
             .get("water")
             .unwrap()
             .get("level")
-            .and_then(RonVal::as_f64),
+            .and_then(Value::as_f64),
         Some(-1.0)
     );
-}
 
-#[test]
-fn ron_non_finite_floats_stay_floats() {
-    let value = parse_ron("(a: inf, b: -inf, c: NaN, infinite: true, NaNny: 1.0)").unwrap();
-    assert_eq!(value.get("a").and_then(RonVal::as_f64), Some(f64::INFINITY));
+    let nf = parse_ron_value("(a: inf, b: -inf, c: NaN, infinite: true, NaNny: 1.0)").unwrap();
+    assert_eq!(nf.get("a").and_then(Value::as_f64), Some(f64::INFINITY));
     assert_eq!(
-        value.get("b").and_then(RonVal::as_f64),
+        nf.get("b").and_then(Value::as_f64),
         Some(f64::NEG_INFINITY)
     );
-    assert!(value.get("c").and_then(RonVal::as_f64).unwrap().is_nan());
-    assert_eq!(value.get("infinite").and_then(RonVal::as_bool), Some(true));
-    assert_eq!(value.get("NaNny").and_then(RonVal::as_f64), Some(1.0));
+    assert!(nf.get("c").and_then(Value::as_f64).unwrap().is_nan());
+    assert_eq!(nf.get("infinite").and_then(Value::as_bool), Some(true));
+    assert_eq!(nf.get("NaNny").and_then(Value::as_f64), Some(1.0));
 }
 
 #[test]
-fn grid_world_frame_has_one_cell_z_offset() {
-    let grid = Grid::from_row(&make_row(16, 8.0, None)).unwrap();
+fn grid_frame_and_triangle_height_query() {
+    let n = 16usize;
+    let mut heights = vec![0.0; n * n];
+    heights[n + 1] = 8.0;
+    let grid = Grid::from_terrain(&make_row(n, 8.0, Some(heights))).unwrap();
     assert_eq!(grid.world(0, 0), (-64.0, -56.0));
     assert_eq!(grid.world(8, 7), (0.0, 0.0));
     assert!(grid.covers(0.0, 0.0));
     assert!(!grid.covers(-65.0, 0.0));
-}
 
-#[test]
-fn grid_height_query_takes_triangle_of_row_parity() {
-    let n = 16usize;
-    let mut heights = vec![0.0; n * n];
-    heights[n + 1] = 8.0;
-    let grid = Grid::from_row(&make_row(n, 8.0, Some(heights))).unwrap();
     let (x0, z0) = grid.world(0, 0);
     assert!((grid.height(x0 + 4.0, z0 + 2.0) - 2.0).abs() < 1e-12);
     assert!((grid.height(x0 + 2.0, z0 + 4.0) - 2.0).abs() < 1e-12);
@@ -139,7 +140,7 @@ fn grid_height_query_takes_triangle_of_row_parity() {
 }
 
 #[test]
-fn cutter_needs_every_plane_negative_and_sphere_rejects() {
+fn cutter_paint_and_cover_primitives() {
     let box_planes = vec![
         [1.0, 0.0, 0.0, -1.0],
         [-1.0, 0.0, 0.0, -1.0],
@@ -156,22 +157,16 @@ fn cutter_needs_every_plane_negative_and_sphere_rejects() {
         0.0,
         0.0
     ));
-}
 
-#[test]
-fn vertex_on_patch_edge_is_painted_by_either_side() {
     let masks = [0u16, 1, 0, 0];
     assert!(painted(&masks, 16, 8, 0));
     assert!(painted(&masks, 16, 12, 2));
     assert!(!painted(&masks, 16, 2, 2));
-}
 
-#[test]
-fn cover_rotation_uses_columns_of_instance_matrix() {
-    let empty = RonVal::Map(BTreeMap::new());
+    let empty = Value::Obj(Vec::new());
     let mut cover = Cover::new(&empty, Path::new(".")).unwrap();
     let inst =
-        parse_ron("(rotation: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], translation: [10, 0, 20])")
+        parse_ron_value("(rotation: [[0, 0, -1], [0, 1, 0], [1, 0, 0]], translation: [10, 0, 20])")
             .unwrap();
     cover
         .place(&inst, [2.0, -1.0, 0.0], [4.0, 1.0, 1.0])
@@ -187,8 +182,8 @@ fn test_manifest(
     extra_insts: &str,
     extra_hubs: &str,
     extra_arcs: &str,
-) -> (RonVal, Grid) {
-    let grid = Grid::from_row(&make_row(32, 8.0, None)).unwrap();
+) -> (Value, Grid) {
+    let grid = Grid::from_terrain(&make_row(32, 8.0, None)).unwrap();
     let (x, z) = grid.world(16, 16);
     let ron = format!(
         r#"(
@@ -214,15 +209,15 @@ fn test_manifest(
         z0 = z - 40.0,
         z1 = z + 40.0,
     );
-    (parse_ron(&ron).unwrap(), grid)
+    (parse_ron_value(&ron).unwrap(), grid)
 }
 
 fn run_play_case(
     changes: &[(usize, usize, f64)],
-    manifest: &RonVal,
+    manifest: &Value,
     masks: Option<&[u16]>,
     folder: &Path,
-) -> BTreeMap<String, PyJson> {
+) -> TerrainPlayReport {
     let n = 32usize;
     let left = vec![0.0; n * n];
     let mut right = left.clone();
@@ -252,57 +247,17 @@ fn analyse_exclusions_cutters_cover_arcs_and_no_grid() {
         None,
         tmp.path(),
     );
-    assert_eq!(report["total_changed"].as_i64(), Some(3));
-    assert_eq!(
-        report["classes"]
-            .get("on_nav")
-            .unwrap()
-            .get("samples")
-            .unwrap()
-            .as_i64(),
-        Some(2)
-    );
-    assert_eq!(
-        report["outside_boundary"].get("samples").unwrap().as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        report["outside_boundary"]
-            .get("max_abs_metres")
-            .unwrap()
-            .as_f64(),
-        Some(20.0)
-    );
-    assert_eq!(
-        report["in_play_exposed"].get("samples").unwrap().as_i64(),
-        Some(2)
-    );
-    assert_eq!(
-        report["in_play_exposed"]
-            .get("max_abs_metres")
-            .unwrap()
-            .as_f64(),
-        Some(3.0)
-    );
+    assert_eq!(report.total_changed, 3);
+    assert_eq!(report.classes["on_nav"].samples, 2);
+    assert_eq!(report.outside_boundary.samples, 1);
+    assert_eq!(report.outside_boundary.max_abs_metres, 20.0);
+    assert_eq!(report.in_play_exposed.samples, 2);
+    assert_eq!(report.in_play_exposed.max_abs_metres, 3.0);
 
     // Undrawn ground
     let unpainted = run_play_case(&[(16, 16, 3.0)], &manifest, Some(&[0u16; 16]), tmp.path());
-    assert_eq!(
-        unpainted["classes"]
-            .get("unpainted")
-            .unwrap()
-            .get("samples")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        unpainted["in_play_exposed"]
-            .get("samples")
-            .unwrap()
-            .as_i64(),
-        Some(0)
-    );
+    assert_eq!(unpainted.classes["unpainted"].samples, 1);
+    assert_eq!(unpainted.in_play_exposed.samples, 0);
 
     // Cutters: both vs one
     let (x, z) = grid.world(16, 16);
@@ -315,33 +270,11 @@ fn analyse_exclusions_cutters_cover_arcs_and_no_grid() {
     );
     let (cut_manifest, _) = test_manifest(&cutter, "", "", "", "", "");
     let both = run_play_case(&[(16, 16, 1.0)], &cut_manifest, None, tmp.path());
-    assert_eq!(
-        both["classes"]
-            .get("cut_both")
-            .unwrap()
-            .get("samples")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        both["in_play_exposed"].get("samples").unwrap().as_i64(),
-        Some(0)
-    );
+    assert_eq!(both.classes["cut_both"].samples, 1);
+    assert_eq!(both.in_play_exposed.samples, 0);
     let one = run_play_case(&[(16, 16, 3.0)], &cut_manifest, None, tmp.path());
-    assert_eq!(
-        one["classes"]
-            .get("cut_one")
-            .unwrap()
-            .get("samples")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        one["in_play_exposed"].get("samples").unwrap().as_i64(),
-        Some(1)
-    );
+    assert_eq!(one.classes["cut_one"].samples, 1);
+    assert_eq!(one.in_play_exposed.samples, 1);
 
     // Placed object cover
     let coll_dir = tmp.path().join("collision");
@@ -362,19 +295,8 @@ fn analyse_exclusions_cutters_cover_arcs_and_no_grid() {
         "",
     );
     let obj_rep = run_play_case(&[(16, 16, 3.0)], &obj_manifest, None, tmp.path());
-    assert_eq!(
-        obj_rep["classes"]
-            .get("on_nav")
-            .unwrap()
-            .get("under_object")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        obj_rep["in_play_exposed"].get("samples").unwrap().as_i64(),
-        Some(0)
-    );
+    assert_eq!(obj_rep.classes["on_nav"].under_object, 1);
+    assert_eq!(obj_rep.in_play_exposed.samples, 0);
 
     // Arcs and points
     let (arc_manifest, _) = test_manifest(
@@ -389,66 +311,15 @@ fn analyse_exclusions_cutters_cover_arcs_and_no_grid() {
         r#"(a: 0, b: 1, type_mask: 1, name: "a", flags: 0), (a: 0, b: 1, type_mask: 32, name: "fly", flags: 0)"#,
     );
     let arc_rep = run_play_case(&[(17, 16, 2.0)], &arc_manifest, None, tmp.path());
-    let lines = &arc_rep["play_lines"];
-    assert_eq!(
-        lines
-            .get("soldier_arcs")
-            .unwrap()
-            .get("arcs")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        lines
-            .get("soldier_arcs")
-            .unwrap()
-            .get("above_1m")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        lines
-            .get("soldier_arcs")
-            .unwrap()
-            .get("exposed")
-            .unwrap()
-            .get("above_1m")
-            .unwrap()
-            .as_i64(),
-        Some(1)
-    );
-    assert_eq!(
-        lines
-            .get("vehicle_only_arcs")
-            .unwrap()
-            .get("arcs")
-            .unwrap()
-            .as_i64(),
-        Some(0)
-    );
-    assert_eq!(
-        arc_rep["instrument"]
-            .get("hubs_inside_boundary")
-            .unwrap()
-            .as_i64(),
-        Some(2)
-    );
+    let lines = &arc_rep.play_lines;
+    assert_eq!(lines.soldier_arcs.arcs, 1);
+    assert_eq!(lines.soldier_arcs.above_1m, 1);
+    assert_eq!(lines.soldier_arcs.exposed.above_1m, 1);
+    assert_eq!(lines.vehicle_only_arcs.arcs, 0);
+    assert_eq!(arc_rep.instrument.hubs_inside_boundary, Some(2));
 
     // Output holds no grid
-    let dumped = PyJson::Obj(report).dumps_sorted_indent(1).unwrap();
+    let dumped = json::to_string(&report, Style::indent(1).sorted()).unwrap();
     assert!(!dumped.contains("_samples"));
     assert!(dumped.len() < 8000);
-}
-
-#[test]
-fn py_fmt_g_matches_python() {
-    assert_eq!(py_fmt_g(0.0), "0");
-    assert_eq!(py_fmt_g(150.0), "150");
-    assert_eq!(py_fmt_g(0.25), "0.25");
-    assert_eq!(py_fmt_g(1e-5), "1e-05");
-    assert_eq!(py_fmt_g(1e6), "1e+06");
-    assert_eq!(py_fmt_g(123456.0), "123456");
-    assert_eq!(py_fmt_g(1234567.0), "1.23457e+06");
 }

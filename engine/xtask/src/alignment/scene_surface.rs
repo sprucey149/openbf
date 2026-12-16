@@ -1,24 +1,86 @@
 //! Camera visibility descriptors and two-level scene render-surface BVH
 //! (split from scene.rs; port of scripts/render_scene_surface.py).
 
-use crate::alignment::fingerprint::{digest, glb_geometry, GlbDoc};
-use crate::alignment::gpu_identity::{placed_certificate, scene_bounds};
-use crate::alignment::model_deps::model_descriptor;
+use crate::alignment::class_inputs::StaticLifetimeProof;
+use crate::alignment::fingerprint::{digest_sorted, glb_geometry, GlbFile};
+use crate::alignment::gpu_identity::{
+    placed_certificate_typed, scene_bounds_typed, PlacedCert, SceneBoundsReceipt,
+};
+use crate::alignment::model_deps::model_descriptor_typed;
 use crate::alignment::scene::{
-    file_key, json_truthy, load_surface_union, parse_transform, InstanceId, Scene, SurfaceKey,
+    file_key, load_surface_union, parse_transform_val, InstanceId, Scene, SurfaceKey,
 };
 use crate::alignment::surface::{
-    art_certificate, bounds, box_distance2, placed, union_bound_over, v_dot, Aabb, ConvexTarget,
-    Surface, Tri3, Vec3,
+    art_certificate_typed, bounds, box_distance2, placed, union_bound_over, v_dot, Aabb,
+    ConvexTarget, Surface, SurfaceCert, Tri3, Vec3,
 };
-use crate::version::py_json::PyJson;
+use crate::alignment::terrain_deps::val_is_truthy;
+use crate::json::Value;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 // ---- Camera visibility (render_scene_surface.py) ----
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraDescriptor {
+    pub can_fade: bool,
+    pub footprint_m: f64,
+    pub geometry_sha256: String,
+    pub contact_surface: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CameraCert {
+    pub status: String,
+    pub complete: bool,
+    pub reference: CameraDescriptor,
+    pub source: CameraDescriptor,
+    pub method: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SceneCertLifetime {
+    pub reference: StaticLifetimeProof,
+    pub source: StaticLifetimeProof,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SceneUnmeasuredCert {
+    pub status: String,
+    pub complete: bool,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifetime: Option<SceneCertLifetime>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub world_gpu_bounds: Option<SceneBoundsReceipt>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct WholeSceneCert {
+    pub status: String,
+    pub complete: bool,
+    pub method: String,
+    pub reference_to_source: SurfaceCert,
+    pub source_to_reference: SurfaceCert,
+    pub lifetime: SceneCertLifetime,
+    pub world_gpu_bounds: SceneBoundsReceipt,
+    pub reference_candidates: usize,
+    pub source_candidates: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SceneStateCert {
+    Placed(PlacedCert),
+    WholeScene(Box<WholeSceneCert>),
+    Unmeasured(SceneUnmeasuredCert),
+}
 
 type CameraMeshEntry = (Aabb, String, bool);
 
@@ -33,118 +95,90 @@ fn camera_mesh(path: &Path) -> Result<(Aabb, String, bool)> {
         return Ok(hit);
     }
     let (positions, indices) = glb_geometry(path)?;
-    let glb = GlbDoc::read(path)?;
+    let glb = GlbFile::read(path)?;
     let accessors = glb
         .doc
         .get("accessors")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[]);
-    let mut ranges = Vec::new();
+    let mut ranges: Vec<(i64, Option<i64>)> = Vec::new();
     let mut flags = Vec::new();
-    for mesh in glb
-        .doc
-        .get("meshes")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[])
-    {
-        let extras = mesh.get("extras").filter(|v| !matches!(v, PyJson::Null));
+    for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
+        let extras = mesh.get("extras").filter(|v| !matches!(v, Value::Null));
         let flag = match extras.and_then(|e| e.get("contact_surface")) {
             None => false,
-            Some(PyJson::Bool(b)) => *b,
+            Some(Value::Bool(b)) => *b,
             _ => bail!("contact_surface draw policy is not a bool"),
         };
         flags.push(flag);
         for part in mesh
             .get("primitives")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            let pos_i =
-                part.get("attributes")
-                    .and_then(|a| a.get("POSITION"))
-                    .and_then(|v| v.as_i64())
-                    .ok_or_else(|| anyhow::anyhow!("missing POSITION"))? as usize;
+            let pos_i = part
+                .get("attributes")
+                .and_then(|a| a.get("POSITION"))
+                .and_then(Value::as_i64)
+                .ok_or_else(|| anyhow::anyhow!("missing POSITION"))?
+                as usize;
             let pc = accessors[pos_i]
                 .get("count")
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .unwrap_or(0);
-            let ic = part.get("indices").and_then(|v| v.as_i64()).map(|i| {
+            let ic = part.get("indices").and_then(Value::as_i64).map(|i| {
                 accessors[i as usize]
                     .get("count")
-                    .and_then(|v| v.as_i64())
+                    .and_then(Value::as_i64)
                     .unwrap_or(0)
             });
-            ranges.push(PyJson::Arr(vec![
-                PyJson::Int(pc),
-                ic.map_or(PyJson::Null, PyJson::Int),
-            ]));
+            ranges.push((pc, ic));
         }
     }
-    let pos_json = PyJson::Arr(
-        positions
-            .iter()
-            .map(|p| {
-                PyJson::Arr(vec![
-                    PyJson::Float(p[0]),
-                    PyJson::Float(p[1]),
-                    PyJson::Float(p[2]),
-                ])
-            })
-            .collect(),
-    );
-    let idx_json = PyJson::Arr(indices.iter().map(|&i| PyJson::Int(i64::from(i))).collect());
-    let flags_json = PyJson::Arr(flags.iter().map(|&b| PyJson::Bool(b)).collect());
-    let sig = digest(&PyJson::Arr(vec![
-        pos_json,
-        idx_json,
-        PyJson::Arr(ranges),
-        flags_json,
-    ]))?;
+    let sig = digest_sorted(&(&positions, &indices, &ranges, &flags))?;
     let val = (bounds(&positions), sig, flags.iter().any(|&f| f));
     camera_mesh_cache().lock().unwrap().insert(key, val.clone());
     Ok(val)
 }
 
-pub fn camera_descriptor(scene: &Scene, instance: &PyJson) -> Result<PyJson> {
+pub fn camera_descriptor_typed(scene: &Scene, instance: &Value) -> Result<CameraDescriptor> {
     let (_, path) = scene.resolve(instance)?;
     let Some(path) = path else {
         bail!("camera blocker primary model missing");
     };
     let (box_, sig, contact) = camera_mesh(&path)?;
-    let tr = parse_transform(instance)?;
+    let tr = parse_transform_val(instance)?;
     let r = tr.rotation;
     let footprint = ((box_[3] - box_[0]) * v_dot(r[0], r[0]).sqrt())
         .max((box_[5] - box_[2]) * v_dot(r[2], r[2]).sqrt());
     let can_fade = !contact && footprint <= 4.0 + 1e-6 * 1.0_f64.max(footprint);
-    Ok(PyJson::obj_ord([
-        ("can_fade", PyJson::Bool(can_fade)),
-        ("footprint_m", PyJson::Float(footprint)),
-        ("geometry_sha256", PyJson::Str(sig)),
-        ("contact_surface", PyJson::Bool(contact)),
-    ]))
+    Ok(CameraDescriptor {
+        can_fade,
+        footprint_m: footprint,
+        geometry_sha256: sig,
+        contact_surface: contact,
+    })
 }
 
-pub fn camera_visibility_certificate(
+pub fn camera_visibility_certificate_typed(
     reference: &Scene,
     source: &Scene,
     identity: InstanceId,
-) -> Result<PyJson> {
-    let a = camera_descriptor(
+) -> Result<CameraCert> {
+    let a = camera_descriptor_typed(
         reference,
         reference
             .get_instance(identity)
             .ok_or_else(|| anyhow::anyhow!("missing reference instance"))?,
     )?;
-    let b = camera_descriptor(
+    let b = camera_descriptor_typed(
         source,
         source
             .get_instance(identity)
             .ok_or_else(|| anyhow::anyhow!("missing source instance"))?,
     )?;
-    let a_fade = a.get("can_fade").and_then(|v| v.as_bool()).unwrap_or(true);
-    let b_fade = b.get("can_fade").and_then(|v| v.as_bool()).unwrap_or(true);
-    let superset = !b_fade;
-    let identical = a_fade == b_fade && a.get("geometry_sha256") == b.get("geometry_sha256");
+    let superset = !b.can_fade;
+    let identical = a.can_fade == b.can_fade && a.geometry_sha256 == b.geometry_sha256;
     let passed = superset || identical;
     let method = if superset {
         "source_visibility_superset"
@@ -153,16 +187,13 @@ pub fn camera_visibility_certificate(
     } else {
         "unproved_camera_fade"
     };
-    Ok(PyJson::obj_ord([
-        (
-            "status",
-            PyJson::Str(if passed { "pass" } else { "unmeasured" }.to_string()),
-        ),
-        ("complete", PyJson::Bool(passed)),
-        ("reference", a),
-        ("source", b),
-        ("method", PyJson::Str(method.to_string())),
-    ]))
+    Ok(CameraCert {
+        status: if passed { "pass" } else { "unmeasured" }.to_string(),
+        complete: passed,
+        reference: a,
+        source: b,
+        method: method.to_string(),
+    })
 }
 
 pub fn camera_visibility_identical(
@@ -170,30 +201,24 @@ pub fn camera_visibility_identical(
     source: &Scene,
     identity: InstanceId,
 ) -> Result<bool> {
-    Ok(camera_visibility_certificate(reference, source, identity)?
-        .get("status")
-        .and_then(|v| v.as_str())
-        == Some("pass"))
+    Ok(camera_visibility_certificate_typed(reference, source, identity)?.status == "pass")
 }
 
-pub fn camera_problems(receipt: &PyJson) -> Vec<String> {
-    if !matches!(receipt, PyJson::Obj(_) | PyJson::ObjOrd(_))
-        || receipt.get("status").and_then(|v| v.as_str()) != Some("pass")
-        || receipt.get("complete").and_then(|v| v.as_bool()) != Some(true)
+pub fn camera_problems_val(receipt: &Value) -> Vec<String> {
+    if receipt.as_obj().is_none()
+        || receipt.get("status").and_then(Value::as_str) != Some("pass")
+        || receipt.get("complete").and_then(Value::as_bool) != Some(true)
     {
         return vec!["missing camera visibility certificate".to_string()];
     }
     for key in ["reference", "source"] {
-        let Some(row) = receipt
-            .get(key)
-            .filter(|v| matches!(v, PyJson::Obj(_) | PyJson::ObjOrd(_)))
-        else {
+        let Some(row) = receipt.get(key).filter(|v| v.as_obj().is_some()) else {
             return vec!["invalid camera visibility descriptor".to_string()];
         };
-        let cf = row.get("can_fade").and_then(|v| v.as_bool());
-        let cs = row.get("contact_surface").and_then(|v| v.as_bool());
-        let fp = row.get("footprint_m").and_then(|v| v.as_f64());
-        let sha = row.get("geometry_sha256").and_then(|v| v.as_str());
+        let cf = row.get("can_fade").and_then(Value::as_bool);
+        let cs = row.get("contact_surface").and_then(Value::as_bool);
+        let fp = row.get("footprint_m").and_then(Value::as_f64);
+        let sha = row.get("geometry_sha256").and_then(Value::as_str);
         let (Some(cf), Some(cs), Some(fp), Some(sha)) = (cf, cs, fp, sha) else {
             return vec!["invalid camera visibility descriptor".to_string()];
         };
@@ -207,7 +232,7 @@ pub fn camera_problems(receipt: &PyJson) -> Vec<String> {
     }
     let a = receipt.get("reference").unwrap();
     let b = receipt.get("source").unwrap();
-    let method = receipt.get("method").and_then(|v| v.as_str());
+    let method = receipt.get("method").and_then(Value::as_str);
     let a_fade = a.get("can_fade").unwrap().as_bool().unwrap();
     let b_fade = b.get("can_fade").unwrap().as_bool().unwrap();
     if method == Some("source_visibility_superset") && !b_fade {
@@ -225,9 +250,9 @@ pub fn camera_problems(receipt: &PyJson) -> Vec<String> {
 
 // ---- Placed surfaces & SceneSurface two-level BVH ----
 
-pub fn object_surface(paths: &[PathBuf], instance: &PyJson) -> Result<Arc<Surface>> {
+pub fn object_surface(paths: &[PathBuf], instance: &Value) -> Result<Arc<Surface>> {
     let local = load_surface_union(paths)?;
-    let tr = parse_transform(instance)?;
+    let tr = parse_transform_val(instance)?;
     let mut verts = Vec::with_capacity(local.triangles.len() * 3);
     for tri in &local.triangles {
         verts.push(placed(tri[0], &tr));
@@ -241,7 +266,7 @@ pub fn object_surface(paths: &[PathBuf], instance: &PyJson) -> Result<Arc<Surfac
 #[derive(Clone)]
 pub struct SceneEntry {
     pub paths: Vec<PathBuf>,
-    pub instance: PyJson,
+    pub instance: Value,
     pub world_box: Aabb,
 }
 
@@ -273,7 +298,7 @@ impl SceneSurface {
         domain_box: Option<Aabb>,
     ) -> Result<Self> {
         let mut entries = Vec::new();
-        let all_ids: Vec<(InstanceId, PyJson)> = scene.instances.clone();
+        let all_ids: Vec<(InstanceId, Value)> = scene.instances.clone();
         for (identity, instance) in all_ids {
             let allowed = if layer == 0 {
                 identity.0 == 0
@@ -296,28 +321,19 @@ impl SceneSurface {
                     let cls = scene.resolve_class(&instance)?.clone();
                     let base = cls
                         .get("base")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_ascii_lowercase();
                     if (base != "prop" && base != "building")
-                        || cls.get("door").is_some_and(json_truthy)
-                        || cls.get("turret_rig").is_some_and(json_truthy)
+                        || cls.get("door").is_some_and(val_is_truthy)
+                        || cls.get("turret_rig").is_some_and(val_is_truthy)
                     {
                         return Ok(None);
                     }
-                    if scene
-                        .borrow_lifetime(&instance)
-                        .get("eligible")
-                        .and_then(|v| v.as_bool())
-                        != Some(true)
-                    {
+                    if !scene.borrow_lifetime_typed(&instance).eligible {
                         return Ok(None);
                     }
-                    if camera_descriptor(scene, &instance)?
-                        .get("can_fade")
-                        .and_then(|v| v.as_bool())
-                        == Some(true)
-                    {
+                    if camera_descriptor_typed(scene, &instance)?.can_fade {
                         return Ok(None);
                     }
                     let primary_opt = states["model"].clone();
@@ -327,11 +343,7 @@ impl SceneSurface {
                     let primary_paths: Vec<PathBuf> =
                         primary_opt.into_iter().map(|p| p.unwrap()).collect();
                     for p in &primary_paths {
-                        if model_descriptor(p, scene)?
-                            .get("borrow_opaque")
-                            .and_then(|v| v.as_bool())
-                            != Some(true)
-                        {
+                        if !model_descriptor_typed(p, scene)?.borrow_opaque {
                             return Ok(None);
                         }
                     }
@@ -343,11 +355,7 @@ impl SceneSurface {
                         let vpaths: Vec<PathBuf> =
                             variant.iter().map(|p| p.clone().unwrap()).collect();
                         for p in &vpaths {
-                            if model_descriptor(p, scene)?
-                                .get("borrow_opaque")
-                                .and_then(|v| v.as_bool())
-                                != Some(true)
-                            {
+                            if !model_descriptor_typed(p, scene)?.borrow_opaque {
                                 return Ok(None);
                             }
                         }
@@ -362,17 +370,13 @@ impl SceneSurface {
                 }
                 let paths: Vec<PathBuf> = raw_paths.into_iter().map(|p| p.unwrap()).collect();
                 for p in &paths {
-                    if model_descriptor(p, scene)?
-                        .get("all_surfaces_covered")
-                        .and_then(|v| v.as_bool())
-                        != Some(true)
-                    {
+                    if !model_descriptor_typed(p, scene)?.all_surfaces_covered {
                         return Ok(None);
                     }
                 }
                 let local = load_surface_union(&paths)?;
                 let b = local.bounds;
-                let tr = parse_transform(&instance)?;
+                let tr = parse_transform_val(&instance)?;
                 let mut corners = Vec::with_capacity(8);
                 for a in [0, 3] {
                     for bb in [1, 4] {
@@ -551,8 +555,8 @@ impl ConvexTarget for SceneSurface {
     }
 }
 
-fn art_pair(cert: &PyJson) -> (PyJson, PyJson) {
-    let m = cert.get("method").and_then(|v| v.as_str());
+fn art_pair(cert: &Value) -> (Value, Value) {
+    let m = cert.get("method").and_then(Value::as_str);
     if m == Some("identical_indexed_surface") {
         return (cert.clone(), cert.clone());
     }
@@ -560,29 +564,39 @@ fn art_pair(cert: &PyJson) -> (PyJson, PyJson) {
         return (
             cert.get("reference_to_source")
                 .cloned()
-                .unwrap_or_else(|| PyJson::ObjOrd(Vec::new())),
+                .unwrap_or_else(|| Value::Obj(Vec::new())),
             cert.get("source_to_reference")
                 .cloned()
-                .unwrap_or_else(|| PyJson::ObjOrd(Vec::new())),
+                .unwrap_or_else(|| Value::Obj(Vec::new())),
         );
     }
     if let (Some(f), Some(r)) = (cert.get("art_forward"), cert.get("art_reverse")) {
         return (f.clone(), r.clone());
     }
-    (PyJson::ObjOrd(Vec::new()), PyJson::ObjOrd(Vec::new()))
+    (Value::Obj(Vec::new()), Value::Obj(Vec::new()))
+}
+
+fn unmeasured_state(reason: impl Into<String>) -> SceneStateCert {
+    SceneStateCert::Unmeasured(SceneUnmeasuredCert {
+        status: "unmeasured".to_string(),
+        complete: false,
+        reason: reason.into(),
+        lifetime: None,
+        world_gpu_bounds: None,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn scene_certificates(
+pub fn scene_certificates_typed(
     reference: &mut Scene,
     source: &mut Scene,
     identity: InstanceId,
     geometry: &str,
     source_geometry: &str,
-    local: &BTreeMap<String, PyJson>,
+    local: &BTreeMap<String, Value>,
     tolerance: f64,
     max_cells: usize,
-) -> Result<BTreeMap<String, PyJson>> {
+) -> Result<BTreeMap<String, SceneStateCert>> {
     let instance = reference
         .get_instance(identity)
         .ok_or_else(|| anyhow::anyhow!("missing reference instance"))?
@@ -596,132 +610,79 @@ pub fn scene_certificates(
     let mut results = BTreeMap::new();
 
     for (state, certificate) in local {
-        let a_cam = camera_descriptor(reference, &instance)?;
-        let b_cam = camera_descriptor(source, &source_instance)?;
+        let a_cam = camera_descriptor_typed(reference, &instance)?;
+        let b_cam = camera_descriptor_typed(source, &source_instance)?;
         if !camera_visibility_identical(reference, source, identity)? {
             results.insert(
                 state.clone(),
-                PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".to_string())),
-                    ("complete", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str(
-                            "different camera-fade geometry can hide different surfaces"
-                                .to_string(),
-                        ),
-                    ),
-                ]),
+                unmeasured_state("different camera-fade geometry can hide different surfaces"),
             );
             continue;
         }
         let a_opt = a_states.get(state).unwrap_or(&a_states["model"]);
         let b_opt = b_states.get(state).unwrap_or(&b_states["model"]);
         if a_opt.iter().any(|p| p.is_none()) || b_opt.iter().any(|p| p.is_none()) {
-            results.insert(
-                state.clone(),
-                PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".to_string())),
-                    ("complete", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str("missing render-state model".to_string()),
-                    ),
-                ]),
-            );
+            results.insert(state.clone(), unmeasured_state("missing render-state model"));
             continue;
         }
         let a_paths: Vec<PathBuf> = a_opt.iter().map(|p| p.clone().unwrap()).collect();
         let b_paths: Vec<PathBuf> = b_opt.iter().map(|p| p.clone().unwrap()).collect();
         let (fwd, rev) = art_pair(certificate);
-        let placed_proof = placed_certificate(
+        let placed_proof = placed_certificate_typed(
             reference, source, identity, &a_paths, &b_paths, &fwd, &rev, tolerance, max_cells,
         )?;
-        if placed_proof.get("status").and_then(|v| v.as_str()) == Some("pass") {
-            results.insert(state.clone(), placed_proof);
+        if placed_proof.status() == "pass" {
+            results.insert(state.clone(), SceneStateCert::Placed(placed_proof));
             continue;
         }
-        let ref_life = reference.borrow_lifetime(&instance);
-        let src_life = source.borrow_lifetime(&source_instance);
-        let lifetime = PyJson::obj_ord([
-            ("reference", ref_life.clone()),
-            ("source", src_life.clone()),
-        ]);
-        if ref_life.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-            || src_life.get("eligible").and_then(|v| v.as_bool()) != Some(true)
-        {
+        let ref_life = reference.borrow_lifetime_typed(&instance);
+        let src_life = source.borrow_lifetime_typed(&source_instance);
+        let lifetime = SceneCertLifetime {
+            reference: ref_life.clone(),
+            source: src_life.clone(),
+        };
+        if !ref_life.eligible || !src_life.eligible {
             results.insert(
                 state.clone(),
-                PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".to_string())),
-                    ("complete", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str(
-                            "own class lifetime is not proven static for scene borrowing"
-                                .to_string(),
-                        ),
-                    ),
-                    ("lifetime", lifetime),
-                ]),
+                SceneStateCert::Unmeasured(SceneUnmeasuredCert {
+                    status: "unmeasured".to_string(),
+                    complete: false,
+                    reason: "own class lifetime is not proven static for scene borrowing"
+                        .to_string(),
+                    lifetime: Some(lifetime),
+                    world_gpu_bounds: None,
+                }),
             );
             continue;
         }
-        if a_cam.get("can_fade").and_then(|v| v.as_bool()) == Some(true)
-            || b_cam.get("can_fade").and_then(|v| v.as_bool()) == Some(true)
-        {
+        if a_cam.can_fade || b_cam.can_fade {
             results.insert(
                 state.clone(),
-                PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".to_string())),
-                    ("complete", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str(
-                            "camera-fadable own model cannot borrow neighboring art".to_string(),
-                        ),
-                    ),
-                ]),
+                unmeasured_state("camera-fadable own model cannot borrow neighboring art"),
             );
             continue;
         }
         let mut all_cov = true;
         for p in &a_paths {
-            if model_descriptor(p, reference)?
-                .get("all_surfaces_covered")
-                .and_then(|v| v.as_bool())
-                != Some(true)
-            {
+            if !model_descriptor_typed(p, reference)?.all_surfaces_covered {
                 all_cov = false;
             }
         }
         for p in &b_paths {
-            if model_descriptor(p, source)?
-                .get("all_surfaces_covered")
-                .and_then(|v| v.as_bool())
-                != Some(true)
-            {
+            if !model_descriptor_typed(p, source)?.all_surfaces_covered {
                 all_cov = false;
             }
         }
         if !all_cov {
             results.insert(
                 state.clone(),
-                PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".to_string())),
-                    ("complete", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str(
-                            "partially drawn own model cannot borrow coverage with unsubmitted triangles"
-                                .to_string(),
-                        ),
-                    ),
-                ]),
+                unmeasured_state(
+                    "partially drawn own model cannot borrow coverage with unsubmitted triangles",
+                ),
             );
             continue;
         }
-        let scene_res: Result<PyJson> = (|| {
+        let scene_res: Result<SceneStateCert> = (|| {
             let own_a = object_surface(&a_paths, &instance)?;
             let own_b = object_surface(&b_paths, &source_instance)?;
             let expand = |b: Aabb| -> Aabb {
@@ -748,81 +709,44 @@ pub fn scene_certificates(
                 identity,
                 Some(expand(own_b.bounds)),
             )?;
-            let gpu = scene_bounds(
+            let gpu = scene_bounds_typed(
                 reference, source, identity, &a_paths, &b_paths, &target_a, &target_b,
             )?;
-            let fwd_err = gpu
-                .get("forward_error_m")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(f64::INFINITY);
-            let rev_err = gpu
-                .get("reverse_error_m")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(f64::INFINITY);
-            let fwd_budget = tolerance - fwd_err;
-            let rev_budget = tolerance - rev_err;
+            let fwd_budget = tolerance - gpu.forward_error_m;
+            let rev_budget = tolerance - gpu.reverse_error_m;
             if fwd_budget.min(rev_budget) <= 0.0 {
-                return Ok(PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".to_string())),
-                    ("complete", PyJson::Bool(false)),
-                    (
-                        "reason",
-                        PyJson::Str("scene GPU envelopes consume the added-gap budget".to_string()),
-                    ),
-                    ("world_gpu_bounds", gpu),
-                ]));
+                return Ok(SceneStateCert::Unmeasured(SceneUnmeasuredCert {
+                    status: "unmeasured".to_string(),
+                    complete: false,
+                    reason: "scene GPU envelopes consume the added-gap budget".to_string(),
+                    lifetime: None,
+                    world_gpu_bounds: Some(gpu),
+                }));
             }
-            let forward = art_certificate(&own_a, &target_b, fwd_budget, max_cells)?;
-            let reverse = art_certificate(&own_b, &target_a, rev_budget, max_cells)?;
-            let passed = forward.get("status").and_then(|v| v.as_str()) == Some("pass")
-                && reverse.get("status").and_then(|v| v.as_str()) == Some("pass");
-            let mut entries = vec![
-                (
-                    "status".to_string(),
-                    PyJson::Str(if passed { "pass" } else { "unmeasured" }.to_string()),
-                ),
-                ("complete".to_string(), PyJson::Bool(passed)),
-                (
-                    "method".to_string(),
-                    PyJson::Str("whole_scene_bidirectional_hausdorff".to_string()),
-                ),
-                ("reference_to_source".to_string(), forward),
-                ("source_to_reference".to_string(), reverse),
-                ("lifetime".to_string(), lifetime),
-                ("world_gpu_bounds".to_string(), gpu),
-                (
-                    "reference_candidates".to_string(),
-                    PyJson::Int(target_a.entries.len() as i64),
-                ),
-                (
-                    "source_candidates".to_string(),
-                    PyJson::Int(target_b.entries.len() as i64),
-                ),
-            ];
-            if !passed {
-                entries.push((
-                    "reason".to_string(),
-                    PyJson::Str(
-                        "scene-union artwork bound unresolved; not a confirmed physical gap"
-                            .to_string(),
-                    ),
-                ));
-            }
-            Ok(PyJson::ObjOrd(entries))
+            let forward = art_certificate_typed(&own_a, &target_b, fwd_budget, max_cells)?;
+            let reverse = art_certificate_typed(&own_b, &target_a, rev_budget, max_cells)?;
+            let passed = forward.status == "pass" && reverse.status == "pass";
+            Ok(SceneStateCert::WholeScene(Box::new(WholeSceneCert {
+                status: if passed { "pass" } else { "unmeasured" }.to_string(),
+                complete: passed,
+                method: "whole_scene_bidirectional_hausdorff".to_string(),
+                reference_to_source: forward,
+                source_to_reference: reverse,
+                lifetime,
+                world_gpu_bounds: gpu,
+                reference_candidates: target_a.entries.len(),
+                source_candidates: target_b.entries.len(),
+                reason: (!passed).then(|| {
+                    "scene-union artwork bound unresolved; not a confirmed physical gap".to_string()
+                }),
+            })))
         })();
         match scene_res {
             Ok(v) => {
                 results.insert(state.clone(), v);
             }
             Err(exc) => {
-                results.insert(
-                    state.clone(),
-                    PyJson::obj_ord([
-                        ("status", PyJson::Str("unmeasured".to_string())),
-                        ("complete", PyJson::Bool(false)),
-                        ("reason", PyJson::Str(exc.to_string())),
-                    ]),
-                );
+                results.insert(state.clone(), unmeasured_state(exc.to_string()));
             }
         }
     }

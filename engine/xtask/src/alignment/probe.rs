@@ -1,17 +1,21 @@
-//! Fast ordinary-float active-contact probe against PS2
-//! (port of scripts/render_alignment_probe.py).
+//! Fast ordinary-float active-contact probe against PS2.
 
 use crate::alignment::collision_check::REQUIRED_MAPS;
-use crate::alignment::contact::{draw_surfaces, layer_bodies, parse_collision_props};
-use crate::alignment::fingerprint::safe_child;
-use crate::alignment::known::{default_known_path, load_known};
-use crate::alignment::scene::{load_surface, parse_transform, InstanceId, Scene};
-use crate::alignment::surface::{
-    placed, primitive_distance, primitive_samples, require_rigid, surface_samples, Surface, Vec3,
+use crate::alignment::contact::{
+    draw_surfaces, layer_bodies, parse_collision_props, DrawSurfaceRecord,
 };
+use crate::alignment::fingerprint::safe_child;
+use crate::alignment::fmath_exact;
+use crate::alignment::known::{default_known_path, load_known_rows};
+use crate::alignment::scene::{load_surface, parse_transform_val, InstanceId, Scene};
+use crate::alignment::surface::{
+    placed, primitive_distance_val, primitive_samples_val, require_rigid, surface_samples,
+    Surface, Vec3,
+};
+use crate::json::{self, value::Value, Style};
 use crate::util;
-use crate::version::py_json::PyJson;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
@@ -22,21 +26,18 @@ pub const MARGIN_M: f64 = 0.01;
 pub const PROBE_METHOD: &str = "ordinary_float_active_contact_samples";
 
 fn file_sha256(path: &Path) -> Result<String> {
-    let bytes = fs::read(path)?;
-    let mut h = Sha256::new();
-    h.update(&bytes);
-    Ok(format!("{:x}", h.finalize()))
+    crate::util::sha256_file(path)
 }
 
-pub(crate) fn vec3_json(p: Vec3) -> PyJson {
-    PyJson::Arr(vec![
-        PyJson::Float(p[0]),
-        PyJson::Float(p[1]),
-        PyJson::Float(p[2]),
+pub(crate) fn vec3_val(p: Vec3) -> Value {
+    Value::Arr(vec![
+        Value::Float(p[0]),
+        Value::Float(p[1]),
+        Value::Float(p[2]),
     ])
 }
 
-pub(crate) fn json_to_vec3(v: &PyJson) -> Option<Vec3> {
+pub(crate) fn val_to_vec3(v: &Value) -> Option<Vec3> {
     let arr = v.as_arr()?;
     if arr.len() != 3 {
         return None;
@@ -44,21 +45,23 @@ pub(crate) fn json_to_vec3(v: &PyJson) -> Option<Vec3> {
     Some([arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?])
 }
 
-// ---- LayerContact & render_alignment_probe.py ----
+fn to_value<T: Serialize>(v: &T) -> Value {
+    Value::parse(&json::to_string(v, Style::compact().allow_nan()).unwrap()).unwrap()
+}
 
 #[derive(Clone)]
 pub struct LayerContact {
     pub mesh: Option<Arc<Surface>>,
-    pub primitives: Vec<PyJson>,
+    pub primitives: Vec<Value>,
 }
 
 impl LayerContact {
-    pub fn build(scene: &Scene, instance: &PyJson, layer: &str) -> Result<Self> {
+    pub fn build(scene: &Scene, instance: &Value, layer: &str) -> Result<Self> {
         let cls = scene.resolve_class(instance)?;
         let (geom_opt, _) = scene.resolve(instance)?;
         let base = cls
             .get("base")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_ascii_lowercase();
         let Some(geometry) = geom_opt else {
@@ -76,9 +79,9 @@ impl LayerContact {
         let (folder, entry) = &scene.collisions[&geometry];
         let has_glb = entry
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .is_some_and(|s| !s.is_empty());
-        let prims = entry.get("prims").and_then(|v| v.as_arr()).unwrap_or(&[]);
+        let prims = entry.get("prims").and_then(Value::as_arr).unwrap_or(&[]);
         let mut bodies: Vec<(String, u8)> = Vec::new();
         if has_glb {
             bodies.push(("collisionmesh".to_string(), 0));
@@ -86,7 +89,7 @@ impl LayerContact {
         for p in prims {
             let name = p
                 .get("name")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
             let mask_f = p
@@ -116,7 +119,7 @@ impl LayerContact {
             if !active[offset + i] {
                 continue;
             }
-            let kind = p.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+            let kind = p.get("kind").and_then(Value::as_str).unwrap_or("");
             if !matches!(kind, "box" | "sphere" | "cylinder") {
                 bail!("unsupported active collision primitive");
             }
@@ -131,7 +134,7 @@ impl LayerContact {
             None => Vec::new(),
         };
         for prim in &self.primitives {
-            pts.extend(primitive_samples(prim)?);
+            pts.extend(primitive_samples_val(prim)?);
         }
         Ok(pts)
     }
@@ -144,7 +147,7 @@ impl LayerContact {
             any = true;
         }
         for p in &self.primitives {
-            best = best.min(primitive_distance(point, p)?);
+            best = best.min(primitive_distance_val(point, p)?);
             any = true;
         }
         if !any {
@@ -154,32 +157,154 @@ impl LayerContact {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub(crate) struct ProbeWitness {
-    point: Vec3,
-    ps2_point: Option<Vec3>,
-    ps2_residual_m: f64,
-    source_residual_m: f64,
-    extra_gap_m: f64,
+    pub(crate) point: Vec3,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) ps2_point: Option<Vec3>,
+    pub(crate) ps2_residual_m: f64,
+    pub(crate) source_residual_m: f64,
+    pub(crate) extra_gap_m: f64,
 }
 
-impl ProbeWitness {
-    fn to_json(&self) -> PyJson {
-        let mut e = vec![("point".to_string(), vec3_json(self.point))];
-        if let Some(pp) = self.ps2_point {
-            e.push(("ps2_point".to_string(), vec3_json(pp)));
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReachableWorst {
+    #[serde(flatten)]
+    pub(crate) witness: ProbeWitness,
+    pub world_point: Vec3,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OverallWorst {
+    #[serde(flatten)]
+    pub(crate) witness: ProbeWitness,
+    pub world_point: Vec3,
+    pub in_playable_boundary: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LayerNoContact {
+    pub status: String,
+    pub samples: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LayerUnknown {
+    pub status: String,
+    pub samples: i64,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LayerMeasured {
+    pub status: String,
+    pub samples: i64,
+    pub(crate) worst: ProbeWitness,
+    pub(crate) collision_to_art: Option<ProbeWitness>,
+    pub(crate) art_to_collision: Option<ProbeWitness>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LayerResult {
+    NoContact(LayerNoContact),
+    Unknown(LayerUnknown),
+    Measured(Box<LayerMeasured>),
+}
+
+impl LayerResult {
+    pub fn status(&self) -> &str {
+        match self {
+            LayerResult::NoContact(x) => &x.status,
+            LayerResult::Unknown(x) => &x.status,
+            LayerResult::Measured(x) => &x.status,
         }
-        e.push((
-            "ps2_residual_m".to_string(),
-            PyJson::Float(self.ps2_residual_m),
-        ));
-        e.push((
-            "source_residual_m".to_string(),
-            PyJson::Float(self.source_residual_m),
-        ));
-        e.push(("extra_gap_m".to_string(), PyJson::Float(self.extra_gap_m)));
-        PyJson::ObjOrd(e)
     }
+
+    #[cfg(test)]
+    pub fn samples(&self) -> i64 {
+        match self {
+            LayerResult::NoContact(x) => x.samples,
+            LayerResult::Unknown(x) => x.samples,
+            LayerResult::Measured(x) => x.samples,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn worst_extra_gap_m(&self) -> Option<f64> {
+        match self {
+            LayerResult::Measured(x) => Some(x.worst.extra_gap_m),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ProbeStateLayers {
+    soldier: LayerResult,
+    ordnance: LayerResult,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct ProbeStateRow {
+    layers: ProbeStateLayers,
+    reference_draws: Vec<DrawSurfaceRecord>,
+    source_draws: Vec<DrawSurfaceRecord>,
+    reference_model_sha256: Vec<String>,
+    source_model_sha256: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProbeMapRow {
+    pub source: String,
+    pub map: String,
+    pub placements: i64,
+    pub extra_source_placements: Vec<[usize; 2]>,
+    pub counts: BTreeMap<String, i64>,
+    pub objects: Vec<Value>,
+    pub reachable_worst: Option<ReachableWorst>,
+    pub reachable_gap_max_m: Option<f64>,
+}
+
+#[derive(Serialize)]
+struct ProbeMapErrorRow {
+    source: String,
+    map: String,
+    placements: i64,
+    counts: BTreeMap<String, i64>,
+    objects: Vec<Value>,
+    reason: String,
+}
+
+#[derive(Serialize)]
+struct ProbeCompactRow {
+    source: String,
+    map: String,
+    before_gap_m: Value,
+    after_gap_m: Value,
+    before_extra_m: Value,
+    after_extra_m: Value,
+    counts: Value,
+    worst_location: Value,
+}
+
+#[derive(Serialize)]
+struct ProbeReport {
+    schema: i64,
+    method: String,
+    margin_m: f64,
+    samples_per_surface: i64,
+    geometry_selection: Vec<String>,
+    scope: String,
+    coverage: String,
+    reference: String,
+    source_paths: Value,
+    instrument_sha256: String,
+    known_candidates: Vec<Value>,
+    per_map: Vec<ProbeCompactRow>,
+    maps: Vec<Value>,
 }
 
 fn peak_witness<'a>(vals: impl Iterator<Item = &'a ProbeWitness>) -> Option<&'a ProbeWitness> {
@@ -198,14 +323,14 @@ pub(crate) fn measure_layer(
     source_covered: Option<&Surface>,
     source_potential: Option<&Surface>,
     count: usize,
-) -> Result<(PyJson, Vec<ProbeWitness>)> {
+) -> Result<(LayerResult, Vec<ProbeWitness>)> {
     let points = contact.points(count)?;
     if points.is_empty() {
         return Ok((
-            PyJson::obj_ord([
-                ("status", PyJson::Str("no_active_contact".to_string())),
-                ("samples", PyJson::Int(0)),
-            ]),
+            LayerResult::NoContact(LayerNoContact {
+                status: "no_active_contact".to_string(),
+                samples: 0,
+            }),
             Vec::new(),
         ));
     }
@@ -213,14 +338,11 @@ pub(crate) fn measure_layer(
         (reference_art, source_covered, source_potential)
     else {
         return Ok((
-            PyJson::obj_ord([
-                ("status", PyJson::Str("unknown".to_string())),
-                ("samples", PyJson::Int(points.len() as i64)),
-                (
-                    "reason",
-                    PyJson::Str("no guaranteed drawn surface".to_string()),
-                ),
-            ]),
+            LayerResult::Unknown(LayerUnknown {
+                status: "unknown".to_string(),
+                samples: points.len() as i64,
+                reason: "no guaranteed drawn surface".to_string(),
+            }),
             Vec::new(),
         ));
     };
@@ -250,31 +372,34 @@ pub(crate) fn measure_layer(
         });
     }
     let n_samples = (forward.len() + reverse.len()) as i64;
-    let fwd_peak = peak_witness(forward.iter()).map(|w| w.to_json());
-    let rev_peak = peak_witness(reverse.iter()).map(|w| w.to_json());
+    let fwd_peak = peak_witness(forward.iter()).cloned();
+    let rev_peak = peak_witness(reverse.iter()).cloned();
     let mut all = forward;
     all.extend(reverse);
-    let worst = peak_witness(all.iter()).unwrap();
+    let worst = peak_witness(all.iter()).unwrap().clone();
     let st = if worst.extra_gap_m > MARGIN_M {
         "offender"
     } else {
         "sample_clear"
     };
-    let json = PyJson::obj_ord([
-        ("status", PyJson::Str(st.to_string())),
-        ("samples", PyJson::Int(n_samples)),
-        ("worst", worst.to_json()),
-        ("collision_to_art", fwd_peak.unwrap_or(PyJson::Null)),
-        ("art_to_collision", rev_peak.unwrap_or(PyJson::Null)),
-    ]);
-    Ok((json, all))
+    Ok((
+        LayerResult::Measured(Box::new(LayerMeasured {
+            status: st.to_string(),
+            samples: n_samples,
+            worst,
+            collision_to_art: fwd_peak,
+            art_to_collision: rev_peak,
+            reason: None,
+        })),
+        all,
+    ))
 }
 
 #[derive(Clone)]
 struct ProbeStateCache {
-    layers: BTreeMap<String, (PyJson, Vec<ProbeWitness>)>,
-    reference_draws: Vec<PyJson>,
-    source_draws: Vec<PyJson>,
+    layers: BTreeMap<String, (LayerResult, Vec<ProbeWitness>)>,
+    reference_draws: Vec<DrawSurfaceRecord>,
+    source_draws: Vec<DrawSurfaceRecord>,
     reference_model_sha256: Vec<String>,
     source_model_sha256: Vec<String>,
 }
@@ -286,12 +411,16 @@ pub fn measure_map(
     source_name: &str,
     samples: usize,
     wanted: &[String],
-) -> Result<PyJson> {
+) -> Result<ProbeMapRow> {
     let mut reference = Scene::load(reference_root, key, true)?;
     let mut source = Scene::load(source_root, key, false)?;
-    let mut rows = Vec::new();
+    let mut rows: Vec<Value> = Vec::new();
     let mut cache: HashMap<(Vec<String>, Vec<String>, String, String), ProbeStateCache> =
         HashMap::new();
+    let mut best_rw: Option<ReachableWorst> = None;
+    let mut best_rw_val = f64::NEG_INFINITY;
+    let mut max_rg: Option<f64> = None;
+
     let ref_instances = reference.instances.clone();
     for (identity, instance) in ref_instances {
         let mut geometry_opt: Option<String> = None;
@@ -309,26 +438,20 @@ pub fn measure_map(
                 }
             }
         }
-        let mut row = PyJson::obj_ord([
-            (
-                "layer",
-                PyJson::Str(reference.layer_names[identity.0].clone()),
-            ),
-            ("layer_ordinal", PyJson::Int(identity.0 as i64)),
-            ("index", PyJson::Int(identity.1 as i64)),
-            (
-                "name",
-                instance.get("name").cloned().unwrap_or(PyJson::Null),
-            ),
+        let mut row = Value::obj([
+            ("layer", Value::Str(reference.layer_names[identity.0].clone())),
+            ("layer_ordinal", Value::Int(identity.0 as i64)),
+            ("index", Value::Int(identity.1 as i64)),
+            ("name", instance.get("name").cloned().unwrap_or(Value::Null)),
             (
                 "geometry",
                 geometry_opt
                     .as_ref()
-                    .map_or(PyJson::Null, |g| PyJson::Str(g.clone())),
+                    .map_or(Value::Null, |g| Value::Str(g.clone())),
             ),
             (
                 "translation",
-                instance.get("translation").cloned().unwrap_or(PyJson::Null),
+                instance.get("translation").cloned().unwrap_or(Value::Null),
             ),
         ]);
         let step: Result<()> = (|| {
@@ -336,14 +459,14 @@ pub fn measure_map(
                 .get_instance(identity)
                 .ok_or_else(|| anyhow::anyhow!("missing source placement"))?
                 .clone();
-            let tr = parse_transform(&instance)?;
+            let tr = parse_transform_val(&instance)?;
             require_rigid(&tr)?;
             if instance != other {
                 bail!("source placement differs from PS2");
             }
             let (src_geom_opt, _) = source.resolve(&other)?;
-            let pol_ref = reference.collision_policy(&instance)?;
-            let pol_src = source.collision_policy(&other)?;
+            let pol_ref = reference.collision_policy_typed(&instance)?;
+            let pol_src = source.collision_policy_typed(&other)?;
             let cid_ref = match &geometry_opt {
                 Some(g) => reference.collision_identity(g)?,
                 None => None,
@@ -356,26 +479,18 @@ pub fn measure_map(
                 bail!("source collision or layer policy differs from PS2");
             }
             let Some(geometry) = geometry_opt else {
-                set_field(
-                    &mut row,
-                    "status",
-                    PyJson::Str("no_render_geometry".to_string()),
-                );
+                row.set("status", Value::Str("no_render_geometry".to_string()));
                 return Ok(());
             };
             let src_geom = src_geom_opt.unwrap();
             let states = reference.render_states(&geometry, Some(&instance));
             let src_states = source.render_states(&src_geom, Some(&other));
-            set_field(
-                &mut row,
-                "collision_sha256",
-                cid_ref.map_or(PyJson::Null, PyJson::Str),
-            );
+            row.set("collision_sha256", cid_ref.map_or(Value::Null, Value::Str));
             let all_states: BTreeSet<String> =
                 states.keys().chain(src_states.keys()).cloned().collect();
-            let mut state_rows = BTreeMap::new();
+            let mut state_rows: BTreeMap<String, ProbeStateRow> = BTreeMap::new();
             let mut observations: Vec<ProbeWitness> = Vec::new();
-            let pol_str = pol_ref.dumps_sorted_compact()?;
+            let pol_str = json::to_string(&pol_ref, Style::compact())?;
             for state in all_states {
                 let a = states.get(&state).unwrap_or(&states["model"]);
                 let b = src_states.get(&state).unwrap_or(&src_states["model"]);
@@ -398,37 +513,31 @@ pub fn measure_map(
                     let (_, baseline, ref_draws) = draw_surfaces(&mut reference, &ap)?;
                     let (potential, covered, draws) = draw_surfaces(&mut source, &bp)?;
                     let mut layers = BTreeMap::new();
+                    let partial = ref_draws
+                        .iter()
+                        .chain(draws.iter())
+                        .any(|r| r.coverage.iter().any(|c| c == "partial"));
                     for lname in ["soldier", "ordnance"] {
                         let contact = LayerContact::build(&reference, &instance, lname)?;
-                        let (mut lj, lw) = measure_layer(
+                        let (mut lr, lw) = measure_layer(
                             &contact,
                             baseline.as_deref(),
                             covered.as_deref(),
                             potential.as_deref(),
                             samples,
                         )?;
-                        let partial = ref_draws.iter().chain(draws.iter()).any(|r| {
-                            r.get("coverage")
-                                .and_then(|v| v.as_arr())
-                                .unwrap_or(&[])
-                                .iter()
-                                .any(|c| c.as_str() == Some("partial"))
-                        });
                         if partial {
-                            let st = lj.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                            if st != "no_active_contact" && st != "unknown" {
-                                set_field(&mut lj, "status", PyJson::Str("unknown".to_string()));
-                                set_field(
-                                    &mut lj,
-                                    "reason",
-                                    PyJson::Str(
+                            if let LayerResult::Measured(ref mut m) = lr {
+                                if m.status != "no_active_contact" && m.status != "unknown" {
+                                    m.status = "unknown".to_string();
+                                    m.reason = Some(
                                         "partial alpha coverage needs a visible-surface check; numeric candidates retained"
                                             .to_string(),
-                                    ),
-                                );
+                                    );
+                                }
                             }
                         }
-                        layers.insert(lname.to_string(), (lj, lw));
+                        layers.insert(lname.to_string(), (lr, lw));
                     }
                     let mut r_shas = Vec::new();
                     for p in &ap {
@@ -450,51 +559,27 @@ pub fn measure_map(
                     );
                 }
                 let res = &cache[&ckey];
-                let mut lmap = Vec::new();
-                for lname in ["soldier", "ordnance"] {
-                    let (lj, lw) = &res.layers[lname];
-                    observations.extend(lw.iter().cloned());
-                    lmap.push((lname.to_string(), lj.clone()));
-                }
+                let (soldier_lr, soldier_lw) = &res.layers["soldier"];
+                let (ordnance_lr, ordnance_lw) = &res.layers["ordnance"];
+                observations.extend(soldier_lw.iter().cloned());
+                observations.extend(ordnance_lw.iter().cloned());
                 state_rows.insert(
                     state,
-                    PyJson::obj_ord([
-                        ("layers", PyJson::ObjOrd(lmap)),
-                        ("reference_draws", PyJson::Arr(res.reference_draws.clone())),
-                        ("source_draws", PyJson::Arr(res.source_draws.clone())),
-                        (
-                            "reference_model_sha256",
-                            PyJson::Arr(
-                                res.reference_model_sha256
-                                    .iter()
-                                    .cloned()
-                                    .map(PyJson::Str)
-                                    .collect(),
-                            ),
-                        ),
-                        (
-                            "source_model_sha256",
-                            PyJson::Arr(
-                                res.source_model_sha256
-                                    .iter()
-                                    .cloned()
-                                    .map(PyJson::Str)
-                                    .collect(),
-                            ),
-                        ),
-                    ]),
+                    ProbeStateRow {
+                        layers: ProbeStateLayers {
+                            soldier: soldier_lr.clone(),
+                            ordnance: ordnance_lr.clone(),
+                        },
+                        reference_draws: res.reference_draws.clone(),
+                        source_draws: res.source_draws.clone(),
+                        reference_model_sha256: res.reference_model_sha256.clone(),
+                        source_model_sha256: res.source_model_sha256.clone(),
+                    },
                 );
             }
             let layer_statuses: Vec<&str> = state_rows
                 .values()
-                .flat_map(|s| {
-                    ["soldier", "ordnance"].into_iter().filter_map(|ln| {
-                        s.get("layers")
-                            .and_then(|l| l.get(ln))
-                            .and_then(|v| v.get("status"))
-                            .and_then(|x| x.as_str())
-                    })
-                })
+                .flat_map(|s| [s.layers.soldier.status(), s.layers.ordnance.status()])
                 .collect();
             let status = if layer_statuses.contains(&"unknown") {
                 "unknown"
@@ -505,38 +590,43 @@ pub fn measure_map(
             } else {
                 "no_active_contact"
             };
-            set_field(&mut row, "states", PyJson::Obj(state_rows));
-            set_field(&mut row, "status", PyJson::Str(status.to_string()));
+            row.set("states", to_value(&state_rows));
+            row.set("status", Value::Str(status.to_string()));
             let reachable: Vec<&ProbeWitness> = observations
                 .iter()
                 .filter(|w| reference.in_play(placed(w.point, &tr)))
                 .collect();
             if let Some(rw) = peak_witness(reachable.iter().copied()) {
-                let mut rwj = rw.to_json();
-                set_field(&mut rwj, "world_point", vec3_json(placed(rw.point, &tr)));
-                set_field(&mut row, "reachable_worst", rwj);
+                let rw_row = ReachableWorst {
+                    witness: rw.clone(),
+                    world_point: placed(rw.point, &tr),
+                };
+                if rw.extra_gap_m > best_rw_val {
+                    best_rw_val = rw.extra_gap_m;
+                    best_rw = Some(rw_row.clone());
+                }
+                row.set("reachable_worst", to_value(&rw_row));
                 let max_gap = reachable
                     .iter()
                     .map(|w| w.source_residual_m)
                     .fold(f64::NEG_INFINITY, f64::max);
-                set_field(&mut row, "reachable_gap_max_m", PyJson::Float(max_gap));
+                max_rg = Some(max_rg.map_or(max_gap, |cur| cur.max(max_gap)));
+                row.set("reachable_gap_max_m", Value::Float(max_gap));
             }
             if let Some(w) = peak_witness(observations.iter()) {
                 let wp = placed(w.point, &tr);
-                let mut wj = w.to_json();
-                set_field(&mut wj, "world_point", vec3_json(wp));
-                set_field(
-                    &mut wj,
-                    "in_playable_boundary",
-                    PyJson::Bool(reference.in_play(wp)),
-                );
-                set_field(&mut row, "worst", wj);
+                let ov = OverallWorst {
+                    witness: w.clone(),
+                    world_point: wp,
+                    in_playable_boundary: reference.in_play(wp),
+                };
+                row.set("worst", to_value(&ov));
             }
             Ok(())
         })();
         if let Err(err) = step {
-            set_field(&mut row, "status", PyJson::Str("unknown".to_string()));
-            set_field(&mut row, "reason", PyJson::Str(err.to_string()));
+            row.set("status", Value::Str("unknown".to_string()));
+            row.set("reason", Value::Str(err.to_string()));
         }
         rows.push(row);
     }
@@ -550,65 +640,20 @@ pub fn measure_map(
     extra.sort();
     let mut counts: BTreeMap<String, i64> = BTreeMap::new();
     for r in &rows {
-        if let Some(st) = r.get("status").and_then(|v| v.as_str()) {
+        if let Some(st) = r.get("status").and_then(Value::as_str) {
             *counts.entry(st.to_string()).or_insert(0) += 1;
         }
     }
-    let mut best_rw: Option<PyJson> = None;
-    let mut best_rw_val = f64::NEG_INFINITY;
-    let mut max_rg: Option<f64> = None;
-    for r in &rows {
-        if let Some(rw) = r.get("reachable_worst") {
-            if let Some(eg) = rw.get("extra_gap_m").and_then(|v| v.as_f64()) {
-                if eg > best_rw_val {
-                    best_rw_val = eg;
-                    best_rw = Some(rw.clone());
-                }
-            }
-        }
-        if let Some(g) = r.get("reachable_gap_max_m").and_then(|v| v.as_f64()) {
-            max_rg = Some(max_rg.map_or(g, |cur| cur.max(g)));
-        }
-    }
-    Ok(PyJson::obj_ord([
-        ("source", PyJson::Str(source_name.to_string())),
-        ("map", PyJson::Str(key.to_string())),
-        ("placements", PyJson::Int(rows.len() as i64)),
-        (
-            "extra_source_placements",
-            PyJson::Arr(
-                extra
-                    .into_iter()
-                    .map(|(a, b)| PyJson::Arr(vec![PyJson::Int(a as i64), PyJson::Int(b as i64)]))
-                    .collect(),
-            ),
-        ),
-        (
-            "counts",
-            PyJson::Obj(
-                counts
-                    .into_iter()
-                    .map(|(k, v)| (k, PyJson::Int(v)))
-                    .collect(),
-            ),
-        ),
-        ("objects", PyJson::Arr(rows)),
-        ("reachable_worst", best_rw.unwrap_or(PyJson::Null)),
-        (
-            "reachable_gap_max_m",
-            max_rg.map_or(PyJson::Null, PyJson::Float),
-        ),
-    ]))
-}
-
-pub(crate) fn set_field(obj: &mut PyJson, key: &str, val: PyJson) {
-    if let PyJson::ObjOrd(entries) = obj {
-        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == key) {
-            *slot = val;
-        } else {
-            entries.push((key.to_string(), val));
-        }
-    }
+    Ok(ProbeMapRow {
+        source: source_name.to_string(),
+        map: key.to_string(),
+        placements: rows.len() as i64,
+        extra_source_placements: extra.into_iter().map(|(a, b)| [a, b]).collect(),
+        counts,
+        objects: rows,
+        reachable_worst: best_rw,
+        reachable_gap_max_m: max_rg,
+    })
 }
 
 pub fn run_probe(args: Vec<String>) -> Result<i32> {
@@ -689,47 +734,49 @@ pub fn run_probe(args: Vec<String>) -> Result<i32> {
     for (name, folder) in &cases {
         for key in &map_list {
             let row = match measure_map(&ref_dir, folder, key, name, samples, &geometries) {
-                Ok(r) => r,
-                Err(err) => PyJson::obj_ord([
-                    ("source", PyJson::Str(name.clone())),
-                    ("map", PyJson::Str(key.clone())),
-                    ("placements", PyJson::Int(0)),
-                    ("counts", PyJson::obj_ord([("unknown", PyJson::Int(1))])),
-                    ("objects", PyJson::Arr(Vec::new())),
-                    ("reason", PyJson::Str(err.to_string())),
-                ]),
+                Ok(r) => to_value(&r),
+                Err(err) => to_value(&ProbeMapErrorRow {
+                    source: name.clone(),
+                    map: key.clone(),
+                    placements: 0,
+                    counts: BTreeMap::from([("unknown".to_string(), 1)]),
+                    objects: Vec::new(),
+                    reason: err.to_string(),
+                }),
             };
-            // Python printed the counts dict with print().
-            let cs = crate::alignment::pynum::py_str(row.get("counts"));
+            let cs = row
+                .get("counts")
+                .map(fmath_exact::value_repr)
+                .unwrap_or_else(|| "None".to_string());
             println!("{name} {key} {cs}");
             rows.push(row);
         }
     }
 
     let before = match before_path {
-        Some(bp) => Some(PyJson::parse_ordered(&fs::read_to_string(bp)?)?),
+        Some(bp) => Some(Value::parse(&fs::read_to_string(bp)?)?),
         None => None,
     };
     if let Some(ref b) = before {
-        let geom_json = PyJson::Arr(geometries.iter().cloned().map(PyJson::Str).collect());
+        let geom_val = Value::Arr(geometries.iter().cloned().map(Value::Str).collect());
         let bg = b
             .get("geometry_selection")
             .cloned()
-            .unwrap_or_else(|| PyJson::Arr(Vec::new()));
-        if b.get("method").and_then(|v| v.as_str()) != Some(PROBE_METHOD)
-            || b.get("margin_m").and_then(|v| v.as_f64()) != Some(MARGIN_M)
-            || b.get("samples_per_surface").and_then(|v| v.as_i64()) != Some(samples as i64)
-            || bg != geom_json
+            .unwrap_or_else(|| Value::Arr(Vec::new()));
+        if b.get("method").and_then(Value::as_str) != Some(PROBE_METHOD)
+            || b.get("margin_m").and_then(Value::as_f64) != Some(MARGIN_M)
+            || b.get("samples_per_surface").and_then(Value::as_i64) != Some(samples as i64)
+            || bg != geom_val
         {
             return util::usage("--before uses a different measurement method or margin");
         }
     }
-    let mut previous: HashMap<(String, String), PyJson> = HashMap::new();
+    let mut previous: HashMap<(String, String), Value> = HashMap::new();
     if let Some(ref b) = before {
-        for r in b.get("maps").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for r in b.get("maps").and_then(Value::as_arr).unwrap_or(&[]) {
             if let (Some(s), Some(m)) = (
-                r.get("source").and_then(|v| v.as_str()),
-                r.get("map").and_then(|v| v.as_str()),
+                r.get("source").and_then(Value::as_str),
+                r.get("map").and_then(Value::as_str),
             ) {
                 previous.insert((s.to_string(), m.to_string()), r.clone());
             }
@@ -739,64 +786,53 @@ pub fn run_probe(args: Vec<String>) -> Result<i32> {
     for r in &rows {
         let sk = r
             .get("source")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let mk = r
             .get("map")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let old = previous.get(&(sk.clone(), mk.clone()));
-        compact.push(PyJson::obj_ord([
-            ("source", PyJson::Str(sk)),
-            ("map", PyJson::Str(mk)),
-            (
-                "before_gap_m",
-                old.and_then(|o| o.get("reachable_gap_max_m"))
-                    .cloned()
-                    .unwrap_or(PyJson::Null),
-            ),
-            (
-                "after_gap_m",
-                r.get("reachable_gap_max_m")
-                    .cloned()
-                    .unwrap_or(PyJson::Null),
-            ),
-            (
-                "before_extra_m",
-                old.and_then(|o| o.get("reachable_worst"))
-                    .and_then(|w| w.get("extra_gap_m"))
-                    .cloned()
-                    .unwrap_or(PyJson::Null),
-            ),
-            (
-                "after_extra_m",
-                r.get("reachable_worst")
-                    .and_then(|w| w.get("extra_gap_m"))
-                    .cloned()
-                    .unwrap_or(PyJson::Null),
-            ),
-            ("counts", r.get("counts").cloned().unwrap_or(PyJson::Null)),
-            (
-                "worst_location",
-                r.get("reachable_worst")
-                    .and_then(|w| w.get("world_point"))
-                    .cloned()
-                    .unwrap_or(PyJson::Null),
-            ),
-        ]));
+        compact.push(ProbeCompactRow {
+            source: sk,
+            map: mk,
+            before_gap_m: old
+                .and_then(|o| o.get("reachable_gap_max_m"))
+                .cloned()
+                .unwrap_or(Value::Null),
+            after_gap_m: r.get("reachable_gap_max_m").cloned().unwrap_or(Value::Null),
+            before_extra_m: old
+                .and_then(|o| o.get("reachable_worst"))
+                .and_then(|w| w.get("extra_gap_m"))
+                .cloned()
+                .unwrap_or(Value::Null),
+            after_extra_m: r
+                .get("reachable_worst")
+                .and_then(|w| w.get("extra_gap_m"))
+                .cloned()
+                .unwrap_or(Value::Null),
+            counts: r.get("counts").cloned().unwrap_or(Value::Null),
+            worst_location: r
+                .get("reachable_worst")
+                .and_then(|w| w.get("world_point"))
+                .cloned()
+                .unwrap_or(Value::Null),
+        });
     }
 
-    let known_entries = load_known(&default_known_path())?;
-    let known_json = PyJson::Arr(known_entries);
+    let known_candidates: Vec<Value> = load_known_rows(&default_known_path())?
+        .into_iter()
+        .map(|row| Value::Obj(row.file_order_entries))
+        .collect();
     let mut src_paths = Vec::new();
     for (name, folder) in &cases {
         let resolved = fs::canonicalize(folder)
             .unwrap_or_else(|_| folder.clone())
             .to_string_lossy()
             .into_owned();
-        src_paths.push((name.clone(), PyJson::Str(resolved)));
+        src_paths.push((name.clone(), Value::Str(resolved)));
     }
     let ref_resolved = fs::canonicalize(&ref_dir)
         .unwrap_or_else(|_| ref_dir.clone())
@@ -807,31 +843,21 @@ pub fn run_probe(args: Vec<String>) -> Result<i32> {
     } else {
         "all catalog maps"
     };
-    let report = PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("method", PyJson::Str(PROBE_METHOD.to_string())),
-        ("margin_m", PyJson::Float(MARGIN_M)),
-        ("samples_per_surface", PyJson::Int(samples as i64)),
-        (
-            "geometry_selection",
-            PyJson::Arr(geometries.into_iter().map(PyJson::Str).collect()),
-        ),
-        ("scope", PyJson::Str(scope.to_string())),
-        (
-            "coverage",
-            PyJson::Str(
-                "deterministic per-model active-contact samples; no complete maximum, scene-occlusion, reachability path or all-pose claim"
-                    .to_string(),
-            ),
-        ),
-        ("reference", PyJson::Str(ref_resolved)),
-        ("source_paths", PyJson::ObjOrd(src_paths)),
-        // Python hashed its own script; this hashes the Rust measuring source.
-        ("instrument_sha256", PyJson::Str(instrument_sha256(&[include_bytes!("probe.rs")]))),
-        ("known_candidates", known_json),
-        ("per_map", PyJson::Arr(compact)),
-        ("maps", PyJson::Arr(rows.clone())),
-    ]);
+    let report = ProbeReport {
+        schema: 1,
+        method: PROBE_METHOD.to_string(),
+        margin_m: MARGIN_M,
+        samples_per_surface: samples as i64,
+        geometry_selection: geometries,
+        scope: scope.to_string(),
+        coverage: "deterministic per-model active-contact samples; no complete maximum, scene-occlusion, reachability path or all-pose claim".to_string(),
+        reference: ref_resolved,
+        source_paths: Value::Obj(src_paths),
+        instrument_sha256: instrument_sha256(&[include_bytes!("probe.rs")]),
+        known_candidates,
+        per_map: compact,
+        maps: rows.clone(),
+    };
     if let Some(p) = out_path.parent() {
         if !p.as_os_str().is_empty() {
             fs::create_dir_all(p)?;
@@ -839,22 +865,22 @@ pub fn run_probe(args: Vec<String>) -> Result<i32> {
     }
     fs::write(
         &out_path,
-        format!("{}\n", report.dumps_indent_allow_nan(2)?),
+        format!("{}\n", json::to_string(&report, Style::indent(2).allow_nan())?),
     )?;
 
     let fail = rows.iter().any(|r| {
         let c = r.get("counts");
         !r.get("extra_source_placements")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .is_empty()
-            || r.get("placements").and_then(|v| v.as_i64()).unwrap_or(0) == 0
+            || r.get("placements").and_then(Value::as_i64).unwrap_or(0) == 0
             || c.and_then(|m| m.get("unknown"))
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .unwrap_or(0)
                 != 0
             || c.and_then(|m| m.get("offender"))
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .unwrap_or(0)
                 != 0
     });

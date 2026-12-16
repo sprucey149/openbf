@@ -186,7 +186,7 @@ impl Gates {
 
     /// gates.toml's baseline_dir, relative to the repo.
     fn baseline(&self, name: &str) -> PathBuf {
-        let d = self.exp.get("baseline_dir").map(Tv::py_str).unwrap_or_default();
+        let d = self.exp.get("baseline_dir").map(Tv::as_text).unwrap_or_default();
         self.repo.join(d).join(name)
     }
 
@@ -355,7 +355,7 @@ impl Gates {
         let rc = self.sh("./ci.sh", &eng, None, &self.p("ci.txt"), Lock::Ci)?;
         let n = plan::ci_counts(&read_lossy(&self.p("ci.txt")));
         let e = self.exp.get("ci").cloned().unwrap_or_else(Tv::empty);
-        let g = |k: &str| e.get(k).map(Tv::py_str).unwrap_or_default();
+        let g = |k: &str| e.get(k).map(Tv::as_text).unwrap_or_default();
         let val = format!("{} / {} / {}", n[0], n[1], n[2]);
         let exp = format!("{} / {} / {}", g("passed"), g("failed"), g("ignored"));
         let verdict = if rc != 0 || n[1] != 0 {
@@ -388,10 +388,15 @@ impl Gates {
 
     pub fn g_gpu(&mut self) -> Result<()> {
         let (groups, why) = self.golden_plan();
-        let plan_j = super::json::J::Obj(vec![
-            ("groups".into(), super::json::J::strs(&groups)),
-            ("why".into(), super::json::J::s(&why)),
-        ]);
+        #[derive(serde::Serialize)]
+        struct GoldensPlan<'a> {
+            groups: &'a [String],
+            why: &'a str,
+        }
+        let plan_j = GoldensPlan {
+            groups: &groups,
+            why: &why,
+        };
         super::save_json(&self.p("goldens_plan.json"), &plan_j)?;
         if groups.is_empty() {
             self.row(
@@ -494,7 +499,7 @@ impl Gates {
         env.insert("OUT".into(), self.p("sim").display().to_string());
         env.insert(
             "BASE".into(),
-            self.exp.get("motion_base").map(Tv::py_str).unwrap_or_default(),
+            self.exp.get("motion_base").map(Tv::as_text).unwrap_or_default(),
         );
         let tree = self.tree.clone();
         let script = self.tree.join("scripts/sim_gates.sh").display().to_string();
@@ -504,7 +509,7 @@ impl Gates {
         let h: Vec<(String, String)> = rx.captures_iter(&txt).map(|c| (c[1].to_string(), c[2].to_string())).collect();
         let got = |t: &str| h.iter().rev().find(|(k, _)| k == t).map(|(_, v)| v.clone()).unwrap_or("?".into());
         let e = self.exp.get("sim").cloned().unwrap_or_else(Tv::empty);
-        let eg = |k: &str| e.get(k).map(Tv::py_str).unwrap_or_default();
+        let eg = |k: &str| e.get(k).map(Tv::as_text).unwrap_or_default();
         let val = format!("walk {} aim {} 600 {}", got("407"), got("120"), got("600"));
         let exp = format!("walk {} aim {} 600 {}", eg("walk"), eg("aim"), eg("hash600"));
         let motion_ok = txt.contains("walk/motion.csv identical") && txt.contains("aim/motion.csv identical");
@@ -528,7 +533,7 @@ impl Gates {
         let cmd = format!("{}/release/game --sim-hash 100", self.target.display());
         let rc2 = self.sh(&cmd, &eng, None, &self.p("sim_hash_100.txt"), Lock::None)?;
         let text = read_lossy(&self.p("sim_hash_100.txt"));
-        let v = crate::util::py_splitlines(super::policy::strip(&text))
+        let v = crate::util::split_lines_all(super::policy::strip(&text))
             .last()
             .map(|l| super::policy::strip(l).to_string())
             .unwrap_or_else(|| "?".into());
@@ -619,12 +624,12 @@ impl Gates {
             let old = read_lossy(&bl);
             let new = read_lossy(&self.p("sweep_1.txt"));
             let key = |l: &str| l.split_whitespace().next().unwrap_or("").to_string();
-            let om: std::collections::HashMap<String, String> = crate::util::py_splitlines(&old)
+            let om: std::collections::HashMap<String, String> = crate::util::split_lines_all(&old)
                 .into_iter()
                 .filter(|l| !super::policy::strip(l).is_empty())
                 .map(|l| (key(l), l.to_string()))
                 .collect();
-            let moved: Vec<&str> = crate::util::py_splitlines(&new)
+            let moved: Vec<&str> = crate::util::split_lines_all(&new)
                 .into_iter()
                 .filter(|l| !super::policy::strip(l).is_empty() && om.get(&key(l)).map(String::as_str) != Some(*l))
                 .collect();
@@ -703,13 +708,13 @@ impl Gates {
         let text = std::fs::read(&l1).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
         let last_new0 = text
             .as_deref()
-            .map(|t| crate::util::py_splitlines(t).last().is_some_and(|l| l.contains("new 0")))
+            .map(|t| crate::util::split_lines_all(t).last().is_some_and(|l| l.contains("new 0")))
             .unwrap_or(true);
         if self.rows.len() > n0 && self.rows[n0..].iter().all(|r| r.verdict != "FAIL") && last_new0 {
             plan::mark_full(&self.tree, &self.leak_mark);
         }
         if let Some(t) = text {
-            let foot: Vec<&str> = crate::util::py_splitlines(&t).into_iter().filter(|l| l.starts_with("leak:")).collect();
+            let foot: Vec<&str> = crate::util::split_lines_all(&t).into_iter().filter(|l| l.starts_with("leak:")).collect();
             let rx = Regex::new(r"new (\d+)").unwrap();
             let n = foot.last().and_then(|f| rx.captures(f)).and_then(|m| m[1].parse::<i64>().ok());
             if n != Some(0) {
@@ -726,7 +731,7 @@ impl Gates {
             .get("ordnance")
             .and_then(|o| o.get("footer"))
             .filter(|v| v.truthy())
-            .map(Tv::py_str);
+            .map(Tv::as_text);
         let Some(want) = want else {
             self.row("ordnance", "ordnance_census skipped", 0, "no [ordnance] footer in gates.toml", "", "PASS");
             return Ok(());
@@ -739,7 +744,7 @@ impl Gates {
         let env = self.env.clone();
         let rc = self.exec.run_split(&exe, &eng, &env, &self.p("ordnance_1.txt"), &self.p("ordnance_1.err"))?;
         let text = read_lossy(&self.p("ordnance_1.txt"));
-        let foot: Vec<&str> = crate::util::py_splitlines(&text).into_iter().filter(|l| l.starts_with("ordnance:")).collect();
+        let foot: Vec<&str> = crate::util::split_lines_all(&text).into_iter().filter(|l| l.starts_with("ordnance:")).collect();
         let mut got = foot
             .last()
             .map(|l| super::policy::strip(l).to_string())
@@ -799,7 +804,7 @@ impl Gates {
             );
             return Ok(());
         }
-        let files = self.exp.get("bake").and_then(|b| b.get("files")).map(Tv::py_str).unwrap_or_default();
+        let files = self.exp.get("bake").and_then(|b| b.get("files")).map(Tv::as_text).unwrap_or_default();
         let (verdict, val, exp, stray) = plan::bake_verdict(&txt, &self.bake_groups, full, &files);
         if !stray.is_empty() {
             let body: String = stray.iter().map(|(f, g)| format!("{g}\t{f}\n")).collect();
@@ -990,8 +995,9 @@ impl Gates {
                 l.join("\n")
             ),
         )?;
-        let rows = super::json::J::Arr(self.rows.iter().map(Row::to_json).collect());
-        std::fs::write(self.p("results.json"), rows.dumps(Some(1), false))?;
+        let rows_text =
+            crate::json::to_string(&self.rows, crate::json::Style::indent(1).allow_nan())?;
+        std::fs::write(self.p("results.json"), rows_text)?;
         println!("{}", l.join("\n"));
         Ok(())
     }
@@ -1025,7 +1031,7 @@ fn num_sum<'a>(items: impl Iterator<Item = &'a serde_json::Value>) -> std::resul
         }
     }
     Ok(if any_f {
-        crate::fidelity::py_float(crate::fidelity::py_sum(std::iter::once(i as f64).chain(f)))
+        crate::json::num::float_repr(crate::json::num::fsum(std::iter::once(i as f64).chain(f)))
     } else {
         i.to_string()
     })

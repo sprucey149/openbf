@@ -17,7 +17,7 @@
 //! Any other arguments go to git diff as they are (for example --cached).
 //! git runs at the repo root, so the result does not depend on the cwd.
 
-use crate::util::{git, py_space, repo_root};
+use crate::util::{git, repo_root};
 use anyhow::{bail, Result};
 use regex::Regex;
 use std::sync::LazyLock;
@@ -112,7 +112,7 @@ pub fn findings(diff: &str) -> Result<Vec<String>> {
                 high += 1;
             }
             if !PLAN.is_match(&lines[low..=high].join("\n")) {
-                let shown: String = text.trim_matches(py_space).chars().take(140).collect();
+                let shown: String = text.trim().chars().take(140).collect();
                 bad.push(format!("{path}:{}: {shown}", b.first + i as u64));
             }
         }

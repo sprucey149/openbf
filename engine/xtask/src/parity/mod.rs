@@ -566,15 +566,10 @@ fn round3(v: f64) -> f64 {
     (v * 1000.0).round_ties_even() / 1000.0
 }
 
-fn py_round3_str(v: f64) -> String {
+fn round3_str(v: f64) -> String {
     let r = round3(v);
     let r = if r == 0.0 { 0.0 } else { r };
-    let s = format!("{r}");
-    if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-        format!("{s}.0")
-    } else {
-        s
-    }
+    crate::json::num::float_plain(r)
 }
 
 pub fn score_all(out: &Path, rows: &[PoseEntry]) -> Result<Vec<ScoreRow>> {
@@ -681,12 +676,12 @@ pub fn write_scores_csv(path: &Path, rows: &[ScoreRow]) -> Result<()> {
             r.map,
             r.spot,
             r.bearing,
-            py_round3_str(r.block),
-            py_round3_str(r.dluma),
-            py_round3_str(r.p99_ps2),
-            py_round3_str(r.p99_port),
-            py_round3_str(r.dp99),
-            py_round3_str(r.eye_error_m),
+            round3_str(r.block),
+            round3_str(r.dluma),
+            round3_str(r.p99_ps2),
+            round3_str(r.p99_port),
+            round3_str(r.dp99),
+            round3_str(r.eye_error_m),
         ));
     }
     fs::write(path, csv)?;
@@ -695,7 +690,7 @@ pub fn write_scores_csv(path: &Path, rows: &[ScoreRow]) -> Result<()> {
 
 pub fn read_csv(path: &Path) -> Result<Vec<ScoreRow>> {
     let text = fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let mut lines = util::py_splitlines(&text).into_iter();
+    let mut lines = util::split_lines_all(&text).into_iter();
     let Some(hdr) = lines.next() else {
         return Ok(Vec::new());
     };
@@ -747,9 +742,9 @@ pub fn per_map(res: &[ScoreRow]) -> BTreeMap<String, MapSummary> {
                 m,
                 MapSummary {
                     n,
-                    block: util::py_sum(v.iter().map(|r| r.block)) / nf,
-                    dluma: util::py_sum(v.iter().map(|r| r.dluma)) / nf,
-                    dp99: util::py_sum(v.iter().map(|r| r.dp99)) / nf,
+                    block: crate::json::num::fsum(v.iter().map(|r| r.block)) / nf,
+                    dluma: crate::json::num::fsum(v.iter().map(|r| r.dluma)) / nf,
+                    dp99: crate::json::num::fsum(v.iter().map(|r| r.dp99)) / nf,
                 },
             )
         })
@@ -813,7 +808,7 @@ pub fn summary(
     out: &Path,
 ) -> Result<(BTreeMap<String, MapSummary>, f64)> {
     let pm = per_map(res);
-    let allm = util::py_sum(res.iter().map(|r| r.block)) / res.len().max(1) as f64;
+    let allm = crate::json::num::fsum(res.iter().map(|r| r.block)) / res.len().max(1) as f64;
     let skip_note = if skipped.is_empty() {
         String::new()
     } else {
@@ -1148,8 +1143,8 @@ pub fn compare(
     for m in unique_maps {
         let ks: Vec<&(String, String)> = keys.iter().filter(|k| k.0 == m).collect();
         let nf = ks.len() as f64;
-        let mb = util::py_sum(ks.iter().map(|k| b[*k].block)) / nf;
-        let mn = util::py_sum(ks.iter().map(|k| n[*k].block)) / nf;
+        let mb = crate::json::num::fsum(ks.iter().map(|k| b[*k].block)) / nf;
+        let mn = crate::json::num::fsum(ks.iter().map(|k| n[*k].block)) / nf;
         let d = mn - mb;
         let verdict = if d <= threshold {
             "PASS"
@@ -1226,7 +1221,7 @@ where
         return Ok(2);
     }
     let baseline = read_csv(&base_path)?;
-    let bm = util::py_sum(baseline.iter().map(|x| x.block)) / baseline.len().max(1) as f64;
+    let bm = crate::json::num::fsum(baseline.iter().map(|x| x.block)) / baseline.len().max(1) as f64;
     let head10: String = r.head.chars().take(10).collect();
     let base10: String = base_path
         .file_name()
@@ -1239,7 +1234,7 @@ where
         format!(
             "Parity gate: tree {head10} vs main {base10} \u{2014} all-maps mean block error {:.3} (main {bm:.3}); a map FAILS when it rises by more than {threshold} unless declared (parity=<maps>).",
             r.allm,
-            threshold = util::py_float_str(threshold)
+            threshold = crate::json::num::float_plain(threshold)
         ),
         String::new(),
         "| map | pairs | main | tree | delta | verdict |".into(),
@@ -1288,7 +1283,7 @@ pub fn scoreboard_line(paths: &ParityPaths) -> Result<String> {
         return Ok("parity: no published run yet (`cargo xtask parity main`)".into());
     }
     let text = fs::read_to_string(&hp)?;
-    let mut lines = util::py_splitlines(&text).into_iter();
+    let mut lines = util::split_lines_all(&text).into_iter();
     let Some(hdr) = lines.next() else {
         return Ok("parity: no published run yet (`cargo xtask parity main`)".into());
     };
@@ -1482,7 +1477,7 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
             )?;
             println!(
                 "| map | pairs | base | new | delta | verdict (FAIL above +{}) |\n|---|---|---|---|---|---|",
-                util::py_float_str(threshold)
+                crate::json::num::float_plain(threshold)
             );
             for r in &rows {
                 println!(

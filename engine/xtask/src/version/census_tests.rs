@@ -1,8 +1,9 @@
-//! Unit tests for version census (ported from scripts/tests/test_version_census.py).
+//! Unit tests for version census.
 
 use super::census_compare::{value_summary, FieldAtom};
 use super::census_missions::{build_proto40_meta, build_proto50_meta, mission_facts_from_parsed};
 use super::*;
+use crate::json::Value;
 use missiongen::lua40::{Op40, Proto40};
 use missiongen::lua50_calls::{calls50_isolated, ProtoTree};
 use missiongen::vm::{new_table, snapshot_tables, Call, TableKey, Val};
@@ -19,7 +20,7 @@ fn chunk(tag: &[u8; 4], payload: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn multiple_sublevels_and_direct_resource_are_not_dropped() {
+fn sublevels_direct_resources_and_plnp_are_walked_and_truncated_rejected() {
     let resource = chunk(b"entc", &chunk(b"TYPE", b"unit\0"));
     let mut lvl_body = chunk(&31u32.to_le_bytes(), &resource);
     lvl_body.extend(chunk(&42u32.to_le_bytes(), &resource));
@@ -30,10 +31,28 @@ fn multiple_sublevels_and_direct_resource_are_not_dropped() {
     let tags: Vec<[u8; 4]> = rows.iter().map(|r| r.tag).collect();
     assert_eq!(scopes, vec![vec![31], vec![42], vec![]]);
     assert_eq!(tags, vec![*b"entc"; 3]);
+
+    let plnp = chunk(
+        b"ucfb",
+        &chunk(
+            b"lvl_",
+            &chunk(&31u32.to_le_bytes(), &chunk(b"plnp", &[1, 2, 3, 4])),
+        ),
+    );
+    let plnp_rows = walk_resources(&plnp).unwrap();
+    assert_eq!(plnp_rows.len(), 1);
+    assert_eq!(plnp_rows[0].scope, vec![31]);
+    assert_eq!(plnp_rows[0].tag, *b"plnp");
+    assert_eq!(plnp_rows[0].payload, &[1, 2, 3, 4]);
+
+    let mut bad = b"ucfb".to_vec();
+    bad.extend_from_slice(&100u32.to_le_bytes());
+    bad.extend_from_slice(b"abc");
+    assert!(iter_chunks(&bad).is_err());
 }
 
 #[test]
-fn addon_mission_tree_does_not_hide_the_base_install() {
+fn addon_mission_tree_does_not_hide_the_base_install_and_paths_normalize() {
     let temp = tempfile::tempdir().unwrap();
     for rel in [
         "GameData/Data/_LVL_PC/mission.lvl",
@@ -53,144 +72,105 @@ fn addon_mission_tree_does_not_hide_the_base_install() {
     }
     let rows = input_files(temp.path(), None).unwrap();
     assert_eq!(rows, vec![("mission.lvl".into(), b"base".to_vec())]);
+    assert_eq!(canonical_path("DATA/_LVL_PS2/SIDE/ALL.LVL"), "side/all.lvl");
+    assert_eq!(canonical_path("data/_lvl_pc/SIDE/ALL.lvl"), "side/all.lvl");
 }
 
 #[test]
-fn binary_dynamic_planning_is_a_resource_inside_a_sublevel() {
-    let data = chunk(
-        b"ucfb",
-        &chunk(
-            b"lvl_",
-            &chunk(&31u32.to_le_bytes(), &chunk(b"plnp", &[1, 2, 3, 4])),
-        ),
-    );
-    let rows = walk_resources(&data).unwrap();
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].scope, vec![31]);
-    assert_eq!(rows[0].tag, *b"plnp");
-    assert_eq!(rows[0].payload, &[1, 2, 3, 4]);
-}
-
-#[test]
-fn truncated_size_rejected() {
-    let mut bad = b"ucfb".to_vec();
-    bad.extend_from_slice(&100u32.to_le_bytes());
-    bad.extend_from_slice(b"abc");
-    assert!(iter_chunks(&bad).is_err());
-}
-
-#[test]
-fn values_exclude_free_text_but_preserve_numbers_and_names() {
+fn property_values_exclude_free_text_and_labels_but_preserve_tokens_numbers_and_names() {
     assert_eq!(
         safe_str("localized sentence is forbidden"),
-        PyJson::Str("NM".into())
+        Value::Str("NM".into())
     );
     assert_eq!(
         safe_str("1.25, -2, 3e2"),
-        PyJson::Arr(vec![PyJson::Float(1.25), PyJson::Int(-2), PyJson::Int(300),])
+        Value::Arr(vec![Value::Float(1.25), Value::Int(-2), Value::Int(300)])
     );
     assert_eq!(
         safe_str("all_inf_rifleman"),
-        PyJson::Str("all_inf_rifleman".into())
+        Value::Str("all_inf_rifleman".into())
     );
-    assert_eq!(safe_val(&Val::Num(f64::NAN)), PyJson::Str("NM".into()));
-}
-
-#[test]
-fn a_one_word_label_is_text_not_a_name() {
-    let label = fnv1a_lowercase("Label");
-    assert_eq!(
-        property_value(label, "Stormtrooper"),
-        PyJson::Str("NM".into())
-    );
-    assert_eq!(
-        property_value(fnv1a_lowercase("GeometryName"), "imp_inf_trooper"),
-        PyJson::Str("imp_inf_trooper".into())
-    );
-}
-
-#[test]
-fn repeated_properties_and_missing_are_separate() {
-    let row = |props: Vec<PyJson>| -> PyJson {
-        PyJson::obj([
-            ("file", PyJson::Str("side/a.lvl".into())),
-            ("scope", PyJson::Arr(vec![PyJson::Int(10)])),
-            ("kind", PyJson::Str("entc".into())),
-            ("name", PyJson::Str("a".into())),
-            ("ordinal", PyJson::Int(0)),
-            ("base", PyJson::Str("soldier".into())),
-            ("properties", PyJson::Arr(props)),
-        ])
-    };
-    let p = |k: i64, v: PyJson| PyJson::Arr(vec![PyJson::Int(k), v]);
-    let a = PyJson::obj([
-        ("source", PyJson::obj([("game", PyJson::Str("bf1".into()))])),
-        (
-            "entities",
-            PyJson::Arr(vec![row(vec![
-                p(1, PyJson::Int(2)),
-                p(1, PyJson::Int(3)),
-                p(9, PyJson::Str("NM".into())),
-            ])]),
-        ),
-        ("missions", PyJson::Arr(vec![])),
-        ("content", PyJson::Arr(vec![])),
-    ]);
-    let b = PyJson::obj([
-        ("source", PyJson::obj([("game", PyJson::Str("bf1".into()))])),
-        (
-            "entities",
-            PyJson::Arr(vec![row(vec![
-                p(1, PyJson::Int(2)),
-                p(1, PyJson::Int(7)),
-                p(2, PyJson::Int(8)),
-                p(9, PyJson::Str("NM".into())),
-            ])]),
-        ),
-        ("missions", PyJson::Arr(vec![])),
-        ("content", PyJson::Arr(vec![])),
-    ]);
-    let res = compare(&a, &b).unwrap();
-    let props = res.get("properties").unwrap();
-    assert_eq!(props.get("compared"), Some(&PyJson::Int(2)));
-    assert_eq!(props.get("changed"), Some(&PyJson::Int(1)));
-    assert_eq!(props.get("unmeasured"), Some(&PyJson::Int(1)));
-    assert_eq!(props.get("right_only"), Some(&PyJson::Int(1)));
-    assert_eq!(
-        props.get("differences").unwrap().as_arr().unwrap()[0].get("field"),
-        Some(&PyJson::Arr(vec![PyJson::Int(1), PyJson::Int(1)]))
-    );
-}
-
-#[test]
-fn mission_dynamic_unknown_not_equality() {
+    assert_eq!(safe_str(""), Value::Str(String::new()));
+    assert_eq!(safe_val(&Val::Num(f64::NAN)), Value::Str("NM".into()));
     assert_eq!(
         safe_val(&Val::Unknown("dynamic".into())),
-        PyJson::Str("NM".into())
+        Value::Str("NM".into())
     );
     assert!(mission_facts(b"not a Lua dump").is_err());
-}
 
-#[test]
-fn typed_property_tokens_and_resource_spaces() {
+    let label = fnv1a_lowercase("Label");
     assert_eq!(
-        property_value(fnv1a_lowercase("ControlSpeed"), "stand 1 .7 .2"),
-        PyJson::Arr(vec![
-            PyJson::Str("stand".into()),
-            PyJson::Int(1),
-            PyJson::Float(0.7),
-            PyJson::Float(0.2),
-        ])
+        property_value_val(label, "Stormtrooper"),
+        Value::Str("NM".into())
     );
     assert_eq!(
-        property_value(fnv1a_lowercase("Label"), "Control Zone"),
-        PyJson::Str("NM".into())
+        property_value_val(label, "Control Zone"),
+        Value::Str("NM".into())
+    );
+    assert_eq!(
+        property_value_val(fnv1a_lowercase("GeometryName"), "imp_inf_trooper"),
+        Value::Str("imp_inf_trooper".into())
+    );
+    assert_eq!(
+        property_value_val(fnv1a_lowercase("ControlSpeed"), "stand 1 .7 .2"),
+        Value::Arr(vec![
+            Value::Str("stand".into()),
+            Value::Int(1),
+            Value::Float(0.7),
+            Value::Float(0.2),
+        ])
     );
     assert_eq!(
         resource_name(b"construction create\0").unwrap(),
         "construction create"
     );
-    assert_eq!(safe_str(""), PyJson::Str(String::new()));
+}
+
+#[test]
+fn repeated_properties_and_missing_are_separate() {
+    let row = |props: Vec<(i64, Value)>| EntityRow {
+        base: Value::Str("soldier".into()),
+        file: "side/a.lvl".into(),
+        kind: "entc".into(),
+        name: "a".into(),
+        ordinal: 0,
+        properties: props,
+        scope: vec![10],
+    };
+    let a = CensusDoc {
+        source: SourceInfo {
+            game: "bf1".into(),
+            ..Default::default()
+        },
+        entities: vec![row(vec![
+            (1, Value::Int(2)),
+            (1, Value::Int(3)),
+            (9, Value::Str("NM".into())),
+        ])],
+        ..Default::default()
+    };
+    let b = CensusDoc {
+        source: SourceInfo {
+            game: "bf1".into(),
+            ..Default::default()
+        },
+        entities: vec![row(vec![
+            (1, Value::Int(2)),
+            (1, Value::Int(7)),
+            (2, Value::Int(8)),
+            (9, Value::Str("NM".into())),
+        ])],
+        ..Default::default()
+    };
+    let res = compare_docs(&a, &b).unwrap();
+    assert_eq!(res.properties.compared, 2);
+    assert_eq!(res.properties.changed, 1);
+    assert_eq!(res.properties.unmeasured, 1);
+    assert_eq!(res.properties.right_only, 1);
+    assert_eq!(
+        res.properties.differences[0].field,
+        vec![FieldAtom::Int(1), FieldAtom::Int(1)]
+    );
 }
 
 #[test]
@@ -229,29 +209,23 @@ fn mission_branch_and_missing_defaults_are_explicit() {
     let (paths, br, named) = build_proto40_meta(&root);
     let (facts, _, _, static_calls) =
         mission_facts_from_parsed("4.0".into(), &calls, 0, &paths, &br, &named).unwrap();
-    assert_eq!(facts["units"], PyJson::obj([("1", PyJson::Int(20))]));
+    assert_eq!(facts["units"], Value::obj([("1", Value::Int(20))]));
     assert_eq!(
         facts["classes"].get("1").unwrap().as_arr().unwrap()[0]
             .as_arr()
             .unwrap()[1],
-        PyJson::Str("NM".into())
+        Value::Str("NM".into())
     );
-    assert_eq!(facts["bird_count"], PyJson::Float(8.0));
-    assert_eq!(
-        static_calls[0].get("function"),
-        Some(&PyJson::Str("ScriptInit".into()))
-    );
+    assert_eq!(facts["bird_count"], Value::Float(8.0));
+    assert_eq!(static_calls[0].function, "ScriptInit");
 
     child.code = vec![Op40::Jmp as u32];
     root.protos = vec![child];
     let (paths2, br2, named2) = build_proto40_meta(&root);
     let (facts2, _, _, static_calls2) =
         mission_facts_from_parsed("4.0".into(), &calls, 0, &paths2, &br2, &named2).unwrap();
-    assert_eq!(facts2["units"], PyJson::Str("NM".into()));
-    assert_eq!(
-        static_calls2[0].get("control_flow"),
-        Some(&PyJson::Str("NM".into()))
-    );
+    assert_eq!(facts2["units"], Value::Str("NM".into()));
+    assert_eq!(static_calls2[0].control_flow, "NM");
 }
 
 #[test]
@@ -318,7 +292,7 @@ fn dormant_prototype_does_not_change_startup_global() {
     let (facts, _, _, _) =
         mission_facts_from_parsed("5.0".into(), &calls, tree.root_id(), &paths, &br, &named)
             .unwrap();
-    assert_eq!(facts["units"], PyJson::obj([("1", PyJson::Int(20))]));
+    assert_eq!(facts["units"], Value::obj([("1", Value::Int(20))]));
 }
 
 #[test]
@@ -348,30 +322,30 @@ fn vm_snapshot_isolates_nested_tables_preserving_aliases() {
 fn unknown_subtree_is_not_a_missing_platform_value() {
     let a = BTreeMap::from([(
         vec![FieldAtom::Str("units".into())],
-        PyJson::Str("NM".into()),
+        Value::Str("NM".into()),
     )]);
     let b = BTreeMap::from([(
         vec![FieldAtom::Str("units".into()), FieldAtom::Str("1".into())],
-        PyJson::Int(32),
+        Value::Int(32),
     )]);
-    let res = value_summary(vec![(PyJson::Arr(vec![]), a, b)]);
-    assert_eq!(res.get("compared"), Some(&PyJson::Int(0)));
-    assert_eq!(res.get("left_only"), Some(&PyJson::Int(0)));
-    assert_eq!(res.get("right_only"), Some(&PyJson::Int(0)));
-    assert_eq!(res.get("unmeasured"), Some(&PyJson::Int(1)));
+    let res = value_summary(vec![(Value::Arr(vec![]), a, b)]);
+    assert_eq!(res.compared, 0);
+    assert_eq!(res.left_only, 0);
+    assert_eq!(res.right_only, 0);
+    assert_eq!(res.unmeasured, 1);
 }
 
 #[test]
-fn unknown_disc_rejected() {
+fn invalid_discs_and_empty_installs_are_rejected() {
     let dir = tempfile::tempdir().unwrap();
-    let p = dir.path().join("misleading.iso");
-    std::fs::write(&p, vec![0u8; 40 * 2048]).unwrap();
-    let err = disc_entries(&p).unwrap_err().to_string();
-    assert!(err.contains("unknown disc format"), "got: {err}");
-}
+    let err_empty = scan_doc(dir.path(), true).unwrap_err().to_string();
+    assert!(err_empty.contains("no ucfb LVLs"), "got: {err_empty}");
 
-#[test]
-fn cyclic_iso_and_truncated_extent_rejected() {
+    let bad_iso = dir.path().join("misleading.iso");
+    std::fs::write(&bad_iso, vec![0u8; 40 * 2048]).unwrap();
+    let err_fmt = disc_entries(&bad_iso).unwrap_err().to_string();
+    assert!(err_fmt.contains("unknown disc format"), "got: {err_fmt}");
+
     let record = |name: &[u8], lba: u32, size: u32| -> Vec<u8> {
         let mut data = vec![0u8; 34 + name.len()];
         data[0] = data.len() as u8;
@@ -382,7 +356,6 @@ fn cyclic_iso_and_truncated_extent_rejected() {
         data[33..33 + name.len()].copy_from_slice(name);
         data
     };
-    let dir = tempfile::tempdir().unwrap();
     let p = dir.path().join("disc");
     let mut data = vec![0u8; 40 * 2048];
     data[16 * 2048..16 * 2048 + 7].copy_from_slice(b"\x01CD001\x01");
@@ -398,17 +371,4 @@ fn cyclic_iso_and_truncated_extent_rejected() {
     std::fs::write(&p, &data).unwrap();
     let err2 = disc_entries(&p).unwrap_err().to_string();
     assert!(err2.contains("truncated disc extent"), "got: {err2}");
-}
-
-#[test]
-fn unknown_install_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let err = scan(dir.path(), true).unwrap_err().to_string();
-    assert!(err.contains("no ucfb LVLs"), "got: {err}");
-}
-
-#[test]
-fn iso_directory_extent_and_case_normalization() {
-    assert_eq!(canonical_path("DATA/_LVL_PS2/SIDE/ALL.LVL"), "side/all.lvl");
-    assert_eq!(canonical_path("data/_lvl_pc/SIDE/ALL.lvl"), "side/all.lvl");
 }

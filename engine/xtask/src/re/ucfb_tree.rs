@@ -233,61 +233,33 @@ fn walk<W: Write>(
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
-    let mut file: Option<String> = None;
-    let mut peek = 0usize;
-    let mut max_depth = 32usize;
-    let mut census = false;
-    let mut no_tree = false;
-    let mut tag_filter: Option<String> = None;
-    let mut min_size = 0usize;
-    let mut max_lines = 0usize;
-    let mut dictfile: Option<String> = None;
-
-    let mut i = 0usize;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                println!(
-                    "Usage: cargo xtask re ucfb-tree FILE [--peek N] [--max-depth D] [--census] [--no-tree] [--tag TAG] [--min-size N] [--max-lines N] [--dict FILE]"
-                );
-                return Ok(0);
-            }
-            "--peek" => {
-                i += 1;
-                peek = args[i].parse()?;
-            }
-            "--max-depth" => {
-                i += 1;
-                max_depth = args[i].parse()?;
-            }
-            "--census" => census = true,
-            "--no-tree" => no_tree = true,
-            "--tag" => {
-                i += 1;
-                tag_filter = Some(args[i].clone());
-            }
-            "--min-size" => {
-                i += 1;
-                min_size = args[i].parse()?;
-            }
-            "--max-lines" => {
-                i += 1;
-                max_lines = args[i].parse()?;
-            }
-            "--dict" => {
-                i += 1;
-                dictfile = Some(args[i].clone());
-            }
-            other if !other.starts_with('-') && file.is_none() => {
-                file = Some(other.to_string());
-            }
-            other => {
-                eprintln!("ucfb-tree: unknown argument: {other}");
-                return Ok(2);
-            }
-        }
-        i += 1;
+    let mut a = crate::util::Args::new(args);
+    if a.flag("-h") || a.flag("--help") {
+        println!(
+            "Usage: cargo xtask re ucfb-tree FILE [--peek N] [--max-depth D] [--census] [--no-tree] [--tag TAG] [--min-size N] [--max-lines N] [--dict FILE]"
+        );
+        return Ok(0);
     }
+    let peek = a.int("--peek")?.unwrap_or(0).max(0) as usize;
+    let max_depth = a.int("--max-depth")?.unwrap_or(32).max(0) as usize;
+    let census = a.flag("--census");
+    let no_tree = a.flag("--no-tree");
+    let tag_filter = a.value("--tag")?;
+    let min_size = a.int("--min-size")?.unwrap_or(0).max(0) as usize;
+    let max_lines = a.int("--max-lines")?.unwrap_or(0).max(0) as usize;
+    let dictfile = a.value("--dict")?;
+    let rest = match a.rest() {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("ucfb-tree: {e}");
+            return Ok(2);
+        }
+    };
+    if rest.len() > 1 {
+        eprintln!("ucfb-tree: unknown argument: {}", rest[1]);
+        return Ok(2);
+    }
+    let file = rest.into_iter().next();
     let Some(file) = file else {
         eprintln!("ucfb-tree: missing FILE argument");
         return Ok(2);

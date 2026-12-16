@@ -551,10 +551,7 @@ fn run_once(g: &Golden, workdir: &Path, tree: &Path, n: usize) -> Result<RunSamp
 
 fn compute_fingerprint(assets: &Path, missions: &Path, game_map: &str) -> (Option<String>, String) {
     match crate::alignment::fingerprint::fingerprint(assets, missions, game_map) {
-        Ok(v) => match v.get("sha256").and_then(|s| s.as_str()) {
-            Some(sha) => (Some(sha.to_owned()), String::new()),
-            None => (None, "invalid world_fingerprint output".into()),
-        },
+        Ok(v) => (Some(v.sha256), String::new()),
         Err(e) => (None, e.to_string()),
     }
 }

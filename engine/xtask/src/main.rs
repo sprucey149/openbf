@@ -14,6 +14,7 @@ mod parity;
 mod fidelity;
 mod gameplay;
 mod gates;
+mod json;
 mod pack;
 #[cfg(xtask_private)]
 mod private;

@@ -1,10 +1,12 @@
 //! Actual terrain draw dependencies accompanying the geometric alignment proof
 //! (port of scripts/render_terrain_dependencies.py).
 
-use crate::alignment::fingerprint::{glb_geometry, read_ron, safe_child, GlbDoc};
-use crate::alignment::terrain_check::{measure, Grid, MARGIN_M};
-use crate::version::py_json::PyJson;
+use crate::alignment::fingerprint::{glb_geometry, read_ron_value, safe_child, GlbFile};
+use crate::alignment::surface::Vec3;
+use crate::alignment::terrain_check::{measure_typed, Grid, MARGIN_M};
+use crate::json::{self, Style, Value};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
@@ -24,72 +26,208 @@ pub fn sheet_cutoff() -> f64 {
     f64::from(0.1235_f32)
 }
 
-fn is_finite_num(val: &PyJson) -> bool {
+pub(crate) fn val_is_finite_num(val: &Value) -> bool {
     match val {
-        PyJson::Int(_) => true,
-        PyJson::Float(f) => f.is_finite(),
+        Value::Int(_) => true,
+        Value::Float(f) => f.is_finite(),
         _ => false,
     }
 }
 
-fn digest_unsorted(value: &PyJson) -> Result<String> {
-    let text = value.dumps_compact()?;
+pub(crate) fn val_is_nonneg_finite(val: Option<&Value>) -> bool {
+    match val {
+        Some(Value::Int(i)) => *i >= 0,
+        Some(Value::Float(f)) => f.is_finite() && *f >= 0.0,
+        _ => false,
+    }
+}
+
+pub(crate) fn val_is_truthy(v: &Value) -> bool {
+    match v {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        Value::Int(i) => *i != 0,
+        Value::BigInt(s) => s != "0",
+        Value::Float(f) => *f != 0.0,
+        Value::Str(s) => !s.is_empty(),
+        Value::Arr(a) => !a.is_empty(),
+        Value::Obj(m) => !m.is_empty(),
+    }
+}
+
+pub(crate) fn to_value<T: Serialize>(v: &T) -> Value {
+    let text = json::to_string(v, Style::compact()).expect("typed alignment struct serializes");
+    Value::parse(&text).expect("serialized alignment struct parses")
+}
+
+pub(crate) fn sha256_bytes(bytes: &[u8]) -> String {
     let mut h = Sha256::new();
-    h.update(text.as_bytes());
-    Ok(format!("{:x}", h.finalize()))
+    h.update(bytes);
+    format!("{:x}", h.finalize())
+}
+
+fn digest_unsorted_any<T: Serialize>(value: &T) -> Result<String> {
+    let text = json::to_string(value, Style::compact())?;
+    Ok(sha256_bytes(text.as_bytes()))
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainPolicy {
+    pub enabled: bool,
+    pub base: bool,
+    pub near_cull: Option<f64>,
+    pub far_range: Option<[f64; 2]>,
+    pub far_cull_flag: bool,
+    pub lowres_flag: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TextureRecord {
+    pub loaded: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mips: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BaseTextureRef {
+    loaded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    common_error: Option<Option<String>>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BaseTextureNoMeshSrc {
+    loaded: bool,
+    no_mesh: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BaseTextureSrc {
+    #[serde(flatten)]
+    tex: TextureRecord,
+    material: String,
+    triangles: usize,
+    common_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct FarAlphaEmptySide {
+    far_active: bool,
+    bound: bool,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DirectFarRef {
+    absolute_margin_m: f64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct DirectFarSrc {
+    triangles: i64,
+    height_worst_m: f64,
+    coverage_complete: bool,
+    coverage_upper_bound_m: Option<f64>,
+    worst_at: Option<Vec3>,
+    coverage_witness: Option<Vec3>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerrainDepRequirements {
+    pub base_primitives: usize,
+    pub base_records_per_tier: usize,
+    pub far_records_per_tier: i64,
+    pub direct_far_required: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerrainDepRecord {
+    pub kind: String,
+    pub status: String,
+    pub complete: bool,
+    pub reason: String,
+    pub tier: Option<String>,
+    pub reference: Value,
+    pub source: Value,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerrainDepReceipt {
+    pub schema: i64,
+    pub status: String,
+    pub complete: bool,
+    pub tiers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requirements: Option<Option<TerrainDepRequirements>>,
+    pub records: Vec<TerrainDepRecord>,
+}
+
+#[derive(Serialize)]
+struct ShapeDigestInput<'a> {
+    positions: &'a [Value],
+    indices: &'a [i64],
+    uv: &'a [Value],
+    uv_format: Option<(i64, bool)>,
+    alpha: &'a [u8],
 }
 
 fn make_record(
     kind: &str,
     status: &str,
     reason: &str,
-    reference: PyJson,
-    source: PyJson,
+    reference: Value,
+    source: Value,
     tier: Option<&str>,
-) -> PyJson {
-    PyJson::obj_ord([
-        ("kind", PyJson::Str(kind.to_string())),
-        ("status", PyJson::Str(status.to_string())),
-        ("complete", PyJson::Bool(status != "unmeasured")),
-        ("reason", PyJson::Str(reason.to_string())),
-        (
-            "tier",
-            tier.map_or(PyJson::Null, |t| PyJson::Str(t.to_string())),
-        ),
-        ("reference", reference),
-        ("source", source),
-    ])
+) -> TerrainDepRecord {
+    TerrainDepRecord {
+        kind: kind.to_string(),
+        status: status.to_string(),
+        complete: status != "unmeasured",
+        reason: reason.to_string(),
+        tier: tier.map(str::to_string),
+        reference,
+        source,
+    }
 }
 
-pub fn policy(manifest: &PyJson, far_cull: bool, lowres: bool) -> Result<PyJson> {
+pub fn policy_typed(manifest: &Value, far_cull: bool, lowres: bool) -> Result<TerrainPolicy> {
     let game = manifest
         .get("source_game")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("bf1");
     if game != "bf1" && game != "bf2" {
         bail!("unknown source_game in terrain draw policy");
     }
-    let sky = manifest.get("sky").filter(|v| !matches!(v, PyJson::Null));
+    let sky = manifest.get("sky").filter(|v| !matches!(v, Value::Null));
     let lighting = manifest
         .get("lighting")
-        .filter(|v| !matches!(v, PyJson::Null));
+        .filter(|v| !matches!(v, Value::Null));
     let enable = sky.and_then(|s| s.get("terrain_enable"));
     if let Some(en) = enable {
-        if !matches!(en, PyJson::Null) && !is_finite_num(en) {
+        if !matches!(en, Value::Null) && !val_is_finite_num(en) {
             bail!("nonfinite terrain enable policy");
         }
     }
-    let enable_is_zero = enable.and_then(|v| v.as_f64()).is_some_and(|v| v == 0.0);
+    let enable_is_zero = enable.and_then(Value::as_f64).is_some_and(|v| v == 0.0);
     let enabled = !(game == "bf1" && enable_is_zero);
 
     let mut near: Option<f64> = None;
     if far_cull {
         if let Some(ranges_val) = lighting.and_then(|l| l.get("near_scene_range")) {
-            if !matches!(ranges_val, PyJson::Null) {
+            if !matches!(ranges_val, Value::Null) {
                 let Some(arr) = ranges_val.as_arr() else {
                     bail!("invalid near scene range");
                 };
-                if arr.len() != 3 || !arr.iter().all(is_finite_num) {
+                if arr.len() != 3 || !arr.iter().all(val_is_finite_num) {
                     bail!("invalid near scene range");
                 }
                 let r2 = arr[2].as_f64().unwrap();
@@ -100,25 +238,25 @@ pub fn policy(manifest: &PyJson, far_cull: bool, lowres: bool) -> Result<PyJson>
         }
     }
 
-    let terrain_glb_truthy = manifest.get("terrain_glb").is_some_and(json_truthy);
-    let lowres_glb_truthy = manifest.get("lowres_glb").is_some_and(json_truthy);
+    let terrain_glb_truthy = manifest.get("terrain_glb").is_some_and(val_is_truthy);
+    let lowres_glb_truthy = manifest.get("lowres_glb").is_some_and(val_is_truthy);
 
     let mut far_range: Option<[f64; 2]> = None;
     if enabled && lowres && lowres_glb_truthy {
         if let Some(n) = near {
             let has_low_res_tex = sky
                 .and_then(|s| s.get("low_res_terrain"))
-                .is_some_and(|v| !matches!(v, PyJson::Null));
+                .is_some_and(|v| !matches!(v, Value::Null));
             let far_scene_is_zero = lighting
                 .and_then(|l| l.get("far_scene_range"))
-                .and_then(|v| v.as_f64())
+                .and_then(Value::as_f64)
                 .is_some_and(|v| v == 0.0);
             if has_low_res_tex && !far_scene_is_zero {
                 let far_val = sky.and_then(|s| s.get("low_res_max_distance"));
                 let far = match far_val {
-                    None | Some(PyJson::Null) => 2000.0,
+                    None | Some(Value::Null) => 2000.0,
                     Some(v) => {
-                        if !is_finite_num(v) {
+                        if !val_is_finite_num(v) {
                             bail!("nonfinite low resolution max distance");
                         }
                         v.as_f64().unwrap()
@@ -131,41 +269,18 @@ pub fn policy(manifest: &PyJson, far_cull: bool, lowres: bool) -> Result<PyJson>
         }
     }
 
-    Ok(PyJson::obj_ord([
-        ("enabled", PyJson::Bool(enabled)),
-        ("base", PyJson::Bool(enabled && terrain_glb_truthy)),
-        (
-            "near_cull",
-            if enabled && terrain_glb_truthy {
-                near.map_or(PyJson::Null, PyJson::Float)
-            } else {
-                PyJson::Null
-            },
-        ),
-        (
-            "far_range",
-            match far_range {
-                Some([a, b]) => PyJson::Arr(vec![PyJson::Float(a), PyJson::Float(b)]),
-                None => PyJson::Null,
-            },
-        ),
-        ("far_cull_flag", PyJson::Bool(far_cull)),
-        ("lowres_flag", PyJson::Bool(lowres)),
-    ]))
-}
-
-fn json_truthy(v: &PyJson) -> bool {
-    match v {
-        PyJson::Null => false,
-        PyJson::Bool(b) => *b,
-        PyJson::Int(i) => *i != 0,
-        PyJson::BigInt(s) => s != "0",
-        PyJson::Float(f) => *f != 0.0,
-        PyJson::Str(s) => !s.is_empty(),
-        PyJson::Arr(a) => !a.is_empty(),
-        PyJson::Obj(m) => !m.is_empty(),
-        PyJson::ObjOrd(m) => !m.is_empty(),
-    }
+    Ok(TerrainPolicy {
+        enabled,
+        base: enabled && terrain_glb_truthy,
+        near_cull: if enabled && terrain_glb_truthy {
+            near
+        } else {
+            None
+        },
+        far_range,
+        far_cull_flag: far_cull,
+        lowres_flag: lowres,
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -176,6 +291,7 @@ pub struct KtxDescriptor {
     pub spans: Vec<(u64, u64)>,
 }
 
+// Kept over ktx2 crate: reads only the 80-byte header and enforces strict RGBA8/overlap checks.
 pub fn ktx_descriptor(path: &Path) -> Result<KtxDescriptor> {
     let size = fs::metadata(path)?.len();
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
@@ -261,7 +377,7 @@ pub fn ktx_descriptor(path: &Path) -> Result<KtxDescriptor> {
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AlphaInfo {
     pub width: u32,
     pub height: u32,
@@ -269,19 +385,6 @@ pub struct AlphaInfo {
     pub min_alpha: u8,
     pub max_alpha: u8,
     pub alpha_sha256: String,
-}
-
-impl AlphaInfo {
-    pub fn to_json(&self) -> PyJson {
-        PyJson::obj_ord([
-            ("width", PyJson::Int(i64::from(self.width))),
-            ("height", PyJson::Int(i64::from(self.height))),
-            ("mips", PyJson::Int(i64::from(self.mips))),
-            ("min_alpha", PyJson::Int(i64::from(self.min_alpha))),
-            ("max_alpha", PyJson::Int(i64::from(self.max_alpha))),
-            ("alpha_sha256", PyJson::Str(self.alpha_sha256.clone())),
-        ])
-    }
 }
 
 pub fn alpha_info(path: &Path) -> Result<AlphaInfo> {
@@ -377,10 +480,10 @@ pub struct LoadedTextures {
     pub load_notes: Vec<LoadNote>,
 }
 
-pub fn inventory(
+pub fn inventory_val(
     root: &Path,
     key: &str,
-    manifest: &PyJson,
+    manifest: &Value,
     tier: &str,
 ) -> Result<(LoadedTextures, Option<String>)> {
     let folder = root.join(key);
@@ -406,14 +509,14 @@ pub fn inventory(
     }
     let game = manifest
         .get("source_game")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("bf1");
     let common = root.join(format!("common_{game}"));
     let mut common_error: Option<String> = None;
     if common.join("common.ron").is_file() {
         let res: Result<()> = (|| {
-            let data = read_ron(&common.join("common.ron"))?;
-            if !matches!(data, PyJson::Obj(_) | PyJson::ObjOrd(_)) {
+            let data = read_ron_value(&common.join("common.ron"))?;
+            if data.as_obj().is_none() {
                 bail!("invalid common loaded asset registry");
             }
             let models_arr = match data.get("models") {
@@ -449,9 +552,9 @@ pub fn inventory(
                     }
                 }
             }
-            if let Some(colls) = data.get("collision").and_then(|v| v.as_arr()) {
+            if let Some(colls) = data.get("collision").and_then(Value::as_arr) {
                 for coll in colls {
-                    if let Some(glb_rel) = coll.get("glb").and_then(|v| v.as_str()) {
+                    if let Some(glb_rel) = coll.get("glb").and_then(Value::as_str) {
                         if !glb_rel.is_empty() {
                             let cpath = safe_child(&common, glb_rel)?;
                             let _ = mesh_parts(&cpath, true, true)?;
@@ -495,9 +598,17 @@ pub fn lookup<'a>(loaded: &'a LoadedTextures, name: &str) -> Option<&'a LoadedTe
     None
 }
 
-pub fn texture_record(row: Option<&LoadedTexture>) -> Result<PyJson> {
+pub fn texture_record_typed(row: Option<&LoadedTexture>) -> Result<TextureRecord> {
     let Some(row) = row else {
-        return Ok(PyJson::obj_ord([("loaded", PyJson::Bool(false))]));
+        return Ok(TextureRecord {
+            loaded: false,
+            owner: None,
+            name: None,
+            file: None,
+            width: None,
+            height: None,
+            mips: None,
+        });
     };
     let desc = ktx_descriptor(&row.path)?;
     let file = row
@@ -506,15 +617,15 @@ pub fn texture_record(row: Option<&LoadedTexture>) -> Result<PyJson> {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    Ok(PyJson::obj_ord([
-        ("loaded", PyJson::Bool(true)),
-        ("owner", PyJson::Str(row.owner.clone())),
-        ("name", PyJson::Str(row.name.clone())),
-        ("file", PyJson::Str(file)),
-        ("width", PyJson::Int(i64::from(desc.width))),
-        ("height", PyJson::Int(i64::from(desc.height))),
-        ("mips", PyJson::Int(i64::from(desc.levels))),
-    ]))
+    Ok(TextureRecord {
+        loaded: true,
+        owner: Some(row.owner.clone()),
+        name: Some(row.name.clone()),
+        file: Some(file),
+        width: Some(desc.width),
+        height: Some(desc.height),
+        mips: Some(desc.levels),
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -529,42 +640,37 @@ pub struct MeshPart {
 }
 
 pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec<MeshPart>> {
-    let glb = GlbDoc::read(path)?;
+    let glb = GlbFile::read(path)?;
     let ver = glb
         .doc
         .get("asset")
         .and_then(|a| a.get("version"))
-        .and_then(|v| v.as_str());
+        .and_then(Value::as_str);
     if ver != Some("2.0") {
         bail!("invalid GLB asset version");
     }
     let has_uri = glb
         .doc
         .get("buffers")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .is_some_and(|arr| arr.iter().any(|b| b.get("uri").is_some()));
-    let has_images = glb.doc.get("images").is_some_and(json_truthy);
+    let has_images = glb.doc.get("images").is_some_and(val_is_truthy);
     if has_uri || has_images {
         bail!("external/image GLB dependencies lack an actual loader certificate");
     }
     let materials = glb
         .doc
         .get("materials")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[]);
     let accessors = glb
         .doc
         .get("accessors")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[]);
     let mut parts = Vec::new();
-    for mesh in glb
-        .doc
-        .get("meshes")
-        .and_then(|v| v.as_arr())
-        .unwrap_or(&[])
-    {
-        let extras = mesh.get("extras").filter(|v| !matches!(v, PyJson::Null));
+    for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
+        let extras = mesh.get("extras").filter(|v| !matches!(v, Value::Null));
         if load_only {
             if let Some(ex) = extras {
                 if ex.get("render_grid_offset").is_some() || ex.get("render_grid_size").is_some() {
@@ -573,16 +679,16 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
             }
         }
         if let Some(cs) = extras.and_then(|ex| ex.get("contact_surface")) {
-            if !matches!(cs, PyJson::Bool(_)) {
+            if !matches!(cs, Value::Bool(_)) {
                 bail!("contact_surface mesh metadata is not a bool");
             }
         }
         for prim in mesh
             .get("primitives")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
-            if prim.get("mode").and_then(|v| v.as_i64()).unwrap_or(4) != 4 {
+            if prim.get("mode").and_then(Value::as_i64).unwrap_or(4) != 4 {
                 bail!("unsupported terrain primitive mode");
             }
             let attrs = prim
@@ -590,24 +696,24 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                 .ok_or_else(|| anyhow::anyhow!("missing primitive attributes"))?;
             let pos_idx = attrs
                 .get("POSITION")
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .ok_or_else(|| anyhow::anyhow!("missing POSITION attribute"))?
                 as usize;
             let pos_desc = accessors
                 .get(pos_idx)
                 .ok_or_else(|| anyhow::anyhow!("POSITION accessor out of range"))?;
-            if pos_desc.get("componentType").and_then(|v| v.as_i64()) != Some(5126)
-                || pos_desc.get("type").and_then(|v| v.as_str()) != Some("VEC3")
+            if pos_desc.get("componentType").and_then(Value::as_i64) != Some(5126)
+                || pos_desc.get("type").and_then(Value::as_str) != Some("VEC3")
             {
                 bail!("terrain positions are not FLOAT32 VEC3");
             }
-            let positions_json = glb.accessor_json(pos_idx)?;
+            let positions_val = glb.accessor_values(pos_idx)?;
             let idx_acc = prim
                 .get("indices")
-                .and_then(|v| v.as_i64())
+                .and_then(Value::as_i64)
                 .ok_or_else(|| anyhow::anyhow!("missing terrain primitive indices"))?
                 as usize;
-            let indices_rows = glb.accessor_json(idx_acc)?;
+            let indices_rows = glb.accessor_values(idx_acc)?;
             let mut indices: Vec<i64> = Vec::with_capacity(indices_rows.len());
             for row in &indices_rows {
                 let arr = row
@@ -615,14 +721,14 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                     .ok_or_else(|| anyhow::anyhow!("invalid index row"))?;
                 indices.push(arr[0].as_i64().unwrap_or(-1));
             }
-            let npos = positions_json.len() as i64;
-            let bad_pos = positions_json.iter().any(|p| {
+            let npos = positions_val.len() as i64;
+            let bad_pos = positions_val.iter().any(|p| {
                 let Some(arr) = p.as_arr() else {
                     return true;
                 };
-                arr.len() != 3 || !arr.iter().all(is_finite_num)
+                arr.len() != 3 || !arr.iter().all(val_is_finite_num)
             });
-            if positions_json.is_empty()
+            if positions_val.is_empty()
                 || indices.is_empty()
                 || !indices.len().is_multiple_of(3)
                 || indices.iter().any(|&i| i < 0 || i >= npos)
@@ -631,44 +737,44 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                 bail!("invalid indexed terrain primitive");
             }
 
-            let uvs_json = if let Some(uv_idx) = attrs.get("TEXCOORD_0").and_then(|v| v.as_i64()) {
-                glb.accessor_json(uv_idx as usize)?
+            let uvs_val = if let Some(uv_idx) = attrs.get("TEXCOORD_0").and_then(Value::as_i64) {
+                glb.accessor_values(uv_idx as usize)?
             } else {
                 vec![
-                    PyJson::Arr(vec![PyJson::Float(0.0), PyJson::Float(0.0)]);
-                    positions_json.len()
+                    Value::Arr(vec![Value::Float(0.0), Value::Float(0.0)]);
+                    positions_val.len()
                 ]
             };
-            if uvs_json.len() != positions_json.len()
-                || uvs_json
+            if uvs_val.len() != positions_val.len()
+                || uvs_val
                     .iter()
                     .any(|uv| uv.as_arr().is_none_or(|a| a.len() != 2))
             {
                 bail!("invalid terrain texture coordinate shape");
             }
-            let nonfinite_uv = uvs_json
+            let nonfinite_uv = uvs_val
                 .iter()
-                .filter(|uv| !uv.as_arr().unwrap().iter().all(is_finite_num))
+                .filter(|uv| !uv.as_arr().unwrap().iter().all(val_is_finite_num))
                 .count();
             if nonfinite_uv > 0 && !load_only {
                 bail!("invalid terrain texture coordinates");
             }
 
-            let mut alpha: Vec<u8> = vec![255u8; positions_json.len()];
-            if let Some(c_idx) = attrs.get("COLOR_0").and_then(|v| v.as_i64()) {
+            let mut alpha: Vec<u8> = vec![255u8; positions_val.len()];
+            if let Some(c_idx) = attrs.get("COLOR_0").and_then(Value::as_i64) {
                 let c_idx = c_idx as usize;
                 let desc = accessors
                     .get(c_idx)
                     .ok_or_else(|| anyhow::anyhow!("COLOR_0 accessor out of range"))?;
-                let colours = glb.accessor_json(c_idx)?;
-                let dtype = desc.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                if colours.len() != positions_json.len() || (dtype != "VEC3" && dtype != "VEC4") {
+                let colours = glb.accessor_values(c_idx)?;
+                let dtype = desc.get("type").and_then(Value::as_str).unwrap_or("");
+                if colours.len() != positions_val.len() || (dtype != "VEC3" && dtype != "VEC4") {
                     bail!("invalid terrain vertex colors");
                 }
                 if dtype == "VEC4" {
                     let comp = desc
                         .get("componentType")
-                        .and_then(|v| v.as_i64())
+                        .and_then(Value::as_i64)
                         .unwrap_or(0);
                     match comp {
                         5121 => {
@@ -685,7 +791,7 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                         5126 => {
                             for (i, row) in colours.iter().enumerate() {
                                 let v_val = &row.as_arr().unwrap()[3];
-                                if !is_finite_num(v_val) {
+                                if !val_is_finite_num(v_val) {
                                     bail!("nonfinite vertex alpha");
                                 }
                                 let v = v_val.as_f64().unwrap();
@@ -698,12 +804,12 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                 }
             }
 
-            let mat = if let Some(m_idx) = prim.get("material").and_then(|v| v.as_i64()) {
+            let mat = if let Some(m_idx) = prim.get("material").and_then(Value::as_i64) {
                 materials
                     .get(m_idx as usize)
                     .ok_or_else(|| anyhow::anyhow!("material index out of range"))?
             } else {
-                &PyJson::Null
+                &Value::Null
             };
             let mat_name = match mat.get("name") {
                 None => "",
@@ -711,19 +817,19 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("invalid terrain material name"))?,
             };
-            let uv_format = if let Some(uv_idx) = attrs.get("TEXCOORD_0").and_then(|v| v.as_i64()) {
+            let uv_format = if let Some(uv_idx) = attrs.get("TEXCOORD_0").and_then(Value::as_i64) {
                 let desc = &accessors[uv_idx as usize];
                 let comp = desc
                     .get("componentType")
-                    .and_then(|v| v.as_i64())
+                    .and_then(Value::as_i64)
                     .unwrap_or(0);
                 let norm = desc
                     .get("normalized")
-                    .and_then(|v| v.as_bool())
+                    .and_then(Value::as_bool)
                     .unwrap_or(false);
-                PyJson::Arr(vec![PyJson::Int(comp), PyJson::Bool(norm)])
+                Some((comp, norm))
             } else {
-                PyJson::Null
+                None
             };
 
             if load_only {
@@ -739,18 +845,14 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
                 continue;
             }
 
-            let alpha_json =
-                PyJson::Arr(alpha.iter().map(|&a| PyJson::Int(i64::from(a))).collect());
-            let idx_json = PyJson::Arr(indices.iter().map(|&i| PyJson::Int(i)).collect());
-            let uv_arr = PyJson::Arr(uvs_json);
-            let shape = PyJson::obj_ord([
-                ("positions", PyJson::Arr(positions_json)),
-                ("indices", idx_json),
-                ("uv", uv_arr),
-                ("uv_format", uv_format),
-                ("alpha", alpha_json),
-            ]);
-            let shape_sha = digest_unsorted(&shape)?;
+            let shape = ShapeDigestInput {
+                positions: &positions_val,
+                indices: &indices,
+                uv: &uvs_val,
+                uv_format,
+                alpha: &alpha,
+            };
+            let shape_sha = digest_unsorted_any(&shape)?;
             let mut min_va = 255u8;
             let mut max_va = 0u8;
             for &idx in &indices {
@@ -764,7 +866,7 @@ pub fn mesh_parts(path: &Path, allow_empty: bool, load_only: bool) -> Result<Vec
             }
             let mode = mat
                 .get("alphaMode")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("OPAQUE")
                 .to_string();
             parts.push(MeshPart {
@@ -789,7 +891,7 @@ fn alpha_proof(
     source_path: &Path,
     reference_mesh: &[MeshPart],
     source_mesh: &[MeshPart],
-) -> Result<(&'static str, &'static str, PyJson, PyJson)> {
+) -> Result<(&'static str, &'static str, Value, Value)> {
     let ra = alpha_info(reference_path)?;
     let sa = alpha_info(source_path)?;
     let cutoff = sheet_cutoff();
@@ -808,12 +910,14 @@ fn alpha_proof(
         .map(|p| p.min_vertex_alpha)
         .min()
         .unwrap_or(255);
+    let ra_v = to_value(&ra);
+    let sa_v = to_value(&sa);
     if f64::from(sa.min_alpha) * f64::from(src_min) / (255.0 * 255.0) >= cutoff {
         return Ok((
             "pass",
             "every loaded mip and indexed vertex is above the far-sheet cutoff",
-            ra.to_json(),
-            sa.to_json(),
+            ra_v,
+            sa_v,
         ));
     }
     if f64::from(ra.min_alpha) * f64::from(ref_min) / (255.0 * 255.0) >= cutoff
@@ -822,8 +926,8 @@ fn alpha_proof(
         return Ok((
             "offender",
             "the reference far sheet is covered but every source far fragment is discarded",
-            ra.to_json(),
-            sa.to_json(),
+            ra_v,
+            sa_v,
         ));
     }
     let same_alpha = ra.alpha_sha256 == sa.alpha_sha256;
@@ -836,98 +940,98 @@ fn alpha_proof(
         return Ok((
             "pass",
             "native geometry, UVs, vertex alpha and all texture alpha mips match exactly",
-            ra.to_json(),
-            sa.to_json(),
+            ra_v,
+            sa_v,
         ));
     }
     Ok((
         "unmeasured",
         "nonuniform far alpha lacks native geometry/UV/alpha identity; implicit mip LOD can change coverage",
-        ra.to_json(),
-        sa.to_json(),
+        ra_v,
+        sa_v,
     ))
 }
 
 fn direct_far_geometry(
     reference_folder: &Path,
     source_folder: &Path,
-    rm: &PyJson,
-    sm: &PyJson,
-) -> Result<PyJson> {
+    rm: &Value,
+    sm: &Value,
+) -> Result<TerrainDepRecord> {
     let ref_glb = rm
         .get("terrain_glb")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing reference terrain_glb"))?;
     let src_low = sm
         .get("lowres_glb")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .ok_or_else(|| anyhow::anyhow!("missing source lowres_glb"))?;
     let (vertices, _) = glb_geometry(&safe_child(reference_folder, ref_glb)?)?;
-    let qsize = rm.get("terrain_query_size");
-    let mut grid = Grid::from_json_query_size(&vertices, qsize)?;
+    let mut grid = Grid::from_val_query_size(&vertices, rm.get("terrain_query_size"))?;
     let cutters = rm
         .get("terrain_cutters")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[]);
-    let (measured, _) = measure(
+    let (measured, _) = measure_typed(
         &safe_child(source_folder, src_low)?,
         &mut grid,
         cutters,
         true,
         MARGIN_M,
     )?;
-    let height_worst = measured
-        .get("height_worst_m")
-        .and_then(|v| v.as_f64())
-        .unwrap_or(f64::INFINITY);
-    let vert_tris = measured
-        .get("vertical_triangles")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(0);
-    let cov_complete = measured
-        .get("coverage_complete")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let status = if height_worst > MARGIN_M {
+    let status = if measured.height_worst_m > MARGIN_M {
         "offender"
-    } else if vert_tris != 0 || !cov_complete {
+    } else if measured.vertical_triangles != 0 || !measured.coverage_complete {
         "unmeasured"
     } else {
         "pass"
     };
-    let mut src_summary = Vec::new();
-    for field in [
-        "triangles",
-        "height_worst_m",
-        "coverage_complete",
-        "coverage_upper_bound_m",
-        "worst_at",
-        "coverage_witness",
-    ] {
-        src_summary.push((
-            field.to_string(),
-            measured.get(field).cloned().unwrap_or(PyJson::Null),
-        ));
-    }
+    let src_summary = DirectFarSrc {
+        triangles: measured.triangles,
+        height_worst_m: measured.height_worst_m,
+        coverage_complete: measured.coverage_complete,
+        coverage_upper_bound_m: measured.coverage_upper_bound_m,
+        worst_at: measured.worst_at,
+        coverage_witness: measured.coverage_witness,
+    };
     Ok(make_record(
         "far_geometry",
         status,
         "extra donor far art is measured directly against canonical heights and cutters",
-        PyJson::obj_ord([("absolute_margin_m", PyJson::Float(MARGIN_M))]),
-        PyJson::ObjOrd(src_summary),
+        to_value(&DirectFarRef {
+            absolute_margin_m: MARGIN_M,
+        }),
+        to_value(&src_summary),
         None,
     ))
 }
 
-pub fn terrain_dependencies(
+fn load_mesh_if(
+    enabled: bool,
+    folder: &Path,
+    manifest: &Value,
+    field: &str,
+    missing_msg: &str,
+) -> Result<Vec<MeshPart>> {
+    if !enabled {
+        return Ok(Vec::new());
+    }
+    let rel = manifest
+        .get(field)
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("{missing_msg}"))?;
+    mesh_parts(&safe_child(folder, rel)?, false, false)
+}
+
+pub fn terrain_dependencies_typed(
     reference_root: &Path,
     source_root: &Path,
     key: &str,
-    rm: &PyJson,
-    sm: &PyJson,
-) -> PyJson {
-    let mut records: Vec<PyJson> = Vec::new();
-    let mut requirements = PyJson::Null;
+    rm: &Value,
+    sm: &Value,
+) -> TerrainDepReceipt {
+    let mut records: Vec<TerrainDepRecord> = Vec::new();
+    let mut requirements: Option<TerrainDepRequirements> = None;
     let res: Result<()> = (|| {
         if key.is_empty()
             || key == "."
@@ -939,28 +1043,17 @@ pub fn terrain_dependencies(
         }
         let reference_folder = reference_root.join(key);
         let source_folder = source_root.join(key);
-        let mut policies: Vec<(PyJson, PyJson)> = Vec::new();
+        let mut policies: Vec<(TerrainPolicy, TerrainPolicy)> = Vec::new();
         let mut extra_far = false;
         for (far_cull, lowres) in [(false, false), (false, true), (true, false), (true, true)] {
-            let rp = policy(rm, far_cull, lowres)?;
-            let sp = policy(sm, far_cull, lowres)?;
-            let rp_far_none = matches!(rp.get("far_range"), None | Some(PyJson::Null));
-            let sp_far_some = !matches!(sp.get("far_range"), None | Some(PyJson::Null));
-            let additional = rp_far_none && sp_far_some;
-            let comparable = if additional {
+            let rp = policy_typed(rm, far_cull, lowres)?;
+            let sp = policy_typed(sm, far_cull, lowres)?;
+            let additional = rp.far_range.is_none() && sp.far_range.is_some();
+            let mut comparable = sp.clone();
+            if additional {
                 extra_far = true;
-                let mut cloned = sp.clone();
-                if let PyJson::ObjOrd(ref mut entries) = cloned {
-                    for (k, v) in entries.iter_mut() {
-                        if k == "far_range" {
-                            *v = PyJson::Null;
-                        }
-                    }
-                }
-                cloned
-            } else {
-                sp.clone()
-            };
+                comparable.far_range = None;
+            }
             let st = if rp == comparable { "pass" } else { "offender" };
             let reason = if additional {
                 "actual terrain enable and range policy; extra source far art requires direct geometry and alpha proof"
@@ -971,84 +1064,56 @@ pub fn terrain_dependencies(
                 "policy",
                 st,
                 reason,
-                rp.clone(),
-                sp.clone(),
+                to_value(&rp),
+                to_value(&sp),
                 None,
             ));
             policies.push((rp, sp));
         }
-        let reference_enabled = policies[0]
-            .0
-            .get("base")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let source_enabled = policies[0]
-            .1
-            .get("base")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let reference_far = !matches!(
-            policies.last().unwrap().0.get("far_range"),
-            None | Some(PyJson::Null)
-        );
-        let source_far = !matches!(
-            policies.last().unwrap().1.get("far_range"),
-            None | Some(PyJson::Null)
-        );
+        let reference_enabled = policies[0].0.base;
+        let source_enabled = policies[0].1.base;
+        let reference_far = policies.last().unwrap().0.far_range.is_some();
+        let source_far = policies.last().unwrap().1.far_range.is_some();
 
-        let reference_base = if reference_enabled {
-            let rel = rm
-                .get("terrain_glb")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing reference terrain_glb"))?;
-            mesh_parts(&safe_child(&reference_folder, rel)?, false, false)?
-        } else {
-            Vec::new()
-        };
-        let source_base = if source_enabled {
-            let rel = sm
-                .get("terrain_glb")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing source terrain_glb"))?;
-            mesh_parts(&safe_child(&source_folder, rel)?, false, false)?
-        } else {
-            Vec::new()
-        };
-        let reference_far_mesh = if reference_far {
-            let rel = rm
-                .get("lowres_glb")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing reference lowres_glb"))?;
-            mesh_parts(&safe_child(&reference_folder, rel)?, false, false)?
-        } else {
-            Vec::new()
-        };
-        let source_far_mesh = if source_far {
-            let rel = sm
-                .get("lowres_glb")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| anyhow::anyhow!("missing source lowres_glb"))?;
-            mesh_parts(&safe_child(&source_folder, rel)?, false, false)?
-        } else {
-            Vec::new()
-        };
+        let reference_base = load_mesh_if(
+            reference_enabled,
+            &reference_folder,
+            rm,
+            "terrain_glb",
+            "missing reference terrain_glb",
+        )?;
+        let source_base = load_mesh_if(
+            source_enabled,
+            &source_folder,
+            sm,
+            "terrain_glb",
+            "missing source terrain_glb",
+        )?;
+        let reference_far_mesh = load_mesh_if(
+            reference_far,
+            &reference_folder,
+            rm,
+            "lowres_glb",
+            "missing reference lowres_glb",
+        )?;
+        let source_far_mesh = load_mesh_if(
+            source_far,
+            &source_folder,
+            sm,
+            "lowres_glb",
+            "missing source lowres_glb",
+        )?;
 
-        requirements = PyJson::obj_ord([
-            ("base_primitives", PyJson::Int(source_base.len() as i64)),
-            (
-                "base_records_per_tier",
-                PyJson::Int(if reference_enabled || source_enabled {
-                    source_base.len().max(1) as i64
-                } else {
-                    0
-                }),
-            ),
-            (
-                "far_records_per_tier",
-                PyJson::Int(i64::from(reference_far || source_far)),
-            ),
-            ("direct_far_required", PyJson::Bool(extra_far)),
-        ]);
+        requirements = Some(TerrainDepRequirements {
+            base_primitives: source_base.len(),
+            base_records_per_tier: if reference_enabled || source_enabled {
+                source_base.len().max(1)
+            } else {
+                0
+            },
+            far_records_per_tier: i64::from(reference_far || source_far),
+            direct_far_required: extra_far,
+        });
 
         if extra_far {
             records.push(direct_far_geometry(
@@ -1060,16 +1125,16 @@ pub fn terrain_dependencies(
         }
 
         for tier in ["ps2", "pc"] {
-            let (ri, ref_common_err) = inventory(reference_root, key, rm, tier)?;
-            let (si, src_common_err) = inventory(source_root, key, sm, tier)?;
+            let (ri, ref_common_err) = inventory_val(reference_root, key, rm, tier)?;
+            let (si, src_common_err) = inventory_val(source_root, key, sm, tier)?;
             if reference_enabled || source_enabled {
                 if source_base.iter().any(|p| p.mode != "OPAQUE") {
                     records.push(make_record(
                         "policy",
                         "unmeasured",
                         "source terrain base uses a non-opaque render pass",
-                        PyJson::Null,
-                        PyJson::Null,
+                        Value::Null,
+                        Value::Null,
                         Some(tier),
                     ));
                 }
@@ -1086,11 +1151,14 @@ pub fn terrain_dependencies(
                         "base_texture",
                         st,
                         "source has no base primitive; draw policy records the coverage difference",
-                        PyJson::obj_ord([("loaded", PyJson::Bool(ref_loaded))]),
-                        PyJson::obj_ord([
-                            ("loaded", PyJson::Bool(false)),
-                            ("no_mesh", PyJson::Bool(true)),
-                        ]),
+                        to_value(&BaseTextureRef {
+                            loaded: ref_loaded,
+                            common_error: None,
+                        }),
+                        to_value(&BaseTextureNoMeshSrc {
+                            loaded: false,
+                            no_mesh: true,
+                        }),
                         Some(tier),
                     ));
                 }
@@ -1101,18 +1169,12 @@ pub fn terrain_dependencies(
                     } else {
                         "pass"
                     };
-                    let mut src_rec = match texture_record(src_tex)? {
-                        PyJson::ObjOrd(v) => v,
-                        _ => Vec::new(),
+                    let src_rec = BaseTextureSrc {
+                        tex: texture_record_typed(src_tex)?,
+                        material: part.name.clone(),
+                        triangles: part.triangles,
+                        common_error: src_common_err.clone(),
                     };
-                    src_rec.push(("material".to_string(), PyJson::Str(part.name.clone())));
-                    src_rec.push(("triangles".to_string(), PyJson::Int(part.triangles as i64)));
-                    src_rec.push((
-                        "common_error".to_string(),
-                        src_common_err
-                            .as_ref()
-                            .map_or(PyJson::Null, |s| PyJson::Str(s.clone())),
-                    ));
                     records.push(make_record(
                         "base_texture",
                         st,
@@ -1121,49 +1183,26 @@ pub fn terrain_dependencies(
                         } else {
                             "base chunks are skipped: texture is not in the loaded-name registry"
                         },
-                        PyJson::obj_ord([
-                            ("loaded", PyJson::Bool(ref_loaded)),
-                            (
-                                "common_error",
-                                ref_common_err
-                                    .as_ref()
-                                    .map_or(PyJson::Null, |s| PyJson::Str(s.clone())),
-                            ),
-                        ]),
-                        PyJson::ObjOrd(src_rec),
+                        to_value(&BaseTextureRef {
+                            loaded: ref_loaded,
+                            common_error: Some(ref_common_err.clone()),
+                        }),
+                        to_value(&src_rec),
                         Some(tier),
                     ));
                 }
             }
             if reference_far || source_far {
-                let ref_name = rm
+                let rt = rm
                     .get("sky")
                     .and_then(|s| s.get("low_res_terrain"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let src_name = sm
+                    .and_then(Value::as_str)
+                    .and_then(|n| lookup(&ri, n));
+                let st_tex = sm
                     .get("sky")
                     .and_then(|s| s.get("low_res_terrain"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
-                let rt = if rm
-                    .get("sky")
-                    .and_then(|s| s.get("low_res_terrain"))
-                    .is_some_and(|v| v.as_str().is_some())
-                {
-                    lookup(&ri, ref_name)
-                } else {
-                    None
-                };
-                let st_tex = if sm
-                    .get("sky")
-                    .and_then(|s| s.get("low_res_terrain"))
-                    .is_some_and(|v| v.as_str().is_some())
-                {
-                    lookup(&si, src_name)
-                } else {
-                    None
-                };
+                    .and_then(Value::as_str)
+                    .and_then(|n| lookup(&si, n));
                 let ft_state = if source_far
                     && st_tex.is_none()
                     && (extra_far || (reference_far && rt.is_some()))
@@ -1176,8 +1215,8 @@ pub fn terrain_dependencies(
                     "far_texture",
                     ft_state,
                     "far-sheet binding uses the sky texture name, independently of the GLB material",
-                    texture_record(rt)?,
-                    texture_record(st_tex)?,
+                    to_value(&texture_record_typed(rt)?),
+                    to_value(&texture_record_typed(st_tex)?),
                     Some(tier),
                 ));
                 match (
@@ -1222,8 +1261,8 @@ pub fn terrain_dependencies(
                             "far_alpha",
                             state,
                             "far art without a native binding counterpart must cover every loaded mip",
-                            PyJson::Null,
-                            alpha.to_json(),
+                            Value::Null,
+                            to_value(&alpha),
                             Some(tier),
                         ));
                     }
@@ -1232,14 +1271,14 @@ pub fn terrain_dependencies(
                             "far_alpha",
                             "pass",
                             "no source far fragments are drawn; the binding and policy records state why",
-                            PyJson::obj_ord([
-                                ("far_active", PyJson::Bool(reference_far)),
-                                ("bound", PyJson::Bool(rt.is_some())),
-                            ]),
-                            PyJson::obj_ord([
-                                ("far_active", PyJson::Bool(source_far)),
-                                ("bound", PyJson::Bool(st_tex.is_some())),
-                            ]),
+                            to_value(&FarAlphaEmptySide {
+                                far_active: reference_far,
+                                bound: rt.is_some(),
+                            }),
+                            to_value(&FarAlphaEmptySide {
+                                far_active: source_far,
+                                bound: st_tex.is_some(),
+                            }),
                             Some(tier),
                         ));
                     }
@@ -1253,41 +1292,25 @@ pub fn terrain_dependencies(
             "policy",
             "unmeasured",
             &exc.to_string(),
-            PyJson::Null,
-            PyJson::Null,
+            Value::Null,
+            Value::Null,
             None,
         ));
     }
-    let status = if records
-        .iter()
-        .any(|r| r.get("status").and_then(|v| v.as_str()) == Some("offender"))
-    {
+    let status = if records.iter().any(|r| r.status == "offender") {
         "offender"
-    } else if records
-        .iter()
-        .any(|r| r.get("status").and_then(|v| v.as_str()) == Some("unmeasured"))
-    {
+    } else if records.iter().any(|r| r.status == "unmeasured") {
         "unmeasured"
     } else {
         "pass"
     };
-    let complete = records
-        .iter()
-        .all(|r| r.get("complete").and_then(|v| v.as_bool()) == Some(true));
-    PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("status", PyJson::Str(status.to_string())),
-        ("complete", PyJson::Bool(complete)),
-        (
-            "tiers",
-            PyJson::Arr(vec![
-                PyJson::Str("ps2".to_string()),
-                PyJson::Str("pc".to_string()),
-            ]),
-        ),
-        ("requirements", requirements),
-        ("records", PyJson::Arr(records)),
-    ])
+    let complete = records.iter().all(|r| r.complete);
+    TerrainDepReceipt {
+        schema: 1,
+        status: status.to_string(),
+        complete,
+        tiers: vec!["ps2".to_string(), "pc".to_string()],
+        requirements: Some(requirements),
+        records,
+    }
 }
-
-pub use crate::alignment::terrain_deps_validate::dependency_problems;

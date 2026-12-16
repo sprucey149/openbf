@@ -157,3 +157,25 @@ fn sphere_proxy_is_closed_and_covers_every_radial_direction() {
         }
     }
 }
+
+#[test]
+fn query_frame_and_ray_frame_bounds() {
+    assert_eq!(crate::alignment::query_frame::f32_checked(1.5).unwrap(), 1.5);
+    assert!(crate::alignment::query_frame::f32_checked(f64::NAN).is_err());
+
+    let inst = Transform3 {
+        rotation: [[0.0, 0.0, -1.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        translation: [10.0, 2.0, -5.0],
+    };
+    let qf = query_frame(&inst, None).unwrap();
+    assert!((qf.rotation_error_per_unit - 3.064397648406898e-5).abs() < 1e-12);
+    assert!((qf.translation_error_m - 0.00010200915916070938).abs() < 1e-12);
+    assert!(qf.to_receipt().ray_frame_included);
+
+    let bad = Transform3 {
+        rotation: [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    };
+    assert!(query_frame(&bad, None).is_err());
+    assert!(crate::alignment::surface::require_rigid(&bad).is_err());
+}

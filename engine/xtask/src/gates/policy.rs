@@ -21,12 +21,12 @@ pub struct Declares {
 
 /// Python str.strip().
 pub fn strip(s: &str) -> &str {
-    s.trim_matches(crate::util::py_space)
+    s.trim_matches(crate::util::is_space_any)
 }
 
 /// Python str.split() with no argument.
 pub fn split_ws(s: &str) -> Vec<String> {
-    s.split(crate::util::py_space)
+    s.split(crate::util::is_space_any)
         .filter(|x| !x.is_empty())
         .map(str::to_string)
         .collect()

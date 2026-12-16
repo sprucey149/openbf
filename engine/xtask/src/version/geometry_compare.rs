@@ -1,6 +1,8 @@
-//! Geometry census comparison and unit tests.
+//! Typed geometry census comparison and unit tests.
 
 use super::*;
+use crate::json::num::fsum_unguarded;
+use crate::json::Value;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KeyAtom {
@@ -11,119 +13,213 @@ pub enum KeyAtom {
 }
 
 impl KeyAtom {
-    fn to_json(&self) -> PyJson {
+    pub fn to_value(&self) -> Value {
         match self {
-            KeyAtom::Str(s) => PyJson::Str(s.clone()),
-            KeyAtom::Int(i) => PyJson::Int(*i),
-            KeyAtom::Scope(v) => PyJson::Arr(v.iter().map(|&x| PyJson::Int(x)).collect()),
-            KeyAtom::Floats(v) => PyJson::Arr(v.iter().map(|x| PyJson::Float(x.0)).collect()),
+            KeyAtom::Str(s) => Value::Str(s.clone()),
+            KeyAtom::Int(i) => Value::Int(*i),
+            KeyAtom::Scope(v) => Value::Arr(v.iter().map(|&x| Value::Int(x)).collect()),
+            KeyAtom::Floats(v) => Value::Arr(v.iter().map(|x| Value::Float(x.0)).collect()),
         }
     }
 }
 
 pub type GeomKey = Vec<KeyAtom>;
 
-pub fn key_to_json(key: &GeomKey) -> PyJson {
-    PyJson::Arr(key.iter().map(KeyAtom::to_json).collect())
+pub fn key_to_value(key: &GeomKey) -> Value {
+    Value::Arr(key.iter().map(KeyAtom::to_value).collect())
 }
 
-fn identity_fields(category: &str) -> &'static [&'static str] {
-    match category {
-        "collision" => &["name", "node"],
-        "primitives" => &["model", "name"],
-        "world" => &["world", "kind", "name"],
-        "routes" => &["name"],
-        "terrain" => &["name"],
-        "animations" => &["bank", "name_crc"],
-        _ => &[],
-    }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GeomDiff {
+    pub fields: Vec<String>,
+    pub identity: Value,
+    pub left: BTreeMap<String, Value>,
+    pub right: BTreeMap<String, Value>,
 }
 
-fn compare_fields(category: &str) -> &'static [&'static str] {
-    match category {
-        "collision" => &[
-            "vertices",
-            "polygons",
-            "fan_triangles",
-            "bounds",
-            "positions_sha256",
-            "topology_sha256",
-            "surface_sha256",
-            "vertex_set_sha256",
-        ],
-        "primitives" => &["parent", "transform", "kind", "dimensions", "mask"],
-        "world" => &["class", "transform", "properties", "size", "flags"],
-        "routes" => &["sha256"],
-        "terrain" => &[
-            "heightfield",
-            "grid_size",
-            "grid_unit",
-            "height_scale",
-            "samples",
-            "heights_sha256",
-            "cutters",
-            "cutters_sha256",
-        ],
-        "animations" => &["frames", "bones", "roots"],
-        _ => &[],
-    }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionChanges {
+    pub bounds_changed: i64,
+    pub different_vertices: i64,
+    pub largest_bounds_moves: Vec<(String, String, f64)>,
+    pub order_only: i64,
+    pub same_vertices_other_polygons: i64,
 }
 
-pub fn indexed_rows<'a>(rows: &'a [PyJson], category: &str) -> BTreeMap<GeomKey, &'a PyJson> {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldKindCounts {
+    pub changed: i64,
+    pub compared: i64,
+    pub left_only: i64,
+    pub right_only: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GeomCategoryCompare {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_kind: Option<BTreeMap<String, WorldKindCounts>>,
+    pub changed: i64,
+    pub compared: i64,
+    pub differences: Vec<GeomDiff>,
+    pub field_changes: BTreeMap<String, i64>,
+    pub left_only: Vec<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_nodes: Option<Vec<(Value, Value)>>,
+    pub right_only: Vec<Value>,
+    // 'N' (78) sorts before 'c' (99) in ASCII code-point order.
+    #[serde(
+        default,
+        rename = "root_motion_NM",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub root_motion_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_motion_changed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_motion_compared: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_changes: Option<CollisionChanges>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GeometryCompareDoc {
+    pub animations: GeomCategoryCompare,
+    pub collision: GeomCategoryCompare,
+    pub primitives: GeomCategoryCompare,
+    pub routes: GeomCategoryCompare,
+    pub terrain: GeomCategoryCompare,
+    pub world: GeomCategoryCompare,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum CountOrNm {
+    Count(i64),
+    Nm(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeightSampleCompare {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_10cm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_1cm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_1m: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_1mm: Option<i64>,
+    pub changed: CountOrNm,
+    pub compared: CountOrNm,
+    pub identity: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_grid_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_only: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_abs_metres: Option<NumVal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_abs_metres: Option<NumVal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_grid_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_only: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rms_metres: Option<NumVal>,
+}
+
+fn value_of<T: Serialize>(v: &T) -> Value {
+    let text = json::to_string(v, Style::compact()).expect("typed value serializes");
+    Value::parse(&text).expect("typed value parses")
+}
+
+fn index_by<T>(rows: &[T], mut base_key: impl FnMut(&T) -> GeomKey) -> BTreeMap<GeomKey, &T> {
     let mut counts: BTreeMap<GeomKey, i64> = BTreeMap::new();
     let mut out = BTreeMap::new();
-    let fields = identity_fields(category);
     for row in rows {
-        let file = row
-            .get("file")
-            .and_then(PyJson::as_str)
-            .unwrap_or("")
-            .to_string();
-        let scope: Vec<i64> = row
-            .get("scope")
-            .and_then(PyJson::as_arr)
-            .map(|a| a.iter().filter_map(PyJson::as_i64).collect())
-            .unwrap_or_default();
-        let mut base = Vec::with_capacity(2 + fields.len() + 3);
-        base.push(KeyAtom::Str(file));
-        base.push(KeyAtom::Scope(scope));
-        for &f in fields {
-            match row.get(f) {
-                Some(PyJson::Int(i)) => base.push(KeyAtom::Int(*i)),
-                Some(PyJson::Str(s)) => base.push(KeyAtom::Str(s.clone())),
-                _ => base.push(KeyAtom::Str(String::new())),
-            }
-        }
-        if category == "world" {
-            let empty_name = row
-                .get("name")
-                .and_then(PyJson::as_str)
-                .unwrap_or("")
-                .is_empty();
-            if empty_name {
-                let cls = row
-                    .get("class")
-                    .and_then(PyJson::as_str)
-                    .unwrap_or("")
-                    .to_string();
-                let xfrm: Vec<OrdF64> = row
-                    .get("transform")
-                    .and_then(PyJson::as_arr)
-                    .map(|a| a.iter().filter_map(PyJson::as_f64).map(OrdF64).collect())
-                    .unwrap_or_default();
-                base.push(KeyAtom::Str(cls));
-                base.push(KeyAtom::Floats(xfrm));
-            } else {
-                base.push(KeyAtom::Str(String::new()));
-                base.push(KeyAtom::Floats(Vec::new()));
-            }
-        }
+        let mut base = base_key(row);
         let idx = *counts.get(&base).unwrap_or(&0);
         counts.insert(base.clone(), idx + 1);
         base.push(KeyAtom::Int(idx));
         out.insert(base, row);
     }
     out
+}
+
+pub fn index_collision(rows: &[CollisionRow]) -> BTreeMap<GeomKey, &CollisionRow> {
+    index_by(rows, |r| {
+        vec![
+            KeyAtom::Str(r.file.clone().unwrap_or_default()),
+            KeyAtom::Scope(r.scope.clone().unwrap_or_default()),
+            KeyAtom::Str(r.name.clone()),
+            KeyAtom::Str(r.node.clone()),
+        ]
+    })
+}
+
+pub fn index_terrain(rows: &[TerrainRow]) -> BTreeMap<GeomKey, &TerrainRow> {
+    index_by(rows, |r| {
+        vec![
+            KeyAtom::Str(r.file.clone().unwrap_or_default()),
+            KeyAtom::Scope(r.scope.clone().unwrap_or_default()),
+            KeyAtom::Str(r.name.clone()),
+        ]
+    })
+}
+
+fn index_primitives(rows: &[PrimitiveRow]) -> BTreeMap<GeomKey, &PrimitiveRow> {
+    index_by(rows, |r| {
+        vec![
+            KeyAtom::Str(r.file.clone().unwrap_or_default()),
+            KeyAtom::Scope(r.scope.clone().unwrap_or_default()),
+            KeyAtom::Str(r.model.clone()),
+            KeyAtom::Str(r.name.clone()),
+        ]
+    })
+}
+
+fn index_world(rows: &[WorldRow]) -> BTreeMap<GeomKey, &WorldRow> {
+    index_by(rows, |r| {
+        let mut key = vec![
+            KeyAtom::Str(r.file.clone().unwrap_or_default()),
+            KeyAtom::Scope(r.scope.clone().unwrap_or_default()),
+            KeyAtom::Str(r.world.clone()),
+            KeyAtom::Str(r.kind.clone()),
+            KeyAtom::Str(r.name.clone()),
+        ];
+        if r.name.is_empty() {
+            key.push(KeyAtom::Str(r.class.clone()));
+            key.push(KeyAtom::Floats(
+                r.transform.iter().copied().map(OrdF64).collect(),
+            ));
+        } else {
+            key.push(KeyAtom::Str(String::new()));
+            key.push(KeyAtom::Floats(Vec::new()));
+        }
+        key
+    })
+}
+
+pub fn index_routes(rows: &[RouteRow]) -> BTreeMap<GeomKey, &RouteRow> {
+    index_by(rows, |r| {
+        vec![
+            KeyAtom::Str(r.file.clone().unwrap_or_default()),
+            KeyAtom::Scope(r.scope.clone().unwrap_or_default()),
+            KeyAtom::Str(r.name.clone()),
+        ]
+    })
+}
+
+fn index_animations(rows: &[AnimationRow]) -> BTreeMap<GeomKey, &AnimationRow> {
+    index_by(rows, |r| {
+        vec![
+            KeyAtom::Str(r.file.clone().unwrap_or_default()),
+            KeyAtom::Scope(r.scope.clone().unwrap_or_default()),
+            KeyAtom::Str(r.bank.clone()),
+            KeyAtom::Int(r.name_crc),
+        ]
+    })
 }
 
 pub type PairedCollisions<T> = (
@@ -165,10 +261,10 @@ pub fn pair_collision_indexes<T: Clone>(
 }
 
 pub fn collision_changes(
-    a: &BTreeMap<GeomKey, &PyJson>,
-    b: &BTreeMap<GeomKey, &PyJson>,
+    a: &BTreeMap<GeomKey, &CollisionRow>,
+    b: &BTreeMap<GeomKey, &CollisionRow>,
     keys: &[GeomKey],
-) -> PyJson {
+) -> CollisionChanges {
     let mut order_only = 0i64;
     let mut same_verts = 0i64;
     let mut diff_verts = 0i64;
@@ -176,36 +272,28 @@ pub fn collision_changes(
     for key in keys {
         let x = a[key];
         let y = b[key];
-        if x.get("positions_sha256") == y.get("positions_sha256")
-            && x.get("topology_sha256") == y.get("topology_sha256")
-        {
+        if x.positions_sha256 == y.positions_sha256 && x.topology_sha256 == y.topology_sha256 {
             continue;
         }
-        if x.get("surface_sha256") == y.get("surface_sha256") {
+        if x.surface_sha256 == y.surface_sha256 {
             order_only += 1;
-        } else if x.get("vertex_set_sha256") == y.get("vertex_set_sha256") {
+        } else if x.vertex_set_sha256 == y.vertex_set_sha256 {
             same_verts += 1;
         } else {
             diff_verts += 1;
         }
-        let xb = x.get("bounds").and_then(PyJson::as_arr).unwrap_or(&[]);
-        let yb = y.get("bounds").and_then(PyJson::as_arr).unwrap_or(&[]);
-        let delta = xb
+        let delta = x
+            .bounds
             .iter()
-            .zip(yb.iter())
-            .filter_map(|(u, v)| Some((u.as_f64()? - v.as_f64()?).abs()))
+            .zip(y.bounds.iter())
+            .map(|(u, v)| (u - v).abs())
             .fold(0.0f64, f64::max);
         if delta != 0.0 {
             let file = match &key[0] {
                 KeyAtom::Str(s) => s.clone(),
                 _ => String::new(),
             };
-            let cname = x
-                .get("name")
-                .and_then(PyJson::as_str)
-                .unwrap_or("")
-                .to_string();
-            moves.push((file, cname, delta));
+            moves.push((file, x.name.clone(), delta));
         }
     }
     let bounds_changed = moves.len() as i64;
@@ -216,238 +304,299 @@ pub fn collision_changes(
             .then_with(|| l.1.cmp(&r.1))
     });
     moves.truncate(10);
-    let largest = moves
-        .into_iter()
-        .map(|(f, n, d)| PyJson::Arr(vec![PyJson::Str(f), PyJson::Str(n), PyJson::Float(d)]))
+    CollisionChanges {
+        bounds_changed,
+        different_vertices: diff_verts,
+        largest_bounds_moves: moves,
+        order_only,
+        same_vertices_other_polygons: same_verts,
+    }
+}
+
+type FieldGetter<T> = (&'static str, fn(&T) -> Value);
+
+fn compare_category<T>(
+    a: &BTreeMap<GeomKey, &T>,
+    b: &BTreeMap<GeomKey, &T>,
+    fields: &[FieldGetter<T>],
+) -> (Vec<GeomKey>, GeomCategoryCompare) {
+    let keys: Vec<GeomKey> = a.keys().filter(|k| b.contains_key(*k)).cloned().collect();
+    let mut differences = Vec::new();
+    let mut counts: BTreeMap<String, i64> = BTreeMap::new();
+    for key in &keys {
+        let ax = a[key];
+        let bx = b[key];
+        let mut changed_names = Vec::new();
+        let mut lo = BTreeMap::new();
+        let mut ro = BTreeMap::new();
+        for &(fname, get) in fields {
+            let av = get(ax);
+            let bv = get(bx);
+            if av != bv {
+                changed_names.push(fname.to_string());
+                *counts.entry(fname.to_string()).or_insert(0) += 1;
+                lo.insert(fname.to_string(), av);
+                ro.insert(fname.to_string(), bv);
+            }
+        }
+        if !changed_names.is_empty() {
+            differences.push(GeomDiff {
+                fields: changed_names,
+                identity: key_to_value(key),
+                left: lo,
+                right: ro,
+            });
+        }
+    }
+    let left_only: Vec<Value> = a
+        .keys()
+        .filter(|k| !b.contains_key(*k))
+        .map(key_to_value)
         .collect();
-    PyJson::obj([
-        ("order_only", PyJson::Int(order_only)),
-        ("same_vertices_other_polygons", PyJson::Int(same_verts)),
-        ("different_vertices", PyJson::Int(diff_verts)),
-        ("bounds_changed", PyJson::Int(bounds_changed)),
-        ("largest_bounds_moves", PyJson::Arr(largest)),
-    ])
+    let right_only: Vec<Value> = b
+        .keys()
+        .filter(|k| !a.contains_key(*k))
+        .map(key_to_value)
+        .collect();
+    let cat = GeomCategoryCompare {
+        by_kind: None,
+        changed: differences.len() as i64,
+        compared: keys.len() as i64,
+        differences,
+        field_changes: counts,
+        left_only,
+        renamed_nodes: None,
+        right_only,
+        root_motion_nm: None,
+        root_motion_changed: None,
+        root_motion_compared: None,
+        surface_changes: None,
+    };
+    (keys, cat)
 }
 
-pub fn compare_geometry(left: &PyJson, right: &PyJson) -> PyJson {
-    let mut result = BTreeMap::new();
-    for category in [
-        "collision",
-        "primitives",
-        "world",
-        "routes",
-        "terrain",
-        "animations",
-    ] {
-        let fields = compare_fields(category);
-        let left_rows = left.get(category).and_then(PyJson::as_arr).unwrap_or(&[]);
-        let right_rows = right.get(category).and_then(PyJson::as_arr).unwrap_or(&[]);
-        let mut a = indexed_rows(left_rows, category);
-        let mut b = indexed_rows(right_rows, category);
-        let mut renamed = Vec::new();
-        if category == "collision" {
-            let (pa, pb, pr) = pair_collision_indexes(&a, &b);
-            a = pa;
-            b = pb;
-            renamed = pr;
-        }
-        let keys: Vec<GeomKey> = a.keys().filter(|k| b.contains_key(*k)).cloned().collect();
-        let mut differences = Vec::new();
-        let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-        for key in &keys {
-            let ax = a[key];
-            let bx = b[key];
-            let mut changed = Vec::new();
-            for &f in fields {
-                let av = ax.get(f).cloned().unwrap_or(PyJson::Null);
-                let bv = bx.get(f).cloned().unwrap_or(PyJson::Null);
-                if av != bv {
-                    changed.push(f);
-                    *counts.entry(f.to_string()).or_insert(0) += 1;
-                }
-            }
-            if !changed.is_empty() {
-                let mut lo = BTreeMap::new();
-                let mut ro = BTreeMap::new();
-                for &f in &changed {
-                    lo.insert(f.to_string(), ax.get(f).cloned().unwrap_or(PyJson::Null));
-                    ro.insert(f.to_string(), bx.get(f).cloned().unwrap_or(PyJson::Null));
-                }
-                differences.push(PyJson::obj([
-                    ("identity", key_to_json(key)),
-                    (
-                        "fields",
-                        PyJson::Arr(changed.iter().map(|s| PyJson::Str((*s).into())).collect()),
-                    ),
-                    ("left", PyJson::Obj(lo)),
-                    ("right", PyJson::Obj(ro)),
-                ]));
-            }
-        }
-        let left_only: Vec<PyJson> = a
-            .keys()
-            .filter(|k| !b.contains_key(*k))
-            .map(key_to_json)
-            .collect();
-        let right_only: Vec<PyJson> = b
-            .keys()
-            .filter(|k| !a.contains_key(*k))
-            .map(key_to_json)
-            .collect();
-        let field_changes = counts
+pub fn compare_geometry_sections(
+    left: &GeometrySection,
+    right: &GeometrySection,
+) -> GeometryCompareDoc {
+    // Collision
+    let (ca, cb, renamed) = pair_collision_indexes(
+        &index_collision(&left.collision),
+        &index_collision(&right.collision),
+    );
+    let coll_fields: &[FieldGetter<CollisionRow>] = &[
+        ("vertices", |r| Value::Int(r.vertices)),
+        ("polygons", |r| Value::Int(r.polygons)),
+        ("fan_triangles", |r| Value::Int(r.fan_triangles)),
+        ("bounds", |r| value_of(&r.bounds)),
+        ("positions_sha256", |r| {
+            Value::Str(r.positions_sha256.clone())
+        }),
+        ("topology_sha256", |r| Value::Str(r.topology_sha256.clone())),
+        ("surface_sha256", |r| Value::Str(r.surface_sha256.clone())),
+        ("vertex_set_sha256", |r| {
+            Value::Str(r.vertex_set_sha256.clone())
+        }),
+    ];
+    let (ckeys, mut collision) = compare_category(&ca, &cb, coll_fields);
+    collision.surface_changes = Some(collision_changes(&ca, &cb, &ckeys));
+    collision.renamed_nodes = Some(
+        renamed
             .into_iter()
-            .map(|(k, v)| (k, PyJson::Int(v)))
-            .collect();
+            .map(|(x, y)| (key_to_value(&x), key_to_value(&y)))
+            .collect(),
+    );
 
-        let mut cat_obj = BTreeMap::new();
-        cat_obj.insert("compared".into(), PyJson::Int(keys.len() as i64));
-        cat_obj.insert("changed".into(), PyJson::Int(differences.len() as i64));
-        cat_obj.insert("field_changes".into(), PyJson::Obj(field_changes));
-        cat_obj.insert("left_only".into(), PyJson::Arr(left_only));
-        cat_obj.insert("right_only".into(), PyJson::Arr(right_only));
-        cat_obj.insert("differences".into(), PyJson::Arr(differences));
+    // Primitives
+    let pa = index_primitives(&left.primitives);
+    let pb = index_primitives(&right.primitives);
+    let prim_fields: &[FieldGetter<PrimitiveRow>] = &[
+        ("parent", |r| Value::Str(r.parent.clone())),
+        ("transform", |r| value_of(&r.transform)),
+        ("kind", |r| Value::Int(r.kind)),
+        ("dimensions", |r| value_of(&r.dimensions)),
+        ("mask", |r| Value::Int(r.mask)),
+    ];
+    let (_, primitives) = compare_category(&pa, &pb, prim_fields);
 
-        if category == "collision" {
-            cat_obj.insert("surface_changes".into(), collision_changes(&a, &b, &keys));
-            let rn: Vec<PyJson> = renamed
-                .into_iter()
-                .map(|(x, y)| PyJson::Arr(vec![key_to_json(&x), key_to_json(&y)]))
-                .collect();
-            cat_obj.insert("renamed_nodes".into(), PyJson::Arr(rn));
-        }
-        if category == "world" {
-            let mut by_kind = BTreeMap::new();
-            for kind in ["inst", "regn", "Hint", "BARR"] {
-                let cmp_cnt = keys
-                    .iter()
-                    .filter(|k| a[*k].get("kind").and_then(PyJson::as_str) == Some(kind))
-                    .count() as i64;
-                let chg_cnt = keys
-                    .iter()
-                    .filter(|k| {
-                        a[*k].get("kind").and_then(PyJson::as_str) == Some(kind)
-                            && fields.iter().any(|&f| {
-                                a[*k].get(f).cloned().unwrap_or(PyJson::Null)
-                                    != b[*k].get(f).cloned().unwrap_or(PyJson::Null)
-                            })
-                    })
-                    .count() as i64;
-                let lo_cnt = a
-                    .iter()
-                    .filter(|(k, v)| {
-                        !b.contains_key(*k) && v.get("kind").and_then(PyJson::as_str) == Some(kind)
-                    })
-                    .count() as i64;
-                let ro_cnt = b
-                    .iter()
-                    .filter(|(k, v)| {
-                        !a.contains_key(*k) && v.get("kind").and_then(PyJson::as_str) == Some(kind)
-                    })
-                    .count() as i64;
-                by_kind.insert(
-                    kind.to_string(),
-                    PyJson::obj([
-                        ("compared", PyJson::Int(cmp_cnt)),
-                        ("changed", PyJson::Int(chg_cnt)),
-                        ("left_only", PyJson::Int(lo_cnt)),
-                        ("right_only", PyJson::Int(ro_cnt)),
-                    ]),
-                );
-            }
-            cat_obj.insert("by_kind".into(), PyJson::Obj(by_kind));
-        }
-        if category == "animations" {
-            let motion = |row: &PyJson| -> Vec<PyJson> {
-                row.get("roots")
-                    .and_then(PyJson::as_arr)
-                    .unwrap_or(&[])
-                    .iter()
-                    .filter(|r| r.get("name").and_then(PyJson::as_str) == Some("DummyRoot"))
-                    .cloned()
-                    .collect()
-            };
-            let root_keys: Vec<&GeomKey> = keys
-                .iter()
-                .filter(|k| !motion(a[*k]).is_empty() && !motion(b[*k]).is_empty())
-                .collect();
-            let rm_changed = root_keys
-                .iter()
-                .filter(|k| motion(a[**k]) != motion(b[**k]))
-                .count() as i64;
-            cat_obj.insert(
-                "root_motion_compared".into(),
-                PyJson::Int(root_keys.len() as i64),
-            );
-            cat_obj.insert("root_motion_changed".into(), PyJson::Int(rm_changed));
-            cat_obj.insert(
-                "root_motion_NM".into(),
-                PyJson::Int((keys.len() - root_keys.len()) as i64),
-            );
-        }
-        result.insert(category.to_string(), PyJson::Obj(cat_obj));
+    // World
+    let wa = index_world(&left.world);
+    let wb = index_world(&right.world);
+    let world_fields: &[FieldGetter<WorldRow>] = &[
+        ("class", |r| Value::Str(r.class.clone())),
+        ("transform", |r| value_of(&r.transform)),
+        ("properties", |r| value_of(&r.properties)),
+        ("size", |r| {
+            r.size.as_ref().map(value_of).unwrap_or(Value::Null)
+        }),
+        ("flags", |r| r.flags.map(Value::Int).unwrap_or(Value::Null)),
+    ];
+    let (wkeys, mut world) = compare_category(&wa, &wb, world_fields);
+    let mut by_kind = BTreeMap::new();
+    for kind in ["inst", "regn", "Hint", "BARR"] {
+        let compared = wkeys.iter().filter(|k| wa[*k].kind == kind).count() as i64;
+        let changed = wkeys
+            .iter()
+            .filter(|k| {
+                wa[*k].kind == kind
+                    && world_fields
+                        .iter()
+                        .any(|(_, get)| get(wa[*k]) != get(wb[*k]))
+            })
+            .count() as i64;
+        let left_only = wa
+            .iter()
+            .filter(|(k, v)| !wb.contains_key(*k) && v.kind == kind)
+            .count() as i64;
+        let right_only = wb
+            .iter()
+            .filter(|(k, v)| !wa.contains_key(*k) && v.kind == kind)
+            .count() as i64;
+        by_kind.insert(
+            kind.to_string(),
+            WorldKindCounts {
+                changed,
+                compared,
+                left_only,
+                right_only,
+            },
+        );
     }
-    PyJson::Obj(result)
+    world.by_kind = Some(by_kind);
+
+    // Routes
+    let ra = index_routes(&left.routes);
+    let rb = index_routes(&right.routes);
+    let route_fields: &[FieldGetter<RouteRow>] = &[("sha256", |r| Value::Str(r.sha256.clone()))];
+    let (_, routes) = compare_category(&ra, &rb, route_fields);
+
+    // Terrain
+    let ta = index_terrain(&left.terrain);
+    let tb = index_terrain(&right.terrain);
+    let terrain_fields: &[FieldGetter<TerrainRow>] = &[
+        ("heightfield", |r| Value::Int(r.heightfield)),
+        ("grid_size", |r| {
+            r.grid_size.map(Value::Int).unwrap_or(Value::Null)
+        }),
+        ("grid_unit", |r| {
+            r.grid_unit.map(Value::Float).unwrap_or(Value::Null)
+        }),
+        ("height_scale", |r| {
+            r.height_scale.map(Value::Float).unwrap_or(Value::Null)
+        }),
+        ("samples", |r| {
+            r.samples.map(Value::Int).unwrap_or(Value::Null)
+        }),
+        ("heights_sha256", |r| {
+            r.heights_sha256
+                .clone()
+                .map(Value::Str)
+                .unwrap_or(Value::Null)
+        }),
+        ("cutters", |r| {
+            r.cutters.map(Value::Int).unwrap_or(Value::Null)
+        }),
+        ("cutters_sha256", |r| {
+            r.cutters_sha256
+                .clone()
+                .map(Value::Str)
+                .unwrap_or(Value::Null)
+        }),
+    ];
+    let (_, terrain) = compare_category(&ta, &tb, terrain_fields);
+
+    // Animations
+    let aa = index_animations(&left.animations);
+    let ab = index_animations(&right.animations);
+    let anim_fields: &[FieldGetter<AnimationRow>] = &[
+        ("frames", |r| Value::Int(r.frames)),
+        ("bones", |r| Value::Int(r.bones)),
+        ("roots", |r| value_of(&r.roots)),
+    ];
+    let (akeys, mut animations) = compare_category(&aa, &ab, anim_fields);
+    fn motion(row: &AnimationRow) -> Vec<&AnimRoot> {
+        row.roots.iter().filter(|r| r.name == "DummyRoot").collect()
+    }
+    let root_keys: Vec<&GeomKey> = akeys
+        .iter()
+        .filter(|k| !motion(aa[*k]).is_empty() && !motion(ab[*k]).is_empty())
+        .collect();
+    let rm_changed = root_keys
+        .iter()
+        .filter(|k| motion(aa[**k]) != motion(ab[**k]))
+        .count() as i64;
+    animations.root_motion_compared = Some(root_keys.len() as i64);
+    animations.root_motion_changed = Some(rm_changed);
+    animations.root_motion_nm = Some((akeys.len() - root_keys.len()) as i64);
+
+    GeometryCompareDoc {
+        animations,
+        collision,
+        primitives,
+        routes,
+        terrain,
+        world,
+    }
 }
 
-/// Neumaier compensated summation matching CPython 3.12+ builtin sum() on floats.
-pub fn py_sum(iter: impl IntoIterator<Item = f64>) -> f64 {
-    let mut s = 0.0f64;
-    let mut c = 0.0f64;
-    for x in iter {
-        let t = s + x;
-        if s.abs() >= x.abs() {
-            c += (s - t) + x;
-        } else {
-            c += (x - t) + s;
-        }
-        s = t;
-    }
-    s + c
-}
-
-pub fn compare_height_samples(left: &[PyJson], right: &[PyJson]) -> Vec<PyJson> {
-    let a = indexed_rows(left, "terrain");
-    let b = indexed_rows(right, "terrain");
+pub fn compare_height_rows(left: &[TerrainRow], right: &[TerrainRow]) -> Vec<HeightSampleCompare> {
+    let a = index_terrain(left);
+    let b = index_terrain(right);
     let mut out = Vec::new();
     for key in a.keys().filter(|k| b.contains_key(*k)) {
         let x = a[key];
         let y = b[key];
-        let mut row = BTreeMap::new();
-        row.insert("identity".into(), key_to_json(key));
-        let xh = x.get("heightfield").and_then(PyJson::as_i64).unwrap_or(0);
-        let yh = y.get("heightfield").and_then(PyJson::as_i64).unwrap_or(0);
-        if xh == 0 || yh == 0 {
-            row.insert("compared".into(), PyJson::Int(0));
-            row.insert("changed".into(), PyJson::Int(0));
-            row.insert(
-                "left_only".into(),
-                PyJson::Int(x.get("samples").and_then(PyJson::as_i64).unwrap_or(0)),
-            );
-            row.insert(
-                "right_only".into(),
-                PyJson::Int(y.get("samples").and_then(PyJson::as_i64).unwrap_or(0)),
-            );
-        } else if x.get("grid_unit") != y.get("grid_unit") {
-            row.insert("compared".into(), PyJson::Str("NM".into()));
-            row.insert("changed".into(), PyJson::Str("NM".into()));
-            row.insert(
-                "reason".into(),
-                PyJson::Str("different_grid_spacing".into()),
-            );
+        let identity = key_to_value(key);
+        if x.heightfield == 0 || y.heightfield == 0 {
+            out.push(HeightSampleCompare {
+                above_10cm: None,
+                above_1cm: None,
+                above_1m: None,
+                above_1mm: None,
+                changed: CountOrNm::Count(0),
+                compared: CountOrNm::Count(0),
+                identity,
+                left_grid_size: None,
+                left_only: Some(x.samples.unwrap_or(0)),
+                max_abs_metres: None,
+                mean_abs_metres: None,
+                reason: None,
+                right_grid_size: None,
+                right_only: Some(y.samples.unwrap_or(0)),
+                rms_metres: None,
+            });
+        } else if x.grid_unit != y.grid_unit {
+            out.push(HeightSampleCompare {
+                above_10cm: None,
+                above_1cm: None,
+                above_1m: None,
+                above_1mm: None,
+                changed: CountOrNm::Nm("NM".into()),
+                compared: CountOrNm::Nm("NM".into()),
+                identity,
+                left_grid_size: None,
+                left_only: None,
+                max_abs_metres: None,
+                mean_abs_metres: None,
+                reason: Some("different_grid_spacing".into()),
+                right_grid_size: None,
+                right_only: None,
+                rms_metres: None,
+            });
         } else {
-            let n = x.get("grid_size").and_then(PyJson::as_i64).unwrap_or(0);
-            let m = y.get("grid_size").and_then(PyJson::as_i64).unwrap_or(0);
+            let n = x.grid_size.unwrap_or(0);
+            let m = y.grid_size.unwrap_or(0);
             let offset = (m - n).div_euclid(2);
-            let xs = x.get("_samples").and_then(PyJson::as_arr).unwrap_or(&[]);
-            let ys = y.get("_samples").and_then(PyJson::as_arr).unwrap_or(&[]);
+            let xs = x.samples_data.as_deref().unwrap_or(&[]);
+            let ys = y.samples_data.as_deref().unwrap_or(&[]);
             let mut diffs = Vec::new();
             for z in 0..n {
                 for i in 0..n {
                     let j = i + offset;
                     let k = z + offset;
                     if (0..m).contains(&j) && (0..m).contains(&k) {
-                        let xv = xs[(z * n + i) as usize].as_f64().unwrap_or(0.0);
-                        let yv = ys[(k * m + j) as usize].as_f64().unwrap_or(0.0);
+                        let xv = xs[(z * n + i) as usize];
+                        let yv = ys[(k * m + j) as usize];
                         diffs.push((xv - yv).abs());
                     }
                 }
@@ -458,48 +607,38 @@ pub fn compare_height_samples(left: &[PyJson], right: &[PyJson]) -> Vec<PyJson> 
             let mean_abs = if diffs.is_empty() {
                 0.0
             } else {
-                py_sum(diffs.iter().copied()) / diffs.len() as f64
+                fsum_unguarded(diffs.iter().copied()) / diffs.len() as f64
             };
             let rms = if diffs.is_empty() {
                 0.0
             } else {
-                (py_sum(diffs.iter().map(|&v| v * v)) / diffs.len() as f64).sqrt()
+                (fsum_unguarded(diffs.iter().map(|&v| v * v)) / diffs.len() as f64).sqrt()
             };
-            row.insert("compared".into(), PyJson::Int(compared));
-            row.insert("changed".into(), PyJson::Int(changed));
-            // Python writes int 0 for these when no sample overlaps.
             let num = |v: f64| {
                 if diffs.is_empty() {
-                    PyJson::Int(0)
+                    NumVal::Int(0)
                 } else {
-                    PyJson::Float(v)
+                    NumVal::Float(v)
                 }
             };
-            row.insert("max_abs_metres".into(), num(max_abs));
-            row.insert("mean_abs_metres".into(), num(mean_abs));
-            row.insert("rms_metres".into(), num(rms));
-            row.insert(
-                "above_1mm".into(),
-                PyJson::Int(diffs.iter().filter(|&&v| v > 0.001).count() as i64),
-            );
-            row.insert(
-                "above_1cm".into(),
-                PyJson::Int(diffs.iter().filter(|&&v| v > 0.01).count() as i64),
-            );
-            row.insert(
-                "above_10cm".into(),
-                PyJson::Int(diffs.iter().filter(|&&v| v > 0.1).count() as i64),
-            );
-            row.insert(
-                "above_1m".into(),
-                PyJson::Int(diffs.iter().filter(|&&v| v > 1.0).count() as i64),
-            );
-            row.insert("left_grid_size".into(), PyJson::Int(n));
-            row.insert("right_grid_size".into(), PyJson::Int(m));
-            row.insert("left_only".into(), PyJson::Int(n * n - compared));
-            row.insert("right_only".into(), PyJson::Int(m * m - compared));
+            out.push(HeightSampleCompare {
+                above_10cm: Some(diffs.iter().filter(|&&v| v > 0.1).count() as i64),
+                above_1cm: Some(diffs.iter().filter(|&&v| v > 0.01).count() as i64),
+                above_1m: Some(diffs.iter().filter(|&&v| v > 1.0).count() as i64),
+                above_1mm: Some(diffs.iter().filter(|&&v| v > 0.001).count() as i64),
+                changed: CountOrNm::Count(changed),
+                compared: CountOrNm::Count(compared),
+                identity,
+                left_grid_size: Some(n),
+                left_only: Some(n * n - compared),
+                max_abs_metres: Some(num(max_abs)),
+                mean_abs_metres: Some(num(mean_abs)),
+                reason: None,
+                right_grid_size: Some(m),
+                right_only: Some(m * m - compared),
+                rms_metres: Some(num(rms)),
+            });
         }
-        out.push(PyJson::Obj(row));
     }
     out
 }
@@ -546,11 +685,11 @@ mod tests {
             out.extend(chunk(b"TREE", &chunk(b"LEAF", &leaf)));
             out
         };
-        let a = &collision(&mesh(1.0)).unwrap()[0];
-        let b = &collision(&mesh(0.75)).unwrap()[0];
-        assert_eq!(a["fan_triangles"], PyJson::Int(2));
-        assert_eq!(a["bounds"], b["bounds"]);
-        assert_ne!(a["positions_sha256"], b["positions_sha256"]);
+        let a = &parse_collision(&mesh(1.0)).unwrap()[0];
+        let b = &parse_collision(&mesh(0.75)).unwrap()[0];
+        assert_eq!(a.fan_triangles, 2);
+        assert_eq!(a.bounds, b.bounds);
+        assert_ne!(a.positions_sha256, b.positions_sha256);
     }
 
     #[test]
@@ -615,7 +754,6 @@ mod tests {
         )
         .2
         .is_empty());
-        // Keep exact node matches before trying a unique remainder.
         assert!(
             pair_collision_indexes(&left, &BTreeMap::from([(key, 2), (renamed, 3)]))
                 .2
@@ -625,18 +763,20 @@ mod tests {
 
     #[test]
     fn collision_changes_split_by_what_differs() {
-        let row = |n: &str, pos: &str, surf: &str, verts: &str, bounds: [f64; 2]| -> PyJson {
-            PyJson::obj([
-                ("name", PyJson::Str(n.into())),
-                ("positions_sha256", PyJson::Str(pos.into())),
-                ("topology_sha256", PyJson::Str("t".into())),
-                ("surface_sha256", PyJson::Str(surf.into())),
-                ("vertex_set_sha256", PyJson::Str(verts.into())),
-                (
-                    "bounds",
-                    PyJson::Arr(vec![PyJson::Float(bounds[0]), PyJson::Float(bounds[1])]),
-                ),
-            ])
+        let row = |n: &str, pos: &str, surf: &str, verts: &str, bounds: [f64; 2]| CollisionRow {
+            bounds: bounds.to_vec(),
+            fan_triangles: 0,
+            file: None,
+            name: n.into(),
+            node: String::new(),
+            ordinal: None,
+            polygons: 0,
+            positions_sha256: pos.into(),
+            scope: None,
+            surface_sha256: surf.into(),
+            topology_sha256: "t".into(),
+            vertex_set_sha256: verts.into(),
+            vertices: 0,
         };
         let k = |s: &str| vec![KeyAtom::Str("f".into()), KeyAtom::Str(s.into())];
         let a_owned = BTreeMap::from([
@@ -651,24 +791,19 @@ mod tests {
             (k("poly"), row("poly", "q", "other", "v", [0.0, 1.0])),
             (k("moved"), row("moved", "q", "other", "w", [0.0, 3.0])),
         ]);
-        let a: BTreeMap<GeomKey, &PyJson> = a_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
-        let b: BTreeMap<GeomKey, &PyJson> = b_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
+        let a: BTreeMap<GeomKey, &CollisionRow> =
+            a_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
+        let b: BTreeMap<GeomKey, &CollisionRow> =
+            b_owned.iter().map(|(k, v)| (k.clone(), v)).collect();
         let keys: Vec<GeomKey> = a.keys().cloned().collect();
         let out = collision_changes(&a, &b, &keys);
-        assert_eq!(out.get("order_only"), Some(&PyJson::Int(1)));
+        assert_eq!(out.order_only, 1);
+        assert_eq!(out.same_vertices_other_polygons, 1);
+        assert_eq!(out.different_vertices, 1);
+        assert_eq!(out.bounds_changed, 1);
         assert_eq!(
-            out.get("same_vertices_other_polygons"),
-            Some(&PyJson::Int(1))
-        );
-        assert_eq!(out.get("different_vertices"), Some(&PyJson::Int(1)));
-        assert_eq!(out.get("bounds_changed"), Some(&PyJson::Int(1)));
-        assert_eq!(
-            out.get("largest_bounds_moves"),
-            Some(&PyJson::Arr(vec![PyJson::Arr(vec![
-                PyJson::Str("f".into()),
-                PyJson::Str("moved".into()),
-                PyJson::Float(2.0),
-            ])]))
+            out.largest_bounds_moves,
+            vec![("f".into(), "moved".into(), 2.0)]
         );
     }
 
@@ -688,17 +823,10 @@ mod tests {
             }
             body.extend(chunk(b"DATA", &data));
         }
-        let rows = primitives(&body).unwrap();
+        let rows = parse_primitives(&body).unwrap();
+        assert_eq!(rows.iter().map(|r| r.mask).collect::<Vec<_>>(), vec![3, 3]);
         assert_eq!(
-            rows.iter()
-                .map(|r| r["mask"].as_i64().unwrap())
-                .collect::<Vec<_>>(),
-            vec![3, 3]
-        );
-        assert_eq!(
-            rows.iter()
-                .map(|r| r["mask_own"].as_i64().unwrap())
-                .collect::<Vec<_>>(),
+            rows.iter().map(|r| r.mask_own).collect::<Vec<_>>(),
             vec![1, 0]
         );
     }
@@ -740,15 +868,17 @@ mod tests {
         body.extend(chunk(b"HEXP", &hexp));
         body.extend(chunk(b"HGT8", &hgt8));
 
-        let row = &terrain(&body, true).unwrap()[0];
-        assert_eq!(row["samples"], PyJson::Int(1024));
-        let samples = row["_samples"].as_arr().unwrap();
+        let row = &parse_terrain(&body, true).unwrap()[0];
+        assert_eq!(row.samples, Some(1024));
+        let samples = row.samples_data.as_deref().unwrap();
         let corners: Vec<f64> = [(0, 0), (16, 0), (0, 16), (16, 16)]
             .into_iter()
-            .map(|(x, z)| samples[z * 32 + x].as_f64().unwrap())
+            .map(|(x, z)| samples[z * 32 + x])
             .collect();
         assert_eq!(corners, vec![1.0, 2.0, 3.0, 4.0]);
-        assert!(!terrain(&body, false).unwrap()[0].contains_key("_samples"));
+        assert!(parse_terrain(&body, false).unwrap()[0]
+            .samples_data
+            .is_none());
     }
 
     #[test]
@@ -784,71 +914,67 @@ mod tests {
         let mut body = chunk(b"NAME", b"human\0");
         body.extend(chunk(b"BIN_", &data));
 
-        let a = &animations(&body, "bf1").unwrap()[0];
-        let b = &animations(&body, "bf2").unwrap()[0];
-        let root0 = &a["roots"].as_arr().unwrap()[0];
-        assert_eq!(
-            root0.get("delta"),
-            Some(&PyJson::Arr(vec![
-                PyJson::Float(2.0),
-                PyJson::Float(0.0),
-                PyJson::Float(0.0),
-            ]))
-        );
-        assert_eq!(a["duration_seconds"], PyJson::Float(2.0 / 30.0));
-        assert_eq!(b["duration_seconds"], PyJson::Float(1.0 / 30.0));
+        let a = &parse_animations(&body, "bf1").unwrap()[0];
+        let b = &parse_animations(&body, "bf2").unwrap()[0];
+        assert_eq!(a.roots[0].delta, vec![2.0, 0.0, 0.0]);
+        assert_eq!(a.duration_seconds, NumVal::Float(2.0 / 30.0));
+        assert_eq!(b.duration_seconds, NumVal::Float(1.0 / 30.0));
     }
 
     #[test]
     fn unnamed_placement_reordering_does_not_invent_differences() {
-        let row = |cls: &str, x: f64| -> PyJson {
-            PyJson::obj([
-                ("file", PyJson::Str("a.lvl".into())),
-                ("scope", PyJson::Arr(vec![])),
-                ("world", PyJson::Str("map".into())),
-                ("kind", PyJson::Str("inst".into())),
-                ("name", PyJson::Str(String::new())),
-                ("class", PyJson::Str(cls.into())),
-                ("transform", PyJson::Arr(vec![PyJson::Float(x); 12])),
-                ("properties", PyJson::Arr(vec![])),
-            ])
+        let row = |cls: &str, x: f64| WorldRow {
+            class: cls.into(),
+            file: Some("a.lvl".into()),
+            flags: None,
+            kind: "inst".into(),
+            name: String::new(),
+            ordinal: None,
+            properties: vec![],
+            scope: Some(vec![]),
+            size: None,
+            transform: vec![x; 12],
+            world: "map".into(),
         };
         let a = row("crate", 1.0);
         let b = row("wall", 2.0);
-        let res = compare_geometry(
-            &PyJson::obj([("world", PyJson::Arr(vec![a.clone(), b.clone()]))]),
-            &PyJson::obj([("world", PyJson::Arr(vec![b.clone(), a.clone()]))]),
+        let sec = |w: Vec<WorldRow>| GeometrySection {
+            world: w,
+            ..Default::default()
+        };
+        let res = compare_geometry_sections(
+            &sec(vec![a.clone(), b.clone()]),
+            &sec(vec![b.clone(), a.clone()]),
         );
-        let w = res.get("world").unwrap();
-        assert_eq!(w.get("compared"), Some(&PyJson::Int(2)));
-        assert_eq!(w.get("changed"), Some(&PyJson::Int(0)));
+        assert_eq!(res.world.compared, 2);
+        assert_eq!(res.world.changed, 0);
 
-        let res2 = compare_geometry(
-            &PyJson::obj([("world", PyJson::Arr(vec![a, b.clone()]))]),
-            &PyJson::obj([("world", PyJson::Arr(vec![b, row("crate", 3.0)]))]),
-        );
-        let w2 = res2.get("world").unwrap();
-        assert_eq!(w2.get("compared"), Some(&PyJson::Int(1)));
-        assert_eq!(w2.get("changed"), Some(&PyJson::Int(0)));
-        assert_eq!(w2.get("left_only").unwrap().as_arr().unwrap().len(), 1);
-        assert_eq!(w2.get("right_only").unwrap().as_arr().unwrap().len(), 1);
+        let res2 =
+            compare_geometry_sections(&sec(vec![a, b.clone()]), &sec(vec![b, row("crate", 3.0)]));
+        assert_eq!(res2.world.compared, 1);
+        assert_eq!(res2.world.changed, 0);
+        assert_eq!(res2.world.left_only.len(), 1);
+        assert_eq!(res2.world.right_only.len(), 1);
     }
 
     #[test]
     fn height_comparison_uses_world_coordinates() {
-        let make = |size: i64, samples: Vec<f64>| -> PyJson {
-            PyJson::obj([
-                ("file", PyJson::Str("map.lvl".into())),
-                ("scope", PyJson::Arr(vec![])),
-                ("name", PyJson::Str("map".into())),
-                ("heightfield", PyJson::Int(1)),
-                ("grid_unit", PyJson::Int(1)),
-                ("grid_size", PyJson::Int(size)),
-                (
-                    "_samples",
-                    PyJson::Arr(samples.into_iter().map(PyJson::Float).collect()),
-                ),
-            ])
+        let make = |size: i64, samples: Vec<f64>| TerrainRow {
+            samples_data: Some(samples),
+            cutters: None,
+            cutters_sha256: None,
+            file: Some("map.lvl".into()),
+            grid_size: Some(size),
+            grid_unit: Some(1.0),
+            height_scale: None,
+            heightfield: 1,
+            heights_sha256: None,
+            max_height: None,
+            min_height: None,
+            name: "map".into(),
+            ordinal: None,
+            samples: None,
+            scope: Some(vec![]),
         };
         let a = make(2, vec![1.0, 2.0, 3.0, 4.0]);
         let mut bs = vec![0.0; 16];
@@ -857,9 +983,37 @@ mod tests {
         bs[9] = 3.0;
         bs[10] = 4.0;
         let b = make(4, bs);
-        let res = &compare_height_samples(&[a], &[b])[0];
-        assert_eq!(res.get("compared"), Some(&PyJson::Int(4)));
-        assert_eq!(res.get("changed"), Some(&PyJson::Int(0)));
-        assert_eq!(res.get("right_only"), Some(&PyJson::Int(12)));
+        let res = &compare_height_rows(&[a], &[b])[0];
+        assert_eq!(res.compared, CountOrNm::Count(4));
+        assert_eq!(res.changed, CountOrNm::Count(0));
+        assert_eq!(res.right_only, Some(12));
+    }
+
+    #[test]
+    fn height_mean_and_rms_with_inf_are_nan_like_old_sum() {
+        let make = |samples: Vec<f64>| TerrainRow {
+            samples_data: Some(samples),
+            cutters: None,
+            cutters_sha256: None,
+            file: Some("map.lvl".into()),
+            grid_size: Some(2),
+            grid_unit: Some(1.0),
+            height_scale: None,
+            heightfield: 1,
+            heights_sha256: None,
+            max_height: None,
+            min_height: None,
+            name: "map".into(),
+            ordinal: None,
+            samples: None,
+            scope: Some(vec![]),
+        };
+        let a = make(vec![f64::INFINITY, 0.0, 0.0, 0.0]);
+        let b = make(vec![0.0; 4]);
+        let res = &compare_height_rows(&[a], &[b])[0];
+        // Plain sum gives inf here; the old compensated sum gave NaN.
+        let nan = |v: Option<NumVal>| matches!(v, Some(NumVal::Float(f)) if f.is_nan());
+        assert!(nan(res.mean_abs_metres), "mean {:?}", res.mean_abs_metres);
+        assert!(nan(res.rms_metres), "rms {:?}", res.rms_metres);
     }
 }

@@ -657,13 +657,13 @@ pub fn fit_to(out: &Path, model_rs: &Path) -> Result<String> {
             .collect();
         let done: Vec<f64> = rs.iter().filter_map(|x| x.minutes).collect();
         let mean = if !done.is_empty() {
-            super::py_sum(done.iter().copied()) / done.len() as f64
+            crate::json::num::fsum(done.iter().copied()) / done.len() as f64
         } else {
             f64::NAN
         };
         let sd = if done.len() > 1 {
             let var =
-                super::py_sum(done.iter().map(|v| (v - mean).powi(2))) / (done.len() - 1) as f64;
+                crate::json::num::fsum(done.iter().map(|v| (v - mean).powi(2))) / (done.len() - 1) as f64;
             var.sqrt()
         } else {
             f64::NAN
@@ -672,13 +672,13 @@ pub fn fit_to(out: &Path, model_rs: &Path) -> Result<String> {
             .iter()
             .map(|x| parse_pair_avg(&x.combatants))
             .collect::<Result<Vec<_>>>()
-            .map(super::py_sum)?
+            .map(crate::json::num::fsum)?
             / rs.len() as f64;
         let tick = rs
             .iter()
             .map(|x| parse_pair_avg(&x.tickets))
             .collect::<Result<Vec<_>>>()
-            .map(super::py_sum)?
+            .map(crate::json::num::fsum)?
             / rs.len() as f64;
         let se = if !done.is_empty() {
             sd / (done.len() as f64).sqrt()
@@ -752,12 +752,12 @@ pub fn fit_to(out: &Path, model_rs: &Path) -> Result<String> {
             c.ticket_pct,
             c.rounds,
             c.unfinished,
-            super::py_float(c.mean_minutes),
-            super::py_float(c.se_minutes),
-            super::py_float(c.team),
-            super::py_float(c.tickets),
-            super::py_float(c.predicted),
-            super::py_float(c.error_pct),
+            crate::json::num::float_repr(c.mean_minutes),
+            crate::json::num::float_repr(c.se_minutes),
+            crate::json::num::float_repr(c.team),
+            crate::json::num::float_repr(c.tickets),
+            crate::json::num::float_repr(c.predicted),
+            crate::json::num::float_repr(c.error_pct),
             c.role
         ));
     }

@@ -1,7 +1,8 @@
 //! Mission Lua bytecode fact extraction for version census.
 
-use super::{name_re, safe_str, safe_val};
-use crate::version::py_json::{py_float_repr, PyJson};
+use super::{name_re, safe_str, safe_val, StaticCall};
+use crate::json::num::float_text;
+use crate::json::Value;
 use anyhow::{bail, Result};
 use missiongen::facts::facts_from_calls;
 use missiongen::lua40::{calls40, undump40, Op40, Proto40};
@@ -140,7 +141,11 @@ pub(super) type ProtoMeta = (
     BTreeMap<usize, String>,
 );
 
-pub type MissionFactsOut = (BTreeMap<String, PyJson>, i64, String, Vec<PyJson>);
+pub type MissionFactsOut = (BTreeMap<String, Value>, i64, String, Vec<StaticCall>);
+
+fn btree_value(m: BTreeMap<String, Value>) -> Value {
+    Value::Obj(m.into_iter().collect())
+}
 
 pub(super) fn build_proto40_meta(root: &Proto40) -> ProtoMeta {
     let mut paths = BTreeMap::new();
@@ -255,6 +260,14 @@ const FACT_SOURCES: &[(&str, &[&str])] = &[
     ),
 ];
 
+fn finite_val(v: f64) -> Value {
+    if v.is_finite() {
+        Value::Float(v)
+    } else {
+        Value::Str("NM".into())
+    }
+}
+
 pub(super) fn mission_facts_from_parsed(
     version: String,
     calls: &[Call],
@@ -282,23 +295,14 @@ pub(super) fn mission_facts_from_parsed(
             .get(&call.proto_id)
             .map(String::as_str)
             .unwrap_or("anonymous");
-        let path_arr = proto_paths
-            .get(&call.proto_id)
-            .map(|p| p.iter().map(|&x| PyJson::Int(x)).collect())
-            .unwrap_or_default();
-        declarations.push(PyJson::obj([
-            ("prototype", PyJson::Arr(path_arr)),
-            ("function", PyJson::Str(function.to_string())),
-            ("verb", PyJson::Str(call.name.clone())),
-            (
-                "arguments",
-                PyJson::Arr(call.args.iter().map(safe_val).collect()),
-            ),
-            (
-                "control_flow",
-                PyJson::Str(if has_branches { "NM" } else { "linear" }.into()),
-            ),
-        ]));
+        let prototype = proto_paths.get(&call.proto_id).cloned().unwrap_or_default();
+        declarations.push(StaticCall {
+            arguments: call.args.iter().map(safe_val).collect(),
+            control_flow: if has_branches { "NM" } else { "linear" }.into(),
+            function: function.to_string(),
+            prototype,
+            verb: call.name.clone(),
+        });
         if function == "ScriptInit" || function == "ScriptPostLoad" {
             if has_branches || root_branches || function != "ScriptInit" {
                 ambiguous.insert(call.name.clone());
@@ -310,9 +314,9 @@ pub(super) fn mission_facts_from_parsed(
 
     let facts = facts_from_calls(&linear)?;
 
-    // Preserve omission instead of helper defaults (version_census.py lines 331-345).
-    let mut raw_classes: BTreeMap<String, Vec<PyJson>> = BTreeMap::new();
-    let mut raw_bird_count: Option<PyJson> = None;
+    // Preserve omission instead of helper defaults.
+    let mut raw_classes: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    let mut raw_bird_count: Option<Value> = None;
     for call in &linear {
         let args = &call.args;
         if call.name == "AddUnitClass" && args.len() >= 2 {
@@ -321,12 +325,12 @@ pub(super) fn mission_facts_from_parsed(
                 let min_v = args
                     .get(2)
                     .map(safe_val)
-                    .unwrap_or_else(|| PyJson::Str("NM".into()));
-                let max_v = args.get(3).map(safe_val).unwrap_or(PyJson::Null);
+                    .unwrap_or_else(|| Value::Str("NM".into()));
+                let max_v = args.get(3).map(safe_val).unwrap_or(Value::Null);
                 raw_classes
                     .entry(team_key)
                     .or_default()
-                    .push(PyJson::Arr(vec![safe_str(cls_name), min_v, max_v]));
+                    .push(Value::Arr(vec![safe_str(cls_name), min_v, max_v]));
             }
         } else if call.name == "SetupTeams" {
             if let Some(tbl) = args.first().and_then(Val::as_table) {
@@ -350,12 +354,12 @@ pub(super) fn mission_facts_from_parsed(
                         let min_v = entry_ref
                             .get_num(2.0)
                             .map(safe_val)
-                            .unwrap_or_else(|| PyJson::Str("NM".into()));
-                        let max_v = entry_ref.get_num(3.0).map(safe_val).unwrap_or(PyJson::Null);
+                            .unwrap_or_else(|| Value::Str("NM".into()));
+                        let max_v = entry_ref.get_num(3.0).map(safe_val).unwrap_or(Value::Null);
                         raw_classes
                             .entry(team_key.clone())
                             .or_default()
-                            .push(PyJson::Arr(vec![safe_str(cls_name), min_v, max_v]));
+                            .push(Value::Arr(vec![safe_str(cls_name), min_v, max_v]));
                     }
                 }
             }
@@ -366,178 +370,123 @@ pub(super) fn mission_facts_from_parsed(
         }
     }
 
-    let fact_json = |key: &str| -> PyJson {
+    let fact_json = |key: &str| -> Value {
         match key {
-            "units" => PyJson::Obj(
+            "units" => btree_value(
                 facts
                     .units
                     .iter()
-                    .map(|(k, v)| (k.to_string(), PyJson::Int(*v)))
+                    .map(|(k, v)| (k.to_string(), Value::Int(*v)))
                     .collect(),
             ),
-            "tickets" => PyJson::Obj(
+            "tickets" => btree_value(
                 facts
                     .tickets
                     .iter()
-                    .map(|(k, v)| (k.to_string(), PyJson::Int(*v)))
+                    .map(|(k, v)| (k.to_string(), Value::Int(*v)))
                     .collect(),
             ),
-            "names" => PyJson::Obj(
+            "names" => btree_value(
                 facts
                     .names
                     .iter()
                     .map(|(k, v)| (k.to_string(), safe_str(v)))
                     .collect(),
             ),
-            "classes" => PyJson::Obj(
+            "classes" => btree_value(
                 raw_classes
                     .iter()
-                    .map(|(k, v)| (k.clone(), PyJson::Arr(v.clone())))
+                    .map(|(k, v)| (k.clone(), Value::Arr(v.clone())))
                     .collect(),
             ),
             "death_regions" => {
-                PyJson::Arr(facts.death_regions.iter().map(|s| safe_str(s)).collect())
+                Value::Arr(facts.death_regions.iter().map(|s| safe_str(s)).collect())
             }
-            "attacking" => facts.attacking.map(PyJson::Int).unwrap_or(PyJson::Null),
+            "attacking" => facts.attacking.map(Value::Int).unwrap_or(Value::Null),
             "spawn" => facts
                 .spawn
-                .map(|(a, b)| PyJson::Arr(vec![PyJson::Float(a), PyJson::Float(b)]))
-                .unwrap_or(PyJson::Null),
-            "cps" => PyJson::Arr(
+                .map(|(a, b)| Value::Arr(vec![Value::Float(a), Value::Float(b)]))
+                .unwrap_or(Value::Null),
+            "cps" => Value::Arr(
                 facts
                     .cps
                     .iter()
-                    .map(|(cp, t)| PyJson::Arr(vec![safe_str(cp), PyJson::Int(*t)]))
+                    .map(|(cp, t)| Value::Arr(vec![safe_str(cp), Value::Int(*t)]))
                     .collect(),
             ),
-            "posts" => PyJson::Arr(facts.posts.iter().map(|s| safe_str(s)).collect()),
-            "killed" => PyJson::Arr(facts.killed.iter().map(|s| safe_str(s)).collect()),
-            "layers" => PyJson::Arr(facts.layers.iter().map(|s| safe_str(s)).collect()),
-            "numbots" => facts.numbots.map(PyJson::Int).unwrap_or(PyJson::Null),
-            "ai_view" => facts
-                .ai_view
-                .map(|v| {
-                    if v.is_finite() {
-                        PyJson::Float(v)
-                    } else {
-                        PyJson::Str("NM".into())
-                    }
-                })
-                .unwrap_or(PyJson::Null),
-            "ai_aggr" => PyJson::Obj(
+            "posts" => Value::Arr(facts.posts.iter().map(|s| safe_str(s)).collect()),
+            "killed" => Value::Arr(facts.killed.iter().map(|s| safe_str(s)).collect()),
+            "layers" => Value::Arr(facts.layers.iter().map(|s| safe_str(s)).collect()),
+            "numbots" => facts.numbots.map(Value::Int).unwrap_or(Value::Null),
+            "ai_view" => facts.ai_view.map(finite_val).unwrap_or(Value::Null),
+            "ai_aggr" => btree_value(
                 facts
                     .ai_aggr
                     .iter()
-                    .map(|(k, &v)| {
-                        (
-                            k.to_string(),
-                            if v.is_finite() {
-                                PyJson::Float(v)
-                            } else {
-                                PyJson::Str("NM".into())
-                            },
-                        )
-                    })
+                    .map(|(k, &v)| (k.to_string(), finite_val(v)))
                     .collect(),
             ),
-            "ai_snipe" => facts
-                .ai_snipe
-                .map(|v| {
-                    if v.is_finite() {
-                        PyJson::Float(v)
-                    } else {
-                        PyJson::Str("NM".into())
-                    }
-                })
-                .unwrap_or(PyJson::Null),
+            "ai_snipe" => facts.ai_snipe.map(finite_val).unwrap_or(Value::Null),
             "ai_capture" => {
                 let mut m = BTreeMap::new();
                 for ((cp, team), allow) in &facts.ai_capture {
                     let cp_s = match safe_str(cp) {
-                        PyJson::Str(s) => s,
-                        PyJson::Int(i) => i.to_string(),
-                        PyJson::Float(f) => py_float_repr(f),
+                        Value::Str(s) => s,
+                        Value::Int(i) => i.to_string(),
+                        Value::Float(f) => float_text(f),
                         _ => "NM".into(),
                     };
                     let key_s = format!("{cp_s}/{team}");
                     if name_re().is_match(&key_s) {
-                        m.insert(key_s, PyJson::Bool(*allow));
+                        m.insert(key_s, Value::Bool(*allow));
                     }
                 }
-                PyJson::Obj(m)
+                btree_value(m)
             }
-            "ai_damage" => PyJson::Arr(
+            "ai_damage" => Value::Arr(
                 facts
                     .ai_damage
                     .iter()
-                    .map(|(n, v)| {
-                        PyJson::Arr(vec![
-                            safe_str(n),
-                            if v.is_finite() {
-                                PyJson::Float(*v)
-                            } else {
-                                PyJson::Str("NM".into())
-                            },
-                        ])
-                    })
+                    .map(|(n, v)| Value::Arr(vec![safe_str(n), finite_val(*v)]))
                     .collect(),
             ),
-            "fly" => facts
-                .fly
-                .map(|v| {
-                    if v.is_finite() {
-                        PyJson::Float(v)
-                    } else {
-                        PyJson::Str("NM".into())
-                    }
-                })
-                .unwrap_or(PyJson::Null),
+            "fly" => facts.fly.map(finite_val).unwrap_or(Value::Null),
             "bird_count" => raw_bird_count
                 .clone()
-                .unwrap_or(PyJson::Int(facts.bird_count as i64)),
-            "bird_types" => PyJson::Obj(
+                .unwrap_or(Value::Int(facts.bird_count as i64)),
+            "bird_types" => btree_value(
                 facts
                     .bird_types
                     .iter()
                     .map(|(k, (n, s))| {
-                        (
-                            k.to_string(),
-                            PyJson::Arr(vec![
-                                if n.is_finite() {
-                                    PyJson::Float(*n)
-                                } else {
-                                    PyJson::Str("NM".into())
-                                },
-                                safe_str(s),
-                            ]),
-                        )
+                        (k.to_string(), Value::Arr(vec![finite_val(*n), safe_str(s)]))
                     })
                     .collect(),
             ),
-            "heroes" => PyJson::Obj(
+            "heroes" => btree_value(
                 facts
                     .heroes
                     .iter()
                     .map(|(k, v)| (k.to_string(), safe_str(v)))
                     .collect(),
             ),
-            "class_load_order" => PyJson::Arr(
+            "class_load_order" => Value::Arr(
                 facts
                     .class_load_order
                     .iter()
-                    .map(|(s, c)| PyJson::Arr(vec![safe_str(s), safe_str(c)]))
+                    .map(|(s, c)| Value::Arr(vec![safe_str(s), safe_str(c)]))
                     .collect(),
             ),
-            "local_team_relations" => PyJson::Arr(
+            "local_team_relations" => Value::Arr(
                 facts
                     .local_team_relations
                     .iter()
                     .map(|(s, t, f)| {
-                        PyJson::Arr(vec![PyJson::Int(*s), PyJson::Int(*t), PyJson::Bool(*f)])
+                        Value::Arr(vec![Value::Int(*s), Value::Int(*t), Value::Bool(*f)])
                     })
                     .collect(),
             ),
-            _ => PyJson::Null,
+            _ => Value::Null,
         }
     };
 
@@ -548,13 +497,13 @@ pub(super) fn mission_facts_from_parsed(
             .filter(|c| wanted.contains(&c.name.as_str()))
             .collect();
         if wanted.iter().any(|w| ambiguous.contains(*w)) {
-            measured.insert(key.to_string(), PyJson::Str("NM".into()));
+            measured.insert(key.to_string(), Value::Str("NM".into()));
         } else if !relevant.is_empty() {
             let has_unk = relevant.iter().any(|c| c.args.iter().any(val_has_unknown));
             measured.insert(
                 key.to_string(),
                 if has_unk {
-                    PyJson::Str("NM".into())
+                    Value::Str("NM".into())
                 } else {
                     fact_json(key)
                 },

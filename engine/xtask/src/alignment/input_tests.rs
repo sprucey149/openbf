@@ -1,15 +1,14 @@
-//! Ports of scripts/tests/test_render_input_stability.py, one test per Python case.
-//! Python patched source_snapshot to hash one program file; these ports pass a
-//! fake repo whose scripts/ holds that file through the *_with entry points.
+//! Unit tests for alignment/input_stability.rs.
 
 use crate::alignment::collision_check::{MARGIN_REASON, METHOD, SCHEMA};
 use crate::alignment::collision_cli::report_problems;
-use crate::alignment::fingerprint::digest;
+use crate::alignment::fingerprint::digest_val;
 use crate::alignment::input_stability::{
-    capture, capture_with, finish, finish_with, problems_with, source_snapshot_at,
+    capture_typed, capture_with_typed, finish_typed, finish_with_typed, problems_with_val,
+    source_snapshot_typed, to_value, InputSnapshot, StabilityReceipt,
 };
-use crate::alignment::port_fixtures::{arr_mut, at_mut, remove_key, s, TempDir};
-use crate::version::py_json::PyJson;
+use crate::alignment::port_fixtures::TempDir;
+use crate::json::Value;
 use std::fs;
 use std::path::PathBuf;
 
@@ -46,54 +45,68 @@ impl Inputs {
         }
     }
 
-    fn capture(&self) -> PyJson {
-        capture_with(&self.reference, &self.cases, || {
-            source_snapshot_at(&self.repo)
+    fn capture(&self) -> InputSnapshot {
+        capture_with_typed(&self.reference, &self.cases, || {
+            source_snapshot_typed(&self.repo)
         })
     }
 
-    fn finish(&self, before: &PyJson) -> PyJson {
-        finish_with(before, &self.reference, &self.cases, || {
-            source_snapshot_at(&self.repo)
+    fn finish(&self, before: &InputSnapshot) -> StabilityReceipt {
+        finish_with_typed(before, &self.reference, &self.cases, || {
+            source_snapshot_typed(&self.repo)
         })
     }
 
-    fn receipt(&self) -> PyJson {
+    fn receipt(&self) -> Value {
         let before = self.capture();
-        self.finish(&before)
+        to_value(&self.finish(&before))
     }
 
-    fn problems(&self, receipt: &PyJson) -> Vec<String> {
-        problems_with(receipt, &self.reference, &self.cases, || {
-            source_snapshot_at(&self.repo)
+    fn problems(&self, receipt: &Value) -> Vec<String> {
+        problems_with_val(receipt, &self.reference, &self.cases, || {
+            source_snapshot_typed(&self.repo)
         })
     }
 }
 
-// test_unchanged_content_stats_roots_and_source_pass
+fn val_at_mut<'a>(root: &'a mut Value, path: &[&str]) -> &'a mut Value {
+    let mut cur = root;
+    for &key in path {
+        let Value::Obj(entries) = cur else {
+            panic!("expected object at {key}");
+        };
+        cur = entries
+            .iter_mut()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| panic!("missing key {key}"));
+    }
+    cur
+}
+
+fn val_remove(obj: &mut Value, key: &str) {
+    if let Value::Obj(entries) = obj {
+        entries.retain(|(k, _)| k != key);
+    }
+}
+
 #[test]
-fn unchanged_content_stats_roots_and_source_pass() {
+fn unchanged_content_and_public_validator_pass() {
     let t = Inputs::new();
     assert_eq!(t.problems(&t.receipt()), Vec::<String>::new());
-}
 
-// test_public_report_validator_passes_cli_cases_to_real_input_validator
-// The validator always uses the real repository source catalog, so this port
-// captures with the real one instead of the patched program file.
-#[test]
-fn public_report_validator_passes_cli_cases_to_real_input_validator() {
-    let t = Inputs::new();
-    let before = capture(&t.reference, &t.cases);
-    let receipt = finish(&before, &t.reference, &t.cases);
-    let report = PyJson::obj_ord([
-        ("schema", PyJson::Int(SCHEMA)),
-        ("complete", PyJson::Bool(true)),
-        ("method", PyJson::Str(METHOD.into())),
-        ("tolerance_m", PyJson::Float(0.01)),
-        ("margin_reason", PyJson::Str(MARGIN_REASON.into())),
-        ("reference", PyJson::Str(t.reference.display().to_string())),
-        ("maps", PyJson::Arr(Vec::new())),
-        ("input_stability", receipt),
+    // The public validator always checks the real repo source catalog.
+    let before = capture_typed(&t.reference, &t.cases);
+    let receipt = finish_typed(&before, &t.reference, &t.cases);
+    let report = Value::obj([
+        ("schema", Value::Int(SCHEMA)),
+        ("complete", Value::Bool(true)),
+        ("method", Value::Str(METHOD.into())),
+        ("tolerance_m", Value::Float(0.01)),
+        ("margin_reason", Value::Str(MARGIN_REASON.into())),
+        ("reference", Value::Str(t.reference.display().to_string())),
+        ("maps", Value::Arr(Vec::new())),
+        ("input_stability", to_value(&receipt)),
     ]);
     let case = format!("source={}", t.source.display());
     assert_eq!(
@@ -102,127 +115,166 @@ fn public_report_validator_passes_cli_cases_to_real_input_validator() {
     );
 }
 
-// test_same_size_changed_content_cannot_reuse_early_rows
 #[test]
-fn same_size_changed_content_cannot_reuse_early_rows() {
+fn content_sidecar_and_post_receipt_mutations_are_detected() {
     let t = Inputs::new();
     let before = t.capture();
     fs::write(t.source.join("manifest.ron"), "changed").unwrap();
     let receipt = t.finish(&before);
-    assert_eq!(s(&receipt, "status"), "unmeasured");
-    assert!(!t.problems(&receipt).is_empty());
-}
+    assert_eq!(receipt.status, "unmeasured");
+    assert!(!t.problems(&to_value(&receipt)).is_empty());
 
-// test_optional_clip_or_texture_addition_and_deletion_are_detected
-#[test]
-fn optional_clip_or_texture_addition_and_deletion_are_detected() {
-    let t = Inputs::new();
     for name in ["soldier.render-clips.glb", "sheet.tier2.ktx2", "sets.json"] {
         let before = t.capture();
         let path = t.source.join(name);
         fs::write(&path, b"new dependency").unwrap();
-        assert_eq!(s(&t.finish(&before), "status"), "unmeasured", "{name}");
+        assert_eq!(t.finish(&before).status, "unmeasured", "{name}");
         let before = t.capture();
         fs::remove_file(&path).unwrap();
-        assert_eq!(s(&t.finish(&before), "status"), "unmeasured", "{name}");
+        assert_eq!(t.finish(&before).status, "unmeasured", "{name}");
     }
-}
 
-// test_current_files_must_still_equal_the_completed_receipt
-#[test]
-fn current_files_must_still_equal_the_completed_receipt() {
-    let t = Inputs::new();
     let receipt = t.receipt();
     fs::write(t.reference.join("manifest.ron"), "later control").unwrap();
     assert!(!t.problems(&receipt).is_empty());
-}
 
-// test_wrong_root_or_forged_complete_flag_refused
-#[test]
-fn wrong_root_or_forged_complete_flag_refused() {
-    let t = Inputs::new();
-    let mut receipt = t.receipt();
-    *at_mut(&mut receipt, &["complete"]) = PyJson::Str("true".into());
-    assert!(!t.problems(&receipt).is_empty());
-    let mut receipt = t.receipt();
-    *at_mut(&mut receipt, &["before", "roots", "reference"]) = PyJson::Str("/stale/root".into());
+    let before = t.capture();
+    fs::write(&t.program, "changed program").unwrap();
+    assert_eq!(t.finish(&before).status, "unmeasured");
+    let receipt = t.receipt();
+    fs::write(&t.program, "changed again").unwrap();
     assert!(!t.problems(&receipt).is_empty());
 }
 
-// test_symlinked_directories_and_optional_sidecars_are_inventoried
 #[cfg(unix)]
 #[test]
-fn symlinked_directories_and_optional_sidecars_are_inventoried() {
+fn symlinked_directories_cycles_and_missing_roots() {
     let t = Inputs::new();
     let external = t.tmp.0.join("shared");
     fs::create_dir_all(&external).unwrap();
     fs::write(external.join("body.glb"), b"geometry").unwrap();
     std::os::unix::fs::symlink(&external, t.source.join("common")).unwrap();
     let before = t.capture();
-    let files = before
-        .get("records")
-        .and_then(|r| r.get("case:source"))
-        .and_then(|r| r.get("files"))
-        .and_then(PyJson::as_arr)
+    let case_scan = before
+        .records
+        .iter()
+        .find(|(k, _)| k == "case:source")
+        .map(|(_, v)| v)
         .unwrap();
-    assert!(files.iter().any(|row| s(row, "path") == "common/body.glb"));
+    assert!(case_scan.files.iter().any(|row| row.path == "common/body.glb"));
     fs::write(external.join("body.render-clips.glb"), b"pose").unwrap();
-    assert_eq!(s(&t.finish(&before), "status"), "unmeasured");
-}
+    assert_eq!(t.finish(&before).status, "unmeasured");
 
-// test_directory_cycles_and_missing_roots_fail_closed
-#[cfg(unix)]
-#[test]
-fn directory_cycles_and_missing_roots_fail_closed() {
-    let t = Inputs::new();
-    std::os::unix::fs::symlink(&t.source, t.source.join("cycle")).unwrap();
-    let errors = |v: &PyJson| {
-        v.get("errors")
-            .and_then(PyJson::as_arr)
-            .map(<[PyJson]>::len)
-            .unwrap_or(0)
-    };
-    assert!(errors(&t.capture()) > 0);
-    let missing = capture_with(&t.tmp.0.join("missing"), &t.cases, || {
-        source_snapshot_at(&t.repo)
+    let t2 = Inputs::new();
+    std::os::unix::fs::symlink(&t2.source, t2.source.join("cycle")).unwrap();
+    assert!(!t2.capture().errors.is_empty());
+    let missing = capture_with_typed(&t2.tmp.0.join("missing"), &t2.cases, || {
+        source_snapshot_typed(&t2.repo)
     });
-    assert!(errors(&missing) > 0);
+    assert!(!missing.errors.is_empty());
 }
 
-// test_measuring_source_changes_invalidate_the_receipt
 #[test]
-fn measuring_source_changes_invalidate_the_receipt() {
-    let t = Inputs::new();
-    let before = t.capture();
-    fs::write(&t.program, "changed program").unwrap();
-    assert_eq!(s(&t.finish(&before), "status"), "unmeasured");
-    let receipt = t.receipt();
-    fs::write(&t.program, "changed again").unwrap();
-    assert!(!t.problems(&receipt).is_empty());
-}
-
-// test_malformed_stat_boolean_and_catalog_deletion_refused
-#[test]
-fn malformed_stat_boolean_and_catalog_deletion_refused() {
+fn forged_flags_wrong_root_malformed_stat_and_catalog_deletion_refused() {
     let t = Inputs::new();
     let mut receipt = t.receipt();
+    *val_at_mut(&mut receipt, &["complete"]) = Value::Str("true".into());
+    assert!(!t.problems(&receipt).is_empty());
+
+    let mut receipt = t.receipt();
+    *val_at_mut(&mut receipt, &["before", "roots", "reference"]) = Value::Str("/stale/root".into());
+    assert!(!t.problems(&receipt).is_empty());
+
+    let mut receipt = t.receipt();
     for side in ["before", "after"] {
-        let row = at_mut(&mut receipt, &[side, "records", "reference"]);
-        let files = arr_mut(row, &["files"]);
-        if let PyJson::Arr(stat) = at_mut(&mut files[0], &["stat"]) {
-            stat[0] = PyJson::Bool(true);
+        let row = val_at_mut(&mut receipt, &[side, "records", "reference"]);
+        let Value::Arr(files) = val_at_mut(row, &["files"]) else {
+            panic!("files array");
+        };
+        if let Value::Arr(stat) = val_at_mut(&mut files[0], &["stat"]) {
+            stat[0] = Value::Bool(true);
         }
-        let sha = digest(&PyJson::Arr(vec![
+        let sha = digest_val(&Value::Arr(vec![
             row.get("files").unwrap().clone(),
             row.get("directory_links").unwrap().clone(),
         ]))
         .unwrap();
-        *at_mut(row, &["sha256"]) = PyJson::Str(sha);
+        row.set("sha256", Value::Str(sha));
     }
     assert!(!t.problems(&receipt).is_empty());
+
     let mut receipt = t.receipt();
     for side in ["before", "after"] {
-        remove_key(at_mut(&mut receipt, &[side, "records"]), "case:source");
+        val_remove(val_at_mut(&mut receipt, &[side, "records"]), "case:source");
     }
     assert!(!t.problems(&receipt).is_empty());
+}
+
+#[test]
+fn multi_part_source_receipt_survives_json_round_trip() {
+    use crate::alignment::input_stability::{
+        capture_with_typed, finish_with_typed, problems_with_val, source_snapshot_typed,
+    };
+    let tmp = TempDir::new("stab_rt");
+    let ref_dir = tmp.0.join("ref");
+    let src_dir = tmp.0.join("src");
+    let repo = tmp.0.join("repo");
+    for d in [
+        ref_dir.clone(),
+        src_dir.clone(),
+        repo.join("scripts"),
+        repo.join("engine/crates/a"),
+        repo.join("engine/xtask/src"),
+    ] {
+        fs::create_dir_all(d).unwrap();
+    }
+    fs::write(ref_dir.join("a.ron"), "(x: 1)").unwrap();
+    fs::write(src_dir.join("a.ron"), "(x: 1)").unwrap();
+    fs::write(repo.join("scripts/gates.py"), "# ok\n").unwrap();
+    fs::write(repo.join("engine/crates/a/lib.rs"), "// a\n").unwrap();
+    fs::write(repo.join("engine/xtask/src/main.rs"), "// x\n").unwrap();
+    fs::write(repo.join("engine/Cargo.toml"), "[workspace]\n").unwrap();
+    fs::write(repo.join("engine/Cargo.lock"), "# lock\n").unwrap();
+    let src = || source_snapshot_typed(&repo);
+    let cases = vec![("c".to_string(), src_dir.clone())];
+    let before = capture_with_typed(&ref_dir, &cases, src);
+    let done = finish_with_typed(&before, &ref_dir, &cases, src);
+    assert_eq!(done.status, "pass");
+    let text = crate::json::to_string(&done, crate::json::Style::indent(2)).unwrap();
+    let read = Value::parse(&text).unwrap();
+    assert_eq!(
+        problems_with_val(&read, &ref_dir, &cases, src),
+        Vec::<String>::new()
+    );
+}
+
+// Restored from commit2_tests.rs (dropped in 057b4c46c).
+#[test]
+fn input_stability_detects_mutations() {
+    use crate::alignment::input_stability::scan_typed;
+    let tmp = TempDir::new("stab");
+    let ref_dir = tmp.0.join("ref");
+    let src_dir = tmp.0.join("src");
+    fs::create_dir_all(&ref_dir).unwrap();
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::write(ref_dir.join("a.ron"), "(x: 1)").unwrap();
+    fs::write(src_dir.join("a.ron"), "(x: 1)").unwrap();
+
+    let repo = tmp.0.join("fake_repo");
+    fs::create_dir_all(repo.join("scripts")).unwrap();
+    fs::write(repo.join("scripts/dummy.rs"), "// ok\n").unwrap();
+    let fake_src = || source_snapshot_typed(&repo);
+    let cases = vec![("c".to_string(), src_dir.clone())];
+    let before = capture_with_typed(&ref_dir, &cases, fake_src);
+    let clean = finish_with_typed(&before, &ref_dir, &cases, fake_src);
+    assert_eq!(clean.status, "pass");
+    assert!(problems_with_val(&to_value(&clean), &ref_dir, &cases, fake_src).is_empty());
+
+    fs::write(src_dir.join("a.ron"), "(x: 222)").unwrap();
+    let dirty = finish_with_typed(&before, &ref_dir, &cases, fake_src);
+    assert_eq!(dirty.status, "unmeasured");
+    assert!(!problems_with_val(&to_value(&dirty), &ref_dir, &cases, fake_src).is_empty());
+
+    let scanned = scan_typed(&ref_dir, &[".ron"]).unwrap();
+    assert_eq!(scanned.files.len(), 1);
 }

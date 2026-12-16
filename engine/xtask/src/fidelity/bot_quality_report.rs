@@ -224,7 +224,7 @@ pub fn seeds_section(sample_dir: &Path, t_to: f64) -> Result<Vec<String>> {
             .and_then(|v| v.as_str())
             .unwrap_or("");
         let tbl = table(&key, ref_measures.as_ref(), &ports, note);
-        for line in util::py_splitlines(&tbl) {
+        for line in util::split_lines_all(&tbl) {
             out.push(line.to_string());
         }
         out.push(String::new());

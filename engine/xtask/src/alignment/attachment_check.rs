@@ -1,14 +1,15 @@
 //! Inventory world attachments and prove unchanged shape/motion where possible
 //! (port of scripts/render_attachment_check.py).
 
-use crate::alignment::attachment_validate::{glob_files, make_row, py_str, set_field};
+use crate::alignment::attachment_validate::{glob_files, make_row_typed, scalar_str_val};
 use crate::alignment::fingerprint::{
-    digest, glb_geometry, obj_entries, read_ron, safe_child, GlbDoc,
+    digest_val, glb_geometry, read_ron_value, safe_child, GlbFile,
 };
-use crate::version::py_json::PyJson;
+use crate::alignment::terrain_deps::{sha256_bytes, to_value, val_is_truthy};
+use crate::json::Value;
 use anyhow::{bail, Result};
 use mungefs::fnv1a_lowercase;
-use sha2::{Digest, Sha256};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -52,17 +53,95 @@ pub const LOAD_CONSUMERS: &[(&str, &str)] = &[
     ),
 ];
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttachRow {
+    pub category: String,
+    pub name: String,
+    pub status: String,
+    pub evidence: String,
+    pub reference_sha256: Option<String>,
+    pub source_sha256: Option<String>,
+    pub residual_excess_bound_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub consumer: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_missing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_missing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_lookup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lookup: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference_plane_residual_m: Option<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_plane_residual_m: Option<Option<f64>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PresenceRow {
+    pub category: String,
+    pub name: String,
+    pub status: String,
+    pub evidence: String,
+    pub placements: i64,
+    pub counts: Value,
+    pub inventory_sha256: String,
+    pub note: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AttachEntry {
+    Standard(AttachRow),
+    Presence(PresenceRow),
+}
+
+impl AttachEntry {
+    pub fn category(&self) -> &str {
+        match self {
+            AttachEntry::Standard(r) => &r.category,
+            AttachEntry::Presence(r) => &r.category,
+        }
+    }
+
+    pub fn status(&self) -> &str {
+        match self {
+            AttachEntry::Standard(r) => &r.status,
+            AttachEntry::Presence(r) => &r.status,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CategorySummary {
+    pub items: i64,
+    pub counts: Value,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AttachmentReceipt {
+    pub method: String,
+    pub complete: bool,
+    pub status: String,
+    pub categories: Value,
+    pub objects: Vec<AttachEntry>,
+    pub errors: Vec<String>,
+    pub baseline: String,
+}
+
 #[derive(Default)]
 pub(crate) struct AttachCache {
     file_hashes: HashMap<(String, i64, u64), String>,
-    rons: HashMap<(String, i64, u64), PyJson>,
+    rons: HashMap<(String, i64, u64), Value>,
     shapes: HashMap<(String, i64, u64), (String, Vec<String>)>,
 }
 
 fn stat_key(path: &Path) -> Result<(String, i64, u64)> {
     let meta = fs::metadata(path)?;
     let resolved = fs::canonicalize(path)?;
-    let mtime_ns = crate::alignment::pynum::mtime_ns(&meta);
+    let mtime_ns = crate::alignment::fmath_exact::mtime_ns(&meta);
     Ok((
         resolved.to_string_lossy().into_owned(),
         mtime_ns,
@@ -76,20 +155,17 @@ impl AttachCache {
         if let Some(hit) = self.file_hashes.get(&key) {
             return Ok(hit.clone());
         }
-        let bytes = fs::read(path)?;
-        let mut h = Sha256::new();
-        h.update(&bytes);
-        let hex = format!("{:x}", h.finalize());
+        let hex = sha256_bytes(&fs::read(path)?);
         self.file_hashes.insert(key, hex.clone());
         Ok(hex)
     }
 
-    fn ron(&mut self, path: &Path) -> Result<PyJson> {
+    fn ron(&mut self, path: &Path) -> Result<Value> {
         let key = stat_key(path)?;
         if let Some(hit) = self.rons.get(&key) {
             return Ok(hit.clone());
         }
-        let doc = read_ron(path)?;
+        let doc = read_ron_value(path)?;
         self.rons.insert(key, doc.clone());
         Ok(doc)
     }
@@ -100,41 +176,36 @@ impl AttachCache {
             return Ok(hit.clone());
         }
         let load_sha256 = self.file_hash(path)?;
-        let glb = GlbDoc::read(path)?;
+        let glb = GlbFile::read(path)?;
         let materials = glb
             .doc
             .get("materials")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[]);
         let mut meshes = Vec::new();
         let mut alpha_materials: BTreeSet<String> = BTreeSet::new();
-        for mesh in glb
-            .doc
-            .get("meshes")
-            .and_then(|v| v.as_arr())
-            .unwrap_or(&[])
-        {
+        for mesh in glb.doc.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
             let mut parts = Vec::new();
             for part in mesh
                 .get("primitives")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
             {
-                let attrs = part.get("attributes").unwrap_or(&PyJson::Null);
+                let attrs = part.get("attributes").unwrap_or(&Value::Null);
                 let mat = part
                     .get("material")
-                    .and_then(|v| v.as_i64())
+                    .and_then(Value::as_i64)
                     .and_then(|i| materials.get(i as usize))
-                    .unwrap_or(&PyJson::Null);
+                    .unwrap_or(&Value::Null);
                 let nonopaque = mat
                     .get("alphaMode")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .unwrap_or("OPAQUE")
                     != "OPAQUE";
                 if nonopaque {
                     if let Some(mn) = mat
                         .get("name")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                     {
                         alpha_materials.insert(mn.to_string());
@@ -143,8 +214,8 @@ impl AttachCache {
                 if attrs.get("POSITION").is_none() {
                     bail!("{}: missing attachment positions", path.display());
                 }
-                let mut values_entries: Vec<(String, PyJson)> = Vec::new();
-                if let Some(entries) = obj_entries(attrs) {
+                let mut values_entries: Vec<(String, Value)> = Vec::new();
+                if let Some(entries) = attrs.as_obj() {
                     for (k, v) in entries {
                         let keep = k == "POSITION"
                             || k.starts_with("JOINTS_")
@@ -156,7 +227,7 @@ impl AttachCache {
                                 anyhow::anyhow!("invalid attribute accessor index")
                             })? as usize;
                             values_entries
-                                .push((k.to_string(), PyJson::Arr(glb.accessor_json(acc_i)?)));
+                                .push((k.clone(), Value::Arr(glb.accessor_values(acc_i)?)));
                         }
                     }
                 }
@@ -174,11 +245,11 @@ impl AttachCache {
                 if bad_pos {
                     bail!("{}: invalid attachment positions", path.display());
                 }
-                let indices = if let Some(ii) = part.get("indices").and_then(|v| v.as_i64()) {
-                    glb.accessor_json(ii as usize)?
+                let indices = if let Some(ii) = part.get("indices").and_then(Value::as_i64) {
+                    glb.accessor_values(ii as usize)?
                 } else {
                     (0..positions.len() as i64)
-                        .map(|i| PyJson::Arr(vec![PyJson::Int(i)]))
+                        .map(|i| Value::Arr(vec![Value::Int(i)]))
                         .collect()
                 };
                 let npos = positions.len() as i64;
@@ -192,86 +263,80 @@ impl AttachCache {
                     bail!("{}: invalid attachment indices", path.display());
                 }
                 let mut targets = Vec::new();
-                for tgt in part.get("targets").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+                for tgt in part.get("targets").and_then(Value::as_arr).unwrap_or(&[]) {
                     let mut te = Vec::new();
-                    if let Some(entries) = obj_entries(tgt) {
+                    if let Some(entries) = tgt.as_obj() {
                         for (k, v) in entries {
                             let acc_i = v
                                 .as_i64()
                                 .ok_or_else(|| anyhow::anyhow!("invalid target accessor"))?
                                 as usize;
-                            te.push((k.to_string(), PyJson::Arr(glb.accessor_json(acc_i)?)));
+                            te.push((k.clone(), Value::Arr(glb.accessor_values(acc_i)?)));
                         }
                     }
-                    targets.push(PyJson::ObjOrd(te));
+                    targets.push(Value::Obj(te));
                 }
                 let alpha_obj = if nonopaque {
-                    PyJson::obj_ord([
-                        ("name", mat.get("name").cloned().unwrap_or(PyJson::Null)),
+                    Value::obj([
+                        ("name", mat.get("name").cloned().unwrap_or(Value::Null)),
                         (
                             "alphaMode",
-                            mat.get("alphaMode").cloned().unwrap_or(PyJson::Null),
+                            mat.get("alphaMode").cloned().unwrap_or(Value::Null),
                         ),
                         (
                             "alphaCutoff",
-                            mat.get("alphaCutoff").cloned().unwrap_or(PyJson::Null),
+                            mat.get("alphaCutoff").cloned().unwrap_or(Value::Null),
                         ),
                         (
                             "doubleSided",
-                            mat.get("doubleSided").cloned().unwrap_or(PyJson::Null),
+                            mat.get("doubleSided").cloned().unwrap_or(Value::Null),
                         ),
                     ])
                 } else {
-                    PyJson::obj_ord([("alphaMode", PyJson::Str("OPAQUE".to_string()))])
+                    Value::obj([("alphaMode", Value::Str("OPAQUE".to_string()))])
                 };
-                parts.push(PyJson::obj_ord([
-                    ("attributes", PyJson::ObjOrd(values_entries)),
-                    ("indices", PyJson::Arr(indices)),
+                parts.push(Value::obj([
+                    ("attributes", Value::Obj(values_entries)),
+                    ("indices", Value::Arr(indices)),
                     (
                         "mode",
-                        PyJson::Int(part.get("mode").and_then(|v| v.as_i64()).unwrap_or(4)),
+                        Value::Int(part.get("mode").and_then(Value::as_i64).unwrap_or(4)),
                     ),
-                    ("targets", PyJson::Arr(targets)),
-                    (
-                        "extras",
-                        part.get("extras").cloned().unwrap_or(PyJson::Null),
-                    ),
+                    ("targets", Value::Arr(targets)),
+                    ("extras", part.get("extras").cloned().unwrap_or(Value::Null)),
                     (
                         "material_name",
-                        mat.get("name").cloned().unwrap_or(PyJson::Null),
+                        mat.get("name").cloned().unwrap_or(Value::Null),
                     ),
                     ("alpha", alpha_obj),
                     (
                         "alpha_motion",
                         if nonopaque {
-                            mat.get("extras").cloned().unwrap_or(PyJson::Null)
+                            mat.get("extras").cloned().unwrap_or(Value::Null)
                         } else {
-                            PyJson::Null
+                            Value::Null
                         },
                     ),
                 ]));
             }
-            meshes.push(PyJson::obj_ord([
-                ("parts", PyJson::Arr(parts)),
+            meshes.push(Value::obj([
+                ("parts", Value::Arr(parts)),
                 (
                     "weights",
-                    mesh.get("weights").cloned().unwrap_or(PyJson::Null),
+                    mesh.get("weights").cloned().unwrap_or(Value::Null),
                 ),
-                (
-                    "extras",
-                    mesh.get("extras").cloned().unwrap_or(PyJson::Null),
-                ),
+                ("extras", mesh.get("extras").cloned().unwrap_or(Value::Null)),
             ]));
         }
         let has_nodes = glb
             .doc
             .get("nodes")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .is_some_and(|a| !a.is_empty());
         let has_anims = glb
             .doc
             .get("animations")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .is_some_and(|a| !a.is_empty());
         if meshes.is_empty() && !has_nodes && !has_anims {
             bail!("{}: empty attachment mesh", path.display());
@@ -288,88 +353,85 @@ impl AttachCache {
             "weights",
         ];
         let mut nodes = Vec::new();
-        for node in glb.doc.get("nodes").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for node in glb.doc.get("nodes").and_then(Value::as_arr).unwrap_or(&[]) {
             let mut ne = Vec::new();
-            if let Some(entries) = obj_entries(node) {
+            if let Some(entries) = node.as_obj() {
                 for (k, v) in entries {
-                    if node_keep.contains(&k) {
-                        ne.push((k.to_string(), v.clone()));
+                    if node_keep.contains(&k.as_str()) {
+                        ne.push((k.clone(), v.clone()));
                     }
                 }
             }
-            nodes.push(PyJson::ObjOrd(ne));
+            nodes.push(Value::Obj(ne));
         }
         let mut skins = Vec::new();
-        for skin in glb.doc.get("skins").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for skin in glb.doc.get("skins").and_then(Value::as_arr).unwrap_or(&[]) {
             let mut se = Vec::new();
-            if let Some(entries) = obj_entries(skin) {
+            if let Some(entries) = skin.as_obj() {
                 for (k, v) in entries {
                     if k == "inverseBindMatrices" {
                         let acc_i = v
                             .as_i64()
                             .ok_or_else(|| anyhow::anyhow!("invalid inverseBindMatrices"))?
                             as usize;
-                        se.push((k.to_string(), PyJson::Arr(glb.accessor_json(acc_i)?)));
+                        se.push((k.clone(), Value::Arr(glb.accessor_values(acc_i)?)));
                     } else {
-                        se.push((k.to_string(), v.clone()));
+                        se.push((k.clone(), v.clone()));
                     }
                 }
             }
-            skins.push(PyJson::ObjOrd(se));
+            skins.push(Value::Obj(se));
         }
         let mut animations = Vec::new();
         for anim in glb
             .doc
             .get("animations")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
         {
             let mut samplers = Vec::new();
-            for sampler in anim.get("samplers").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+            for sampler in anim.get("samplers").and_then(Value::as_arr).unwrap_or(&[]) {
                 let mut sme = Vec::new();
-                if let Some(entries) = obj_entries(sampler) {
+                if let Some(entries) = sampler.as_obj() {
                     for (k, v) in entries {
                         if k == "input" || k == "output" {
                             let acc_i = v
                                 .as_i64()
                                 .ok_or_else(|| anyhow::anyhow!("invalid sampler accessor"))?
                                 as usize;
-                            sme.push((k.to_string(), PyJson::Arr(glb.accessor_json(acc_i)?)));
+                            sme.push((k.clone(), Value::Arr(glb.accessor_values(acc_i)?)));
                         } else {
-                            sme.push((k.to_string(), v.clone()));
+                            sme.push((k.clone(), v.clone()));
                         }
                     }
                 }
-                samplers.push(PyJson::ObjOrd(sme));
+                samplers.push(Value::Obj(sme));
             }
-            animations.push(PyJson::obj_ord([
-                ("name", anim.get("name").cloned().unwrap_or(PyJson::Null)),
-                (
-                    "extras",
-                    anim.get("extras").cloned().unwrap_or(PyJson::Null),
-                ),
+            animations.push(Value::obj([
+                ("name", anim.get("name").cloned().unwrap_or(Value::Null)),
+                ("extras", anim.get("extras").cloned().unwrap_or(Value::Null)),
                 (
                     "channels",
                     anim.get("channels")
                         .cloned()
-                        .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                        .unwrap_or_else(|| Value::Arr(Vec::new())),
                 ),
-                ("samplers", PyJson::Arr(samplers)),
+                ("samplers", Value::Arr(samplers)),
             ]));
         }
-        let sha = digest(&PyJson::obj_ord([
-            ("load_glb_sha256", PyJson::Str(load_sha256)),
-            ("meshes", PyJson::Arr(meshes)),
-            ("nodes", PyJson::Arr(nodes)),
-            ("skins", PyJson::Arr(skins)),
-            ("animations", PyJson::Arr(animations)),
+        let sha = digest_val(&Value::obj([
+            ("load_glb_sha256", Value::Str(load_sha256)),
+            ("meshes", Value::Arr(meshes)),
+            ("nodes", Value::Arr(nodes)),
+            ("skins", Value::Arr(skins)),
+            ("animations", Value::Arr(animations)),
             (
                 "scenes",
-                glb.doc.get("scenes").cloned().unwrap_or(PyJson::Null),
+                glb.doc.get("scenes").cloned().unwrap_or(Value::Null),
             ),
             (
                 "scene",
-                glb.doc.get("scene").cloned().unwrap_or(PyJson::Null),
+                glb.doc.get("scene").cloned().unwrap_or(Value::Null),
             ),
         ]))?;
         let alpha_vec: Vec<String> = alpha_materials.into_iter().collect();
@@ -377,7 +439,7 @@ impl AttachCache {
         Ok((sha, alpha_vec))
     }
 
-    fn texture_inventory(&mut self, folder: &Path) -> Result<PyJson> {
+    fn texture_inventory(&mut self, folder: &Path) -> Result<Value> {
         let mut folders = vec![folder.join("textures")];
         if folder.join("manifest.ron").is_file() {
             if let Some(parent) = folder.parent() {
@@ -405,14 +467,14 @@ impl AttachCache {
                     .unwrap_or("")
                     .to_string();
                 let fh = self.file_hash(&candidate)?;
-                textures.push(PyJson::Arr(vec![
-                    PyJson::Int(index as i64),
-                    PyJson::Str(name),
-                    PyJson::Str(fh),
+                textures.push(Value::Arr(vec![
+                    Value::Int(index as i64),
+                    Value::Str(name),
+                    Value::Str(fh),
                 ]));
             }
         }
-        Ok(PyJson::Arr(textures))
+        Ok(Value::Arr(textures))
     }
 
     pub(crate) fn shape(&mut self, path: &Path) -> Result<String> {
@@ -421,42 +483,42 @@ impl AttachCache {
             if let Some(folder) = path.parent().and_then(|p| p.parent()) {
                 self.texture_inventory(folder)?
             } else {
-                PyJson::Arr(Vec::new())
+                Value::Arr(Vec::new())
             }
         } else {
-            PyJson::Arr(Vec::new())
+            Value::Arr(Vec::new())
         };
-        digest(&PyJson::Arr(vec![PyJson::Str(geom), inv]))
+        digest_val(&Value::Arr(vec![Value::Str(geom), inv]))
     }
 
     fn load_candidates(
         &mut self,
         root: &Path,
         key: &str,
-        doc: &PyJson,
-    ) -> Result<BTreeMap<&'static str, PyJson>> {
+        doc: &Value,
+    ) -> Result<BTreeMap<&'static str, Value>> {
         let game = doc
             .get("source_game")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("bf1");
         let common = root.join(format!("common_{game}"));
         let common_doc = self.ron(&common.join("common.ron"))?;
-        let world = PyJson::obj_ord([
+        let world = Value::obj([
             (
                 "registries",
-                PyJson::Arr(vec![
-                    PyJson::Arr(vec![
-                        PyJson::Str(key.to_string()),
+                Value::Arr(vec![
+                    Value::Arr(vec![
+                        Value::Str(key.to_string()),
                         doc.get("textures")
                             .cloned()
-                            .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                            .unwrap_or_else(|| Value::Arr(Vec::new())),
                     ]),
-                    PyJson::Arr(vec![
-                        PyJson::Str(format!("common_{game}")),
+                    Value::Arr(vec![
+                        Value::Str(format!("common_{game}")),
                         common_doc
                             .get("textures")
                             .cloned()
-                            .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                            .unwrap_or_else(|| Value::Arr(Vec::new())),
                     ]),
                 ]),
             ),
@@ -477,22 +539,22 @@ impl AttachCache {
         for manifest in manifests {
             let data = self.ron(&manifest)?;
             let parent = manifest.parent().unwrap();
-            let rel = crate::alignment::pynum::slash(parent.strip_prefix(root)?);
+            let rel = crate::alignment::fmath_exact::slash(parent.strip_prefix(root)?);
             let inv = self.texture_inventory(parent)?;
-            sides.push(PyJson::Arr(vec![
-                PyJson::Str(rel),
+            sides.push(Value::Arr(vec![
+                Value::Str(rel),
                 data.get("textures")
                     .cloned()
-                    .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                    .unwrap_or_else(|| Value::Arr(Vec::new())),
                 inv,
             ]));
         }
-        let vehicle = PyJson::obj_ord([
+        let vehicle = Value::obj([
             ("world", world.clone()),
-            ("ordered_sides", PyJson::Arr(sides)),
+            ("ordered_sides", Value::Arr(sides)),
         ]);
-        let soldier = PyJson::obj_ord([
-            ("side", PyJson::Str(format!("side_{game}"))),
+        let soldier = Value::obj([
+            ("side", Value::Str(format!("side_{game}"))),
             (
                 "candidates",
                 self.texture_inventory(&root.join(format!("side_{game}")))?,
@@ -509,8 +571,8 @@ impl AttachCache {
             };
             out.insert(
                 cat,
-                PyJson::obj_ord([
-                    ("consumer", PyJson::Str(consumer.to_string())),
+                Value::obj([
+                    ("consumer", Value::Str(consumer.to_string())),
                     ("inputs", inputs),
                 ]),
             );
@@ -518,16 +580,16 @@ impl AttachCache {
         Ok(out)
     }
 
-    fn geometry_sig(&mut self, doc: &PyJson, folder: &Path, name: &str) -> Result<String> {
+    fn geometry_sig(&mut self, doc: &Value, folder: &Path, name: &str) -> Result<String> {
         let low = name.to_ascii_lowercase();
-        let matches: Vec<&PyJson> = doc
+        let matches: Vec<&Value> = doc
             .get("geometries")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[])
             .iter()
             .filter(|r| {
                 r.get("name")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .is_some_and(|n| n.to_ascii_lowercase() == low)
             })
             .collect();
@@ -535,25 +597,25 @@ impl AttachCache {
             bail!(
                 "{}: attachment geometry {} resolves {} times",
                 folder.display(),
-                crate::util::py_repr(name),
+                crate::util::quote_repr(name),
                 matches.len()
             );
         }
         let row = matches[0];
         let mut models: BTreeSet<String> = BTreeSet::new();
-        if let Some(m) = row.get("model").and_then(|v| v.as_str()) {
+        if let Some(m) = row.get("model").and_then(Value::as_str) {
             models.insert(m.to_string());
         }
-        for lod in row.get("lods").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for lod in row.get("lods").and_then(Value::as_arr).unwrap_or(&[]) {
             if let Some(arr) = lod.as_arr() {
-                if let Some(m) = arr.get(1).and_then(|v| v.as_str()) {
+                if let Some(m) = arr.get(1).and_then(Value::as_str) {
                     models.insert(m.to_string());
                 }
             }
         }
         if let Some(far) = row
             .get("far")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             models.insert(far.to_string());
@@ -562,58 +624,58 @@ impl AttachCache {
         for m in models {
             let p = safe_child(folder, &format!("models/{m}.glb"))?;
             let sh = self.shape(&p)?;
-            pairs.push(PyJson::Arr(vec![PyJson::Str(m), PyJson::Str(sh)]));
+            pairs.push(Value::Arr(vec![Value::Str(m), Value::Str(sh)]));
         }
-        digest(&PyJson::Arr(pairs))
+        digest_val(&Value::Arr(pairs))
     }
 
     fn class_signature(
         &mut self,
-        item: Option<&(PyJson, PathBuf, PyJson)>,
+        item: Option<&(Value, PathBuf, Value)>,
     ) -> Result<Option<String>> {
         let Some((row, folder, doc)) = item else {
             return Ok(None);
         };
         let geom = row
             .get("geometry")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty());
         let model = match geom {
-            Some(g) => PyJson::Str(self.geometry_sig(doc, folder, g)?),
-            None => PyJson::Null,
+            Some(g) => Value::Str(self.geometry_sig(doc, folder, g)?),
+            None => Value::Null,
         };
         let geom_low = geom.unwrap_or("").to_ascii_lowercase();
         let mut physical = Vec::new();
-        for coll in doc.get("collision").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+        for coll in doc.get("collision").and_then(Value::as_arr).unwrap_or(&[]) {
             let cg = coll
                 .get("geometry")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .unwrap_or("")
                 .to_ascii_lowercase();
             if cg == geom_low {
                 let sh = match coll
                     .get("glb")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    Some(rel) => PyJson::Str(self.shape(&safe_child(folder, rel)?)?),
-                    None => PyJson::Null,
+                    Some(rel) => Value::Str(self.shape(&safe_child(folder, rel)?)?),
+                    None => Value::Null,
                 };
-                physical.push(PyJson::Arr(vec![coll.clone(), sh]));
+                physical.push(Value::Arr(vec![coll.clone(), sh]));
             }
         }
-        let sha = digest(&PyJson::obj_ord([
+        let sha = digest_val(&Value::obj([
             ("class", row.clone()),
             ("render", model),
-            ("collision", PyJson::Arr(physical)),
+            ("collision", Value::Arr(physical)),
         ]))?;
         Ok(Some(sha))
     }
 
-    fn fallen_dependencies(&mut self, root: &Path, key: &str, doc: &PyJson) -> Result<String> {
+    fn fallen_dependencies(&mut self, root: &Path, key: &str, doc: &Value) -> Result<String> {
         let game = doc
             .get("source_game")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("bf1");
         let mut paths = Vec::new();
         let classes_dir = root.join("classes");
@@ -645,16 +707,16 @@ impl AttachCache {
         let key_set = [destroyed_hash, 0x97C9_31C5_u32];
         for path in paths {
             let values = self.ron(&path)?;
-            let rel = crate::alignment::pynum::slash(path.strip_prefix(root)?);
-            let d = digest(&values)?;
-            definitions.push(PyJson::Arr(vec![PyJson::Str(rel), PyJson::Str(d)]));
+            let rel = crate::alignment::fmath_exact::slash(path.strip_prefix(root)?);
+            let d = digest_val(&values)?;
+            definitions.push(Value::Arr(vec![Value::Str(rel), Value::Str(d)]));
             for value in values.as_arr().unwrap_or(&[]) {
-                for prop in value.get("props").and_then(|v| v.as_arr()).unwrap_or(&[]) {
+                for prop in value.get("props").and_then(Value::as_arr).unwrap_or(&[]) {
                     if let Some(arr) = prop.as_arr() {
                         if arr.len() >= 2 {
                             let k = arr[0].as_f64().map(|f| f as u32);
                             if k.is_some_and(|kv| key_set.contains(&kv)) {
-                                let text = py_str(&arr[1]);
+                                let text = scalar_str_val(&arr[1]);
                                 let trimmed = text.trim();
                                 if !trimmed.is_empty() {
                                     geometry_names.insert(trimmed.to_string());
@@ -669,21 +731,21 @@ impl AttachCache {
         let mut models = Vec::new();
         for name in geometry_names {
             let low = name.to_ascii_lowercase();
-            let mut val = PyJson::Null;
+            let mut val = Value::Null;
             for (folder, data) in [(&map_folder, doc), (&common_folder, &common)] {
                 let row = data
                     .get("geometries")
-                    .and_then(|v| v.as_arr())
+                    .and_then(Value::as_arr)
                     .and_then(|arr| {
                         arr.iter().find(|g| {
                             g.get("name")
-                                .and_then(|v| v.as_str())
+                                .and_then(Value::as_str)
                                 .is_some_and(|n| n.to_ascii_lowercase() == low)
                         })
                     });
                 let model = row
                     .and_then(|r| r.get("model"))
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .unwrap_or(&name);
                 let glb_path = folder.join("models").join(format!("{model}.glb"));
                 if glb_path.is_file() {
@@ -692,15 +754,15 @@ impl AttachCache {
                     } else {
                         self.shape(&glb_path)?
                     };
-                    val = PyJson::Str(s);
+                    val = Value::Str(s);
                     break;
                 }
             }
-            models.push(PyJson::Arr(vec![PyJson::Str(name), val]));
+            models.push(Value::Arr(vec![Value::Str(name), val]));
         }
-        digest(&PyJson::obj_ord([
-            ("class_inputs", PyJson::Arr(definitions)),
-            ("wreck_pad_models", PyJson::Arr(models)),
+        digest_val(&Value::obj([
+            ("class_inputs", Value::Arr(definitions)),
+            ("wreck_pad_models", Value::Arr(models)),
         ]))
     }
 
@@ -720,7 +782,7 @@ impl AttachCache {
                 common.clone()
             };
             let path = source.join(&relative);
-            let source_rel = crate::alignment::pynum::slash(source.strip_prefix(root)?);
+            let source_rel = crate::alignment::fmath_exact::slash(source.strip_prefix(root)?);
             if !path.is_file() {
                 rows.push(HologramRow {
                     name: side.to_string(),
@@ -737,24 +799,21 @@ impl AttachCache {
             {
                 bail!("invalid direct hologram geometry: {}", path.display());
             }
-            let glb = GlbDoc::read(&path)?;
+            let glb = GlbFile::read(&path)?;
             let mut bindings = Vec::new();
             for mat in glb
                 .doc
                 .get("materials")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[])
             {
                 let name = mat
                     .get("name")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_ascii_lowercase();
-                let safe_ok = if name.is_empty() {
-                    true
-                } else {
-                    Path::new(&name).file_name().and_then(|s| s.to_str()) == Some(name.as_str())
-                };
+                let safe_ok = name.is_empty()
+                    || Path::new(&name).file_name().and_then(|s| s.to_str()) == Some(name.as_str());
                 if !safe_ok || name.contains('\\') || name.contains('/') {
                     bail!("unsafe hologram texture name");
                 }
@@ -766,7 +825,7 @@ impl AttachCache {
                 };
                 let base = directory.join(format!("{name}.ktx2"));
                 if !base.is_file() {
-                    bindings.push(PyJson::Arr(vec![PyJson::Str(name), PyJson::Null]));
+                    bindings.push(Value::Arr(vec![Value::Str(name), Value::Null]));
                     continue;
                 }
                 let base_h = self.file_hash(&base)?;
@@ -778,22 +837,19 @@ impl AttachCache {
                 };
                 let detail = directory.join(format!("{name}.dtl.ktx2"));
                 let detail_val = if detail.is_file() {
-                    PyJson::Str(self.file_hash(&detail)?)
+                    Value::Str(self.file_hash(&detail)?)
                 } else {
-                    PyJson::Null
+                    Value::Null
                 };
-                bindings.push(PyJson::Arr(vec![
-                    PyJson::Str(name),
-                    PyJson::Str(base_h),
-                    PyJson::Str(tier2_h),
+                bindings.push(Value::Arr(vec![
+                    Value::Str(name),
+                    Value::Str(base_h),
+                    Value::Str(tier2_h),
                     detail_val,
                 ]));
             }
             let glb_h = self.file_hash(&path)?;
-            let sha = digest(&PyJson::Arr(vec![
-                PyJson::Str(glb_h),
-                PyJson::Arr(bindings),
-            ]))?;
+            let sha = digest_val(&Value::Arr(vec![Value::Str(glb_h), Value::Arr(bindings)]))?;
             rows.push(HologramRow {
                 name: side.to_string(),
                 sha256: Some(sha),
@@ -807,14 +863,14 @@ impl AttachCache {
     pub(crate) fn water(
         &mut self,
         folder: &Path,
-        doc: &PyJson,
+        doc: &Value,
     ) -> Result<(Option<String>, Option<f64>)> {
-        let Some(water) = doc.get("water").filter(|v| !matches!(v, PyJson::Null)) else {
+        let Some(water) = doc.get("water").filter(|v| !matches!(v, Value::Null)) else {
             return Ok((None, None));
         };
         let glb_rel = water
             .get("glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .ok_or_else(|| anyhow::anyhow!("missing water glb"))?;
         let glb_path = safe_child(folder, glb_rel)?;
         let (positions, _) = glb_geometry(&glb_path)?;
@@ -823,7 +879,7 @@ impl AttachCache {
         }
         let height = water
             .get("height")
-            .and_then(|v| v.as_f64())
+            .and_then(Value::as_f64)
             .ok_or_else(|| anyhow::anyhow!("missing water height"))?;
         if !height.is_finite() {
             bail!("{}: nonfinite water height", folder.display());
@@ -833,14 +889,14 @@ impl AttachCache {
             .map(|p| (p[1] - height).abs())
             .fold(0.0_f64, f64::max);
         let config = match water.get("config") {
-            None | Some(PyJson::Null) => PyJson::ObjOrd(Vec::new()),
+            None | Some(Value::Null) => Value::Obj(Vec::new()),
             Some(v) => v.clone(),
         };
         let sh = self.shape(&folder.join(glb_rel))?;
-        let d = digest(&PyJson::obj_ord([
-            ("shape", PyJson::Str(sh)),
-            ("height", PyJson::Float(height)),
-            ("wet", water.get("wet").cloned().unwrap_or(PyJson::Null)),
+        let d = digest_val(&Value::obj([
+            ("shape", Value::Str(sh)),
+            ("height", Value::Float(height)),
+            ("wet", water.get("wet").cloned().unwrap_or(Value::Null)),
             ("motion_and_shading", config),
         ]))?;
         Ok((Some(d), Some(worst)))
@@ -852,14 +908,14 @@ impl AttachCache {
         source: &Path,
         category: &str,
         patterns: &[String],
-    ) -> Result<Vec<PyJson>> {
+    ) -> Result<Vec<AttachEntry>> {
         let mut names: BTreeSet<String> = BTreeSet::new();
         for root in [reference, source] {
             for pat in patterns {
                 for p in glob_files(root, pat)? {
                     if p.is_file() {
                         if let Ok(rel) = p.strip_prefix(root) {
-                            names.insert(crate::alignment::pynum::slash(rel));
+                            names.insert(crate::alignment::fmath_exact::slash(rel));
                         }
                     }
                 }
@@ -877,23 +933,18 @@ impl AttachCache {
                         Some("glb") => vals[idx] = Some(self.shape(&path)?),
                         Some("ron") => {
                             let r = self.ron(&path)?;
-                            vals[idx] = Some(digest(&r)?);
+                            vals[idx] = Some(digest_val(&r)?);
                         }
-                        _ => {
-                            let bytes = fs::read(&path)?;
-                            let mut h = Sha256::new();
-                            h.update(&bytes);
-                            vals[idx] = Some(format!("{:x}", h.finalize()));
-                        }
+                        _ => vals[idx] = Some(sha256_bytes(&fs::read(&path)?)),
                     }
                 }
             }
-            rows.push(make_row(
+            rows.push(AttachEntry::Standard(make_row_typed(
                 category,
                 &name,
                 vals[0].as_deref(),
                 vals[1].as_deref(),
-            ));
+            )));
         }
         Ok(rows)
     }
@@ -906,25 +957,25 @@ pub(crate) struct HologramRow {
     pub(crate) source: String,
 }
 
-type ClassRowEntry = (PyJson, PathBuf, PyJson);
+type ClassRowEntry = (Value, PathBuf, Value);
 
 fn class_rows(
     cache: &mut AttachCache,
     root: &Path,
     key: &str,
-) -> Result<(PathBuf, PyJson, BTreeMap<String, ClassRowEntry>)> {
+) -> Result<(PathBuf, Value, BTreeMap<String, ClassRowEntry>)> {
     let folder = root.join(key);
     let doc = cache.ron(&folder.join("manifest.ron"))?;
     let game = doc
         .get("source_game")
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("bf1");
     let common_folder = root.join(format!("common_{game}"));
     let common = cache.ron(&common_folder.join("common.ron"))?;
     let mut classes = BTreeMap::new();
     for (origin, data) in [(&folder, &doc), (&common_folder, &common)] {
-        for row in data.get("classes").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-            if let Some(n) = row.get("name").and_then(|v| v.as_str()) {
+        for row in data.get("classes").and_then(Value::as_arr).unwrap_or(&[]) {
+            if let Some(n) = row.get("name").and_then(Value::as_str) {
                 classes
                     .entry(n.to_ascii_lowercase())
                     .or_insert_with(|| (row.clone(), origin.clone(), data.clone()));
@@ -934,30 +985,34 @@ fn class_rows(
     Ok((folder, doc, classes))
 }
 
-fn worlds(doc: &PyJson) -> Vec<(String, &[PyJson])> {
+fn worlds(doc: &Value) -> Vec<(String, &[Value])> {
     let mut out = Vec::new();
-    let base = doc.get("instances").and_then(|v| v.as_arr()).unwrap_or(&[]);
+    let base = doc.get("instances").and_then(Value::as_arr).unwrap_or(&[]);
     out.push(("base".to_string(), base));
     for (i, layer) in doc
         .get("layers")
-        .and_then(|v| v.as_arr())
+        .and_then(Value::as_arr)
         .unwrap_or(&[])
         .iter()
         .enumerate()
     {
-        let lname = layer.get("name").and_then(|v| v.as_str()).unwrap_or("");
+        let lname = layer.get("name").and_then(Value::as_str).unwrap_or("");
         let insts = layer
             .get("instances")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[]);
         out.push((format!("layer:{i}:{lname}"), insts));
     }
     out
 }
 
-pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
+fn is_truthy_opt(v: Option<&Value>) -> bool {
+    v.is_some_and(val_is_truthy)
+}
+
+pub fn attachment_map_typed(reference: &Path, source: &Path, key: &str) -> AttachmentReceipt {
     let mut cache = AttachCache::default();
-    let mut objects: Vec<PyJson> = Vec::new();
+    let mut objects: Vec<AttachEntry> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
 
     let res: Result<()> = (|| {
@@ -965,12 +1020,12 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
         let (sf, sd, sc) = class_rows(&mut cache, source, key)?;
         let game = rd
             .get("source_game")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("bf1")
             .to_string();
         let src_game = sd
             .get("source_game")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .unwrap_or("bf1");
         if src_game != game {
             bail!("source game differs from reference");
@@ -978,11 +1033,11 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
         let loads_ref = cache.load_candidates(reference, key, &rd)?;
         let loads_src = cache.load_candidates(source, key, &sd)?;
         for &(category, consumer) in LOAD_CONSUMERS {
-            let dr = digest(&loads_ref[category])?;
-            let ds = digest(&loads_src[category])?;
-            let mut row = make_row(category, "texture_load_candidates", Some(&dr), Some(&ds));
-            set_field(&mut row, "consumer", PyJson::Str(consumer.to_string()));
-            objects.push(row);
+            let dr = digest_val(&loads_ref[category])?;
+            let ds = digest_val(&loads_src[category])?;
+            let mut row = make_row_typed(category, "texture_load_candidates", Some(&dr), Some(&ds));
+            row.consumer = Some(consumer.to_string());
+            objects.push(AttachEntry::Standard(row));
         }
         let all_names: BTreeSet<String> = rc.keys().chain(sc.keys()).cloned().collect();
         for name in &all_names {
@@ -990,22 +1045,22 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             let si = sc.get(name);
             let has_door_turret = [ri, si].iter().any(|opt| {
                 opt.is_some_and(|(r, _, _)| {
-                    is_truthy(r.get("door")) || is_truthy(r.get("turret_rig"))
+                    is_truthy_opt(r.get("door")) || is_truthy_opt(r.get("turret_rig"))
                 })
             });
             if has_door_turret {
                 let s1 = cache.class_signature(ri)?;
                 let s2 = cache.class_signature(si)?;
-                objects.push(make_row(
+                objects.push(AttachEntry::Standard(make_row_typed(
                     "doors_turrets",
                     name,
                     s1.as_deref(),
                     s2.as_deref(),
-                ));
+                )));
             }
             let has_cp_pad = [ri, si].iter().any(|opt| {
                 opt.is_some_and(|(r, _, _)| {
-                    r.get("base").and_then(|v| v.as_str()).is_some_and(|b| {
+                    r.get("base").and_then(Value::as_str).is_some_and(|b| {
                         let l = b.to_ascii_lowercase();
                         l == "commandpost" || l == "vehiclespawn"
                     })
@@ -1014,41 +1069,37 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             if has_cp_pad {
                 let s1 = cache.class_signature(ri)?;
                 let s2 = cache.class_signature(si)?;
-                objects.push(make_row(
+                objects.push(AttachEntry::Standard(make_row_typed(
                     "command_posts_pads",
                     name,
                     s1.as_deref(),
                     s2.as_deref(),
-                ));
+                )));
             }
         }
         let holo_ref = cache.hologram_dependencies(reference, key, &game)?;
         let holo_src = cache.hologram_dependencies(source, key, &game)?;
         for (a, b) in holo_ref.iter().zip(holo_src.iter()) {
-            let mut value = make_row(
+            let mut row = make_row_typed(
                 "command_posts_pads",
                 &format!("hologram_icon:{}", a.name),
                 a.sha256.as_deref(),
                 b.sha256.as_deref(),
             );
-            set_field(&mut value, "reference_missing", PyJson::Bool(a.missing));
-            set_field(&mut value, "source_missing", PyJson::Bool(b.missing));
-            set_field(
-                &mut value,
-                "reference_lookup",
-                PyJson::Str(a.source.clone()),
-            );
-            set_field(&mut value, "source_lookup", PyJson::Str(b.source.clone()));
-            objects.push(value);
+            row.reference_missing = Some(a.missing);
+            row.source_missing = Some(b.missing);
+            row.reference_lookup = Some(a.source.clone());
+            row.source_lookup = Some(b.source.clone());
+            objects.push(AttachEntry::Standard(row));
         }
         let fallen_r = cache.fallen_dependencies(reference, key, &rd)?;
         let fallen_s = cache.fallen_dependencies(source, key, &sd)?;
-        objects.push(make_row(
+        objects.push(AttachEntry::Standard(make_row_typed(
             "doors_turrets",
             "all_authored_wrecks_pads_and_class_inputs",
             Some(&fallen_r),
             Some(&fallen_s),
-        ));
+        )));
 
         let file_groups: [(&str, Vec<String>); 3] = [
             (
@@ -1082,20 +1133,20 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             }
             objects.extend(rows);
         }
-        let shadow_r = digest(&PyJson::Arr(vec![
-            rd.get("lighting").cloned().unwrap_or(PyJson::Null),
+        let shadow_r = digest_val(&Value::Arr(vec![
+            rd.get("lighting").cloned().unwrap_or(Value::Null),
             cache.texture_inventory(&reference.join(format!("common_{game}")))?,
         ]))?;
-        let shadow_s = digest(&PyJson::Arr(vec![
-            sd.get("lighting").cloned().unwrap_or(PyJson::Null),
+        let shadow_s = digest_val(&Value::Arr(vec![
+            sd.get("lighting").cloned().unwrap_or(Value::Null),
             cache.texture_inventory(&source.join(format!("common_{game}")))?,
         ]))?;
-        objects.push(make_row(
+        objects.push(AttachEntry::Standard(make_row_typed(
             "shadows",
             "lighting_and_common_shadow_art",
             Some(&shadow_r),
             Some(&shadow_s),
-        ));
+        )));
 
         let veh_bases = [
             "hover",
@@ -1113,165 +1164,140 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             let is_veh = [ri, si].iter().any(|opt| {
                 opt.is_some_and(|(r, _, _)| {
                     r.get("base")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .is_some_and(|b| veh_bases.contains(&b.to_ascii_lowercase().as_str()))
                 })
             });
             if is_veh {
                 let s1 = cache.class_signature(ri)?;
                 let s2 = cache.class_signature(si)?;
-                objects.push(make_row(
+                objects.push(AttachEntry::Standard(make_row_typed(
                     "vehicles_hulls",
                     &format!("map:{name}"),
                     s1.as_deref(),
                     s2.as_deref(),
-                ));
+                )));
             }
         }
 
         let mut foliage_digests = Vec::new();
         for (folder, doc, classes) in [(&rf, &rd, &rc), (&sf, &sd, &sc)] {
             let val = match doc.get("foliage") {
-                None | Some(PyJson::Null) => PyJson::ObjOrd(Vec::new()),
+                None | Some(Value::Null) => Value::Obj(Vec::new()),
                 Some(v) => v.clone(),
             };
             let terrain = doc
                 .get("terrain_glb")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
             let mut meshes = Vec::new();
-            for mesh in val.get("meshes").and_then(|v| v.as_arr()).unwrap_or(&[]) {
-                if mesh.get("kind").and_then(|v| v.as_str()) == Some("Model") {
+            for mesh in val.get("meshes").and_then(Value::as_arr).unwrap_or(&[]) {
+                if mesh.get("kind").and_then(Value::as_str) == Some("Model") {
                     if let Some(mname) = mesh
                         .get("name")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .filter(|s| !s.is_empty())
                     {
                         let gs = cache.geometry_sig(doc, folder, mname)?;
-                        meshes.push(PyJson::Arr(vec![
-                            PyJson::Str(mname.to_string()),
-                            PyJson::Str(gs),
+                        meshes.push(Value::Arr(vec![
+                            Value::Str(mname.to_string()),
+                            Value::Str(gs),
                         ]));
                     }
                 }
             }
             let mut path_models = Vec::new();
-            for inst in val
-                .get("path_props")
-                .and_then(|v| v.as_arr())
-                .unwrap_or(&[])
-            {
-                let cls_val = inst.get("class").cloned().unwrap_or(PyJson::Null);
+            for inst in val.get("path_props").and_then(Value::as_arr).unwrap_or(&[]) {
+                let cls_val = inst.get("class").cloned().unwrap_or(Value::Null);
                 let cls_key = inst
                     .get("class")
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .unwrap_or("")
                     .to_ascii_lowercase();
                 let cs = cache.class_signature(classes.get(&cls_key))?;
-                path_models.push(PyJson::Arr(vec![
+                path_models.push(Value::Arr(vec![
                     cls_val,
-                    cs.map_or(PyJson::Null, PyJson::Str),
+                    cs.map_or(Value::Null, Value::Str),
                 ]));
             }
             let inst_sha = match val
                 .get("instances")
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                Some(rel) => {
-                    let bytes = fs::read(safe_child(folder, rel)?)?;
-                    let mut h = Sha256::new();
-                    h.update(&bytes);
-                    PyJson::Str(format!("{:x}", h.finalize()))
-                }
-                None => PyJson::Null,
+                Some(rel) => Value::Str(sha256_bytes(&fs::read(safe_child(folder, rel)?)?)),
+                None => Value::Null,
             };
             let mut attachments = Vec::new();
             for (cname, item) in classes {
-                if is_truthy(item.0.get("attach")) {
-                    attachments.push(PyJson::Arr(vec![
-                        PyJson::Str(cname.clone()),
+                if is_truthy_opt(item.0.get("attach")) {
+                    attachments.push(Value::Arr(vec![
+                        Value::Str(cname.clone()),
                         item.0
                             .get("attach")
                             .cloned()
-                            .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                            .unwrap_or_else(|| Value::Arr(Vec::new())),
                     ]));
                 }
             }
-            let has_leaf = is_truthy(doc.get("leaf"));
-            let has_fol = is_truthy(Some(&val));
+            let has_leaf = is_truthy_opt(doc.get("leaf"));
+            let has_fol = val_is_truthy(&val);
             let alpha_candidates = if has_leaf || has_fol {
                 cache.texture_inventory(folder)?
             } else {
-                PyJson::Arr(Vec::new())
+                Value::Arr(Vec::new())
             };
             let terrain_shape = match terrain {
-                Some(rel) => PyJson::Str(cache.shape(&safe_child(folder, rel)?)?),
-                None => PyJson::Null,
+                Some(rel) => Value::Str(cache.shape(&safe_child(folder, rel)?)?),
+                None => Value::Null,
             };
-            foliage_digests.push(digest(&PyJson::obj_ord([
+            foliage_digests.push(digest_val(&Value::obj([
                 ("manifest", val),
                 ("instances", inst_sha),
-                ("models", PyJson::Arr(meshes)),
-                ("path_models", PyJson::Arr(path_models)),
+                ("models", Value::Arr(meshes)),
+                ("path_models", Value::Arr(path_models)),
                 (
                     "leaf_classes",
                     doc.get("leaf")
                         .cloned()
-                        .unwrap_or_else(|| PyJson::Arr(Vec::new())),
+                        .unwrap_or_else(|| Value::Arr(Vec::new())),
                 ),
-                ("wind", doc.get("wind").cloned().unwrap_or(PyJson::Null)),
-                ("attachments", PyJson::Arr(attachments)),
+                ("wind", doc.get("wind").cloned().unwrap_or(Value::Null)),
+                ("attachments", Value::Arr(attachments)),
                 ("alpha_candidates", alpha_candidates),
                 ("terrain", terrain_shape),
                 (
                     "terrain_query_size",
                     doc.get("terrain_query_size")
                         .cloned()
-                        .unwrap_or(PyJson::Null),
+                        .unwrap_or(Value::Null),
                 ),
             ]))?);
         }
-        objects.push(make_row(
+        objects.push(AttachEntry::Standard(make_row_typed(
             "foliage",
             "terrain_anchoring_and_models",
             Some(&foliage_digests[0]),
             Some(&foliage_digests[1]),
-        ));
+        )));
 
         let (wr_sha, wr_res) = cache.water(&rf, &rd)?;
         let (ws_sha, ws_res) = cache.water(&sf, &sd)?;
-        let mut water_row = make_row(
+        let mut water_row = make_row_typed(
             "water",
             "all_plane_vertices_and_motion_flags",
             wr_sha.as_deref(),
             ws_sha.as_deref(),
         );
-        set_field(
-            &mut water_row,
-            "reference_plane_residual_m",
-            wr_res.map_or(PyJson::Null, PyJson::Float),
-        );
-        set_field(
-            &mut water_row,
-            "source_plane_residual_m",
-            ws_res.map_or(PyJson::Null, PyJson::Float),
-        );
+        water_row.reference_plane_residual_m = Some(wr_res);
+        water_row.source_plane_residual_m = Some(ws_res);
         if let (Some(r0), Some(r1)) = (wr_res, ws_res) {
             if r1 > r0 + 1e-6 {
-                set_field(
-                    &mut water_row,
-                    "status",
-                    PyJson::Str("offender".to_string()),
-                );
-                set_field(
-                    &mut water_row,
-                    "evidence",
-                    PyJson::Str("water_vertex_above_reference_plane_residual".to_string()),
-                );
+                water_row.status = "offender".to_string();
+                water_row.evidence = "water_vertex_above_reference_plane_residual".to_string();
             }
         }
-        objects.push(water_row);
+        objects.push(AttachEntry::Standard(water_row));
 
         for (doc, classes, label) in [(&rd, &rc, "reference"), (&sd, &sc, "source")] {
             let mut count_order: Vec<(String, i64)> = Vec::new();
@@ -1281,12 +1307,12 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
                 for (index, inst) in instances.iter().enumerate() {
                     let cls_key = inst
                         .get("class")
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .unwrap_or("")
                         .to_ascii_lowercase();
                     let row = classes.get(&cls_key).map(|x| &x.0);
-                    let has_art = row.is_some_and(|r| is_truthy(r.get("geometry")));
-                    let has_coll = row.is_some_and(|r| is_truthy(r.get("collision")));
+                    let has_art = row.is_some_and(|r| is_truthy_opt(r.get("geometry")));
+                    let has_coll = row.is_some_and(|r| is_truthy_opt(r.get("collision")));
                     let presence = format!(
                         "art:{}:collision_list:{}",
                         i32::from(has_art),
@@ -1298,44 +1324,32 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
                         count_order.push((presence.clone(), 1));
                     }
                     total += 1;
-                    records.push(PyJson::Arr(vec![
-                        PyJson::Str(layer.clone()),
-                        PyJson::Int(index as i64),
-                        inst.get("name").cloned().unwrap_or(PyJson::Null),
-                        inst.get("class").cloned().unwrap_or(PyJson::Null),
-                        PyJson::Str(presence),
+                    records.push(Value::Arr(vec![
+                        Value::Str(layer.clone()),
+                        Value::Int(index as i64),
+                        inst.get("name").cloned().unwrap_or(Value::Null),
+                        inst.get("class").cloned().unwrap_or(Value::Null),
+                        Value::Str(presence),
                     ]));
                 }
             }
-            let counts_json = PyJson::ObjOrd(
+            let counts = Value::Obj(
                 count_order
                     .into_iter()
-                    .map(|(k, v)| (k, PyJson::Int(v)))
+                    .map(|(k, v)| (k, Value::Int(v)))
                     .collect(),
             );
-            let inv_sha = digest(&PyJson::Arr(records))?;
-            objects.push(PyJson::obj_ord([
-                (
-                    "category",
-                    PyJson::Str("art_collision_presence".to_string()),
-                ),
-                ("name", PyJson::Str(label.to_string())),
-                ("status", PyJson::Str("pass".to_string())),
-                (
-                    "evidence",
-                    PyJson::Str("enumerated_for_placed_surface_gate".to_string()),
-                ),
-                ("placements", PyJson::Int(total)),
-                ("counts", counts_json),
-                ("inventory_sha256", PyJson::Str(inv_sha)),
-                (
-                    "note",
-                    PyJson::Str(
-                        "Collision lists alone do not determine physical presence; the surface gate resolves geometry and primitives."
-                            .to_string(),
-                    ),
-                ),
-            ]));
+            let inv_sha = digest_val(&Value::Arr(records))?;
+            objects.push(AttachEntry::Presence(PresenceRow {
+                category: "art_collision_presence".to_string(),
+                name: label.to_string(),
+                status: "pass".to_string(),
+                evidence: "enumerated_for_placed_surface_gate".to_string(),
+                placements: total,
+                counts,
+                inventory_sha256: inv_sha,
+                note: "Collision lists alone do not determine physical presence; the surface gate resolves geometry and primitives.".to_string(),
+            }));
         }
         Ok(())
     })();
@@ -1351,12 +1365,9 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
         let mut has_off = false;
         let mut has_unm = false;
         for row in &objects {
-            if row.get("category").and_then(|v| v.as_str()) == Some(cat) {
+            if row.category() == cat {
                 n_items += 1;
-                let st = row
-                    .get("status")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("unmeasured");
+                let st = row.status();
                 if st == "offender" {
                     has_off = true;
                 }
@@ -1377,69 +1388,34 @@ pub fn attachment_map(reference: &Path, source: &Path, key: &str) -> PyJson {
         } else {
             "pass"
         };
-        categories_entries.push((
-            cat.to_string(),
-            PyJson::obj_ord([
-                ("items", PyJson::Int(n_items)),
-                (
-                    "counts",
-                    PyJson::ObjOrd(
-                        count_order
-                            .into_iter()
-                            .map(|(k, v)| (k, PyJson::Int(v)))
-                            .collect(),
-                    ),
-                ),
-                ("status", PyJson::Str(cat_status.to_string())),
-            ]),
-        ));
+        let summary = CategorySummary {
+            items: n_items,
+            counts: Value::Obj(
+                count_order
+                    .into_iter()
+                    .map(|(k, v)| (k, Value::Int(v)))
+                    .collect(),
+            ),
+            status: cat_status.to_string(),
+        };
+        categories_entries.push((cat.to_string(), to_value(&summary)));
     }
-    let status = if objects
-        .iter()
-        .any(|r| r.get("status").and_then(|v| v.as_str()) == Some("offender"))
-    {
+    let status = if objects.iter().any(|r| r.status() == "offender") {
         "offender"
-    } else if !errors.is_empty()
-        || objects
-            .iter()
-            .any(|r| r.get("status").and_then(|v| v.as_str()) == Some("unmeasured"))
-    {
+    } else if !errors.is_empty() || objects.iter().any(|r| r.status() == "unmeasured") {
         "unmeasured"
     } else {
         "pass"
     };
-    PyJson::obj_ord([
-        ("method", PyJson::Str(METHOD.to_string())),
-        ("complete", PyJson::Bool(status != "unmeasured")),
-        ("status", PyJson::Str(status.to_string())),
-        ("categories", PyJson::ObjOrd(categories_entries)),
-        ("objects", PyJson::Arr(objects)),
-        (
-            "errors",
-            PyJson::Arr(errors.into_iter().map(PyJson::Str).collect()),
-        ),
-        (
-            "baseline",
-            PyJson::Str(
-                "Exact identity proves zero increase over PS2 at every pose. Absolute animated PS2 residuals and original-game captures are not measured here."
-                    .to_string(),
-            ),
-        ),
-    ])
-}
-
-fn is_truthy(v: Option<&PyJson>) -> bool {
-    match v {
-        None | Some(PyJson::Null) => false,
-        Some(PyJson::Bool(b)) => *b,
-        Some(PyJson::Int(i)) => *i != 0,
-        Some(PyJson::BigInt(s)) => s != "0",
-        Some(PyJson::Float(f)) => *f != 0.0,
-        Some(PyJson::Str(s)) => !s.is_empty(),
-        Some(PyJson::Arr(a)) => !a.is_empty(),
-        Some(PyJson::Obj(m)) => !m.is_empty(),
-        Some(PyJson::ObjOrd(m)) => !m.is_empty(),
+    AttachmentReceipt {
+        method: METHOD.to_string(),
+        complete: status != "unmeasured",
+        status: status.to_string(),
+        categories: Value::Obj(categories_entries),
+        objects,
+        errors,
+        baseline: "Exact identity proves zero increase over PS2 at every pose. Absolute animated PS2 residuals and original-game captures are not measured here.".to_string(),
     }
 }
 
-pub use crate::alignment::attachment_validate::{attachment_problems, run};
+pub use crate::alignment::attachment_validate::run;

@@ -54,9 +54,10 @@ mod plan_tests;
 #[cfg(test)]
 mod run_tests;
 
+use crate::json::{self as xjson, Style, Value};
 use crate::util::{repo_root, usage};
 use anyhow::Result;
-use json::J;
+use serde::Serialize;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
@@ -82,7 +83,7 @@ bake-versions check|bump|neutral [args]           the bake groups' version guard
 oracle-guard hook|check|changed|selftest|install  the oracle guard (PreToolUse hook)";
 
 /// One gate result.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Row {
     pub gate: String,
     pub cmd: String,
@@ -93,17 +94,6 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn to_json(&self) -> J {
-        J::Obj(vec![
-            ("gate".into(), J::s(&self.gate)),
-            ("cmd".into(), J::s(&self.cmd)),
-            ("exit".into(), J::Int(i64::from(self.exit))),
-            ("value".into(), J::s(&self.value)),
-            ("expected".into(), J::s(&self.expected)),
-            ("verdict".into(), J::s(&self.verdict)),
-        ])
-    }
-
     pub fn from_value(v: &serde_json::Value) -> Option<Row> {
         let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         Some(Row {
@@ -118,7 +108,7 @@ impl Row {
 }
 
 /// The options a run's result depends on (saved in the state file).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct RunOptions {
     pub tree: String,
     pub target: String,
@@ -159,28 +149,6 @@ impl Default for RunOptions {
 }
 
 impl RunOptions {
-    pub fn to_json(&self) -> J {
-        J::Obj(vec![
-            ("tree".into(), J::s(&self.tree)),
-            ("target".into(), J::s(&self.target)),
-            ("bake_groups".into(), J::strs(&self.bake_groups)),
-            ("keep_goldens".into(), J::Bool(self.keep_goldens)),
-            ("parity_allow".into(), J::s(&self.parity_allow)),
-            ("golden_groups".into(), J::s(&self.golden_groups)),
-            ("base".into(), J::s(&self.base)),
-            ("leak_plan".into(), J::s(&self.leak_plan)),
-            (
-                "fidelity_allow".into(),
-                self.fidelity_allow.as_ref().map(J::s).unwrap_or(J::Null),
-            ),
-            ("fidelity_dir".into(), J::s(&self.fidelity_dir)),
-            ("fidelity_confirm_dir".into(), J::s(&self.fidelity_confirm_dir)),
-            ("fidelity_both".into(), J::Bool(self.fidelity_both)),
-            ("alignment_reference".into(), J::s(&self.alignment_reference)),
-            ("alignment_cases".into(), J::strs(&self.alignment_cases)),
-        ])
-    }
-
     /// The saved options of a state file; a missing or empty one takes its
     /// default (older provenance cannot match a new complete run key).
     pub fn from_saved(v: &serde_json::Value) -> RunOptions {
@@ -219,16 +187,16 @@ impl RunOptions {
 }
 
 /// Write-then-rename, so a kill mid-write never leaves half a file.
-pub fn save_json(path: &Path, obj: &J) -> Result<()> {
+pub fn save_json<T: Serialize>(path: &Path, obj: &T) -> Result<()> {
     let tmp = PathBuf::from(format!("{}.{}.tmp", path.display(), std::process::id()));
-    std::fs::write(&tmp, obj.dumps(Some(1), false))?;
+    std::fs::write(&tmp, xjson::to_string(obj, Style::indent(1).allow_nan())?)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
 
 /// re.split(r"[,\s]+", s) without the empty pieces.
 pub fn split_tokens(s: &str) -> Vec<String> {
-    s.split(|c: char| c == ',' || crate::util::py_space(c))
+    s.split(|c: char| c == ',' || crate::util::is_space_any(c))
         .filter(|x| !x.is_empty())
         .map(String::from)
         .collect()
@@ -401,21 +369,31 @@ fn today() -> String {
     state::now_iso().split('T').next().unwrap_or("").to_string()
 }
 
+#[derive(Serialize)]
+pub struct PlanDoc {
+    pub files: i64,
+    pub groups: Vec<String>,
+    pub golden_groups: Vec<String>,
+    pub golden_why: String,
+    pub leak_runs: bool,
+    pub leak_why: String,
+}
+
 /// --plan: what --auto would run on a tree, without running it.
-pub fn plan_json(tree: &Path, base: &str, repo: &Path) -> J {
+pub fn plan_json(tree: &Path, base: &str, repo: &Path) -> PlanDoc {
     let (groups, files) = plan::auto_groups(tree, base);
     let gm = repo.join(FULL_MARK);
     let lm = repo.join(LEAK_MARK);
     let (gg, gwhy) = plan::plan_goldens(tree, repo, base, false, &gm);
     let (leak, lwhy) = plan::plan_leak(tree, repo, base, &lm);
-    J::Obj(vec![
-        ("files".into(), J::Int(files.len() as i64)),
-        ("groups".into(), J::strs(&groups)),
-        ("golden_groups".into(), J::strs(&gg)),
-        ("golden_why".into(), J::s(gwhy)),
-        ("leak_runs".into(), J::Bool(leak)),
-        ("leak_why".into(), J::s(lwhy)),
-    ])
+    PlanDoc {
+        files: files.len() as i64,
+        groups,
+        golden_groups: gg,
+        golden_why: gwhy,
+        leak_runs: leak,
+        leak_why: lwhy,
+    }
 }
 
 pub fn run(args: Vec<String>) -> Result<i32> {
@@ -427,7 +405,8 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     let c = parse_cli(&args)?;
     if c.plan {
         let tree = PathBuf::from(abspath(c.tree.as_deref().unwrap_or(&repo.to_string_lossy())));
-        println!("{}", plan_json(&tree, c.base.as_deref().unwrap_or("main"), &repo).dumps(Some(1), false));
+        let doc = plan_json(&tree, c.base.as_deref().unwrap_or("main"), &repo);
+        println!("{}", xjson::to_string(&doc, Style::indent(1).allow_nan())?);
         return Ok(0);
     }
     if let Some(nj) = &c.rebaseline_fidelity {
@@ -439,11 +418,14 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         if cj.exists() && c.only.is_none() {
             let cb = repo.join(CONFIRM_BASE);
             std::fs::create_dir_all(cb.parent().unwrap())?;
-            let mut d = J::from_value(&serde_json::from_str(&std::fs::read_to_string(&cj)?)?);
+            let mut d = Value::parse(&std::fs::read_to_string(&cj)?)?;
             let src = if c.source.is_empty() { cj.display().to_string() } else { c.source.clone() };
-            d.set("source", J::s(src));
-            std::fs::write(&cb, d.dumps(Some(1), true))?;
-            let seeds = d.get("seeds").map(|s| s.dumps(None, false)).unwrap_or_default();
+            d.set("source", Value::Str(src));
+            std::fs::write(&cb, d.text(Style::indent(1).sorted().allow_nan())?)?;
+            let seeds = d
+                .get("seeds")
+                .and_then(|s| s.text(Style::line().allow_nan()).ok())
+                .unwrap_or_default();
             println!("main's confirm-seed values ({}) written to {}", seeds.trim_matches('"'), cb.display());
         } else if c.only.is_none() {
             println!(

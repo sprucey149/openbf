@@ -100,7 +100,7 @@ fn opts(allow_no_ffmpeg: bool) -> Options<'static> {
 }
 
 /// The url-carrying entries and every rel path of one platform.
-fn platform_entries(m: &Json, plat: &str) -> Vec<serde_json::Value> {
+fn platform_entries(m: &ReleaseManifest, plat: &str) -> Vec<serde_json::Value> {
     let v: serde_json::Value = serde_json::from_str(&m.dumps()).unwrap();
     v["platforms"][plat].as_array().unwrap().clone()
 }

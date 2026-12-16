@@ -1,12 +1,12 @@
-//! Names/numbers-only geometry census using the shipped LVL schemas
-//! (ported from scripts/version_geometry.py).
+//! Names/numbers-only geometry census using the shipped LVL schemas.
 //!
 //! No vertices, polygons, height grids or key streams are returned in census
 //! rows: SHA-256 fingerprints identify decoded numeric streams.
 
-use super::py_json::PyJson;
+use crate::json::{self, Style};
 use crate::util::repo_root;
 use regex::Regex;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
@@ -24,6 +24,190 @@ impl fmt::Display for GeometryError {
 }
 
 impl std::error::Error for GeometryError {}
+
+/// Numeric value preserving int vs float spelling, with numeric equality (1 == 1.0).
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NumVal {
+    Int(i64),
+    Float(f64),
+}
+
+impl NumVal {
+    pub fn as_f64(self) -> f64 {
+        match self {
+            NumVal::Int(i) => i as f64,
+            NumVal::Float(f) => f,
+        }
+    }
+}
+
+impl PartialEq for NumVal {
+    fn eq(&self, other: &Self) -> bool {
+        match (*self, *other) {
+            (NumVal::Int(a), NumVal::Int(b)) => a == b,
+            (NumVal::Float(a), NumVal::Float(b)) => a == b,
+            (NumVal::Int(a), NumVal::Float(b)) => (a as f64) == b,
+            (NumVal::Float(a), NumVal::Int(b)) => a == (b as f64),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CollisionRow {
+    pub bounds: Vec<f64>,
+    pub fan_triangles: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub name: String,
+    pub node: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+    pub polygons: i64,
+    pub positions_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<i64>>,
+    pub surface_sha256: String,
+    pub topology_sha256: String,
+    pub vertex_set_sha256: String,
+    pub vertices: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PrimitiveRow {
+    pub dimensions: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub kind: i64,
+    pub mask: i64,
+    pub mask_own: i64,
+    pub model: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+    pub parent: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<i64>>,
+    pub transform: Vec<f64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorldRow {
+    pub class: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
+    pub kind: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+    pub properties: Vec<(i64, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<i64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<Vec<f64>>,
+    pub transform: Vec<f64>,
+    pub world: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainRow {
+    // Leading underscore sorts before lowercase ASCII keys.
+    #[serde(default, rename = "_samples", skip_serializing_if = "Option::is_none")]
+    pub samples_data: Option<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutters: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutters_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid_unit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_scale: Option<f64>,
+    pub heightfield: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heights_sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_height: Option<f64>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimRoot {
+    pub crc: i64,
+    pub delta: Vec<f64>,
+    pub name: String,
+    pub samples: i64,
+    pub translations_sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AnimationRow {
+    pub bank: String,
+    pub bones: i64,
+    pub duration_seconds: NumVal,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub frames: i64,
+    pub name: String,
+    pub name_crc: i64,
+    pub name_resolution: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+    pub roots: Vec<AnimRoot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<i64>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RouteRow {
+    pub bytes: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ordinal: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<Vec<i64>>,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GeometrySection {
+    #[serde(default)]
+    pub animations: Vec<AnimationRow>,
+    #[serde(default)]
+    pub collision: Vec<CollisionRow>,
+    #[serde(default)]
+    pub primitives: Vec<PrimitiveRow>,
+    #[serde(default)]
+    pub routes: Vec<RouteRow>,
+    #[serde(default)]
+    pub terrain: Vec<TerrainRow>,
+    #[serde(default)]
+    pub world: Vec<WorldRow>,
+}
+
+pub enum ParsedGeometry {
+    Animations(Vec<AnimationRow>),
+    Collision(Vec<CollisionRow>),
+    Primitives(Vec<PrimitiveRow>),
+    Routes(Vec<RouteRow>),
+    Terrain(Vec<TerrainRow>),
+    World(Vec<WorldRow>),
+}
 
 fn hex_digest(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -48,7 +232,6 @@ pub fn digest_f32s(values: impl IntoIterator<Item = f32>) -> String {
 }
 
 pub type ChunkSlice<'a> = ([u8; 4], &'a [u8]);
-pub type RowMap = BTreeMap<String, PyJson>;
 
 pub fn chunks(buf: &[u8], clipped_tail: bool) -> Result<Vec<ChunkSlice<'_>>, GeometryError> {
     let mut out = Vec::new();
@@ -122,8 +305,8 @@ pub fn floats(buf: &[u8], count: Option<usize>) -> Result<Vec<f32>, GeometryErro
     Ok(out)
 }
 
-fn float_arr(vals: &[f32]) -> PyJson {
-    PyJson::Arr(vals.iter().map(|&v| PyJson::Float(f64::from(v))).collect())
+fn to_f64s(vals: &[f32]) -> Vec<f64> {
+    vals.iter().map(|&v| f64::from(v)).collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -207,7 +390,7 @@ pub fn surface_digest(points: &[[f32; 3]], polys: &[Vec<usize>]) -> String {
     )
 }
 
-pub fn collision(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryError> {
+pub fn parse_collision(buf: &[u8]) -> Result<Vec<CollisionRow>, GeometryError> {
     let Some(info) = child(buf, b"INFO")? else {
         return Err(GeometryError("collision INFO must be 40 bytes".into()));
     };
@@ -272,35 +455,21 @@ pub fn collision(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryEr
     let fan_triangles: usize = polys.iter().map(|p| p.len().saturating_sub(2)).sum();
     let bounds = floats(&info[16..], None)?;
 
-    let mut row = BTreeMap::new();
-    row.insert("name".into(), PyJson::Str(name(child(buf, b"NAME")?)?));
-    row.insert(
-        "node".into(),
-        PyJson::Str(name(Some(child(buf, b"NODE")?.unwrap_or(b"\0")))?),
-    );
-    row.insert("vertices".into(), PyJson::Int(vertices as i64));
-    row.insert("polygons".into(), PyJson::Int(leaves as i64));
-    row.insert("fan_triangles".into(), PyJson::Int(fan_triangles as i64));
-    row.insert("bounds".into(), float_arr(&bounds));
-    row.insert(
-        "positions_sha256".into(),
-        PyJson::Str(digest_f32s(xyz.iter().copied())),
-    );
-    row.insert(
-        "topology_sha256".into(),
-        PyJson::Str(fingerprint(&topology)),
-    );
-    row.insert(
-        "surface_sha256".into(),
-        PyJson::Str(surface_digest(&points, &polys)),
-    );
-    row.insert(
-        "vertex_set_sha256".into(),
-        PyJson::Str(digest_f32s(
-            unique_points.iter().flat_map(|p| [p[0].0, p[1].0, p[2].0]),
-        )),
-    );
-    Ok(vec![row])
+    Ok(vec![CollisionRow {
+        bounds: to_f64s(&bounds),
+        fan_triangles: fan_triangles as i64,
+        file: None,
+        name: name(child(buf, b"NAME")?)?,
+        node: name(Some(child(buf, b"NODE")?.unwrap_or(b"\0")))?,
+        ordinal: None,
+        polygons: leaves as i64,
+        positions_sha256: digest_f32s(xyz.iter().copied()),
+        scope: None,
+        surface_sha256: surface_digest(&points, &polys),
+        topology_sha256: fingerprint(&topology),
+        vertex_set_sha256: digest_f32s(unique_points.iter().flat_map(|p| [p[0].0, p[1].0, p[2].0])),
+        vertices: vertices as i64,
+    }])
 }
 
 #[allow(dead_code)]
@@ -320,7 +489,7 @@ pub fn collision_positions(buf: &[u8]) -> Result<(String, String, Vec<[f32; 3]>)
     ))
 }
 
-pub fn primitives(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryError> {
+pub fn parse_primitives(buf: &[u8]) -> Result<Vec<PrimitiveRow>, GeometryError> {
     let Some(info) = child(buf, b"INFO")? else {
         return Err(GeometryError("missing terminated name".into()));
     };
@@ -331,23 +500,26 @@ pub fn primitives(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryE
     }
     let count = u32::from_le_bytes(info[end..end + 4].try_into().unwrap()) as usize;
     let mut out = Vec::new();
-    let mut pending: Option<BTreeMap<String, PyJson>> = None;
+    let mut pending: Option<PrimitiveRow> = None;
     let mut mask = 0u8;
     for (tag, p) in chunks(buf, false)? {
         if tag == *b"NAME" {
             if pending.is_some() {
                 return Err(GeometryError("unfinished primitive".into()));
             }
-            let mut row = BTreeMap::new();
-            row.insert("name".into(), PyJson::Str(name(Some(p))?));
-            row.insert("model".into(), PyJson::Str(model.clone()));
-            row.insert("parent".into(), PyJson::Str(String::new()));
-            row.insert("mask_own".into(), PyJson::Int(0));
-            row.insert(
-                "transform".into(),
-                float_arr(&[1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0]),
-            );
-            pending = Some(row);
+            pending = Some(PrimitiveRow {
+                dimensions: Vec::new(),
+                file: None,
+                kind: 0,
+                mask: 0,
+                mask_own: 0,
+                model: model.clone(),
+                name: name(Some(p))?,
+                ordinal: None,
+                parent: String::new(),
+                scope: None,
+                transform: vec![1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+            });
         } else if tag == *b"MASK" {
             let Some(row) = pending.as_mut() else {
                 return Err(GeometryError("primitive mask".into()));
@@ -356,17 +528,17 @@ pub fn primitives(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryE
                 return Err(GeometryError("primitive mask".into()));
             }
             mask = p[0];
-            row.insert("mask_own".into(), PyJson::Int(1));
+            row.mask_own = 1;
         } else if tag == *b"PRNT" {
             if let Some(row) = pending.as_mut() {
-                row.insert("parent".into(), PyJson::Str(name(Some(p))?));
+                row.parent = name(Some(p))?;
             }
         } else if tag == *b"XFRM" {
             if let Some(row) = pending.as_mut() {
                 if p.len() != 48 {
                     return Err(GeometryError("primitive transform".into()));
                 }
-                row.insert("transform".into(), float_arr(&floats(p, None)?));
+                row.transform = to_f64s(&floats(p, None)?);
             }
         } else if tag == *b"DATA" {
             let Some(mut row) = pending.take() else {
@@ -377,9 +549,9 @@ pub fn primitives(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryE
             }
             let kind = u32::from_le_bytes(p[0..4].try_into().unwrap());
             let dims = floats(&p[4..], None)?;
-            row.insert("kind".into(), PyJson::Int(i64::from(kind)));
-            row.insert("dimensions".into(), float_arr(&dims));
-            row.insert("mask".into(), PyJson::Int(i64::from(mask)));
+            row.kind = i64::from(kind);
+            row.dimensions = to_f64s(&dims);
+            row.mask = i64::from(mask);
             out.push(row);
         }
     }
@@ -389,7 +561,7 @@ pub fn primitives(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryE
     Ok(out)
 }
 
-pub fn world(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryError> {
+pub fn parse_world(buf: &[u8]) -> Result<Vec<WorldRow>, GeometryError> {
     let world_name = name(child(buf, b"NAME")?)?;
     let mut out = Vec::new();
     for (tag, rec) in chunks(buf, false)? {
@@ -413,40 +585,37 @@ pub fn world(buf: &[u8]) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryError>
                 }
                 let key = u32::from_le_bytes(pv[0..4].try_into().unwrap());
                 let nul = pv[4..].iter().position(|&b| b == 0).unwrap();
-                props.push(PyJson::Arr(vec![
-                    PyJson::Int(i64::from(key)),
-                    PyJson::Str(fingerprint(&pv[4..4 + nul])),
-                ]));
+                props.push((i64::from(key), fingerprint(&pv[4..4 + nul])));
             }
         }
-        let mut row = BTreeMap::new();
-        row.insert("world".into(), PyJson::Str(world_name.clone()));
-        row.insert(
-            "kind".into(),
-            PyJson::Str(std::str::from_utf8(&tag).unwrap().to_string()),
-        );
-        row.insert(
-            "name".into(),
-            PyJson::Str(name(Some(child(info, b"NAME")?.unwrap_or(b"\0")))?),
-        );
-        row.insert(
-            "class".into(),
-            PyJson::Str(name(Some(child(info, b"TYPE")?.unwrap_or(b"\0")))?),
-        );
-        row.insert("transform".into(), float_arr(&floats(xfrm, None)?));
-        row.insert("properties".into(), PyJson::Arr(props));
-        if let Some(size) = child(info, b"SIZE")? {
-            row.insert("size".into(), float_arr(&floats(size, Some(3))?));
-        }
-        if tag == *b"BARR" {
+        let size = match child(info, b"SIZE")? {
+            Some(s) => Some(to_f64s(&floats(s, Some(3))?)),
+            None => None,
+        };
+        let flags = if tag == *b"BARR" {
             let flag = child(info, b"FLAG")?.unwrap_or(&[0; 4]);
             if flag.len() < 4 {
                 return Err(GeometryError("short BARR FLAG".into()));
             }
-            let flags = u32::from_le_bytes(flag[0..4].try_into().unwrap());
-            row.insert("flags".into(), PyJson::Int(i64::from(flags)));
-        }
-        out.push(row);
+            Some(i64::from(u32::from_le_bytes(
+                flag[0..4].try_into().unwrap(),
+            )))
+        } else {
+            None
+        };
+        out.push(WorldRow {
+            class: name(Some(child(info, b"TYPE")?.unwrap_or(b"\0")))?,
+            file: None,
+            flags,
+            kind: std::str::from_utf8(&tag).unwrap().to_string(),
+            name: name(Some(child(info, b"NAME")?.unwrap_or(b"\0")))?,
+            ordinal: None,
+            properties: props,
+            scope: None,
+            size,
+            transform: to_f64s(&floats(xfrm, None)?),
+            world: world_name.clone(),
+        });
     }
     Ok(out)
 }
@@ -477,18 +646,28 @@ pub fn rle(buf: &[u8], expected: usize) -> Result<Vec<u8>, GeometryError> {
     Ok(out)
 }
 
-pub fn terrain(
-    buf: &[u8],
-    retain_samples: bool,
-) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryError> {
+pub fn parse_terrain(buf: &[u8], retain_samples: bool) -> Result<Vec<TerrainRow>, GeometryError> {
     let title = name(child(buf, b"NAME")?)?;
     let info = child(buf, b"INFO")?;
     let hgt = child(buf, b"HGT8")?;
     if info.is_none() && hgt.is_none() {
-        let mut row = BTreeMap::new();
-        row.insert("name".into(), PyJson::Str(title));
-        row.insert("heightfield".into(), PyJson::Int(0));
-        return Ok(vec![row]);
+        return Ok(vec![TerrainRow {
+            samples_data: None,
+            cutters: None,
+            cutters_sha256: None,
+            file: None,
+            grid_size: None,
+            grid_unit: None,
+            height_scale: None,
+            heightfield: 0,
+            heights_sha256: None,
+            max_height: None,
+            min_height: None,
+            name: title,
+            ordinal: None,
+            samples: None,
+            scope: None,
+        }]);
     }
     let (Some(info), Some(hgt)) = (info, hgt) else {
         return Err(GeometryError("unsupported terrain height layout".into()));
@@ -552,28 +731,23 @@ pub fn terrain(
     }
     let min_h = ys.iter().copied().fold(f32::INFINITY, f32::min);
     let max_h = ys.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    let mut row = BTreeMap::new();
-    row.insert("name".into(), PyJson::Str(title));
-    row.insert("heightfield".into(), PyJson::Int(1));
-    row.insert("grid_size".into(), PyJson::Int(n as i64));
-    row.insert("grid_unit".into(), PyJson::Float(f64::from(unit)));
-    row.insert("height_scale".into(), PyJson::Float(f64::from(scale)));
-    row.insert("samples".into(), PyJson::Int((n * n) as i64));
-    row.insert("min_height".into(), PyJson::Float(f64::from(min_h)));
-    row.insert("max_height".into(), PyJson::Float(f64::from(max_h)));
-    row.insert(
-        "heights_sha256".into(),
-        PyJson::Str(digest_f32s(ys.iter().copied())),
-    );
-    row.insert("cutters".into(), PyJson::Int(cut_count as i64));
-    row.insert(
-        "cutters_sha256".into(),
-        PyJson::Str(digest_f32s(cutter_values.iter().copied())),
-    );
-    if retain_samples {
-        row.insert("_samples".into(), float_arr(&ys));
-    }
-    Ok(vec![row])
+    Ok(vec![TerrainRow {
+        samples_data: retain_samples.then(|| to_f64s(&ys)),
+        cutters: Some(cut_count as i64),
+        cutters_sha256: Some(digest_f32s(cutter_values.iter().copied())),
+        file: None,
+        grid_size: Some(n as i64),
+        grid_unit: Some(f64::from(unit)),
+        height_scale: Some(f64::from(scale)),
+        heightfield: 1,
+        heights_sha256: Some(digest_f32s(ys.iter().copied())),
+        max_height: Some(f64::from(max_h)),
+        min_height: Some(f64::from(min_h)),
+        name: title,
+        ordinal: None,
+        samples: Some((n * n) as i64),
+        scope: None,
+    }])
 }
 
 pub fn crc32_lower(s: &str) -> u32 {
@@ -717,7 +891,7 @@ pub fn animation_registry_digest() -> String {
     fingerprint(names.join("\n").as_bytes())
 }
 
-pub fn animations(buf: &[u8], game: &str) -> Result<Vec<BTreeMap<String, PyJson>>, GeometryError> {
+pub fn parse_animations(buf: &[u8], game: &str) -> Result<Vec<AnimationRow>, GeometryError> {
     let bank = name(child(buf, b"NAME")?)?;
     let Some(data) = child(buf, b"BIN_")? else {
         return Err(GeometryError("unsupported animation bank header".into()));
@@ -808,46 +982,38 @@ pub fn animations(buf: &[u8], game: &str) -> Result<Vec<BTreeMap<String, PyJson>
             } else {
                 [0.0, 0.0, 0.0]
             };
-            let mut root_obj = BTreeMap::new();
-            root_obj.insert("name".into(), PyJson::Str(rname.to_string()));
-            root_obj.insert("crc".into(), PyJson::Int(i64::from(bone)));
-            root_obj.insert("delta".into(), float_arr(&delta));
-            root_obj.insert("samples".into(), PyJson::Int(frames as i64));
-            root_obj.insert(
-                "translations_sha256".into(),
-                PyJson::Str(digest_f32s(
-                    positions.iter().flat_map(|p| [p[0], p[1], p[2]]),
-                )),
-            );
-            roots.push(PyJson::Obj(root_obj));
+            roots.push(AnimRoot {
+                crc: i64::from(bone),
+                delta: to_f64s(&delta),
+                name: rname.to_string(),
+                samples: frames as i64,
+                translations_sha256: digest_f32s(positions.iter().flat_map(|p| [p[0], p[1], p[2]])),
+            });
         }
         let resolved = known.get(&crc);
-        let duration = if frames == 0 {
-            PyJson::Int(0)
+        let duration_seconds = if frames == 0 {
+            NumVal::Int(0)
         } else {
             let num = frames as i64 - i64::from(game == "bf2");
-            PyJson::Float(num as f64 / 30.0)
+            NumVal::Float(num as f64 / 30.0)
         };
-        let mut row = BTreeMap::new();
-        row.insert("bank".into(), PyJson::Str(bank.clone()));
-        row.insert("name_crc".into(), PyJson::Int(i64::from(crc)));
-        row.insert(
-            "name".into(),
-            PyJson::Str(resolved.cloned().unwrap_or_else(|| "NM".into())),
-        );
-        row.insert(
-            "name_resolution".into(),
-            PyJson::Str(if resolved.is_some() {
+        out.push(AnimationRow {
+            bank: bank.clone(),
+            bones: bones as i64,
+            duration_seconds,
+            file: None,
+            frames: frames as i64,
+            name: resolved.cloned().unwrap_or_else(|| "NM".into()),
+            name_crc: i64::from(crc),
+            name_resolution: if resolved.is_some() {
                 "source_crc_match".into()
             } else {
                 "NM".into()
-            }),
-        );
-        row.insert("frames".into(), PyJson::Int(frames as i64));
-        row.insert("bones".into(), PyJson::Int(bones as i64));
-        row.insert("duration_seconds".into(), duration);
-        row.insert("roots".into(), PyJson::Arr(roots));
-        out.push(row);
+            },
+            ordinal: None,
+            roots,
+            scope: None,
+        });
         first += bones;
     }
     if first != tracks {
@@ -856,29 +1022,35 @@ pub fn animations(buf: &[u8], game: &str) -> Result<Vec<BTreeMap<String, PyJson>
     Ok(out)
 }
 
-pub fn route(tag: &[u8; 4], buf: &[u8]) -> Vec<BTreeMap<String, PyJson>> {
-    let mut row = BTreeMap::new();
-    row.insert(
-        "name".into(),
-        PyJson::Str(std::str::from_utf8(tag).unwrap().to_string()),
-    );
-    row.insert("bytes".into(), PyJson::Int(buf.len() as i64));
-    row.insert("sha256".into(), PyJson::Str(fingerprint(buf)));
-    vec![row]
+pub fn parse_route(tag: &[u8; 4], buf: &[u8]) -> Vec<RouteRow> {
+    vec![RouteRow {
+        bytes: buf.len() as i64,
+        file: None,
+        name: std::str::from_utf8(tag).unwrap().to_string(),
+        ordinal: None,
+        scope: None,
+        sha256: fingerprint(buf),
+    }]
 }
 
 pub fn parse_resource(
     tag: &[u8; 4],
     payload: &[u8],
     game: &str,
-) -> Result<Option<(&'static str, Vec<RowMap>)>, GeometryError> {
+) -> Result<Option<ParsedGeometry>, GeometryError> {
     match tag {
-        b"zaa_" => Ok(Some(("animations", animations(payload, game)?))),
-        b"plan" | b"plnp" | b"path" | b"PATH" => Ok(Some(("routes", route(tag, payload)))),
-        b"coll" => Ok(Some(("collision", collision(payload)?))),
-        b"prim" => Ok(Some(("primitives", primitives(payload)?))),
-        b"wrld" => Ok(Some(("world", world(payload)?))),
-        b"tern" => Ok(Some(("terrain", terrain(payload, false)?))),
+        b"zaa_" => Ok(Some(ParsedGeometry::Animations(parse_animations(
+            payload, game,
+        )?))),
+        b"plan" | b"plnp" | b"path" | b"PATH" => {
+            Ok(Some(ParsedGeometry::Routes(parse_route(tag, payload))))
+        }
+        b"coll" => Ok(Some(ParsedGeometry::Collision(parse_collision(payload)?))),
+        b"prim" => Ok(Some(ParsedGeometry::Primitives(parse_primitives(payload)?))),
+        b"wrld" => Ok(Some(ParsedGeometry::World(parse_world(payload)?))),
+        b"tern" => Ok(Some(ParsedGeometry::Terrain(parse_terrain(
+            payload, false,
+        )?))),
         _ => Ok(None),
     }
 }

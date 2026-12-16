@@ -1,17 +1,17 @@
-//! Ports of scripts/tests/test_render_contact_check.py, one test per Python case.
-//! Python patched a stub scene; these write the same one-wall bake per side and
-//! change the loaded Scene (or its files) where Python changed the stub. Python's
-//! stub answered an identical collision identity for both sides, so a collision
-//! edit is made on both sides here.
+//! Contact proxy, group bounds, and absolute active-contact receipt tests.
 
+use crate::alignment::collision_cli::certificate_problems;
 use crate::alignment::contact::{
-    absolute_contact, analytic_proxy, contact_problems, layer_bodies, proxy_surface, ContactSurface,
+    absolute_contact, analytic_proxy, axis_frame, contact_problems, layer_bodies, proxy_surface,
+    ContactSurface,
 };
-use crate::alignment::port_fixtures::{ktx, ktx_default, pj, to_ron, TempDir};
-use crate::alignment::scene::{clear_surface_cache, parse_transform, Scene};
-use crate::alignment::scene_tests::{cglb, edit_glb, V3};
+use crate::alignment::port_fixtures::{
+    cglb, edit_glb, ktx, ktx_default, remove_key_val, to_ron_val, val, TempDir, V3,
+};
+use crate::alignment::query_frame::Transform3;
+use crate::alignment::scene::{clear_surface_cache, parse_transform_val, Scene};
 use crate::alignment::surface::placed;
-use crate::version::py_json::PyJson;
+use crate::json::{self, value::Value, Style};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -22,7 +22,6 @@ fn flat(y: f64) -> [V3; 3] {
     FLAT.map(|p| [p[0], y, p[2]])
 }
 
-/// ContactTests.setUp: ModelDependencyTests.setUp plus one placed wall per side.
 pub(crate) struct Ct {
     _tmp: TempDir,
     pub roots: [PathBuf; 2],
@@ -32,7 +31,7 @@ pub(crate) struct Ct {
 
 fn write_side(root: &Path, raw: &str) {
     let folder = root.join("map");
-    let doc = pj(
+    let doc = val(
         r#"{"source_game":"bf1","models":["m"],"textures":["noicon"],
         "classes":[{"name":"wall","base":"prop","geometry":"g","collision":[]}],
         "geometries":[{"name":"g","model":"m"}],
@@ -40,7 +39,7 @@ fn write_side(root: &Path, raw: &str) {
         "instances":[{"name":"wall","class":"wall","rotation":[[1,0,0],[0,1,0],[0,0,1]],"translation":[0,0,0]}],
         "paths":[],"layers":[]}"#,
     );
-    fs::write(folder.join("manifest.ron"), to_ron(&doc)).unwrap();
+    fs::write(folder.join("manifest.ron"), to_ron_val(&doc)).unwrap();
     fs::write(folder.join("classes.ron"), raw).unwrap();
 }
 
@@ -68,7 +67,6 @@ impl Ct {
             .unwrap();
             write_side(root, RAW);
         }
-        // Reference has an authored gap of five metres. Source exactly fits C.
         cglb(
             &roots[0].join("map/models/m.glb"),
             &flat(5.),
@@ -94,29 +92,29 @@ impl Ct {
         self.roots[side].join("map/collision/c.glb")
     }
 
-    pub fn contact(&mut self) -> PyJson {
+    pub fn contact(&mut self) -> Value {
         let path = self.model(1);
-        absolute_contact(&mut self.a, &mut self.b, ID, &[path], 0.01, 10000)
+        absolute_contact(&mut self.a, &mut self.b, ID, &[path], 0.01, 10000).to_value()
     }
 
-    fn set_prims(scene: &mut Scene, glb: Option<&str>, prims: PyJson) {
+    fn set_prims(scene: &mut Scene, glb: Option<&str>, prims: Value) {
         let entry = &mut scene.collisions.get_mut("g").unwrap().1;
         if glb.is_none() {
-            entry.set("glb", PyJson::Null);
+            entry.set("glb", Value::Null);
         }
         entry.set("prims", prims);
     }
 
     fn rotate(scene: &mut Scene, id: (usize, usize), rotation: &str) {
         let mut inst = scene.get_instance(id).unwrap().clone();
-        inst.set("rotation", pj(rotation));
+        inst.set("rotation", val(rotation));
         scene.set_instance(id, inst);
     }
 }
 
-fn status(row: &PyJson) -> String {
+fn status(row: &Value) -> String {
     row.get("status")
-        .and_then(PyJson::as_str)
+        .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string()
 }
@@ -132,48 +130,57 @@ fn write_triangles(path: &Path, vertices: &[V3]) {
     cglb(path, vertices, &indices, None);
 }
 
-// test_collision_fit_can_pass_even_when_reference_art_is_five_metres_away
 #[test]
-fn collision_fit_can_pass_even_when_reference_art_is_five_metres_away() {
+fn collision_fit_and_gap_basics() {
     let mut t = Ct::new();
     let receipt = t.contact();
     assert_eq!(
         status(&receipt),
         "pass",
         "{}",
-        receipt.dumps_default().unwrap()
+        json::to_string(&receipt, Style::line()).unwrap()
     );
     assert_eq!(contact_problems(&receipt, 0.01), Vec::<String>::new());
+    assert_eq!(certificate_problems(&receipt, 0.01), Vec::<String>::new());
     let upper = receipt
         .get("residual_increase_certified_upper_m")
-        .and_then(PyJson::as_f64)
+        .and_then(Value::as_f64)
         .unwrap();
     assert!(upper <= 0.01);
-}
 
-// test_source_with_real_gap_cannot_pass_absolute_contact
-#[test]
-fn source_with_real_gap_cannot_pass_absolute_contact() {
     let mut t = Ct::new();
     cglb(&t.model(1), &flat(2.), &[0, 1, 2], None);
     assert_eq!(status(&t.contact()), "unmeasured");
 }
 
-// test_vehicle_mask_body_is_retained_but_not_in_actual_world_contact_union
+#[test]
+fn analytic_proxies_and_axis_frame() {
+    assert!(axis_frame(&Transform3 {
+        rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        translation: [0.0, 0.0, 0.0],
+    }));
+    let (box_tris, box_err) = analytic_proxy("box", [1.0, 1.0, 1.0], 0.001).unwrap();
+    assert_eq!(box_tris.len(), 12);
+    assert_eq!(box_err, 0.0);
+    let (cyl_tris, cyl_err) = analytic_proxy("cylinder", [1.0, 2.0, 1.0], 0.001).unwrap();
+    assert!(!cyl_tris.is_empty() && cyl_err <= 0.001);
+    let (sph_tris, sph_err) = analytic_proxy("sphere", [1.0, 1.0, 1.0], 0.01).unwrap();
+    assert!(!sph_tris.is_empty() && sph_err <= 0.01);
+}
+
 #[test]
 fn vehicle_mask_body_is_retained_but_not_in_actual_world_contact_union() {
     let mut t = Ct::new();
-    let prim = pj(r#"[{"name":"vehicle","kind":"box","mask":2,"dims":[3,1,3],
+    let prim = val(r#"[{"name":"vehicle","kind":"box","mask":2,"dims":[3,1,3],
         "rotation":[[1,0,0],[0,1,0],[0,0,1]],"translation":[0,10,0]}]"#);
     for scene in [&mut t.a, &mut t.b] {
         Ct::set_prims(scene, Some("collision/c.glb"), prim.clone());
     }
     let surface = ContactSurface::build(&t.a, ID, true).unwrap();
-    assert_eq!(
-        surface.catalog.last().unwrap().get("runtime_built"),
-        Some(&PyJson::Bool(false))
-    );
+    assert!(!surface.catalog.last().unwrap().runtime_built());
     assert_eq!(surface.catalog.len(), 2);
+    assert!(!surface.patches.is_empty());
+    assert!(surface.mesh.is_some());
     cglb(
         &t.model(1),
         &[[-3., 11., -3.], [3., 11., -3.], [-3., 11., 3.]],
@@ -183,20 +190,15 @@ fn vehicle_mask_body_is_retained_but_not_in_actual_world_contact_union() {
     assert_eq!(status(&t.contact()), "unmeasured");
 }
 
-// test_opaque_missing_binding_cannot_supply_absolute_contact
 #[test]
-fn opaque_missing_binding_cannot_supply_absolute_contact() {
+fn missing_binding_and_partial_alpha_fail_closed() {
     let mut t = Ct::new();
     edit_glb(&t.model(1), |doc| {
         doc["materials"][0]["name"] = serde_json::json!("noicon")
     });
-    t.b.doc.set("textures", pj("[]"));
+    t.b.doc.set("textures", val("[]"));
     assert_eq!(status(&t.contact()), "unmeasured");
-}
 
-// test_partial_alpha_cannot_supply_guaranteed_contact_coverage
-#[test]
-fn partial_alpha_cannot_supply_guaranteed_contact_coverage() {
     let mut t = Ct::new();
     edit_glb(&t.model(1), |doc| {
         doc["materials"][0]["name"] = serde_json::json!("noicon");
@@ -210,25 +212,21 @@ fn partial_alpha_cannot_supply_guaranteed_contact_coverage() {
     assert_eq!(status(&t.contact()), "unmeasured");
 }
 
-// test_camera_fading_lifetime_or_unproved_query_frame_fail_closed
 #[test]
 fn camera_fading_lifetime_or_unproved_query_frame_fail_closed() {
     let mut t = Ct::new();
     Ct::rotate(&mut t.b, ID, "[[10,0,-6],[0,1,0],[6,0,10]]");
     assert_eq!(status(&t.contact()), "unmeasured");
     Ct::rotate(&mut t.b, ID, "[[1,0,0],[0,1,0],[0,0,1]]");
-    // Python stubbed borrow_lifetime as ineligible; here the raw class is absent.
     write_side(&t.roots[1], r#"[(name: "other", base: "prop", props: [])]"#);
     t.b = Scene::load(&t.roots[1], "map", false).unwrap();
-    assert_eq!(
-        t.b.borrow_lifetime(&t.b.get_instance(ID).unwrap().clone())
-            .get("eligible"),
-        Some(&PyJson::Bool(false))
+    assert!(
+        !t.b.borrow_lifetime_typed(&t.b.get_instance(ID).unwrap().clone())
+            .eligible
     );
     assert_eq!(status(&t.contact()), "unmeasured");
 }
 
-// test_nontrivial_rigid_placement_can_be_proved_with_interval_query_frames
 #[test]
 fn nontrivial_rigid_placement_can_be_proved_with_interval_query_frames() {
     let mut t = Ct::new();
@@ -236,11 +234,15 @@ fn nontrivial_rigid_placement_can_be_proved_with_interval_query_frames() {
         Ct::rotate(scene, ID, "[[0.8,0,-0.6],[0,1,0],[0.6,0,0.8]]");
     }
     let row = t.contact();
-    assert_eq!(status(&row), "pass", "{}", row.dumps_default().unwrap());
+    assert_eq!(
+        status(&row),
+        "pass",
+        "{}",
+        json::to_string(&row, Style::line()).unwrap()
+    );
     assert_eq!(contact_problems(&row, 0.01), Vec::<String>::new());
 }
 
-// test_source_contact_policy_allows_a_small_exact_contact_model
 #[test]
 fn source_contact_policy_allows_a_small_exact_contact_model() {
     let mut t = Ct::new();
@@ -254,17 +256,16 @@ fn source_contact_policy_allows_a_small_exact_contact_model() {
     assert_eq!(status(&t.contact()), "pass");
 }
 
-// test_complete_rotated_cylinder_proxy_can_certify_opaque_donor_art
 #[test]
 fn complete_rotated_cylinder_proxy_can_certify_opaque_donor_art() {
     let mut t = Ct::new();
-    let prim = pj(
+    let prim = val(
         r#"{"name":"pipe","kind":"cylinder","mask":17,"dims":[1.0,6.0,0.0],
         "rotation":[[0.8,0,-0.6],[0,1,0],[0.6,0,0.8]],"translation":[0,0,0]}"#,
     );
-    let frame = parse_transform(&prim).unwrap();
+    let frame = parse_transform_val(&prim).unwrap();
     for scene in [&mut t.a, &mut t.b] {
-        Ct::set_prims(scene, None, PyJson::Arr(vec![prim.clone()]));
+        Ct::set_prims(scene, None, Value::Arr(vec![prim.clone()]));
     }
     let (triangles, _error) = analytic_proxy("cylinder", [1.0, 6.0, 0.0], 0.00144).unwrap();
     let vertices: Vec<V3> = triangles
@@ -275,20 +276,24 @@ fn complete_rotated_cylinder_proxy_can_certify_opaque_donor_art() {
     write_triangles(&t.model(1), &vertices);
     contact_surface_extras(&t.model(1));
     let row = t.contact();
-    assert_eq!(status(&row), "pass", "{}", row.dumps_default().unwrap());
+    assert_eq!(
+        status(&row),
+        "pass",
+        "{}",
+        json::to_string(&row, Style::line()).unwrap()
+    );
     assert_eq!(contact_problems(&row, 0.01), Vec::<String>::new());
     let error = row
         .get("analytic_proxy_error_m")
-        .and_then(PyJson::as_f64)
+        .and_then(Value::as_f64)
         .unwrap();
     assert!(error > 0.0 && error < 0.001, "{error}");
 }
 
-// test_ordnance_only_cage_cannot_supply_player_contact_coverage
 #[test]
 fn ordnance_only_cage_cannot_supply_player_contact_coverage() {
     let mut t = Ct::new();
-    let prim = pj(
+    let prim = val(
         r#"[{"name":"bolt_only","kind":"box","mask":16.0,"dims":[3.0,1.0,3.0],
         "rotation":[[1,0,0],[0,1,0],[0,0,1]],"translation":[0.0,10.0,0.0]}]"#,
     );
@@ -301,21 +306,20 @@ fn ordnance_only_cage_cannot_supply_player_contact_coverage() {
     assert_eq!(status(&t.contact()), "unmeasured");
 }
 
-// test_every_matching_placement_contributes_to_the_worst_budget
 #[test]
 fn every_matching_placement_contributes_to_the_worst_budget() {
     let mut t = Ct::new();
     for scene in [&mut t.a, &mut t.b] {
         let mut inst = scene.get_instance(ID).unwrap().clone();
-        inst.set("name", PyJson::Str("far_instance".into()));
-        inst.set("translation", pj("[200000.0,0.0,0.0]"));
+        inst.set("name", Value::Str("far_instance".into()));
+        inst.set("translation", val("[200000.0,0.0,0.0]"));
         scene.set_instance((1, 0), inst);
     }
     let row = t.contact();
     assert_eq!(status(&row), "unmeasured");
     let reason = row
         .get("reason")
-        .and_then(PyJson::as_str)
+        .and_then(Value::as_str)
         .unwrap_or_default();
     assert!(
         reason.contains("consume absolute contact budget"),
@@ -323,7 +327,6 @@ fn every_matching_placement_contributes_to_the_worst_budget() {
     );
 }
 
-// test_a_new_model_file_invalidates_a_cached_contact_certificate
 #[test]
 fn a_new_model_file_invalidates_a_cached_contact_certificate() {
     let mut t = Ct::new();
@@ -332,7 +335,6 @@ fn a_new_model_file_invalidates_a_cached_contact_certificate() {
     assert_eq!(status(&t.contact()), "unmeasured");
 }
 
-// test_layer_order_and_case_match_actual_runtime
 #[test]
 fn layer_order_and_case_match_actual_runtime() {
     let bodies: Vec<(String, u8)> = [("collisionmesh", 0), ("a", 0), ("b", 2)]
@@ -367,65 +369,53 @@ fn layer_order_and_case_match_actual_runtime() {
     );
 }
 
-// test_receipt_cannot_omit_catalog_or_numeric_guard
 #[test]
 fn receipt_cannot_omit_catalog_or_numeric_guard() {
     let mut t = Ct::new();
     let mut row = t.contact();
-    row.set("body_catalog", pj("[]"));
+    row.set("body_catalog", val("[]"));
     assert!(!contact_problems(&row, 0.01).is_empty());
     let mut row = t.contact();
-    crate::alignment::port_fixtures::remove_key(&mut row, "numeric_guard_m");
+    remove_key_val(&mut row, "numeric_guard_m");
     assert!(!contact_problems(&row, 0.01).is_empty());
 }
 
-// Python's group scan skipped only KeyError: any placement with an unresolved
-// class fails the contact proof instead of being left out of the group.
 #[test]
-fn unresolved_class_elsewhere_fails_the_contact_group() {
+fn contact_group_class_validation_rules() {
+    // Unresolved class elsewhere fails the contact group.
     let mut t = Ct::new();
     for scene in [&mut t.a, &mut t.b] {
         let mut inst = scene.get_instance(ID).unwrap().clone();
-        inst.set("class", PyJson::Str("missing_class".into()));
+        inst.set("class", Value::Str("missing_class".into()));
         scene.set_instance((0, 1), inst);
     }
     let row = t.contact();
     assert_eq!(status(&row), "unmeasured");
-    let reason = row
-        .get("reason")
-        .and_then(PyJson::as_str)
-        .unwrap_or_default();
-    assert_eq!(reason, "unresolved placed class missing_class");
-}
+    assert_eq!(
+        row.get("reason").and_then(Value::as_str).unwrap_or_default(),
+        "unresolved placed class missing_class"
+    );
 
-// A placement with no class key was a KeyError in Python: it is skipped
-// and the contact group still passes.
-#[test]
-fn placement_without_class_key_is_skipped_by_the_contact_group() {
+    // Placement without class key is skipped by the contact group.
     let mut t = Ct::new();
     for scene in [&mut t.a, &mut t.b] {
         let mut inst = scene.get_instance(ID).unwrap().clone();
-        crate::alignment::port_fixtures::remove_key(&mut inst, "class");
+        remove_key_val(&mut inst, "class");
         scene.set_instance((0, 1), inst);
     }
     assert_eq!(status(&t.contact()), "pass");
-}
 
-// A class that is present but not a string crashed Python; it must fail
-// the contact proof, not be skipped.
-#[test]
-fn non_string_class_elsewhere_fails_the_contact_group() {
+    // Non-string class elsewhere fails the contact group.
     let mut t = Ct::new();
     for scene in [&mut t.a, &mut t.b] {
         let mut inst = scene.get_instance(ID).unwrap().clone();
-        inst.set("class", PyJson::Int(7));
+        inst.set("class", Value::Int(7));
         scene.set_instance((0, 1), inst);
     }
     let row = t.contact();
     assert_eq!(status(&row), "unmeasured");
-    let reason = row
-        .get("reason")
-        .and_then(PyJson::as_str)
-        .unwrap_or_default();
-    assert_eq!(reason, "instance class is not a string");
+    assert_eq!(
+        row.get("reason").and_then(Value::as_str).unwrap_or_default(),
+        "instance class is not a string"
+    );
 }

@@ -89,7 +89,7 @@ pub fn exit_code(st: &std::process::ExitStatus) -> i32 {
 
 impl Exec for RealExec {
     fn sh(&mut self, cmd: &str, cwd: &Path, env: &Env, out_file: &Path, lock: Lock) -> Result<i32> {
-        let q = super::json::quote;
+        let q = crate::json::quote;
         let line = match lock {
             // gpu.lock is taken SHARED, after ci.lock, so the two locks keep one order.
             Lock::Gpu => format!(

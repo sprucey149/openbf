@@ -11,7 +11,7 @@
 //!
 //! Only public keys are read or printed. Nothing here touches a secret key.
 
-use crate::util::{py_repr, py_splitlines, repo_root, usage, Args};
+use crate::util::{quote_repr, repo_root, usage, Args};
 use anyhow::{bail, Result};
 use regex::Regex;
 use std::path::{Path, PathBuf};
@@ -40,8 +40,8 @@ pub fn parse_pubkeys(text: &str) -> Result<Vec<String>> {
     let Some(m) = LIST.captures(text) else {
         bail!("EMBEDDED_SIGNING_PUBKEYS not found in verify.rs");
     };
-    let body: Vec<&str> = py_splitlines(&m[1])
-        .into_iter()
+    let body: Vec<&str> = m[1]
+        .lines()
         .map(|line| line.split("//").next().unwrap_or(""))
         .collect();
     let body = body.join("\n");
@@ -99,12 +99,12 @@ pub(crate) fn b64decode(s: &str) -> Option<Vec<u8>> {
 /// The minisign key ID (upper-case hex, as minisign prints it).
 pub fn key_id(pubkey: &str) -> Result<String> {
     let Some(raw) = b64decode(pubkey) else {
-        bail!("embedded key is not base64: {}", py_repr(pubkey));
+        bail!("embedded key is not base64: {}", quote_repr(pubkey));
     };
     if raw.len() != 42 || &raw[..2] != b"Ed" {
         bail!(
             "embedded key is not a minisign Ed25519 public key: {}",
-            py_repr(pubkey)
+            quote_repr(pubkey)
         );
     }
     Ok(raw[2..10]

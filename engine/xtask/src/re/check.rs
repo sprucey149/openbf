@@ -948,7 +948,7 @@ fn fmt_py_f64_repr(v: f64) -> String {
 
 /// Python repr() of bytes decoded as latin-1: quote choice as Python, and
 /// the non-printable latin-1 chars (C0, DEL, C1, NBSP, soft hyphen) as hex.
-fn py_latin1_repr(bytes: &[u8]) -> String {
+fn latin1_repr(bytes: &[u8]) -> String {
     let quote = if bytes.contains(&b'\'') && !bytes.contains(&b'"') {
         '"'
     } else {
@@ -994,7 +994,7 @@ pub fn cmd_word<W: Write>(
         let start = off.min(data.len());
         let slice = &data[start..data.len().min(off + 256)];
         let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-        writeln!(out, "   string: {}", py_latin1_repr(&slice[..end]))?;
+        writeln!(out, "   string: {}", latin1_repr(&slice[..end]))?;
         return Ok(());
     }
     for k in 0..n {

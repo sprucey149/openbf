@@ -2,10 +2,12 @@
 //! `cargo xtask fidelity sweep-seeds --botq` run compared with the
 //! gates.toml [fidelity] baselines (port of the gates.py fidelity half).
 
-use super::json::{quote, J};
 use super::toml::Tv;
-use crate::fidelity::{bot_quality, loop_spells, py_float, py_sum, sweep_seeds};
+use crate::fidelity::{bot_quality, loop_spells, sweep_seeds};
+use crate::json::num::{float_repr, fsum};
+use crate::json::{quote, Value};
 use anyhow::{bail, Context, Result};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
@@ -55,49 +57,67 @@ pub struct FidRes {
     pub checked: usize,
 }
 
-fn num_j(v: f64, int: bool) -> J {
-    if int && v.fract() == 0.0 && v.abs() < 9e15 {
-        J::Int(v as i64)
-    } else {
-        J::Float(v)
+#[derive(Clone, Debug)]
+pub enum FidNum {
+    Int(i64),
+    Float(f64),
+}
+
+impl Serialize for FidNum {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            FidNum::Int(i) => s.serialize_i64(*i),
+            FidNum::Float(f) => crate::json::write::f64(f, s),
+        }
     }
 }
 
-/// {metric: {"agg", "maps"}} as JSON.
-pub fn values_json(vals: &FidValues) -> J {
-    J::Obj(
-        vals.iter()
-            .map(|(m, r)| {
-                let maps = J::Obj(
-                    r.maps
-                        .iter()
-                        .map(|(k, v)| (k.clone(), num_j(*v, r.int)))
-                        .collect(),
-                );
-                let agg = r.agg.map(|a| num_j(a, r.int)).unwrap_or(J::Null);
-                (m.clone(), J::Obj(vec![("maps".into(), maps), ("agg".into(), agg)]))
-            })
-            .collect(),
-    )
+#[derive(Clone, Debug, Serialize)]
+pub struct MetricJson {
+    pub agg: Option<FidNum>,
+    pub maps: BTreeMap<String, FidNum>,
+}
+
+fn num_val(v: f64, int: bool) -> FidNum {
+    if int && v.fract() == 0.0 && v.abs() < 9e15 {
+        FidNum::Int(v as i64)
+    } else {
+        FidNum::Float(v)
+    }
+}
+
+/// {metric: {"agg", "maps"}} as typed JSON (keys sorted for Style::sorted).
+pub fn values_json(vals: &FidValues) -> BTreeMap<String, MetricJson> {
+    vals.iter()
+        .map(|(m, r)| {
+            let maps = r
+                .maps
+                .iter()
+                .map(|(k, v)| (k.clone(), num_val(*v, r.int)))
+                .collect();
+            let agg = r.agg.map(|a| num_val(a, r.int));
+            (m.clone(), MetricJson { agg, maps })
+        })
+        .collect()
 }
 
 /// The inverse of values_json (a missing or non-number value is left out).
-pub fn values_from_json(v: &serde_json::Value) -> FidValues {
+pub fn values_from_json(v: &Value) -> FidValues {
     let mut out = FidValues::new();
-    let Some(obj) = v.as_object() else {
+    let Some(obj) = v.as_obj() else {
         return out;
     };
     for (m, rec) in obj {
         let mut metric = Metric::default();
-        if let Some(maps) = rec.get("maps").and_then(|x| x.as_object()) {
+        if let Some(maps) = rec.get("maps").and_then(Value::as_obj) {
             for (k, x) in maps {
                 if let Some(f) = x.as_f64() {
                     metric.maps.push((k.clone(), f));
                 }
-                metric.int |= x.is_i64();
+                metric.int |= matches!(x, Value::Int(_));
             }
         }
-        metric.agg = rec.get("agg").and_then(|x| x.as_f64());
+        metric.agg = rec.get("agg").and_then(Value::as_f64);
         out.insert(m.clone(), metric);
     }
     out
@@ -162,7 +182,7 @@ pub fn fidelity_measure(d: &Path) -> Result<FidValues> {
             put(
                 "offgraph_pct",
                 k,
-                py_sum(st.shares.iter().map(|x| x.n_pct * x.n as f64)) / w,
+                fsum(st.shares.iter().map(|x| x.n_pct * x.n as f64)) / w,
             );
         }
     }
@@ -200,7 +220,7 @@ pub fn fidelity_measure(d: &Path) -> Result<FidValues> {
                 .filter(|x| !x.is_nan())
                 .collect();
             if !v.is_empty() {
-                let s = py_sum(v.iter().copied());
+                let s = fsum(v.iter().copied());
                 let val = if FID_SUM.contains(&key) { s } else { s / v.len() as f64 };
                 out.entry(key).or_default().maps.push((k.clone(), val));
             }
@@ -211,7 +231,7 @@ pub fn fidelity_measure(d: &Path) -> Result<FidValues> {
         if rec.maps.is_empty() {
             continue;
         }
-        let s = py_sum(rec.maps.iter().map(|(_, v)| *v));
+        let s = fsum(rec.maps.iter().map(|(_, v)| *v));
         rec.agg = Some(if FID_SUM.contains(&m) {
             s
         } else {
@@ -355,13 +375,13 @@ pub fn fidelity_compare(cfg: &Tv, new: &FidValues, allow: &BTreeSet<String>) -> 
 /// MAIN's own values on the confirm seeds, or None when not taken for these seeds.
 pub fn confirm_base(cfg: &Tv, path: &Path) -> Option<FidValues> {
     let text = std::fs::read_to_string(path).ok()?;
-    let d: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let d = Value::parse(&text).ok()?;
     let seeds = match d.get("seeds") {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Null) | None => "None".into(),
-        Some(v) => v.to_string(),
+        Some(Value::Str(s)) => s.clone(),
+        Some(Value::Null) | None => "None".into(),
+        Some(v) => v.text(crate::json::Style::line().allow_nan()).unwrap_or_default(),
     };
-    let want = cfg.get("confirm_seeds").map(Tv::py_str).unwrap_or_else(|| "None".into());
+    let want = cfg.get("confirm_seeds").map(Tv::as_text).unwrap_or_else(|| "None".into());
     (seeds == want).then(|| d.get("values").map(values_from_json).unwrap_or_default())
 }
 
@@ -416,7 +436,7 @@ pub fn fidelity_confirm(
 }
 
 fn cfg_str(cfg: &Tv, key: &str) -> String {
-    cfg.get(key).map(Tv::py_str).unwrap_or_else(|| "None".into())
+    cfg.get(key).map(Tv::as_text).unwrap_or_else(|| "None".into())
 }
 
 pub fn fidelity_dropped_note(dropped: &[Dropped], cfg: &Tv) -> String {
@@ -442,8 +462,8 @@ pub fn fidelity_dropped_note(dropped: &[Dropped], cfg: &Tv) -> String {
 }
 
 pub fn fidelity_report(res: &FidRes, cfg: &Tv) -> String {
-    let src = cfg.get("source").map(Tv::py_str).unwrap_or_else(|| "?".into());
-    let date = cfg.get("date").map(Tv::py_str).unwrap_or_else(|| "?".into());
+    let src = cfg.get("source").map(Tv::as_text).unwrap_or_else(|| "?".into());
+    let date = cfg.get("date").map(Tv::as_text).unwrap_or_else(|| "?".into());
     let mut l = vec![
         "# Fidelity gate".to_string(),
         String::new(),
@@ -465,7 +485,7 @@ pub fn fidelity_report(res: &FidRes, cfg: &Tv) -> String {
                     .get("metrics")
                     .and_then(|t| t.get(m))
                     .and_then(|s| s.get("dir"))
-                    .map(Tv::py_str)
+                    .map(Tv::as_text)
                     .unwrap_or_else(|| "None".into());
                 let k = if k.is_empty() { "(all maps)" } else { k };
                 l.push(format!("| {m} | {k} | {b:.2} | {v:.2} | {dir} |"));
@@ -515,9 +535,9 @@ fn q(v: &Tv) -> String {
         Tv::Bool(b) => if *b { "true" } else { "false" }.into(),
         Tv::Float(f) => {
             let r: f64 = format!("{f:.4}").parse().unwrap_or(*f);
-            py_float(r)
+            float_repr(r)
         }
-        other => other.py_str(),
+        other => other.as_text(),
     }
 }
 
@@ -552,19 +572,16 @@ pub fn fidelity_toml(cfg: &Tv) -> String {
     l.join("\n") + "\n"
 }
 
-fn json_to_tv(v: &serde_json::Value) -> Tv {
+fn json_to_tv(v: &Value) -> Tv {
     match v {
-        serde_json::Value::Null => Tv::Str("None".into()),
-        serde_json::Value::Bool(b) => Tv::Bool(*b),
-        serde_json::Value::Number(n) => match n.as_i64() {
-            Some(i) => Tv::Int(i),
-            None => Tv::Float(n.as_f64().unwrap_or(f64::NAN)),
-        },
-        serde_json::Value::String(s) => Tv::Str(s.clone()),
-        serde_json::Value::Array(a) => Tv::Arr(a.iter().map(json_to_tv).collect()),
-        serde_json::Value::Object(o) => {
-            Tv::Table(o.iter().map(|(k, v)| (k.clone(), json_to_tv(v))).collect())
-        }
+        Value::Null => Tv::Str("None".into()),
+        Value::Bool(b) => Tv::Bool(*b),
+        Value::Int(i) => Tv::Int(*i),
+        Value::BigInt(s) => Tv::Float(s.parse::<f64>().unwrap_or(f64::NAN)),
+        Value::Float(f) => Tv::Float(*f),
+        Value::Str(s) => Tv::Str(s.clone()),
+        Value::Arr(a) => Tv::Arr(a.iter().map(json_to_tv).collect()),
+        Value::Obj(o) => Tv::Table(o.iter().map(|(k, v)| (k.clone(), json_to_tv(v))).collect()),
     }
 }
 
@@ -577,7 +594,7 @@ pub fn fidelity_rebaseline(
     source: &str,
     date: &str,
 ) -> Result<()> {
-    let new: serde_json::Value = serde_json::from_str(
+    let new = Value::parse(
         &std::fs::read_to_string(new_json).with_context(|| format!("reading {}", new_json.display()))?,
     )?;
     let text = std::fs::read_to_string(toml_path)?;
@@ -590,7 +607,7 @@ pub fn fidelity_rebaseline(
         None => format!("{text}\n"),
     };
     let metrics = cfg.entry("metrics", Tv::empty());
-    for (m, rec) in new.as_object().into_iter().flatten() {
+    for (m, rec) in new.as_obj().into_iter().flatten() {
         if only.is_some_and(|o| !o.contains(m)) {
             continue;
         }

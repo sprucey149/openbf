@@ -12,14 +12,15 @@
 //! version by hash, or falls back to the full archive. Links and other
 //! special entries are refused.
 //!
-//! The JSON is written byte for byte as scripts/release_manifest.py wrote it
-//! (json.dumps indent=2), so its field order is not the launcher's struct
+//! The JSON is written by the xtask JSON writer with a 2-space indent. Its
+//! field order is the order of the structs below, not the launcher's struct
 //! order. The launcher's ReleaseManifest reads it (tests check the shape).
 
-use crate::util::{py_repr, repo_root, Args, Json};
+use crate::json::{self, ordered_map, Style};
+use crate::util::{quote_repr, repo_root, Args};
 use anyhow::{anyhow, bail, Context, Result};
 use regex::Regex;
-use sha2::{Digest, Sha256};
+use serde::Serialize;
 use std::collections::{BTreeMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -238,16 +239,11 @@ fn rel_in_install(name: &str, top: Option<&str>) -> Result<String> {
     }
 }
 
-fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
+use crate::util::sha256_hex;
 
 /// Python repr of a sorted list of str.
-fn py_list(items: &[&str]) -> String {
-    let parts: Vec<String> = items.iter().map(|s| py_repr(s)).collect();
+fn format_quoted_list(items: &[&str]) -> String {
+    let parts: Vec<String> = items.iter().map(|s| quote_repr(s)).collect();
     format!("[{}]", parts.join(", "))
 }
 
@@ -268,9 +264,36 @@ impl Default for Options<'_> {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ManifestFile {
+    pub rel_path: String,
+    pub sha256: String,
+    pub size: u64,
+    pub executable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ReleaseManifest {
+    pub version: String,
+    pub full_tree: bool,
+    pub min_launcher_version: String,
+    #[serde(with = "ordered_map")]
+    pub platforms: Vec<(String, Vec<ManifestFile>)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bake_versions: Option<BTreeMap<String, u64>>,
+}
+
+impl ReleaseManifest {
+    pub fn dumps(&self) -> String {
+        json::to_string(self, Style::indent(2)).expect("manifest writes")
+    }
+}
+
 /// Build the manifest. A missing archive leaves its platform out with a
 /// note on stderr; anything else wrong is an error.
-pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json> {
+pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<ReleaseManifest> {
     let base_url = format!("https://github.com/{repo}/releases/download/{tag}");
     let mut platforms = Vec::new();
     for plat in PLATFORMS {
@@ -284,7 +307,7 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json>
         } else {
             tar_members(&path, plat.archive)?
         };
-        let mut files: Vec<(String, Json)> = Vec::new();
+        let mut files: Vec<(String, ManifestFile)> = Vec::new();
         let mut seen = HashSet::new();
         for m in members {
             let rel = rel_in_install(&m.name, plat.top)?;
@@ -299,12 +322,7 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json>
                 );
             }
             let sha = sha256_hex(&m.data);
-            let mut entry = vec![
-                ("rel_path".to_string(), Json::Str(rel.clone())),
-                ("sha256".to_string(), Json::Str(sha.clone())),
-                ("size".to_string(), Json::Int(m.data.len() as u64)),
-                ("executable".to_string(), Json::Bool(m.executable)),
-            ];
+            let mut url = None;
             if let Some((_, asset)) = plat.assets.iter().find(|(r, _)| *r == rel) {
                 let asset_path = dist.join(asset);
                 if !asset_path.is_file() {
@@ -313,9 +331,18 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json>
                 if sha256_hex(&std::fs::read(&asset_path)?) != sha {
                     bail!("{asset} differs from {rel} in {}", plat.archive);
                 }
-                entry.push(("url".to_string(), Json::Str(format!("{base_url}/{asset}"))));
+                url = Some(format!("{base_url}/{asset}"));
             }
-            files.push((rel, Json::Obj(entry)));
+            files.push((
+                rel.clone(),
+                ManifestFile {
+                    rel_path: rel,
+                    sha256: sha,
+                    size: m.data.len() as u64,
+                    executable: m.executable,
+                    url,
+                },
+            ));
         }
         let mut missing: Vec<&str> = plat
             .assets
@@ -327,31 +354,25 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Json>
             .collect();
         missing.sort();
         if !missing.is_empty() {
-            bail!("{} lacks {}", plat.archive, py_list(&missing));
+            bail!("{} lacks {}", plat.archive, format_quoted_list(&missing));
         }
         files.sort_by(|a, b| a.0.cmp(&b.0));
         platforms.push((
             plat.id.to_string(),
-            Json::Arr(files.into_iter().map(|(_, e)| e).collect()),
+            files.into_iter().map(|(_, e)| e).collect(),
         ));
     }
-    let mut manifest = vec![
-        ("version".to_string(), Json::Str(tag.to_string())),
-        ("full_tree".to_string(), Json::Bool(true)),
-        (
-            "min_launcher_version".to_string(),
-            Json::Str(opts.min_launcher_version.to_string()),
-        ),
-        ("platforms".to_string(), Json::Obj(platforms)),
-    ];
-    if let Some(v) = opts.versions_rs.filter(|p| p.is_file()) {
-        let groups = parse_bake_versions(v)?;
-        manifest.push((
-            "bake_versions".to_string(),
-            Json::Obj(groups.into_iter().map(|(k, n)| (k, Json::Int(n))).collect()),
-        ));
-    }
-    Ok(Json::Obj(manifest))
+    let bake_versions = match opts.versions_rs.filter(|p| p.is_file()) {
+        Some(v) => Some(parse_bake_versions(v)?),
+        None => None,
+    };
+    Ok(ReleaseManifest {
+        version: tag.to_string(),
+        full_tree: true,
+        min_launcher_version: opts.min_launcher_version.to_string(),
+        platforms,
+        bake_versions,
+    })
 }
 
 /// A CPython file as v0.2.0 bundled them: bin/python/... or its licences.
@@ -390,22 +411,11 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     };
     let out = dist.join("release-manifest.json");
     std::fs::write(&out, manifest.dumps() + "\n")?;
-    if let Json::Obj(top) = &manifest {
-        for (key, v) in top {
-            if let ("platforms", Json::Obj(plats)) = (key.as_str(), v) {
-                for (plat, files) in plats {
-                    let Json::Arr(files) = files else { continue };
-                    let urls = files.iter().filter(|f| has_url(f)).count();
-                    println!("{plat}: {} files, {urls} with url", files.len());
-                }
-            }
-        }
+    for (plat, files) in &manifest.platforms {
+        let urls = files.iter().filter(|f| f.url.is_some()).count();
+        println!("{plat}: {} files, {urls} with url", files.len());
     }
     Ok(0)
-}
-
-fn has_url(entry: &Json) -> bool {
-    matches!(entry, Json::Obj(kv) if kv.iter().any(|(k, _)| k == "url"))
 }
 
 /// cargo xtask release check-manifest PATH: the manifest lists exactly the
@@ -428,8 +438,8 @@ pub fn check(args: Vec<String>) -> Result<i32> {
         let got: Vec<&str> = got.iter().map(|s| s.as_str()).collect();
         eprintln!(
             "manifest platforms {} != expected {}",
-            py_list(&got),
-            py_list(&want)
+            format_quoted_list(&got),
+            format_quoted_list(&want)
         );
         return Ok(1);
     }

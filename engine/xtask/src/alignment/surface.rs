@@ -2,11 +2,13 @@
 //! analytic primitive patches, and adaptive continuous surface certificates
 //! (ported from scripts/render_collision_check.py).
 
-use crate::alignment::pynum::{self, py_sum, q, q_to_f64, Q};
+use crate::alignment::fmath_exact::{self, q, q_to_f64, Q};
 use crate::alignment::query_frame::Transform3;
-use crate::version::py_json::PyJson;
+use crate::json::num::fsum;
+use crate::json::Value;
 use anyhow::{bail, Result};
 use num_traits::{One, Signed, Zero};
+use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::time::Instant;
@@ -28,12 +30,12 @@ pub fn v_mul(a: Vec3, s: f64) -> Vec3 {
 }
 
 pub fn v_dot(a: Vec3, b: Vec3) -> f64 {
-    pynum::dot(a, b)
+    fmath_exact::dot(a, b)
 }
 
 /// math.dist(a, b).
 pub fn v_dist(a: Vec3, b: Vec3) -> f64 {
-    pynum::dist(&a, &b)
+    fmath_exact::dist(&a, &b)
 }
 
 pub fn placed(point: Vec3, tr: &Transform3) -> Vec3 {
@@ -41,7 +43,7 @@ pub fn placed(point: Vec3, tr: &Transform3) -> Vec3 {
     let t = &tr.translation;
     let mut out = [0.0; 3];
     for (i, o) in out.iter_mut().enumerate() {
-        *o = py_sum((0..3).map(|c| r[c][i] * point[c])) + t[i];
+        *o = fsum((0..3).map(|c| r[c][i] * point[c])) + t[i];
     }
     out
 }
@@ -79,7 +81,7 @@ fn max3_zero(a: f64, b: f64) -> f64 {
 }
 
 pub fn box_distance2(p: Vec3, b: &Aabb) -> f64 {
-    py_sum((0..3).map(|i| max3_zero(b[i] - p[i], p[i] - b[i + 3]).powi(2)))
+    fsum((0..3).map(|i| max3_zero(b[i] - p[i], p[i] - b[i + 3]).powi(2)))
 }
 
 /// Exact rational squared distance, rounded once, then two ULPs downward.
@@ -493,7 +495,7 @@ impl Surface {
             }
             let keys: HashMap<usize, f64> = faces
                 .iter()
-                .map(|&f| (f, py_sum(self.triangles[f].iter().map(|p| p[axis]))))
+                .map(|&f| (f, fsum(self.triangles[f].iter().map(|p| p[axis]))))
                 .collect();
             faces.sort_by(|a, b| keys[a].partial_cmp(&keys[b]).unwrap_or(Ordering::Equal));
             let mid = faces.len() / 2;
@@ -710,26 +712,26 @@ pub fn require_rigid(tr: &Transform3) -> Result<()> {
     Ok(())
 }
 
-pub fn primitive_samples(prim: &PyJson) -> Result<Vec<Vec3>> {
-    let tr = Transform3::from_json(prim)?;
+pub fn primitive_samples_val(prim: &Value) -> Result<Vec<Vec3>> {
+    let tr = Transform3::from_val(prim)?;
     require_rigid(&tr)?;
-    let kind = prim.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    let kind = prim.get("kind").and_then(Value::as_str).unwrap_or("");
     let used: &[usize] = match kind {
         "box" => &[0, 1, 2],
         "sphere" => &[0],
         "cylinder" => &[0, 1],
         other => bail!("unsupported collision primitive {other}"),
     };
-    let dims_val = prim.get("dims").unwrap_or(&PyJson::Null);
+    let dims_val = prim.get("dims").unwrap_or(&Value::Null);
     let dims_arr = dims_val
         .as_arr()
         .ok_or_else(|| anyhow::anyhow!("invalid collision primitive dimensions: {kind}"))?;
-    let nm = prim.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let nm = prim.get("name").and_then(Value::as_str).unwrap_or("");
     let bad_dims = || {
         anyhow::anyhow!(
             "invalid collision primitive dimensions: {kind} {} {}",
-            crate::util::py_repr(nm),
-            crate::alignment::pynum::py_repr(dims_val)
+            crate::util::quote_repr(nm),
+            crate::alignment::fmath_exact::value_repr(dims_val)
         )
     };
     if dims_arr.len() != 3 {
@@ -789,16 +791,16 @@ pub fn primitive_samples(prim: &PyJson) -> Result<Vec<Vec3>> {
     Ok(pts.into_iter().map(|p| placed(p, &tr)).collect())
 }
 
-pub fn primitive_distance(point: Vec3, prim: &PyJson) -> Result<f64> {
-    let tr = Transform3::from_json(prim)?;
+pub fn primitive_distance_val(point: Vec3, prim: &Value) -> Result<f64> {
+    let tr = Transform3::from_val(prim)?;
     let delta = v_sub(point, tr.translation);
     let local = [
         v_dot(tr.rotation[0], delta),
         v_dot(tr.rotation[1], delta),
         v_dot(tr.rotation[2], delta),
     ];
-    let kind = prim.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    let dims_arr = prim.get("dims").and_then(|v| v.as_arr()).unwrap();
+    let kind = prim.get("kind").and_then(Value::as_str).unwrap_or("");
+    let dims_arr = prim.get("dims").and_then(Value::as_arr).unwrap();
     let dims = [
         dims_arr[0].as_f64().unwrap_or(0.0),
         dims_arr[1].as_f64().unwrap_or(0.0),
@@ -812,16 +814,16 @@ pub fn primitive_distance(point: Vec3, prim: &PyJson) -> Result<f64> {
                 local[1].abs() - dims[1],
                 local[2].abs() - dims[2],
             ];
-            let out_sq = py_sum(q.iter().map(|&v| v.max(0.0).powi(2)));
+            let out_sq = fsum(q.iter().map(|&v| v.max(0.0).powi(2)));
             let inside = q.iter().copied().fold(f64::NEG_INFINITY, f64::max).min(0.0);
             Ok((out_sq.sqrt() + inside).abs())
         }
         "cylinder" => {
             let q = [
-                pynum::hypot(&[local[0], local[2]]) - dims[0],
+                fmath_exact::hypot(&[local[0], local[2]]) - dims[0],
                 local[1].abs() - dims[1] / 2.0,
             ];
-            let out_sq = py_sum(q.iter().map(|&v| v.max(0.0).powi(2)));
+            let out_sq = fsum(q.iter().map(|&v| v.max(0.0).powi(2)));
             let inside = q[0].max(q[1]).min(0.0);
             Ok((out_sq.sqrt() + inside).abs())
         }
@@ -877,10 +879,10 @@ pub struct Patch {
     pub domain: PatchDomain,
     pub centre: Vec3,
     pub radius: f64,
-    pub identity: Vec<PyJson>,
+    pub identity: Vec<Value>,
 }
 
-pub fn triangle_patch(tri: Tri3, identity: Vec<PyJson>) -> Patch {
+pub fn triangle_patch_val(tri: Tri3, identity: Vec<Value>) -> Patch {
     let centre = v_mul(v_add(v_add(tri[0], tri[1]), tri[2]), 1.0 / 3.0);
     let radius = tri.iter().map(|&p| v_dist(centre, p)).fold(0.0, f64::max);
     Patch {
@@ -895,7 +897,7 @@ pub fn param_patch(
     kind: ParamKind,
     limits: [f64; 4],
     depth: usize,
-    identity: Vec<PyJson>,
+    identity: Vec<Value>,
 ) -> Patch {
     let centre = kind.point((limits[0] + limits[1]) / 2.0, (limits[2] + limits[3]) / 2.0);
     let radius = kind.radius(limits);
@@ -929,8 +931,8 @@ pub fn split_patch(patch: &Patch) -> [Patch; 2] {
             let c = 3 - a - b;
             let mid = v_mul(v_add(t[a], t[b]), 0.5);
             [
-                triangle_patch([t[a], mid, t[c]], patch.identity.clone()),
-                triangle_patch([mid, t[b], t[c]], patch.identity.clone()),
+                triangle_patch_val([t[a], mid, t[c]], patch.identity.clone()),
+                triangle_patch_val([mid, t[b], t[c]], patch.identity.clone()),
             ]
         }
         PatchDomain::Param {
@@ -948,7 +950,7 @@ pub fn split_patch(patch: &Patch) -> [Patch; 2] {
             };
             let mut next_id = patch.identity.clone();
             if let Some(last) = next_id.last_mut() {
-                *last = PyJson::Int((depth + 1) as i64);
+                *last = Value::Int((depth + 1) as i64);
             }
             [
                 param_patch(kind.clone(), halves[0], depth + 1, next_id.clone()),
@@ -958,11 +960,11 @@ pub fn split_patch(patch: &Patch) -> [Patch; 2] {
     }
 }
 
-pub fn primitive_patches(prim: &PyJson, index: usize) -> Result<Vec<Patch>> {
-    let _ = primitive_samples(prim)?;
-    let tr = Transform3::from_json(prim)?;
-    let kind = prim.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-    let dims_arr = prim.get("dims").and_then(|v| v.as_arr()).unwrap();
+pub fn primitive_patches_val(prim: &Value, index: usize) -> Result<Vec<Patch>> {
+    let _ = primitive_samples_val(prim)?;
+    let tr = Transform3::from_val(prim)?;
+    let kind = prim.get("kind").and_then(Value::as_str).unwrap_or("");
+    let dims_arr = prim.get("dims").and_then(Value::as_arr).unwrap();
     let dims = [
         dims_arr[0].as_f64().unwrap(),
         dims_arr[1].as_f64().unwrap(),
@@ -986,13 +988,13 @@ pub fn primitive_patches(prim: &PyJson, index: usize) -> Result<Vec<Patch>> {
                         corners[ci] = placed(p, &tr);
                     }
                     for tri in [[0, 1, 2], [0, 2, 3]] {
-                        out.push(triangle_patch(
+                        out.push(triangle_patch_val(
                             [corners[tri[0]], corners[tri[1]], corners[tri[2]]],
                             vec![
-                                PyJson::Str("primitive".into()),
-                                PyJson::Int(index as i64),
-                                PyJson::Int(axis as i64),
-                                PyJson::Int(sign as i64),
+                                Value::Str("primitive".into()),
+                                Value::Int(index as i64),
+                                Value::Int(axis as i64),
+                                Value::Int(sign as i64),
                             ],
                         ));
                     }
@@ -1013,9 +1015,9 @@ pub fn primitive_patches(prim: &PyJson, index: usize) -> Result<Vec<Patch>> {
                         ],
                         0,
                         vec![
-                            PyJson::Str("sphere".into()),
-                            PyJson::Int(index as i64),
-                            PyJson::Int(0),
+                            Value::Str("sphere".into()),
+                            Value::Int(index as i64),
+                            Value::Int(0),
                         ],
                     ));
                 }
@@ -1035,9 +1037,9 @@ pub fn primitive_patches(prim: &PyJson, index: usize) -> Result<Vec<Patch>> {
                     [a0, a1, -y / 2.0, y / 2.0],
                     0,
                     vec![
-                        PyJson::Str("cylinder_side".into()),
-                        PyJson::Int(index as i64),
-                        PyJson::Int(0),
+                        Value::Str("cylinder_side".into()),
+                        Value::Int(index as i64),
+                        Value::Int(0),
                     ],
                 ));
                 for h in [-y / 2.0, y / 2.0] {
@@ -1046,9 +1048,9 @@ pub fn primitive_patches(prim: &PyJson, index: usize) -> Result<Vec<Patch>> {
                         [a0, a1, 0.0, dims[0]],
                         0,
                         vec![
-                            PyJson::Str("cylinder_cap".into()),
-                            PyJson::Int(index as i64),
-                            PyJson::Int(0),
+                            Value::Str("cylinder_cap".into()),
+                            Value::Int(index as i64),
+                            Value::Int(0),
                         ],
                     ));
                 }
@@ -1056,6 +1058,25 @@ pub fn primitive_patches(prim: &PyJson, index: usize) -> Result<Vec<Patch>> {
         }
     }
     Ok(out)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SurfaceCert {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub cells: usize,
+    pub queries: usize,
+    pub certified_patches: usize,
+    pub maximum_observed_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certified_upper_m: Option<Option<f64>>,
+    pub witness: Option<Value>,
+    pub complete: bool,
+    pub prepass_patches: usize,
+    pub prepass_seconds: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
 }
 
 pub trait ConvexTarget {
@@ -1072,7 +1093,7 @@ impl ConvexTarget for Surface {
     }
 }
 
-pub fn certify_surface<E, W>(
+pub fn certify_surface_typed<E, W>(
     originals: &[Patch],
     mut evaluate: E,
     lipschitz: f64,
@@ -1080,32 +1101,32 @@ pub fn certify_surface<E, W>(
     max_cells: usize,
     convex_target: Option<&dyn ConvexTarget>,
     mut witness_evaluate: Option<W>,
-) -> Result<PyJson>
+) -> Result<SurfaceCert>
 where
-    E: FnMut(Vec3) -> Result<(f64, f64, Vec<(String, PyJson)>)>,
-    W: FnMut(Vec3) -> Result<(f64, Vec<(String, PyJson)>)>,
+    E: FnMut(Vec3) -> Result<(f64, f64, Vec<(String, Value)>)>,
+    W: FnMut(Vec3) -> Result<(f64, Vec<(String, Value)>)>,
 {
     let mut cells = 0usize;
     let mut queries = 0usize;
     let mut certified = 0usize;
     let mut observed = f64::NEG_INFINITY;
-    let mut witnessed: Option<PyJson> = None;
+    let mut witnessed: Option<Value> = None;
     let mut upper_max = f64::NEG_INFINITY;
-    type EvalEntry = (f64, f64, Vec<(String, PyJson)>);
+    type EvalEntry = (f64, f64, Vec<(String, Value)>);
     let mut values: HashMap<[u64; 3], EvalEntry> = HashMap::new();
 
-    let make_witness = |p: Vec3, id: &[PyJson], detail: &[(String, PyJson)]| -> PyJson {
+    let make_witness = |p: Vec3, id: &[Value], detail: &[(String, Value)]| -> Value {
         let mut entries = vec![
             (
                 "point".to_string(),
-                PyJson::Arr(p.iter().copied().map(PyJson::Float).collect()),
+                Value::Arr(p.iter().copied().map(Value::Float).collect()),
             ),
-            ("domain".to_string(), PyJson::Arr(id.to_vec())),
+            ("domain".to_string(), Value::Arr(id.to_vec())),
         ];
         for (k, v) in detail {
             entries.push((k.clone(), v.clone()));
         }
-        PyJson::obj_ord(entries)
+        Value::obj(entries)
     };
 
     let prepass_started = Instant::now();
@@ -1143,20 +1164,20 @@ where
             }
             let eps = 1e-9 * p.iter().map(|v| v.abs()).fold(1.0_f64, f64::max);
             if actual > tolerance + eps {
-                return Ok(PyJson::obj_ord([
-                    ("status", PyJson::Str("offender".into())),
-                    ("cells", PyJson::Int(0)),
-                    ("queries", PyJson::Int(queries as i64)),
-                    ("certified_patches", PyJson::Int(0)),
-                    ("maximum_observed_m", PyJson::Float(observed)),
-                    ("witness", witnessed.unwrap_or(PyJson::Null)),
-                    ("complete", PyJson::Bool(false)),
-                    ("prepass_patches", PyJson::Int((original_index + 1) as i64)),
-                    (
-                        "prepass_seconds",
-                        PyJson::Float(prepass_started.elapsed().as_secs_f64()),
-                    ),
-                ]));
+                return Ok(SurfaceCert {
+                    status: "offender".into(),
+                    reason: None,
+                    cells: 0,
+                    queries,
+                    certified_patches: 0,
+                    maximum_observed_m: Some(observed),
+                    certified_upper_m: None,
+                    witness: witnessed,
+                    complete: false,
+                    prepass_patches: original_index + 1,
+                    prepass_seconds: prepass_started.elapsed().as_secs_f64(),
+                    method: None,
+                });
             }
         }
         if values.len() > 32_768 {
@@ -1169,28 +1190,20 @@ where
         let mut pending = vec![original.clone()];
         while let Some(patch) = pending.pop() {
             if cells >= max_cells {
-                return Ok(PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".into())),
-                    (
-                        "reason",
-                        PyJson::Str("continuous certificate work limit".into()),
-                    ),
-                    ("cells", PyJson::Int(cells as i64)),
-                    ("queries", PyJson::Int(queries as i64)),
-                    ("certified_patches", PyJson::Int(certified as i64)),
-                    (
-                        "maximum_observed_m",
-                        if witnessed.is_some() {
-                            PyJson::Float(observed)
-                        } else {
-                            PyJson::Null
-                        },
-                    ),
-                    ("witness", witnessed.unwrap_or(PyJson::Null)),
-                    ("complete", PyJson::Bool(false)),
-                    ("prepass_patches", PyJson::Int(originals.len() as i64)),
-                    ("prepass_seconds", PyJson::Float(prepass_seconds)),
-                ]));
+                return Ok(SurfaceCert {
+                    status: "unmeasured".into(),
+                    reason: Some("continuous certificate work limit".into()),
+                    cells,
+                    queries,
+                    certified_patches: certified,
+                    maximum_observed_m: witnessed.as_ref().map(|_| observed),
+                    certified_upper_m: None,
+                    witness: witnessed,
+                    complete: false,
+                    prepass_patches: originals.len(),
+                    prepass_seconds,
+                    method: None,
+                });
             }
             cells += 1;
             let mut pts = vec![patch.centre];
@@ -1221,17 +1234,20 @@ where
                     .map(|v| v.abs())
                     .fold(1.0_f64, f64::max);
             if observed > tolerance + eps {
-                return Ok(PyJson::obj_ord([
-                    ("status", PyJson::Str("offender".into())),
-                    ("cells", PyJson::Int(cells as i64)),
-                    ("queries", PyJson::Int(queries as i64)),
-                    ("certified_patches", PyJson::Int(certified as i64)),
-                    ("maximum_observed_m", PyJson::Float(observed)),
-                    ("witness", witnessed.unwrap_or(PyJson::Null)),
-                    ("complete", PyJson::Bool(false)),
-                    ("prepass_patches", PyJson::Int(originals.len() as i64)),
-                    ("prepass_seconds", PyJson::Float(prepass_seconds)),
-                ]));
+                return Ok(SurfaceCert {
+                    status: "offender".into(),
+                    reason: None,
+                    cells,
+                    queries,
+                    certified_patches: certified,
+                    maximum_observed_m: Some(observed),
+                    certified_upper_m: None,
+                    witness: witnessed,
+                    complete: false,
+                    prepass_patches: originals.len(),
+                    prepass_seconds,
+                    method: None,
+                });
             }
             let mut upper = results[0].1 + lipschitz * patch.radius;
             if let PatchDomain::Triangle(t) = &patch.domain {
@@ -1257,39 +1273,35 @@ where
                 certified += 1;
                 upper_max = upper_max.max(upper + eps);
             } else if results[0].1 > tolerance + eps && results[0].2 <= tolerance {
-                return Ok(PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".into())),
-                    (
-                        "reason",
-                        PyJson::Str(
-                            "conservative reverse bound cannot certify donor detail".into(),
-                        ),
-                    ),
-                    ("cells", PyJson::Int(cells as i64)),
-                    ("queries", PyJson::Int(queries as i64)),
-                    ("certified_patches", PyJson::Int(certified as i64)),
-                    ("maximum_observed_m", PyJson::Float(observed)),
-                    ("witness", witnessed.unwrap_or(PyJson::Null)),
-                    ("complete", PyJson::Bool(false)),
-                    ("prepass_patches", PyJson::Int(originals.len() as i64)),
-                    ("prepass_seconds", PyJson::Float(prepass_seconds)),
-                ]));
+                return Ok(SurfaceCert {
+                    status: "unmeasured".into(),
+                    reason: Some("conservative reverse bound cannot certify donor detail".into()),
+                    cells,
+                    queries,
+                    certified_patches: certified,
+                    maximum_observed_m: Some(observed),
+                    certified_upper_m: None,
+                    witness: witnessed,
+                    complete: false,
+                    prepass_patches: originals.len(),
+                    prepass_seconds,
+                    method: None,
+                });
             } else if patch.radius <= eps {
-                return Ok(PyJson::obj_ord([
-                    ("status", PyJson::Str("unmeasured".into())),
-                    (
-                        "reason",
-                        PyJson::Str("residual is on the tolerance/roundoff boundary".into()),
-                    ),
-                    ("cells", PyJson::Int(cells as i64)),
-                    ("queries", PyJson::Int(queries as i64)),
-                    ("certified_patches", PyJson::Int(certified as i64)),
-                    ("maximum_observed_m", PyJson::Float(observed)),
-                    ("witness", witnessed.unwrap_or(PyJson::Null)),
-                    ("complete", PyJson::Bool(false)),
-                    ("prepass_patches", PyJson::Int(originals.len() as i64)),
-                    ("prepass_seconds", PyJson::Float(prepass_seconds)),
-                ]));
+                return Ok(SurfaceCert {
+                    status: "unmeasured".into(),
+                    reason: Some("residual is on the tolerance/roundoff boundary".into()),
+                    cells,
+                    queries,
+                    certified_patches: certified,
+                    maximum_observed_m: Some(observed),
+                    certified_upper_m: None,
+                    witness: witnessed,
+                    complete: false,
+                    prepass_patches: originals.len(),
+                    prepass_seconds,
+                    method: None,
+                });
             } else {
                 let [p1, p2] = split_patch(&patch);
                 pending.push(p1);
@@ -1301,59 +1313,47 @@ where
         }
     }
 
-    Ok(PyJson::obj_ord([
-        ("status", PyJson::Str("pass".into())),
-        ("cells", PyJson::Int(cells as i64)),
-        ("queries", PyJson::Int(queries as i64)),
-        ("certified_patches", PyJson::Int(certified as i64)),
-        (
-            "maximum_observed_m",
-            if witnessed.is_some() {
-                PyJson::Float(observed)
-            } else {
-                PyJson::Null
-            },
-        ),
-        (
-            "certified_upper_m",
-            if witnessed.is_some() {
-                PyJson::Float(upper_max)
-            } else {
-                PyJson::Null
-            },
-        ),
-        ("witness", witnessed.unwrap_or(PyJson::Null)),
-        ("complete", PyJson::Bool(true)),
-        ("prepass_patches", PyJson::Int(originals.len() as i64)),
-        ("prepass_seconds", PyJson::Float(prepass_seconds)),
-    ]))
+    Ok(SurfaceCert {
+        status: "pass".into(),
+        reason: None,
+        cells,
+        queries,
+        certified_patches: certified,
+        maximum_observed_m: witnessed.as_ref().map(|_| observed),
+        certified_upper_m: Some(witnessed.as_ref().map(|_| upper_max)),
+        witness: witnessed,
+        complete: true,
+        prepass_patches: originals.len(),
+        prepass_seconds,
+        method: None,
+    })
 }
 
-pub fn art_certificate(
+pub fn art_certificate_typed(
     domain: &Surface,
     target: &dyn ConvexTarget,
     tolerance: f64,
     max_cells: usize,
-) -> Result<PyJson> {
+) -> Result<SurfaceCert> {
     let patches: Vec<Patch> = domain
         .triangles
         .iter()
         .enumerate()
         .map(|(i, &tri)| {
-            triangle_patch(
+            triangle_patch_val(
                 tri,
-                vec![PyJson::Str("art_triangle".into()), PyJson::Int(i as i64)],
+                vec![Value::Str("art_triangle".into()), Value::Int(i as i64)],
             )
         })
         .collect();
-    let mut cert = certify_surface(
+    let mut cert = certify_surface_typed(
         &patches,
         |p| {
             let (d, _, tri) = target.closest_tri(p);
             Ok((
                 triangle_distance_upper(p, &tri),
                 d,
-                vec![("art_distance_m".into(), PyJson::Float(d))],
+                vec![("art_distance_m".into(), Value::Float(d))],
             ))
         },
         1.0,
@@ -1362,12 +1362,9 @@ pub fn art_certificate(
         Some(target),
         Some(|p| {
             let (d, _, _) = target.closest_tri(p);
-            Ok((d, vec![("art_distance_m".into(), PyJson::Float(d))]))
+            Ok((d, vec![("art_distance_m".into(), Value::Float(d))]))
         }),
     )?;
-    cert.set(
-        "method",
-        PyJson::Str("continuous_directed_hausdorff".into()),
-    );
+    cert.method = Some("continuous_directed_hausdorff".into());
     Ok(cert)
 }

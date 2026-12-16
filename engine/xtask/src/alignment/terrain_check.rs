@@ -1,18 +1,22 @@
 //! Exhaustive terrain facet checks against the PS2 query grid
 //! (port of scripts/render_terrain_check.py).
 
-use crate::alignment::fingerprint::{glb_geometry, read_ron, safe_child};
-use crate::alignment::pyset::{tuple_hash, PySet};
+use crate::alignment::fingerprint::{glb_geometry, read_ron_value, safe_child};
 use crate::alignment::surface::{triangle_distance2, Tri3, Vec3};
-use crate::alignment::terrain_deps::{dependency_problems, terrain_dependencies};
+use crate::alignment::terrain_deps::{
+    terrain_dependencies_typed, to_value, TerrainDepReceipt, TerrainDepRecord,
+};
+use crate::alignment::terrain_deps_validate::parse_align_map_args;
+pub use crate::alignment::terrain_deps_validate::terrain_problems_val;
+use crate::json::num::fsum;
+use crate::json::{self, Style, Value};
 use crate::util;
-use crate::util::py_sum;
-use crate::version::py_json::PyJson;
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub const MARGIN_M: f64 = 0.01;
 
@@ -20,12 +24,100 @@ pub type Poly3 = Vec<Vec3>;
 pub type CellKey = (i64, i64, u8);
 pub type PlaneEq = (f64, f64, f64);
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CoverageCert {
+    pub complete: bool,
+    pub upper_bound_m: Option<f64>,
+    pub steps: i64,
+    pub witness: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VerticalBound {
+    pub complete: bool,
+    pub upper_bound_m: Option<f64>,
+    pub witness: Option<Vec3>,
+    pub fragments: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct VerticalCase {
+    pub face: i64,
+    #[serde(flatten)]
+    pub bound: VerticalBound,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SurfaceMeasure {
+    pub triangles: i64,
+    pub vertical_triangles: i64,
+    pub degenerate_triangles: i64,
+    pub vertical_complete: bool,
+    pub vertical_upper_bound_m: f64,
+    pub vertical_cases: Vec<VerticalCase>,
+    pub height_worst_m: f64,
+    pub worst_m: f64,
+    pub worst_at: Option<Vec3>,
+    pub missing_area_m2: f64,
+    pub overcut_area_m2: f64,
+    pub worst_cell_area_m2: f64,
+    pub area_witness: Option<Vec3>,
+    pub coverage_complete: bool,
+    pub coverage_upper_bound_m: Option<f64>,
+    pub coverage_steps: i64,
+    pub coverage_witness: Option<Vec3>,
+    pub coverage_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SurfaceReport {
+    #[serde(flatten)]
+    pub measure: SurfaceMeasure,
+    pub name: String,
+    pub complete: bool,
+    pub status: String,
+    pub baseline_m: f64,
+    pub excess_m: f64,
+    pub baseline_missing_area_m2: f64,
+    pub baseline_overcut_area_m2: f64,
+    pub reference_bytes_identical: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerrainRef {
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TerrainReceipt {
+    pub schema: i64,
+    pub status: String,
+    pub complete: bool,
+    pub reference: TerrainRef,
+    pub surfaces: Vec<SurfaceReport>,
+    pub margin_m: f64,
+    pub worst_excess_m: f64,
+    pub worst_at: Option<Vec3>,
+    pub absent_painted_layers: bool,
+    pub dependencies: TerrainDepReceipt,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 pub fn area(poly: &[Vec3]) -> f64 {
     let n = poly.len();
     if n < 3 {
         return 0.0;
     }
-    py_sum((0..n).map(|i| {
+    fsum((0..n).map(|i| {
         let a = poly[i];
         let b = poly[(i + 1) % n];
         a[0] * b[2] - a[2] * b[0]
@@ -34,11 +126,7 @@ pub fn area(poly: &[Vec3]) -> f64 {
         * 0.5
 }
 
-fn cell_hash(k: CellKey) -> u64 {
-    tuple_hash(&[k.0, k.1, i64::from(k.2)])
-}
-
-/// Python list < list for faces of float points.
+/// Lexicographical order for faces of float points.
 fn face_less(a: &Tri3, b: &Tri3) -> bool {
     for i in 0..3 {
         for k in 0..3 {
@@ -53,7 +141,7 @@ fn face_less(a: &Tri3, b: &Tri3) -> bool {
 pub fn split(poly: &[Vec3], plane: [f64; 4]) -> (Poly3, Poly3) {
     let values: Vec<f64> = poly
         .iter()
-        .map(|p| py_sum([plane[0] * p[0], plane[1] * p[1], plane[2] * p[2]]) + plane[3])
+        .map(|p| fsum([plane[0] * p[0], plane[1] * p[1], plane[2] * p[2]]) + plane[3])
         .collect();
     if values.iter().all(|&v| v >= 0.0) {
         return (Vec::new(), poly.to_vec());
@@ -95,10 +183,10 @@ pub struct Cutter {
     pub planes: Vec<[f64; 4]>,
 }
 
-fn parse_cutters(cutters: &[PyJson]) -> Result<Vec<Cutter>> {
+fn parse_cutters_val(cutters: &[Value]) -> Result<Vec<Cutter>> {
     let mut out = Vec::with_capacity(cutters.len());
     for c in cutters {
-        let Some(planes_arr) = c.get("planes").and_then(|v| v.as_arr()) else {
+        let Some(planes_arr) = c.get("planes").and_then(Value::as_arr) else {
             bail!("empty canonical terrain cutter");
         };
         if planes_arr.is_empty() {
@@ -155,7 +243,7 @@ pub fn subtract(poly: Poly3, cutters: &[Cutter]) -> Vec<Poly3> {
 }
 
 pub fn clip_triangle(poly: &[Vec3], tri: &Tri3) -> Poly3 {
-    let orientation = py_sum((0..3).map(|i| {
+    let orientation = fsum((0..3).map(|i| {
         let a = tri[i];
         let b = tri[(i + 1) % 3];
         a[0] * b[2] - a[2] * b[0]
@@ -186,7 +274,7 @@ pub fn difference(mut polys: Vec<Poly3>, cutters: &[Poly3]) -> Vec<Poly3> {
         if n < 3 {
             continue;
         }
-        let orientation = py_sum((0..n).map(|i| {
+        let orientation = fsum((0..n).map(|i| {
             let a = cutter[i];
             let b = cutter[(i + 1) % n];
             a[0] * b[2] - a[2] * b[0]
@@ -238,22 +326,28 @@ pub fn triangles(polys: &[Poly3]) -> Vec<Tri3> {
     out
 }
 
-pub fn coverage_certificate(polys: &[Poly3], candidates: &[Tri3], margin: f64) -> PyJson {
+pub fn coverage_certificate_typed(
+    polys: &[Poly3],
+    candidates: &[Tri3],
+    margin: f64,
+) -> CoverageCert {
     let mut pending: Vec<(Tri3, usize)> = triangles(polys).into_iter().map(|t| (t, 0)).collect();
     let mut steps: i64 = 0;
     let mut worst: f64 = 0.0;
     let mut at: Option<Vec3> = None;
+    let fail = |steps: i64, witness: Vec3, reason: &str| CoverageCert {
+        complete: false,
+        upper_bound_m: None,
+        steps,
+        witness: Some(witness),
+        reason: Some(reason.to_string()),
+    };
     if !pending.is_empty() && candidates.is_empty() {
-        return PyJson::obj_ord([
-            ("complete", PyJson::Bool(false)),
-            ("upper_bound_m", PyJson::Null),
-            ("steps", PyJson::Int(0)),
-            ("witness", vec3_json(pending[0].0[0])),
-            (
-                "reason",
-                PyJson::Str("no neighbouring surface can certify terrain coverage".to_string()),
-            ),
-        ]);
+        return fail(
+            0,
+            pending[0].0[0],
+            "no neighbouring surface can certify terrain coverage",
+        );
     }
     let m2 = margin * margin;
     while let Some((poly, depth)) = pending.pop() {
@@ -282,38 +376,25 @@ pub fn coverage_certificate(polys: &[Poly3], candidates: &[Tri3], margin: f64) -
                 > m2
         });
         if exceeds {
-            return PyJson::obj_ord([
-                ("complete", PyJson::Bool(false)),
-                ("upper_bound_m", PyJson::Null),
-                ("steps", PyJson::Int(steps)),
-                ("witness", vec3_json(poly[0])),
-                (
-                    "reason",
-                    PyJson::Str(
-                        "terrain coverage cannot meet the margin using neighbouring faces"
-                            .to_string(),
-                    ),
-                ),
-            ]);
+            return fail(
+                steps,
+                poly[0],
+                "terrain coverage cannot meet the margin using neighbouring faces",
+            );
         }
         if depth >= 40 || steps >= 100_000 {
-            return PyJson::obj_ord([
-                ("complete", PyJson::Bool(false)),
-                ("upper_bound_m", PyJson::Null),
-                ("steps", PyJson::Int(steps)),
-                ("witness", vec3_json(poly[0])),
-                (
-                    "reason",
-                    PyJson::Str("continuous terrain coverage exceeds the proof budget".to_string()),
-                ),
-            ]);
+            return fail(
+                steps,
+                poly[0],
+                "continuous terrain coverage exceeds the proof budget",
+            );
         }
         let mut best_edge = 0usize;
         let mut best_len2 = -1.0_f64;
         for i in 0..3 {
             let a = poly[i];
             let b = poly[(i + 1) % 3];
-            let d2 = py_sum([
+            let d2 = fsum([
                 (a[0] - b[0]).powi(2),
                 (a[1] - b[1]).powi(2),
                 (a[2] - b[2]).powi(2),
@@ -334,12 +415,13 @@ pub fn coverage_certificate(polys: &[Poly3], candidates: &[Tri3], margin: f64) -
         pending.push(([a, mid, c], depth + 1));
         pending.push(([mid, b, c], depth + 1));
     }
-    PyJson::obj_ord([
-        ("complete", PyJson::Bool(true)),
-        ("upper_bound_m", PyJson::Float(worst)),
-        ("steps", PyJson::Int(steps)),
-        ("witness", at.map_or(PyJson::Null, vec3_json)),
-    ])
+    CoverageCert {
+        complete: true,
+        upper_bound_m: Some(worst),
+        steps,
+        witness: at,
+        reason: None,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -361,10 +443,10 @@ pub struct Grid {
 }
 
 impl Grid {
-    pub fn from_json_query_size(positions: &[Vec3], qsize: Option<&PyJson>) -> Result<Self> {
+    pub fn from_val_query_size(positions: &[Vec3], qsize: Option<&Value>) -> Result<Self> {
         let parsed = match qsize {
-            None | Some(PyJson::Null) => None,
-            Some(PyJson::Int(n)) if *n >= 0 => Some(*n as usize),
+            None | Some(Value::Null) => None,
+            Some(Value::Int(n)) if *n >= 0 => Some(*n as usize),
             _ => bail!("invalid canonical terrain window"),
         };
         Self::new(positions, parsed)
@@ -478,7 +560,7 @@ impl Grid {
             }
             let outside_any = cutter.planes.iter().any(|p| {
                 tri.iter()
-                    .all(|v| py_sum([p[0] * v[0], p[1] * v[1], p[2] * v[2]]) + p[3] >= 0.0)
+                    .all(|v| fsum([p[0] * v[0], p[1] * v[1], p[2] * v[2]]) + p[3] >= 0.0)
             });
             if outside_any {
                 continue;
@@ -522,8 +604,8 @@ pub fn partitions(tri: &Tri3, grid: &mut Grid) -> Vec<(CellKey, Poly3)> {
         (tri[1][2] - grid.z0) / grid.unit,
         (tri[2][2] - grid.z0) / grid.unit,
     ];
-    let cx = (py_sum(xs) / 3.0).floor() as i64;
-    let cz = (py_sum(zs) / 3.0).floor() as i64;
+    let cx = (fsum(xs) / 3.0).floor() as i64;
+    let cz = (fsum(zs) / 3.0).floor() as i64;
     let min_x = xs[0].min(xs[1]).min(xs[2]);
     let max_x = xs[0].max(xs[1]).max(xs[2]);
     let min_z = zs[0].min(zs[1]).min(zs[2]);
@@ -593,7 +675,11 @@ pub fn nonempty_3d(poly: &[Vec3]) -> bool {
     false
 }
 
-pub fn vertical_bound(tri: &Tri3, grid: &mut Grid, cutters: &[Cutter]) -> Result<PyJson> {
+pub fn vertical_bound_typed(
+    tri: &Tri3,
+    grid: &mut Grid,
+    cutters: &[Cutter],
+) -> Result<VerticalBound> {
     let xs = [
         (tri[0][0] - grid.x0) / grid.unit,
         (tri[1][0] - grid.x0) / grid.unit,
@@ -635,9 +721,9 @@ pub fn vertical_bound(tri: &Tri3, grid: &mut Grid, cutters: &[Cutter]) -> Result
     for poly in polys {
         let n = poly.len() as f64;
         let centre = [
-            py_sum(poly.iter().map(|p| p[0])) / n,
-            py_sum(poly.iter().map(|p| p[1])) / n,
-            py_sum(poly.iter().map(|p| p[2])) / n,
+            fsum(poly.iter().map(|p| p[0])) / n,
+            fsum(poly.iter().map(|p| p[1])) / n,
+            fsum(poly.iter().map(|p| p[2])) / n,
         ];
         let x = ((centre[0] - grid.x0) / grid.unit).floor() as i64;
         let z = ((centre[2] - grid.z0) / grid.unit).floor() as i64;
@@ -664,12 +750,12 @@ pub fn vertical_bound(tri: &Tri3, grid: &mut Grid, cutters: &[Cutter]) -> Result
                 }
             }
             if candidates.is_empty() {
-                return Ok(PyJson::obj_ord([
-                    ("complete", PyJson::Bool(false)),
-                    ("upper_bound_m", PyJson::Null),
-                    ("witness", vec3_json(part[0])),
-                    ("fragments", PyJson::Int(fragments)),
-                ]));
+                return Ok(VerticalBound {
+                    complete: false,
+                    upper_bound_m: None,
+                    witness: Some(part[0]),
+                    fragments,
+                });
             }
             let mut best_d2 = f64::INFINITY;
             let mut best_face = candidates[0];
@@ -700,26 +786,26 @@ pub fn vertical_bound(tri: &Tri3, grid: &mut Grid, cutters: &[Cutter]) -> Result
             }
         }
     }
-    Ok(PyJson::obj_ord([
-        ("complete", PyJson::Bool(true)),
-        ("upper_bound_m", PyJson::Float(worst)),
-        ("witness", at.map_or(PyJson::Null, vec3_json)),
-        ("fragments", PyJson::Int(fragments)),
-    ]))
+    Ok(VerticalBound {
+        complete: true,
+        upper_bound_m: Some(worst),
+        witness: at,
+        fragments,
+    })
 }
 
-pub fn measure(
+pub fn measure_typed(
     path: &Path,
     grid: &mut Grid,
-    cutters_json: &[PyJson],
+    cutters_val: &[Value],
     coverage: bool,
     coverage_margin: f64,
-) -> Result<(PyJson, HashMap<CellKey, f64>)> {
-    let cutters = parse_cutters(cutters_json)?;
+) -> Result<(SurfaceMeasure, HashMap<CellKey, f64>)> {
+    let cutters = parse_cutters_val(cutters_val)?;
     let (positions, indices) = glb_geometry(path)?;
     if positions.is_empty()
         || indices.is_empty()
-        || indices.len() % 3 != 0
+        || !indices.len().is_multiple_of(3)
         || positions.iter().any(|p| !p.iter().all(|v| v.is_finite()))
     {
         bail!("invalid indexed terrain surface");
@@ -730,12 +816,11 @@ pub fn measure(
     let mut degenerate: i64 = 0;
     let mut cells: HashMap<CellKey, f64> = HashMap::new();
     let mut projected: HashMap<CellKey, Vec<Poly3>> = HashMap::new();
-    let mut projected_order: Vec<CellKey> = Vec::new();
     let mut actual_faces: HashMap<CellKey, Vec<Tri3>> = HashMap::new();
     let mut vertical_complete = true;
     let mut vertical_upper = 0.0_f64;
     let mut vertical_at: Option<Vec3> = None;
-    let mut vertical_cases: Vec<PyJson> = Vec::new();
+    let mut vertical_cases: Vec<VerticalCase> = Vec::new();
 
     for first in (0..indices.len()).step_by(3) {
         let tri: Tri3 = [
@@ -756,27 +841,19 @@ pub fn measure(
                 degenerate += 1;
             } else {
                 vertical += 1;
-                let proof = vertical_bound(&tri, grid, &cutters)?;
-                let mut entries = vec![("face".to_string(), PyJson::Int((first / 3) as i64))];
-                if let PyJson::ObjOrd(v) = &proof {
-                    entries.extend(v.clone());
-                }
-                vertical_cases.push(PyJson::ObjOrd(entries));
-                let p_comp = proof
-                    .get("complete")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                vertical_complete &= p_comp;
-                if p_comp {
-                    let ubound = proof
-                        .get("upper_bound_m")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0);
+                let proof = vertical_bound_typed(&tri, grid, &cutters)?;
+                vertical_complete &= proof.complete;
+                if proof.complete {
+                    let ubound = proof.upper_bound_m.unwrap_or(0.0);
                     if ubound > vertical_upper {
                         vertical_upper = ubound;
-                        vertical_at = proof.get("witness").and_then(json_to_vec3);
+                        vertical_at = proof.witness;
                     }
                 }
+                vertical_cases.push(VerticalCase {
+                    face: (first / 3) as i64,
+                    bound: proof,
+                });
             }
             continue;
         };
@@ -791,9 +868,6 @@ pub fn measure(
                 .collect();
             let surviving = subtract(target_poly.clone(), &det.relevant);
             if coverage {
-                if !projected.contains_key(&key) {
-                    projected_order.push(key);
-                }
                 projected.entry(key).or_default().push(target_poly);
                 actual_faces
                     .entry(key)
@@ -827,25 +901,21 @@ pub fn measure(
     let mut coverage_reason: Option<String> = None;
 
     if coverage {
-        // Python: set(projected) | {grid keys}; the float sums follow its order.
-        let mut first: PySet<CellKey> = PySet::new();
-        first.update_from_dict(projected_order.iter().map(|&k| (cell_hash(k), k)));
-        let mut grid_keys: PySet<CellKey> = PySet::new();
+        let mut keys: BTreeSet<CellKey> = projected.keys().copied().collect();
         for z in 0..(grid.n - 1) as i64 {
             for x in 0..(grid.n - 1) as i64 {
                 for half in [0u8, 1u8] {
-                    grid_keys.add(cell_hash((x, z, half)), (x, z, half));
+                    keys.insert((x, z, half));
                 }
             }
         }
-        let keys: Vec<CellKey> = first.union(&grid_keys).iter().copied().collect();
         for key in keys {
             let det = grid.details(key, &cutters)?;
             let actual = projected.get(&key).cloned().unwrap_or_default();
             let absent = difference(det.expected.clone(), &actual);
             let extra = difference(actual, &det.expected);
-            let missing_area = py_sum(absent.iter().map(|p| area(p)));
-            let overcut_area = py_sum(extra.iter().map(|p| area(p)));
+            let missing_area = fsum(absent.iter().map(|p| area(p)));
+            let overcut_area = fsum(extra.iter().map(|p| area(p)));
             missing += missing_area;
             overcut += overcut_area;
             let cell_max = missing_area.max(overcut_area);
@@ -899,27 +969,17 @@ pub fn measure(
                 } else {
                     pieces_raw
                 };
-                let proof = coverage_certificate(&pieces, candidates, coverage_margin);
-                coverage_steps += proof.get("steps").and_then(|v| v.as_i64()).unwrap_or(0);
-                let ok = proof
-                    .get("complete")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if !ok {
+                let proof = coverage_certificate_typed(&pieces, candidates, coverage_margin);
+                coverage_steps += proof.steps;
+                if !proof.complete {
                     coverage_complete = false;
-                    coverage_at = proof.get("witness").and_then(json_to_vec3);
-                    coverage_reason = proof
-                        .get("reason")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
+                    coverage_at = proof.witness;
+                    coverage_reason = proof.reason;
                 } else {
-                    let ub = proof
-                        .get("upper_bound_m")
-                        .and_then(|v| v.as_f64())
-                        .unwrap_or(0.0);
+                    let ub = proof.upper_bound_m.unwrap_or(0.0);
                     if ub > coverage_upper {
                         coverage_upper = ub;
-                        coverage_at = proof.get("witness").and_then(json_to_vec3);
+                        coverage_at = proof.witness;
                     }
                 }
             }
@@ -932,56 +992,27 @@ pub fn measure(
     } else {
         at
     };
-    let report = PyJson::obj_ord([
-        ("triangles", PyJson::Int((indices.len() / 3) as i64)),
-        ("vertical_triangles", PyJson::Int(vertical)),
-        ("degenerate_triangles", PyJson::Int(degenerate)),
-        ("vertical_complete", PyJson::Bool(vertical_complete)),
-        ("vertical_upper_bound_m", PyJson::Float(vertical_upper)),
-        ("vertical_cases", PyJson::Arr(vertical_cases)),
-        ("height_worst_m", PyJson::Float(worst)),
-        ("worst_m", PyJson::Float(worst_m)),
-        ("worst_at", worst_at.map_or(PyJson::Null, vec3_json)),
-        ("missing_area_m2", PyJson::Float(missing)),
-        ("overcut_area_m2", PyJson::Float(overcut)),
-        ("worst_cell_area_m2", PyJson::Float(worst_area)),
-        ("area_witness", area_at.map_or(PyJson::Null, vec3_json)),
-        ("coverage_complete", PyJson::Bool(coverage_complete)),
-        (
-            "coverage_upper_bound_m",
-            if coverage_complete {
-                PyJson::Float(coverage_upper)
-            } else {
-                PyJson::Null
-            },
-        ),
-        ("coverage_steps", PyJson::Int(coverage_steps)),
-        (
-            "coverage_witness",
-            coverage_at.map_or(PyJson::Null, vec3_json),
-        ),
-        (
-            "coverage_reason",
-            coverage_reason.map_or(PyJson::Null, PyJson::Str),
-        ),
-    ]);
+    let report = SurfaceMeasure {
+        triangles: (indices.len() / 3) as i64,
+        vertical_triangles: vertical,
+        degenerate_triangles: degenerate,
+        vertical_complete,
+        vertical_upper_bound_m: vertical_upper,
+        vertical_cases,
+        height_worst_m: worst,
+        worst_m,
+        worst_at,
+        missing_area_m2: missing,
+        overcut_area_m2: overcut,
+        worst_cell_area_m2: worst_area,
+        area_witness: area_at,
+        coverage_complete,
+        coverage_upper_bound_m: coverage_complete.then_some(coverage_upper),
+        coverage_steps,
+        coverage_witness: coverage_at,
+        coverage_reason,
+    };
     Ok((report, cells))
-}
-
-fn vec3_json(p: Vec3) -> PyJson {
-    PyJson::Arr(vec![
-        PyJson::Float(p[0]),
-        PyJson::Float(p[1]),
-        PyJson::Float(p[2]),
-    ])
-}
-
-fn json_to_vec3(v: &PyJson) -> Option<Vec3> {
-    let arr = v.as_arr()?;
-    if arr.len() != 3 {
-        return None;
-    }
-    Some([arr[0].as_f64()?, arr[1].as_f64()?, arr[2].as_f64()?])
 }
 
 fn sha256_file(path: &Path) -> Result<[u8; 32]> {
@@ -991,80 +1022,60 @@ fn sha256_file(path: &Path) -> Result<[u8; 32]> {
     Ok(h.finalize().into())
 }
 
-fn set_field(obj: &mut PyJson, key: &str, val: PyJson) {
-    if let PyJson::ObjOrd(entries) = obj {
-        if let Some((_, slot)) = entries.iter_mut().find(|(k, _)| k == key) {
-            *slot = val;
-        } else {
-            entries.push((key.to_string(), val));
-        }
-    }
-}
-
-pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
-    let mut receipt = PyJson::obj_ord([
-        ("schema", PyJson::Int(1)),
-        ("status", PyJson::Str("pass".to_string())),
-        ("complete", PyJson::Bool(true)),
-        (
-            "reference",
-            PyJson::obj_ord([("kind", PyJson::Str("absent".to_string()))]),
-        ),
-        ("surfaces", PyJson::Arr(Vec::new())),
-        ("margin_m", PyJson::Float(MARGIN_M)),
-        ("worst_excess_m", PyJson::Float(0.0)),
-        ("worst_at", PyJson::Null),
-        ("absent_painted_layers", PyJson::Bool(false)),
-        (
-            "dependencies",
-            PyJson::obj_ord([
-                ("schema", PyJson::Int(1)),
-                ("status", PyJson::Str("unmeasured".to_string())),
-                ("complete", PyJson::Bool(false)),
-                (
-                    "tiers",
-                    PyJson::Arr(vec![
-                        PyJson::Str("ps2".to_string()),
-                        PyJson::Str("pc".to_string()),
-                    ]),
-                ),
-                (
-                    "records",
-                    PyJson::Arr(vec![PyJson::obj_ord([
-                        ("kind", PyJson::Str("policy".to_string())),
-                        ("status", PyJson::Str("unmeasured".to_string())),
-                        ("complete", PyJson::Bool(false)),
-                        (
-                            "reason",
-                            PyJson::Str("terrain inputs were not read".to_string()),
-                        ),
-                        ("tier", PyJson::Null),
-                        ("reference", PyJson::Null),
-                        ("source", PyJson::Null),
-                    ])]),
-                ),
-            ]),
-        ),
-    ]);
+pub fn terrain_map_typed(reference: &Path, source: &Path, key: &str) -> TerrainReceipt {
+    let mut receipt = TerrainReceipt {
+        schema: 1,
+        status: "pass".to_string(),
+        complete: true,
+        reference: TerrainRef {
+            kind: "absent".to_string(),
+            size: None,
+            unit: None,
+            cells: None,
+        },
+        surfaces: Vec::new(),
+        margin_m: MARGIN_M,
+        worst_excess_m: 0.0,
+        worst_at: None,
+        absent_painted_layers: false,
+        dependencies: TerrainDepReceipt {
+            schema: 1,
+            status: "unmeasured".to_string(),
+            complete: false,
+            tiers: vec!["ps2".to_string(), "pc".to_string()],
+            requirements: None,
+            records: vec![TerrainDepRecord {
+                kind: "policy".to_string(),
+                status: "unmeasured".to_string(),
+                complete: false,
+                reason: "terrain inputs were not read".to_string(),
+                tier: None,
+                reference: Value::Null,
+                source: Value::Null,
+            }],
+        },
+        error: None,
+    };
 
     let res: Result<()> = (|| {
         let rf = reference.join(key);
         let sf = source.join(key);
-        let rm = read_ron(&rf.join("manifest.ron"))?;
-        let sm = read_ron(&sf.join("manifest.ron"))?;
+        let rm = read_ron_value(&rf.join("manifest.ron"))?;
+        let sm = read_ron_value(&sf.join("manifest.ron"))?;
 
         let mut grid_opt: Option<Grid> = None;
-        let mut baseline: HashMap<&'static str, (PyJson, HashMap<CellKey, f64>)> = HashMap::new();
+        let mut baseline: HashMap<&'static str, (SurfaceMeasure, HashMap<CellKey, f64>)> =
+            HashMap::new();
         if let Some(tname) = rm
             .get("terrain_glb")
-            .and_then(|v| v.as_str())
+            .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
         {
             let (positions, _) = glb_geometry(&safe_child(&rf, tname)?)?;
-            let mut grid = Grid::from_json_query_size(&positions, rm.get("terrain_query_size"))?;
+            let mut grid = Grid::from_val_query_size(&positions, rm.get("terrain_query_size"))?;
             let cutters = rm
                 .get("terrain_cutters")
-                .and_then(|v| v.as_arr())
+                .and_then(Value::as_arr)
                 .unwrap_or(&[]);
             for (label, field) in [
                 ("terrain_base", "terrain_glb"),
@@ -1073,10 +1084,10 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             ] {
                 if let Some(rel) = rm
                     .get(field)
-                    .and_then(|v| v.as_str())
+                    .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    let m = measure(
+                    let m = measure_typed(
                         &safe_child(&rf, rel)?,
                         &mut grid,
                         cutters,
@@ -1089,26 +1100,17 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             grid_opt = Some(grid);
         }
 
-        let dependencies = terrain_dependencies(reference, source, key, &rm, &sm);
-        let dep_status = dependencies
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("unmeasured")
-            .to_string();
-        let dep_complete = dependencies
-            .get("complete")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        set_field(&mut receipt, "dependencies", dependencies);
-        set_field(&mut receipt, "status", PyJson::Str(dep_status));
-        set_field(&mut receipt, "complete", PyJson::Bool(dep_complete));
+        let dependencies = terrain_dependencies_typed(reference, source, key, &rm, &sm);
+        receipt.status = dependencies.status.clone();
+        receipt.complete = dependencies.complete;
+        receipt.dependencies = dependencies;
 
         let Some(mut grid) = grid_opt else {
             let src_has_any = ["terrain_glb", "terrain_layers_glb", "lowres_glb"]
                 .iter()
                 .any(|f| {
                     sm.get(f)
-                        .and_then(|v| v.as_str())
+                        .and_then(Value::as_str)
                         .is_some_and(|s| !s.is_empty())
                 });
             if src_has_any {
@@ -1117,34 +1119,22 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             return Ok(());
         };
 
-        let cells_sq = ((grid.n - 1) as i64).pow(2);
-        set_field(
-            &mut receipt,
-            "reference",
-            PyJson::obj_ord([
-                ("kind", PyJson::Str("heightfield".to_string())),
-                ("size", PyJson::Int(grid.n as i64)),
-                ("unit", PyJson::Float(grid.unit)),
-                ("cells", PyJson::Int(cells_sq)),
-            ]),
-        );
+        receipt.reference = TerrainRef {
+            kind: "heightfield".to_string(),
+            size: Some(grid.n),
+            unit: Some(grid.unit),
+            cells: Some(((grid.n - 1) as i64).pow(2)),
+        };
 
         let cutters = rm
             .get("terrain_cutters")
-            .and_then(|v| v.as_arr())
+            .and_then(Value::as_arr)
             .unwrap_or(&[]);
         let mut surfaces = Vec::new();
-        let mut rec_status = receipt
-            .get("status")
-            .and_then(|v| v.as_str())
-            .unwrap_or("pass")
-            .to_string();
-        let mut rec_complete = receipt
-            .get("complete")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(true);
+        let mut rec_status = receipt.status.clone();
+        let mut rec_complete = receipt.complete;
         let mut worst_excess = 0.0_f64;
-        let mut worst_at = PyJson::Null;
+        let mut worst_at: Option<Vec3> = None;
 
         for (label, field) in [
             ("terrain_base", "terrain_glb"),
@@ -1153,15 +1143,11 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
         ] {
             let src_rel = sm
                 .get(field)
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
             let Some(src_rel) = src_rel else {
                 if label == "terrain_layers" {
-                    set_field(
-                        &mut receipt,
-                        "absent_painted_layers",
-                        PyJson::Bool(baseline.contains_key(label)),
-                    );
+                    receipt.absent_painted_layers = baseline.contains_key(label);
                     continue;
                 }
                 if baseline.contains_key(label) {
@@ -1171,7 +1157,7 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             };
             let ref_rel = rm
                 .get(field)
-                .and_then(|v| v.as_str())
+                .and_then(Value::as_str)
                 .filter(|s| !s.is_empty());
             let src_path = safe_child(&sf, src_rel)?;
             let identical = match ref_rel {
@@ -1182,22 +1168,18 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
             let (control_worst, control_missing, control_overcut, control_cells) =
                 match baseline.get(label) {
                     Some((ctrl, cc)) => (
-                        ctrl.get("worst_m").and_then(|v| v.as_f64()).unwrap_or(0.0),
-                        ctrl.get("missing_area_m2")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0),
-                        ctrl.get("overcut_area_m2")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0),
+                        ctrl.worst_m,
+                        ctrl.missing_area_m2,
+                        ctrl.overcut_area_m2,
                         cc,
                     ),
                     None => (0.0, 0.0, 0.0, &empty_map),
                 };
 
-            let (mut result, cells) = if identical {
+            let (result, cells) = if identical {
                 baseline.get(label).unwrap().clone()
             } else {
-                measure(
+                measure_typed(
                     &src_path,
                     &mut grid,
                     cutters,
@@ -1212,253 +1194,69 @@ pub fn terrain_map(reference: &Path, source: &Path, key: &str) -> PyJson {
                     excess = d;
                 }
             }
-            let vert_tris = result
-                .get("vertical_triangles")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0);
-            let vert_comp = result
-                .get("vertical_complete")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(true);
-            let mut surf_complete = vert_tris == 0 || (identical && vert_comp);
+            let mut surf_complete =
+                result.vertical_triangles == 0 || (identical && result.vertical_complete);
             let mut surf_status = if surf_complete { "pass" } else { "unmeasured" };
             if !identical {
-                let hw = result
-                    .get("height_worst_m")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(0.0);
-                if hw > MARGIN_M {
+                if result.height_worst_m > MARGIN_M {
                     surf_status = "offender";
                 }
-                let cov_comp = result
-                    .get("coverage_complete")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if !cov_comp {
+                if !result.coverage_complete {
                     surf_complete = false;
                     if surf_status == "pass" {
                         surf_status = "unmeasured";
                     }
                 }
             }
-            set_field(&mut result, "name", PyJson::Str(label.to_string()));
-            set_field(&mut result, "complete", PyJson::Bool(surf_complete));
-            set_field(&mut result, "status", PyJson::Str(surf_status.to_string()));
-            set_field(&mut result, "baseline_m", PyJson::Float(control_worst));
-            set_field(&mut result, "excess_m", PyJson::Float(excess));
-            set_field(
-                &mut result,
-                "baseline_missing_area_m2",
-                PyJson::Float(control_missing),
-            );
-            set_field(
-                &mut result,
-                "baseline_overcut_area_m2",
-                PyJson::Float(control_overcut),
-            );
-            set_field(
-                &mut result,
-                "reference_bytes_identical",
-                PyJson::Bool(identical),
-            );
             if surf_status == "offender" || (surf_status == "unmeasured" && rec_status == "pass") {
                 rec_status = surf_status.to_string();
             }
             rec_complete &= surf_complete;
             if excess > worst_excess {
                 worst_excess = excess;
-                worst_at = result.get("worst_at").cloned().unwrap_or(PyJson::Null);
+                worst_at = result.worst_at;
             }
-            surfaces.push(result);
+            surfaces.push(SurfaceReport {
+                measure: result,
+                name: label.to_string(),
+                complete: surf_complete,
+                status: surf_status.to_string(),
+                baseline_m: control_worst,
+                excess_m: excess,
+                baseline_missing_area_m2: control_missing,
+                baseline_overcut_area_m2: control_overcut,
+                reference_bytes_identical: identical,
+            });
         }
-        set_field(&mut receipt, "status", PyJson::Str(rec_status));
-        set_field(&mut receipt, "complete", PyJson::Bool(rec_complete));
-        set_field(&mut receipt, "worst_excess_m", PyJson::Float(worst_excess));
-        set_field(&mut receipt, "worst_at", worst_at);
-        set_field(&mut receipt, "surfaces", PyJson::Arr(surfaces));
+        receipt.status = rec_status;
+        receipt.complete = rec_complete;
+        receipt.worst_excess_m = worst_excess;
+        receipt.worst_at = worst_at;
+        receipt.surfaces = surfaces;
         Ok(())
     })();
 
     if let Err(exc) = res {
-        set_field(
-            &mut receipt,
-            "status",
-            PyJson::Str("unmeasured".to_string()),
-        );
-        set_field(&mut receipt, "complete", PyJson::Bool(false));
-        set_field(&mut receipt, "error", PyJson::Str(exc.to_string()));
+        receipt.status = "unmeasured".to_string();
+        receipt.complete = false;
+        receipt.error = Some(exc.to_string());
     }
     receipt
 }
 
-fn is_dict(v: &PyJson) -> bool {
-    matches!(v, PyJson::Obj(_) | PyJson::ObjOrd(_))
-}
-
-fn is_nonneg_finite(v: Option<&PyJson>) -> bool {
-    match v {
-        Some(PyJson::Int(i)) => *i >= 0,
-        Some(PyJson::Float(f)) => f.is_finite() && *f >= 0.0,
-        _ => false,
-    }
-}
-
-pub fn terrain_problems(receipt: &PyJson) -> Vec<String> {
-    if !is_dict(receipt)
-        || receipt.get("schema").and_then(|v| v.as_i64()) != Some(1)
-        || !matches!(receipt.get("complete"), Some(PyJson::Bool(_)))
-    {
-        return vec!["invalid terrain receipt schema".to_string()];
-    }
-    let mut errors = Vec::new();
-    let status = receipt.get("status").and_then(|v| v.as_str());
-    let ref_obj = receipt.get("reference").filter(|v| is_dict(v));
-    if !matches!(status, Some("pass" | "offender" | "unmeasured")) || ref_obj.is_none() {
-        errors.push("invalid terrain receipt status/reference".to_string());
-    }
-    let complete = receipt.get("complete").unwrap().as_bool().unwrap();
-    if status == Some("pass") && !complete {
-        errors.push("passing terrain receipt is incomplete".to_string());
-    }
-    let deps = receipt.get("dependencies").unwrap_or(&PyJson::Null);
-    for p in dependency_problems(deps) {
-        errors.push(format!("terrain render dependencies: {p}"));
-    }
-    if status == Some("pass")
-        && (!is_dict(deps)
-            || deps.get("status").and_then(|v| v.as_str()) != Some("pass")
-            || deps.get("complete").and_then(|v| v.as_bool()) != Some(true))
-    {
-        errors.push("passing terrain receipt has unproven render dependencies".to_string());
-    }
-    if receipt.get("margin_m").and_then(|v| v.as_f64()) != Some(MARGIN_M) {
-        errors.push("unexpected terrain margin".to_string());
-    }
-    if !is_nonneg_finite(receipt.get("worst_excess_m")) {
-        errors.push("invalid terrain worst excess".to_string());
-    }
-    let Some(surfaces) = receipt.get("surfaces").and_then(|v| v.as_arr()) else {
-        errors.push("missing terrain surfaces".to_string());
-        return errors;
-    };
-    let mut names = HashSet::new();
-    for row in surfaces {
-        let name = row.get("name").and_then(|v| v.as_str());
-        let name_ok = matches!(
-            name,
-            Some("terrain_base" | "terrain_layers" | "terrain_far")
-        );
-        let row_comp = row.get("complete").and_then(|v| v.as_bool());
-        let row_st = row.get("status").and_then(|v| v.as_str());
-        let tris = row.get("triangles").and_then(|v| v.as_i64());
-        if !is_dict(row)
-            || !name_ok
-            || row_comp.is_none()
-            || !matches!(row_st, Some("pass" | "offender" | "unmeasured"))
-            || tris.is_none_or(|t| t < 1)
-        {
-            errors.push("invalid terrain surface record".to_string());
-            continue;
-        }
-        let n = name.unwrap();
-        if !names.insert(n.to_string()) {
-            errors.push("duplicate terrain surface".to_string());
-        }
-        for key in [
-            "worst_m",
-            "baseline_m",
-            "excess_m",
-            "missing_area_m2",
-            "overcut_area_m2",
-        ] {
-            if !is_nonneg_finite(row.get(key)) {
-                errors.push(format!("invalid terrain {key}"));
-            }
-        }
-        let ident = row
-            .get("reference_bytes_identical")
-            .and_then(|v| v.as_bool());
-        if ident.is_none() {
-            errors.push("invalid terrain byte-identity flag".to_string());
-        }
-        if row_st == Some("pass") {
-            if !row_comp.unwrap() {
-                errors.push("passing terrain surface is incomplete".to_string());
-            }
-            if ident != Some(true) {
-                let wm = row
-                    .get("worst_m")
-                    .and_then(|v| v.as_f64())
-                    .unwrap_or(f64::INFINITY);
-                if wm > MARGIN_M {
-                    errors.push("passing donor terrain exceeds height margin".to_string());
-                }
-                let bound = row.get("coverage_upper_bound_m");
-                let cov_ok = row.get("coverage_complete").and_then(|v| v.as_bool()) == Some(true)
-                    && is_nonneg_finite(bound)
-                    && bound
-                        .and_then(|v| v.as_f64())
-                        .is_some_and(|b| b <= MARGIN_M);
-                if !cov_ok {
-                    errors.push(
-                        "passing donor terrain lacks a continuous coverage bound".to_string(),
-                    );
-                }
-            }
-        }
-    }
-    let kind = ref_obj.and_then(|r| r.get("kind")).and_then(|v| v.as_str());
-    if !matches!(kind, Some("absent" | "heightfield")) {
-        errors.push("unknown reference terrain kind".to_string());
-    }
-    if kind == Some("absent") && !surfaces.is_empty() {
-        errors.push("surface without reference terrain".to_string());
-    }
-    if kind == Some("heightfield") && status == Some("pass") && !names.contains("terrain_base") {
-        errors.push("heightfield has no measured base surface".to_string());
-    }
-    errors
-}
-
 pub fn run(args: Vec<String>) -> Result<i32> {
-    let mut reference: Option<PathBuf> = None;
-    let mut case: Option<PathBuf> = None;
-    let mut map: Option<String> = None;
-    let mut out: Option<PathBuf> = None;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "-h" | "--help" => {
-                println!(
-                    "usage: cargo xtask alignment terrain --reference DIR --case DIR --map MAP [--out FILE]"
-                );
-                return Ok(0);
-            }
-            "--reference" if i + 1 < args.len() => {
-                reference = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--case" if i + 1 < args.len() => {
-                case = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            "--map" if i + 1 < args.len() => {
-                map = Some(args[i + 1].clone());
-                i += 2;
-            }
-            "--out" if i + 1 < args.len() => {
-                out = Some(PathBuf::from(&args[i + 1]));
-                i += 2;
-            }
-            other => return util::usage(format!("unknown argument {other}")),
-        }
-    }
-    let (Some(r), Some(c), Some(m)) = (reference, case, map) else {
-        return util::usage("--reference, --case, and --map are required");
+    let parsed = match parse_align_map_args(
+        &args,
+        "usage: cargo xtask alignment terrain --reference DIR --case DIR --map MAP [--out FILE]",
+        false,
+    ) {
+        Ok(Some(p)) => p,
+        Ok(None) => return Ok(0),
+        Err(e) => return util::usage(e.to_string()),
     };
-    let receipt = terrain_map(&r, &c, &m);
-    let text = format!("{}\n", receipt.dumps_indent(2)?);
-    if let Some(out_path) = out {
+    let receipt = terrain_map_typed(&parsed.reference, &parsed.case, &parsed.map);
+    let text = format!("{}\n", json::to_string(&receipt, Style::indent(2))?);
+    if let Some(out_path) = parsed.out {
         if let Some(p) = out_path.parent() {
             if !p.as_os_str().is_empty() {
                 fs::create_dir_all(p)?;
@@ -1468,9 +1266,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     } else {
         print!("{text}");
     }
-    let probs = terrain_problems(&receipt);
-    let ok = probs.is_empty()
-        && receipt.get("status").and_then(|v| v.as_str()) == Some("pass")
-        && receipt.get("complete").and_then(|v| v.as_bool()) == Some(true);
+    let probs = terrain_problems_val(&to_value(&receipt));
+    let ok = probs.is_empty() && receipt.status == "pass" && receipt.complete;
     Ok(i32::from(!ok))
 }

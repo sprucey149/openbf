@@ -4,11 +4,23 @@
 //!     cargo xtask version report CENSUS.json ... [--heights ...] [--shapes ...] [--terrain ...] --out measurements.json
 //!     cargo xtask version report --update-doc analysis/version-diff.md --receipt measurements.json
 
-use super::census;
-use super::geometry::{self, indexed_rows, pair_collision_indexes, GeomKey, KeyAtom, OrdF64};
-use super::py_json::PyJson;
+use super::census::{
+    self, CategoryCompare, CensusCompareDoc, CensusDoc, CensusError, EntityKindCounts, FieldAtom,
+    FileEntry, SourceInfo, ValueSummary,
+};
+use super::collision::{CollisionDoc, CollisionGapBands};
+use super::geometry::{
+    self, index_collision, index_routes, index_terrain, pair_collision_indexes, CollisionChanges,
+    CountOrNm, GeomCategoryCompare, GeomKey, GeometrySection, KeyAtom, NumVal, OrdF64,
+    WorldKindCounts,
+};
+use super::heights::{HeightsDoc, HeightsSummary};
+use super::sky::SkyVal;
+use super::terrain_play::{TerrainPlayDoc, TerrainPlayReport};
+use crate::json::{self, Style, Value};
 use crate::util::{repo_root, usage};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
@@ -45,34 +57,244 @@ const LEGACY_SCRIPTS: &[&str] = &[
     "version_sky.py",
 ];
 
-fn stats(section: &PyJson) -> PyJson {
-    let mut result = BTreeMap::new();
-    if let Some(map) = section.as_obj() {
-        for (key, value) in map {
-            if key == "differences" {
-                continue;
-            }
-            if let Some(arr) = value.as_arr() {
-                result.insert(format!("{key}_count"), PyJson::Int(arr.len() as i64));
-            } else {
-                result.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    PyJson::Obj(result)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceReceipt {
+    pub animation_names_resolved: i64,
+    pub animation_registry_sha256: Option<String>,
+    pub census_sha256: String,
+    pub content: i64,
+    pub entities: i64,
+    pub entity_kinds: BTreeMap<String, i64>,
+    pub errors: Vec<CensusError>,
+    pub geometry: BTreeMap<String, i64>,
+    pub lvl_files: i64,
+    pub lvl_files_sha256: String,
+    pub missions: i64,
+    pub source: SourceInfo,
+    pub unmeasured: Vec<String>,
 }
 
-fn file_digest(files: &[PyJson]) -> String {
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CategoryStats {
+    pub changed: i64,
+    pub compared: i64,
+    pub left_only_count: i64,
+    pub right_only_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueStats {
+    pub changed: i64,
+    pub compared: i64,
+    pub left_only: i64,
+    pub right_only: i64,
+    pub unmeasured: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NameSetStats {
+    pub compared: i64,
+    pub left_only_count: i64,
+    pub right_only_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContentOnlyByKind {
+    pub left_only: BTreeMap<String, i64>,
+    pub right_only: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GeomStats {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by_kind: Option<BTreeMap<String, WorldKindCounts>>,
+    pub changed: i64,
+    pub compared: i64,
+    pub field_changes: BTreeMap<String, i64>,
+    pub left_only_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_nodes_count: Option<i64>,
+    pub right_only_count: i64,
+    #[serde(
+        default,
+        rename = "root_motion_NM",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub root_motion_nm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_motion_changed: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_motion_compared: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface_changes: Option<CollisionChanges>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GeometryGate {
+    pub maps: i64,
+    pub other_ground: Vec<String>,
+    pub other_shared_meshes_missing: BTreeMap<String, i64>,
+    pub other_shared_meshes_with_other_surfaces: BTreeMap<String, i64>,
+    pub same_shapes: Vec<String>,
+    pub same_shapes_other_routes: Vec<String>,
+    pub side_meshes_missing: BTreeMap<String, i64>,
+    pub side_meshes_with_other_surfaces: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ComparisonSummary {
+    pub content: CategoryStats,
+    pub content_name_sets: NameSetStats,
+    pub content_only_by_kind: ContentOnlyByKind,
+    pub entities: CategoryStats,
+    pub entity_kinds: BTreeMap<String, EntityKindCounts>,
+    pub geometry: BTreeMap<String, GeomStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub geometry_gate: Option<GeometryGate>,
+    pub mission_static_values: ValueStats,
+    pub mission_values: ValueStats,
+    pub missions: CategoryStats,
+    pub properties: ValueStats,
+    pub property_order_changed: i64,
+    pub schema: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skies: Option<CategoryStats>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompactShapes {
+    pub different_surfaces: i64,
+    pub largest: Vec<(String, String, f64)>,
+    pub left_only: i64,
+    pub matched_meshes: i64,
+    pub moved_over_1cm_by_file: BTreeMap<String, i64>,
+    pub nearest_vertex_gap_bands: CollisionGapBands,
+    pub renamed_nodes_count: i64,
+    pub right_only: i64,
+    pub schema: i64,
+    pub whole_mesh_translations: Vec<(String, String, [f64; 3])>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportHeightRow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_10cm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_1cm: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_1m: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above_1mm: Option<i64>,
+    pub changed: CountOrNm,
+    pub compared: CountOrNm,
+    pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_grid_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left_only: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_abs_metres: Option<NumVal>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_abs_metres: Option<NumVal>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_grid_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right_only: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rms_metres: Option<NumVal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeightPairSummary {
+    pub summary: HeightsSummary,
+    pub terrains: Vec<ReportHeightRow>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct NumericGroupRow {
+    pub absolute_delta: NumVal,
+    pub category: String,
+    pub field: Vec<FieldAtom>,
+    pub left: Value,
+    pub name: String,
+    pub occurrences: i64,
+    pub pairs: Vec<String>,
+    pub right: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyPoolEntry {
+    pub low_res_terrain: BTreeMap<String, SkyVal>,
+    pub sky_info: BTreeMap<String, SkyVal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyMapEntry {
+    pub file: String,
+    pub sources: BTreeMap<String, i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyGameRanges {
+    pub maps: Vec<SkyMapEntry>,
+    pub pool: Vec<SkyPoolEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ReportDoc {
+    pub collision_shapes: BTreeMap<String, CompactShapes>,
+    pub comparisons: BTreeMap<String, ComparisonSummary>,
+    pub height_samples: BTreeMap<String, HeightPairSummary>,
+    pub largest_numeric_differences: BTreeMap<String, Vec<NumericGroupRow>>,
+    pub schema: i64,
+    pub sky_ranges: BTreeMap<String, SkyGameRanges>,
+    pub sources: BTreeMap<String, SourceReceipt>,
+    pub terrain_play: BTreeMap<String, Vec<TerrainPlayReport>>,
+    pub tool_sha256: BTreeMap<String, String>,
+}
+
+fn cat_stats<R, D>(c: &CategoryCompare<R, D>) -> CategoryStats {
+    CategoryStats {
+        changed: c.changed,
+        compared: c.compared,
+        left_only_count: c.left_only.len() as i64,
+        right_only_count: c.right_only.len() as i64,
+    }
+}
+
+fn val_stats(v: &ValueSummary) -> ValueStats {
+    ValueStats {
+        changed: v.changed,
+        compared: v.compared,
+        left_only: v.left_only,
+        right_only: v.right_only,
+        unmeasured: v.unmeasured,
+    }
+}
+
+fn geom_stats(g: &GeomCategoryCompare) -> GeomStats {
+    GeomStats {
+        by_kind: g.by_kind.clone(),
+        changed: g.changed,
+        compared: g.compared,
+        field_changes: g.field_changes.clone(),
+        left_only_count: g.left_only.len() as i64,
+        renamed_nodes_count: g.renamed_nodes.as_ref().map(|v| v.len() as i64),
+        right_only_count: g.right_only.len() as i64,
+        root_motion_nm: g.root_motion_nm,
+        root_motion_changed: g.root_motion_changed,
+        root_motion_compared: g.root_motion_compared,
+        surface_changes: g.surface_changes.clone(),
+    }
+}
+
+fn file_digest(files: &[FileEntry]) -> String {
     let mut rows: Vec<(&str, &str)> = files
         .iter()
-        .map(|row| {
-            (
-                row.get("name").and_then(PyJson::as_str).unwrap_or_default(),
-                row.get("sha256")
-                    .and_then(PyJson::as_str)
-                    .unwrap_or_default(),
-            )
-        })
+        .map(|row| (row.name.as_str(), row.sha256.as_str()))
         .collect();
     rows.sort();
     let mut buf = String::new();
@@ -85,89 +307,65 @@ fn file_digest(files: &[PyJson]) -> String {
     geometry::fingerprint(buf.as_bytes())
 }
 
-fn py_str(v: &PyJson) -> String {
-    match v {
-        PyJson::Null => "None".into(),
-        PyJson::Bool(true) => "True".into(),
-        PyJson::Bool(false) => "False".into(),
-        PyJson::Int(n) => n.to_string(),
-        PyJson::BigInt(s) => s.clone(),
-        PyJson::Float(f) => super::py_json::py_float_repr(*f),
-        PyJson::Str(s) => s.clone(),
-        PyJson::Arr(items) => {
-            let inner: Vec<String> = items
-                .iter()
-                .map(|x| match x {
-                    PyJson::Str(s) => format!("'{s}'"),
-                    _ => py_str(x),
-                })
-                .collect();
-            format!("[{}]", inner.join(", "))
-        }
-        _ => String::new(),
-    }
+fn field_text(field: &[FieldAtom]) -> String {
+    let inner: Vec<String> = field
+        .iter()
+        .map(|a| match a {
+            FieldAtom::Int(n) => n.to_string(),
+            FieldAtom::Str(s) => format!("'{s}'"),
+        })
+        .collect();
+    format!("[{}]", inner.join(", "))
 }
 
-fn numeric_groups(comparisons: &BTreeMap<String, PyJson>, game: &str) -> Result<Vec<PyJson>> {
+fn numeric_groups(
+    comparisons: &BTreeMap<String, CensusCompareDoc>,
+    game: &str,
+) -> Result<Vec<NumericGroupRow>> {
     struct Group {
         category: String,
         name: String,
-        field: PyJson,
-        left: PyJson,
-        right: PyJson,
+        field: Vec<FieldAtom>,
+        left: Value,
+        right: Value,
         absolute_delta: f64,
         pairs: BTreeSet<String>,
         occurrences: i64,
     }
     let mut groups: BTreeMap<String, Group> = BTreeMap::new();
     for (pair, comparison) in comparisons {
-        if comparison
-            .get("left")
-            .and_then(|l| l.get("game"))
-            .and_then(PyJson::as_str)
-            != Some(game)
-        {
+        if comparison.left.game != game {
             continue;
         }
-        for category in ["properties", "mission_values"] {
-            let Some(diffs) = comparison
-                .get(category)
-                .and_then(|c| c.get("differences"))
-                .and_then(PyJson::as_arr)
-            else {
-                continue;
-            };
+        for (category, diffs) in [
+            ("properties", &comparison.properties.differences),
+            ("mission_values", &comparison.mission_values.differences),
+        ] {
             for row in diffs {
-                let Some(abs_delta) = row.get("absolute_delta").and_then(PyJson::as_f64) else {
+                let Some(abs_nv) = row.absolute_delta else {
                     continue;
                 };
+                let abs_delta = abs_nv.as_f64();
                 let identity = row
-                    .get("identity")
-                    .and_then(PyJson::as_arr)
+                    .identity
+                    .as_arr()
                     .ok_or_else(|| anyhow::anyhow!("missing identity"))?;
-                let slice: Vec<PyJson> = identity.iter().skip(2).take(2).cloned().collect();
-                let field = row.get("field").cloned().unwrap_or(PyJson::Null);
-                let left_val = row.get("left").cloned().unwrap_or(PyJson::Null);
-                let right_val = row.get("right").cloned().unwrap_or(PyJson::Null);
-                let key_json = PyJson::Arr(vec![
-                    PyJson::Str(category.to_owned()),
-                    PyJson::Arr(slice),
-                    field.clone(),
-                    left_val.clone(),
-                    right_val.clone(),
-                ]);
-                let key = key_json.dumps_sorted_default()?;
+                let slice: Vec<&Value> = identity.iter().skip(2).take(2).collect();
+                let key = json::to_string(
+                    &(category, &slice, &row.field, &row.left, &row.right),
+                    Style::line().sorted(),
+                )?;
                 let name = identity
                     .get(3)
-                    .and_then(PyJson::as_str)
+                    .and_then(Value::as_str)
                     .unwrap_or_default()
                     .to_owned();
                 let entry = groups.entry(key).or_insert_with(|| Group {
                     category: category.to_owned(),
                     name,
-                    field,
-                    left: left_val,
-                    right: right_val,
+                    field: row.field.clone(),
+                    left: row.left.clone(),
+                    right: row.right.clone(),
                     absolute_delta: abs_delta,
                     pairs: BTreeSet::new(),
                     occurrences: 0,
@@ -182,110 +380,89 @@ fn numeric_groups(comparisons: &BTreeMap<String, PyJson>, game: &str) -> Result<
         OrdF64(-a.absolute_delta)
             .cmp(&OrdF64(-b.absolute_delta))
             .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| py_str(&a.field).cmp(&py_str(&b.field)))
+            .then_with(|| field_text(&a.field).cmp(&field_text(&b.field)))
     });
     top.truncate(10);
     Ok(top
         .into_iter()
         .map(|g| {
-            let delta_json = if g.absolute_delta.fract() == 0.0
-                && matches!(g.left, PyJson::Int(_))
-                && matches!(g.right, PyJson::Int(_))
+            let absolute_delta = if g.absolute_delta.fract() == 0.0
+                && matches!(g.left, Value::Int(_))
+                && matches!(g.right, Value::Int(_))
             {
-                PyJson::Int(g.absolute_delta as i64)
+                NumVal::Int(g.absolute_delta as i64)
             } else {
-                PyJson::Float(g.absolute_delta)
+                NumVal::Float(g.absolute_delta)
             };
-            PyJson::obj([
-                ("category", PyJson::Str(g.category)),
-                ("name", PyJson::Str(g.name)),
-                ("field", g.field),
-                ("left", g.left),
-                ("right", g.right),
-                ("absolute_delta", delta_json),
-                (
-                    "pairs",
-                    PyJson::Arr(g.pairs.into_iter().map(PyJson::Str).collect()),
-                ),
-                ("occurrences", PyJson::Int(g.occurrences)),
-            ])
+            NumericGroupRow {
+                absolute_delta,
+                category: g.category,
+                field: g.field,
+                left: g.left,
+                name: g.name,
+                occurrences: g.occurrences,
+                pairs: g.pairs.into_iter().collect(),
+                right: g.right,
+            }
         })
         .collect())
 }
 
-fn height_rows(heights: &[PyJson]) -> PyJson {
+fn height_rows(heights: &[HeightsDoc]) -> BTreeMap<String, HeightPairSummary> {
     let mut out = BTreeMap::new();
     for doc in heights {
-        let lg = doc
-            .get("left")
-            .and_then(|x| x.get("game"))
-            .and_then(PyJson::as_str)
-            .unwrap_or_default();
-        let lp = doc
-            .get("left")
-            .and_then(|x| x.get("platform"))
-            .and_then(PyJson::as_str)
-            .unwrap_or_default();
-        let rg = doc
-            .get("right")
-            .and_then(|x| x.get("game"))
-            .and_then(PyJson::as_str)
-            .unwrap_or_default();
-        let rp = doc
-            .get("right")
-            .and_then(|x| x.get("platform"))
-            .and_then(PyJson::as_str)
-            .unwrap_or_default();
-        let pair = format!("{lg}_{lp}_vs_{rg}_{rp}");
-        let mut rows: Vec<(String, PyJson)> = Vec::new();
-        if let Some(terrains) = doc.get("terrains").and_then(PyJson::as_arr) {
-            for row in terrains {
-                let changed = row.get("changed").and_then(PyJson::as_i64).unwrap_or(0) != 0;
-                let lo = row.get("left_only").and_then(PyJson::as_i64).unwrap_or(0) != 0;
-                let ro = row.get("right_only").and_then(PyJson::as_i64).unwrap_or(0) != 0;
-                let nm = row.get("compared").and_then(PyJson::as_str) == Some("NM");
-                if changed || lo || ro || nm {
-                    let mut map = BTreeMap::new();
-                    if let Some(obj) = row.as_obj() {
-                        for (k, v) in obj {
-                            if k != "identity" {
-                                map.insert(k.clone(), v.clone());
-                            }
-                        }
-                    }
-                    let id = row.get("identity").and_then(PyJson::as_arr);
-                    let file = id
-                        .and_then(|a| a.first())
-                        .and_then(PyJson::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    let name = id
-                        .and_then(|a| a.get(2))
-                        .and_then(PyJson::as_str)
-                        .unwrap_or_default()
-                        .to_owned();
-                    map.insert("file".into(), PyJson::Str(file.clone()));
-                    map.insert("name".into(), PyJson::Str(name));
-                    rows.push((file, PyJson::Obj(map)));
-                }
+        let pair = format!(
+            "{}_{}_vs_{}_{}",
+            doc.left.game, doc.left.platform, doc.right.game, doc.right.platform
+        );
+        let mut rows: Vec<ReportHeightRow> = Vec::new();
+        for row in &doc.terrains {
+            let changed = matches!(row.changed, CountOrNm::Count(n) if n != 0);
+            let lo = row.left_only.unwrap_or(0) != 0;
+            let ro = row.right_only.unwrap_or(0) != 0;
+            let nm = matches!(row.compared, CountOrNm::Nm(ref s) if s == "NM");
+            if changed || lo || ro || nm {
+                let id = row.identity.as_arr();
+                let file = id
+                    .and_then(|a| a.first())
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                let name = id
+                    .and_then(|a| a.get(2))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned();
+                rows.push(ReportHeightRow {
+                    above_10cm: row.above_10cm,
+                    above_1cm: row.above_1cm,
+                    above_1m: row.above_1m,
+                    above_1mm: row.above_1mm,
+                    changed: row.changed.clone(),
+                    compared: row.compared.clone(),
+                    file,
+                    left_grid_size: row.left_grid_size,
+                    left_only: row.left_only,
+                    max_abs_metres: row.max_abs_metres,
+                    mean_abs_metres: row.mean_abs_metres,
+                    name,
+                    reason: row.reason.clone(),
+                    right_grid_size: row.right_grid_size,
+                    right_only: row.right_only,
+                    rms_metres: row.rms_metres,
+                });
             }
         }
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows.sort_by(|a, b| a.file.cmp(&b.file));
         out.insert(
             pair,
-            PyJson::obj([
-                (
-                    "summary",
-                    doc.get("summary").cloned().unwrap_or(PyJson::Null),
-                ),
-                (
-                    "terrains",
-                    PyJson::Arr(rows.into_iter().map(|(_, r)| r).collect()),
-                ),
-            ]),
+            HeightPairSummary {
+                summary: doc.summary.clone(),
+                terrains: rows,
+            },
         );
     }
-    PyJson::Obj(out)
+    out
 }
 
 fn geom_key_file(k: &GeomKey) -> String {
@@ -295,41 +472,20 @@ fn geom_key_file(k: &GeomKey) -> String {
     }
 }
 
-fn geometry_gate(left: &PyJson, right: &PyJson) -> PyJson {
-    let a = left.get("geometry").unwrap();
-    let b = right.get("geometry").unwrap();
-    let a_coll_raw = indexed_rows(
-        a.get("collision").and_then(PyJson::as_arr).unwrap_or(&[]),
-        "collision",
-    );
-    let b_coll_raw = indexed_rows(
-        b.get("collision").and_then(PyJson::as_arr).unwrap_or(&[]),
-        "collision",
-    );
+fn geometry_gate(a: &GeometrySection, b: &GeometrySection) -> GeometryGate {
+    let a_coll_raw = index_collision(&a.collision);
+    let b_coll_raw = index_collision(&b.collision);
     let (coll_a, coll_b, _) = pair_collision_indexes(&a_coll_raw, &b_coll_raw);
-
-    let tern_a = indexed_rows(
-        a.get("terrain").and_then(PyJson::as_arr).unwrap_or(&[]),
-        "terrain",
-    );
-    let tern_b = indexed_rows(
-        b.get("terrain").and_then(PyJson::as_arr).unwrap_or(&[]),
-        "terrain",
-    );
-    let route_a = indexed_rows(
-        a.get("routes").and_then(PyJson::as_arr).unwrap_or(&[]),
-        "routes",
-    );
-    let route_b = indexed_rows(
-        b.get("routes").and_then(PyJson::as_arr).unwrap_or(&[]),
-        "routes",
-    );
+    let tern_a = index_terrain(&a.terrain);
+    let tern_b = index_terrain(&b.terrain);
+    let route_a = index_routes(&a.routes);
+    let route_b = index_routes(&b.routes);
 
     let mut different: BTreeMap<String, i64> = BTreeMap::new();
     let mut missing: BTreeMap<String, i64> = BTreeMap::new();
     for (k, va) in &coll_a {
         if let Some(vb) = coll_b.get(k) {
-            if va.get("surface_sha256") != vb.get("surface_sha256") {
+            if va.surface_sha256 != vb.surface_sha256 {
                 *different.entry(geom_key_file(k)).or_insert(0) += 1;
             }
         } else {
@@ -340,9 +496,7 @@ fn geometry_gate(left: &PyJson, right: &PyJson) -> PyJson {
     let mut ground: BTreeSet<String> = BTreeSet::new();
     for (k, va) in &tern_a {
         if let Some(vb) = tern_b.get(k) {
-            if va.get("heights_sha256") != vb.get("heights_sha256")
-                || va.get("cutters_sha256") != vb.get("cutters_sha256")
-            {
+            if va.heights_sha256 != vb.heights_sha256 || va.cutters_sha256 != vb.cutters_sha256 {
                 ground.insert(geom_key_file(k));
             }
         } else {
@@ -353,7 +507,7 @@ fn geometry_gate(left: &PyJson, right: &PyJson) -> PyJson {
     let mut other_routes: BTreeSet<String> = BTreeSet::new();
     for (k, va) in &route_a {
         match route_b.get(k) {
-            Some(vb) if va.get("sha256") != vb.get("sha256") => {
+            Some(vb) if va.sha256 != vb.sha256 => {
                 other_routes.insert(geom_key_file(k));
             }
             None => {
@@ -369,16 +523,9 @@ fn geometry_gate(left: &PyJson, right: &PyJson) -> PyJson {
     }
 
     let mut maps: Vec<String> = a
-        .get("terrain")
-        .and_then(PyJson::as_arr)
-        .unwrap_or(&[])
+        .terrain
         .iter()
-        .map(|row| {
-            row.get("file")
-                .and_then(PyJson::as_str)
-                .unwrap_or_default()
-                .to_owned()
-        })
+        .map(|row| row.file.clone().unwrap_or_default())
         .collect();
     maps.sort();
     let map_set: BTreeSet<&str> = maps.iter().map(String::as_str).collect();
@@ -392,129 +539,104 @@ fn geometry_gate(left: &PyJson, right: &PyJson) -> PyJson {
         })
         .cloned()
         .collect();
-    let same_other_routes: Vec<PyJson> = same
+    let same_other_routes: Vec<String> = same
         .iter()
         .filter(|m| other_routes.contains(m.as_str()))
         .cloned()
-        .map(PyJson::Str)
         .collect();
 
-    let shared = |counts: &BTreeMap<String, i64>, sides: bool| -> PyJson {
-        let map: BTreeMap<String, PyJson> = counts
+    let shared = |counts: &BTreeMap<String, i64>, sides: bool| -> BTreeMap<String, i64> {
+        counts
             .iter()
             .filter(|(k, _)| !map_set.contains(k.as_str()) && k.starts_with("side/") == sides)
-            .map(|(k, &v)| (k.clone(), PyJson::Int(v)))
-            .collect();
-        PyJson::Obj(map)
+            .map(|(k, &v)| (k.clone(), v))
+            .collect()
     };
 
-    PyJson::obj([
-        ("maps", PyJson::Int(maps.len() as i64)),
-        (
-            "same_shapes",
-            PyJson::Arr(same.into_iter().map(PyJson::Str).collect()),
-        ),
-        ("same_shapes_other_routes", PyJson::Arr(same_other_routes)),
-        (
-            "other_ground",
-            PyJson::Arr(ground.into_iter().map(PyJson::Str).collect()),
-        ),
-        ("side_meshes_with_other_surfaces", shared(&different, true)),
-        ("side_meshes_missing", shared(&missing, true)),
-        (
-            "other_shared_meshes_with_other_surfaces",
-            shared(&different, false),
-        ),
-        ("other_shared_meshes_missing", shared(&missing, false)),
-    ])
-}
-
-fn compact_shapes(doc: &PyJson) -> PyJson {
-    let mut out = BTreeMap::new();
-    if let Some(m) = doc.as_obj() {
-        for (k, v) in m {
-            if k != "renamed_nodes" {
-                out.insert(k.clone(), v.clone());
-            }
-        }
+    GeometryGate {
+        maps: maps.len() as i64,
+        other_ground: ground.into_iter().collect(),
+        other_shared_meshes_missing: shared(&missing, false),
+        other_shared_meshes_with_other_surfaces: shared(&different, false),
+        same_shapes: same,
+        same_shapes_other_routes: same_other_routes,
+        side_meshes_missing: shared(&missing, true),
+        side_meshes_with_other_surfaces: shared(&different, true),
     }
-    let renamed = doc
-        .get("renamed_nodes")
-        .and_then(PyJson::as_arr)
-        .map_or(0, |a| a.len() as i64);
-    out.insert("renamed_nodes_count".into(), PyJson::Int(renamed));
-    PyJson::Obj(out)
 }
 
-fn sky_ranges(sources: &BTreeMap<String, PyJson>) -> PyJson {
+fn compact_shapes(doc: CollisionDoc) -> CompactShapes {
+    CompactShapes {
+        different_surfaces: doc.different_surfaces,
+        largest: doc.largest,
+        left_only: doc.left_only,
+        matched_meshes: doc.matched_meshes,
+        moved_over_1cm_by_file: doc.moved_over_1cm_by_file,
+        nearest_vertex_gap_bands: doc.nearest_vertex_gap_bands,
+        renamed_nodes_count: doc.renamed_nodes.len() as i64,
+        right_only: doc.right_only,
+        schema: doc.schema,
+        whole_mesh_translations: doc.whole_mesh_translations,
+    }
+}
+
+fn sky_ranges(sources: &BTreeMap<String, CensusDoc>) -> BTreeMap<String, SkyGameRanges> {
     let mut result = BTreeMap::new();
     for game in ["bf1", "bf2"] {
-        let mut pool: Vec<PyJson> = Vec::new();
-        let mut maps: BTreeMap<String, BTreeMap<String, PyJson>> = BTreeMap::new();
+        let mut pool: Vec<SkyPoolEntry> = Vec::new();
+        let mut maps: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
         for platform in ["ps2", "xbox", "pc"] {
             let key = format!("{game}_{platform}");
-            let Some(skies) = sources
-                .get(&key)
-                .and_then(|s| s.get("skies"))
-                .and_then(PyJson::as_arr)
-            else {
+            let Some(skies) = sources.get(&key).and_then(|s| s.skies.as_ref()) else {
                 continue;
             };
             for row in skies {
-                let file = row.get("file").and_then(PyJson::as_str).unwrap_or_default();
-                if file == "spa/spa_sky.lvl" {
+                if row.file == "spa/spa_sky.lvl" {
                     continue;
                 }
                 let mut info = BTreeMap::new();
-                if let Some(si) = row.get("sky_info").and_then(PyJson::as_obj) {
-                    for k in [
-                        "fog_color",
-                        "fog_range",
-                        "near_scene_range",
-                        "far_scene_range",
-                    ] {
-                        if let Some(v) = si.get(k) {
-                            info.insert(k.to_owned(), v.clone());
-                        }
+                for k in [
+                    "fog_color",
+                    "fog_range",
+                    "near_scene_range",
+                    "far_scene_range",
+                ] {
+                    if let Some(v) = row.sky_info.get(k) {
+                        info.insert(k.to_owned(), v.clone());
                     }
                 }
-                let values = PyJson::obj([
-                    ("sky_info", PyJson::Obj(info)),
-                    (
-                        "low_res_terrain",
-                        row.get("low_res_terrain").cloned().unwrap_or(PyJson::Null),
-                    ),
-                ]);
-                let idx = match pool.iter().position(|p| p == &values) {
+                let entry = SkyPoolEntry {
+                    low_res_terrain: row.low_res_terrain.clone(),
+                    sky_info: info,
+                };
+                let idx = match pool.iter().position(|p| p == &entry) {
                     Some(i) => i,
                     None => {
-                        pool.push(values);
+                        pool.push(entry);
                         pool.len() - 1
                     }
                 };
-                maps.entry(file.to_owned())
+                maps.entry(row.file.clone())
                     .or_default()
-                    .insert(platform.to_owned(), PyJson::Int(idx as i64));
+                    .insert(platform.to_owned(), idx as i64);
             }
         }
-        let map_rows: Vec<PyJson> = maps
+        let map_rows = maps
             .into_iter()
-            .map(|(file, indexes)| {
-                PyJson::obj([
-                    ("file", PyJson::Str(file)),
-                    ("sources", PyJson::Obj(indexes)),
-                ])
-            })
+            .map(|(file, sources)| SkyMapEntry { file, sources })
             .collect();
         result.insert(
             game.to_owned(),
-            PyJson::obj([("pool", PyJson::Arr(pool)), ("maps", PyJson::Arr(map_rows))]),
+            SkyGameRanges {
+                maps: map_rows,
+                pool,
+            },
         );
     }
-    PyJson::Obj(result)
+    result
 }
 
-fn tool_hashes() -> Result<PyJson> {
+fn tool_hashes() -> Result<BTreeMap<String, String>> {
     let root = repo_root();
     let scripts_dir = root.join("scripts");
     let mut map = BTreeMap::new();
@@ -524,10 +646,7 @@ fn tool_hashes() -> Result<PyJson> {
     if all_legacy {
         for name in LEGACY_SCRIPTS {
             let bytes = std::fs::read(scripts_dir.join(name))?;
-            map.insert(
-                (*name).to_owned(),
-                PyJson::Str(geometry::fingerprint(&bytes)),
-            );
+            map.insert((*name).to_owned(), geometry::fingerprint(&bytes));
         }
     } else {
         let ver_dir = root.join("engine/xtask/src/version");
@@ -544,11 +663,11 @@ fn tool_hashes() -> Result<PyJson> {
                     .unwrap_or_default()
                     .to_owned();
                 let bytes = std::fs::read(&p)?;
-                map.insert(name, PyJson::Str(geometry::fingerprint(&bytes)));
+                map.insert(name, geometry::fingerprint(&bytes));
             }
         }
     }
-    Ok(PyJson::Obj(map))
+    Ok(map)
 }
 
 pub fn generate(
@@ -556,107 +675,53 @@ pub fn generate(
     heights: &[PathBuf],
     shapes: &[PathBuf],
     terrain: &[PathBuf],
-) -> Result<PyJson> {
-    let mut sources: BTreeMap<String, PyJson> = BTreeMap::new();
-    let mut receipts: BTreeMap<String, PyJson> = BTreeMap::new();
+) -> Result<ReportDoc> {
+    let mut sources: BTreeMap<String, CensusDoc> = BTreeMap::new();
+    let mut receipts: BTreeMap<String, SourceReceipt> = BTreeMap::new();
     for path in paths {
         let raw = std::fs::read(path)?;
-        let source = PyJson::parse(std::str::from_utf8(&raw)?)?;
-        let src_meta = source
-            .get("source")
-            .ok_or_else(|| anyhow::anyhow!("missing source"))?;
-        let game = src_meta
-            .get("game")
-            .and_then(PyJson::as_str)
-            .ok_or_else(|| anyhow::anyhow!("missing source.game"))?;
-        let platform = src_meta
-            .get("platform")
-            .and_then(PyJson::as_str)
+        let source: CensusDoc = json::from_str(std::str::from_utf8(&raw)?)?;
+        let platform = source
+            .source
+            .platform
+            .as_deref()
             .ok_or_else(|| anyhow::anyhow!("missing source.platform"))?;
-        let key = format!("{game}_{platform}");
+        let key = format!("{}_{}", source.source.game, platform);
         if sources.contains_key(&key) {
             bail!("duplicate game/platform census");
         }
-        let files = source
-            .get("files")
-            .and_then(PyJson::as_arr)
-            .map_or(&[][..], |a| a);
-        let entities = source
-            .get("entities")
-            .and_then(PyJson::as_arr)
-            .map_or(&[][..], |a| a);
-        let missions = source
-            .get("missions")
-            .and_then(PyJson::as_arr)
-            .map_or(&[][..], |a| a);
-        let content = source
-            .get("content")
-            .and_then(PyJson::as_arr)
-            .map_or(&[][..], |a| a);
         let mut kind_counts: BTreeMap<String, i64> = BTreeMap::new();
-        for row in entities {
-            if let Some(k) = row.get("kind").and_then(PyJson::as_str) {
-                *kind_counts.entry(k.to_owned()).or_insert(0) += 1;
-            }
+        for row in &source.entities {
+            *kind_counts.entry(row.kind.clone()).or_insert(0) += 1;
         }
         let mut geom_counts = BTreeMap::new();
-        if let Some(geom) = source.get("geometry").and_then(PyJson::as_obj) {
-            for (gk, gv) in geom {
-                geom_counts.insert(
-                    gk.clone(),
-                    PyJson::Int(gv.as_arr().map_or(0, |a| a.len() as i64)),
-                );
-            }
+        let mut anim_resolved = 0i64;
+        if let Some(geom) = &source.geometry {
+            geom_counts.insert("animations".into(), geom.animations.len() as i64);
+            geom_counts.insert("collision".into(), geom.collision.len() as i64);
+            geom_counts.insert("primitives".into(), geom.primitives.len() as i64);
+            geom_counts.insert("routes".into(), geom.routes.len() as i64);
+            geom_counts.insert("terrain".into(), geom.terrain.len() as i64);
+            geom_counts.insert("world".into(), geom.world.len() as i64);
+            anim_resolved = geom.animations.iter().filter(|r| r.name != "NM").count() as i64;
         }
-        let anim_resolved = source
-            .get("geometry")
-            .and_then(|g| g.get("animations"))
-            .and_then(PyJson::as_arr)
-            .map_or(0, |arr| {
-                arr.iter()
-                    .filter(|r| r.get("name").and_then(PyJson::as_str) != Some("NM"))
-                    .count() as i64
-            });
         receipts.insert(
             key.clone(),
-            PyJson::obj([
-                ("census_sha256", PyJson::Str(geometry::fingerprint(&raw))),
-                ("source", src_meta.clone()),
-                (
-                    "animation_registry_sha256",
-                    source
-                        .get("animation_registry_sha256")
-                        .cloned()
-                        .unwrap_or(PyJson::Null),
-                ),
-                ("lvl_files", PyJson::Int(files.len() as i64)),
-                ("lvl_files_sha256", PyJson::Str(file_digest(files))),
-                ("entities", PyJson::Int(entities.len() as i64)),
-                (
-                    "entity_kinds",
-                    PyJson::Obj(
-                        kind_counts
-                            .into_iter()
-                            .map(|(k, v)| (k, PyJson::Int(v)))
-                            .collect(),
-                    ),
-                ),
-                ("missions", PyJson::Int(missions.len() as i64)),
-                ("content", PyJson::Int(content.len() as i64)),
-                ("geometry", PyJson::Obj(geom_counts)),
-                ("animation_names_resolved", PyJson::Int(anim_resolved)),
-                (
-                    "errors",
-                    source.get("errors").cloned().unwrap_or(PyJson::Arr(vec![])),
-                ),
-                (
-                    "unmeasured",
-                    source
-                        .get("unmeasured")
-                        .cloned()
-                        .unwrap_or(PyJson::Obj(BTreeMap::new())),
-                ),
-            ]),
+            SourceReceipt {
+                animation_names_resolved: anim_resolved,
+                animation_registry_sha256: source.animation_registry_sha256.clone(),
+                census_sha256: geometry::fingerprint(&raw),
+                content: source.content.len() as i64,
+                entities: source.entities.len() as i64,
+                entity_kinds: kind_counts,
+                errors: source.errors.clone(),
+                geometry: geom_counts,
+                lvl_files: source.files.len() as i64,
+                lvl_files_sha256: file_digest(&source.files),
+                missions: source.missions.len() as i64,
+                source: source.source.clone(),
+                unmeasured: source.unmeasured.clone(),
+            },
         );
         sources.insert(key, source);
     }
@@ -669,155 +734,96 @@ pub fn generate(
     };
     let mut keys: Vec<String> = sources.keys().cloned().collect();
     keys.sort_by(|a, b| {
-        let ga = sources[a]
-            .get("source")
-            .and_then(|s| s.get("game"))
-            .and_then(PyJson::as_str)
-            .unwrap_or("");
-        let gb = sources[b]
-            .get("source")
-            .and_then(|s| s.get("game"))
-            .and_then(PyJson::as_str)
-            .unwrap_or("");
-        let pa = sources[a]
-            .get("source")
-            .and_then(|s| s.get("platform"))
-            .and_then(PyJson::as_str)
-            .unwrap_or("");
-        let pb = sources[b]
-            .get("source")
-            .and_then(|s| s.get("platform"))
-            .and_then(PyJson::as_str)
-            .unwrap_or("");
-        ga.cmp(gb).then_with(|| plat_order(pa).cmp(&plat_order(pb)))
+        let sa = &sources[a].source;
+        let sb = &sources[b].source;
+        sa.game.cmp(&sb.game).then_with(|| {
+            plat_order(sa.platform.as_deref().unwrap_or(""))
+                .cmp(&plat_order(sb.platform.as_deref().unwrap_or("")))
+        })
     });
 
-    let mut comparisons: BTreeMap<String, PyJson> = BTreeMap::new();
-    let mut summaries: BTreeMap<String, PyJson> = BTreeMap::new();
+    let mut comparisons: BTreeMap<String, CensusCompareDoc> = BTreeMap::new();
+    let mut summaries: BTreeMap<String, ComparisonSummary> = BTreeMap::new();
     for i in 0..keys.len() {
         for j in (i + 1)..keys.len() {
             let left_k = &keys[i];
             let right_k = &keys[j];
-            if sources[left_k].get("source").and_then(|s| s.get("game"))
-                != sources[right_k].get("source").and_then(|s| s.get("game"))
-            {
+            if sources[left_k].source.game != sources[right_k].source.game {
                 continue;
             }
             let pair = format!("{left_k}_vs_{right_k}");
-            let comparison = census::compare(&sources[left_k], &sources[right_k])?;
-            let mut summary = BTreeMap::new();
-            if let Some(m) = comparison.as_obj() {
-                for (k, v) in m {
-                    if !matches!(v, PyJson::Obj(_) | PyJson::ObjOrd(_)) {
-                        summary.insert(k.clone(), v.clone());
-                    }
+            let comparison = census::compare_docs(&sources[left_k], &sources[right_k])?;
+            let count_kinds = |rows: &[census::ContentRow]| -> BTreeMap<String, i64> {
+                let mut counts = BTreeMap::new();
+                for r in rows {
+                    *counts.entry(r.kind.clone()).or_insert(0) += 1;
                 }
-            }
-            for cat in [
-                "entities",
-                "properties",
-                "missions",
-                "mission_values",
-                "mission_static_values",
-                "content",
-                "skies",
-            ] {
-                if let Some(sec) = comparison.get(cat) {
-                    summary.insert(cat.to_owned(), stats(sec));
-                }
-            }
-            summary.insert(
-                "entity_kinds".into(),
-                comparison
-                    .get("entity_kinds")
-                    .cloned()
-                    .unwrap_or(PyJson::Obj(BTreeMap::new())),
-            );
-            let mut content_only = BTreeMap::new();
-            for side in ["left_only", "right_only"] {
-                let mut counts: BTreeMap<String, i64> = BTreeMap::new();
-                if let Some(arr) = comparison
-                    .get("content")
-                    .and_then(|c| c.get(side))
-                    .and_then(PyJson::as_arr)
-                {
-                    for r in arr {
-                        if let Some(k) = r.get("kind").and_then(PyJson::as_str) {
-                            *counts.entry(k.to_owned()).or_insert(0) += 1;
-                        }
-                    }
-                }
-                content_only.insert(
-                    side.to_owned(),
-                    PyJson::Obj(
-                        counts
-                            .into_iter()
-                            .map(|(k, v)| (k, PyJson::Int(v)))
-                            .collect(),
-                    ),
-                );
-            }
-            summary.insert("content_only_by_kind".into(), PyJson::Obj(content_only));
-
+                counts
+            };
+            let content_only_by_kind = ContentOnlyByKind {
+                left_only: count_kinds(&comparison.content.left_only),
+                right_only: count_kinds(&comparison.content.right_only),
+            };
             let name_set = |k: &str| -> BTreeSet<(String, String)> {
                 sources[k]
-                    .get("content")
-                    .and_then(PyJson::as_arr)
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|r| {
-                                let name = r.get("name").and_then(PyJson::as_str)?;
-                                if name == "NM" {
-                                    return None;
-                                }
-                                let kind = r.get("kind").and_then(PyJson::as_str)?;
-                                Some((kind.to_owned(), name.to_owned()))
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default()
+                    .content
+                    .iter()
+                    .filter(|r| r.name != "NM")
+                    .map(|r| (r.kind.clone(), r.name.clone()))
+                    .collect()
             };
             let a_names = name_set(left_k);
             let b_names = name_set(right_k);
-            summary.insert(
-                "content_name_sets".into(),
-                PyJson::obj([
-                    (
-                        "compared",
-                        PyJson::Int(a_names.intersection(&b_names).count() as i64),
-                    ),
-                    (
-                        "left_only_count",
-                        PyJson::Int(a_names.difference(&b_names).count() as i64),
-                    ),
-                    (
-                        "right_only_count",
-                        PyJson::Int(b_names.difference(&a_names).count() as i64),
-                    ),
-                ]),
-            );
-
+            let content_name_sets = NameSetStats {
+                compared: a_names.intersection(&b_names).count() as i64,
+                left_only_count: a_names.difference(&b_names).count() as i64,
+                right_only_count: b_names.difference(&a_names).count() as i64,
+            };
             let mut geom_summary = BTreeMap::new();
-            if let Some(gmap) = comparison.get("geometry").and_then(PyJson::as_obj) {
-                for (gk, gv) in gmap {
-                    geom_summary.insert(gk.clone(), stats(gv));
-                }
+            if let Some(g) = &comparison.geometry {
+                geom_summary.insert("animations".into(), geom_stats(&g.animations));
+                geom_summary.insert("collision".into(), geom_stats(&g.collision));
+                geom_summary.insert("primitives".into(), geom_stats(&g.primitives));
+                geom_summary.insert("routes".into(), geom_stats(&g.routes));
+                geom_summary.insert("terrain".into(), geom_stats(&g.terrain));
+                geom_summary.insert("world".into(), geom_stats(&g.world));
             }
-            summary.insert("geometry".into(), PyJson::Obj(geom_summary));
-            if sources[left_k].get("geometry").is_some() {
-                summary.insert(
-                    "geometry_gate".into(),
-                    geometry_gate(&sources[left_k], &sources[right_k]),
-                );
-            }
-            summaries.insert(pair.clone(), PyJson::Obj(summary));
+            let geometry_gate = match (&sources[left_k].geometry, &sources[right_k].geometry) {
+                (Some(ga), Some(gb)) => Some(geometry_gate(ga, gb)),
+                _ => None,
+            };
+            let skies = comparison.skies.as_ref().map(|s| CategoryStats {
+                changed: s.changed,
+                compared: s.compared,
+                left_only_count: s.left_only_count,
+                right_only_count: s.right_only_count,
+            });
+            summaries.insert(
+                pair.clone(),
+                ComparisonSummary {
+                    content: cat_stats(&comparison.content),
+                    content_name_sets,
+                    content_only_by_kind,
+                    entities: cat_stats(&comparison.entities),
+                    entity_kinds: comparison.entity_kinds.clone(),
+                    geometry: geom_summary,
+                    geometry_gate,
+                    mission_static_values: val_stats(&comparison.mission_static_values),
+                    mission_values: val_stats(&comparison.mission_values),
+                    missions: cat_stats(&comparison.missions),
+                    properties: val_stats(&comparison.properties),
+                    property_order_changed: comparison.property_order_changed,
+                    schema: comparison.schema,
+                    skies,
+                },
+            );
             comparisons.insert(pair, comparison);
         }
     }
 
     let mut height_docs = Vec::new();
     for p in heights {
-        height_docs.push(PyJson::parse(&std::fs::read_to_string(p)?)?);
+        height_docs.push(json::from_str::<HeightsDoc>(&std::fs::read_to_string(p)?)?);
     }
     let mut shape_map = BTreeMap::new();
     for p in shapes {
@@ -826,50 +832,39 @@ pub fn generate(
             .and_then(|s| s.to_str())
             .unwrap_or_default()
             .to_owned();
-        let doc = PyJson::parse(&std::fs::read_to_string(p)?)?;
-        shape_map.insert(stem, compact_shapes(&doc));
+        let doc: CollisionDoc = json::from_str(&std::fs::read_to_string(p)?)?;
+        shape_map.insert(stem, compact_shapes(doc));
     }
     let mut terrain_map = BTreeMap::new();
     for p in terrain {
-        let doc = PyJson::parse(&std::fs::read_to_string(p)?)?;
+        let doc: TerrainPlayDoc = json::from_str(&std::fs::read_to_string(p)?)?;
         let key = doc
-            .get("comparison")
-            .or_else(|| doc.get("game"))
-            .and_then(PyJson::as_str)
-            .ok_or_else(|| anyhow::anyhow!("missing terrain game/comparison key"))?
-            .to_owned();
-        let terrains = doc
-            .get("terrains")
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("missing terrains"))?;
-        terrain_map.insert(key, terrains);
+            .comparison
+            .or(doc.game)
+            .ok_or_else(|| anyhow::anyhow!("missing terrain game/comparison key"))?;
+        terrain_map.insert(key, doc.terrains);
     }
 
     let mut largest = BTreeMap::new();
     for game in ["bf1", "bf2"] {
-        largest.insert(
-            game.to_owned(),
-            PyJson::Arr(numeric_groups(&comparisons, game)?),
-        );
+        largest.insert(game.to_owned(), numeric_groups(&comparisons, game)?);
     }
 
-    Ok(PyJson::obj([
-        ("schema", PyJson::Int(2)),
-        ("tool_sha256", tool_hashes()?),
-        ("sources", PyJson::Obj(receipts)),
-        ("comparisons", PyJson::Obj(summaries)),
-        ("sky_ranges", sky_ranges(&sources)),
-        ("height_samples", height_rows(&height_docs)),
-        ("collision_shapes", PyJson::Obj(shape_map)),
-        ("terrain_play", PyJson::Obj(terrain_map)),
-        ("largest_numeric_differences", PyJson::Obj(largest)),
-    ]))
+    Ok(ReportDoc {
+        collision_shapes: shape_map,
+        comparisons: summaries,
+        height_samples: height_rows(&height_docs),
+        largest_numeric_differences: largest,
+        schema: 2,
+        sky_ranges: sky_ranges(&sources),
+        sources: receipts,
+        terrain_play: terrain_map,
+        tool_sha256: tool_hashes()?,
+    })
 }
 
 #[path = "report_doc.rs"]
 mod doc;
-#[cfg(test)]
-pub use doc::py_fmt_g;
 pub use doc::render_doc;
 
 pub fn run(args: Vec<String>) -> Result<i32> {
@@ -948,7 +943,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
         let Some(receipt_path) = receipt else {
             return usage("--update-doc requires --receipt");
         };
-        let m = PyJson::parse(&std::fs::read_to_string(&receipt_path)?)?;
+        let m: ReportDoc = json::from_str(&std::fs::read_to_string(&receipt_path)?)?;
         let text = std::fs::read_to_string(&doc_path)?;
         let updated = render_doc(&text, &m)?;
         std::fs::write(&doc_path, updated)?;
@@ -964,7 +959,7 @@ pub fn run(args: Vec<String>) -> Result<i32> {
             std::fs::create_dir_all(parent)?;
         }
     }
-    let mut text = result.dumps_sorted_indent(1)?;
+    let mut text = json::to_string(&result, Style::indent(1).sorted())?;
     text.push('\n');
     std::fs::write(&out, text)?;
     Ok(0)

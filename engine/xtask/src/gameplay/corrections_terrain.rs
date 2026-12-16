@@ -3,10 +3,74 @@
 
 use super::programs::digest;
 use crate::version::geometry::{self, OrdF64};
-use crate::version::py_json::PyJson;
 use crate::version::terrain_play::{in_polygon, Grid};
 use anyhow::{bail, Result};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ResLoc {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WaterMaskRecord {
+    pub grid: i64,
+    pub dry_runs: Vec<[i64; 3]>,
+    pub sha256: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CutterRecord {
+    pub name: String,
+    pub sphere: Vec<f64>,
+    pub planes: Vec<Vec<f64>>,
+}
+
+pub type HeightFill = (f64, f64, i64, i64, f64);
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RenderHeightSummary {
+    pub samples: i64,
+    pub different: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_only_different: Option<i64>,
+    pub worst_m: f64,
+    pub worst_at: Option<[f64; 3]>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainSummary {
+    pub changed_inside: i64,
+    pub changed_outside: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_filled: Option<i64>,
+    pub missing_boundary: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render: Option<RenderHeightSummary>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TerrainRecord {
+    pub scope: Vec<u32>,
+    pub name: String,
+    pub ordinal: i64,
+    pub grid_size: i64,
+    pub grid_unit: f64,
+    pub height_scale: f64,
+    pub height_samples: Vec<[f64; 3]>,
+    pub boundaries: Vec<Vec<[f64; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height_fills: Option<Vec<HeightFill>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_height_fills: Option<Vec<HeightFill>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub render_grid_size: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cutters: Option<Vec<CutterRecord>>,
+}
 
 pub fn on_segment(a: (f64, f64), b: (f64, f64), x: f64, z: f64) -> bool {
     let cross = (x - a.0) * (b.1 - a.1) - (z - a.1) * (b.0 - a.0);
@@ -123,7 +187,7 @@ pub fn water_mask_record(
     reference: &[u8],
     donor: &[u8],
     polygons: &[Vec<(f64, f64)>],
-) -> Result<PyJson> {
+) -> Result<WaterMaskRecord> {
     let (grid, cell, half, height, cells) = water_grid(reference)?;
     let (donor_grid, _, donor_half, donor_height, donor_cells) = water_grid(donor)?;
     if half != donor_half
@@ -143,7 +207,7 @@ pub fn water_mask_record(
     if (0..(grid * grid)).any(|i| cells[i] != 0 && wet[i] == 0) {
         bail!("water mask correction cannot wet a donor cell");
     }
-    let mut runs: Vec<PyJson> = Vec::new();
+    let mut runs: Vec<[i64; 3]> = Vec::new();
     let mut total_cells = 0usize;
     for z in 0..grid {
         let mut x = 0usize;
@@ -169,33 +233,29 @@ pub fn water_mask_record(
             }
             let len = x - start;
             total_cells += len;
-            runs.push(PyJson::Arr(vec![
-                PyJson::Int(z as i64),
-                PyJson::Int(start as i64),
-                PyJson::Int(len as i64),
-            ]));
+            runs.push([z as i64, start as i64, len as i64]);
         }
     }
     if runs.is_empty() || runs.len() > 128 || total_cells > 256 {
         bail!("invalid dry water correction size");
     }
-    Ok(PyJson::obj_ord([
-        ("grid", PyJson::Int(grid as i64)),
-        ("dry_runs", PyJson::Arr(runs)),
-        ("sha256", PyJson::Str(digest(&cells))),
-    ]))
+    Ok(WaterMaskRecord {
+        grid: grid as i64,
+        dry_runs: runs,
+        sha256: digest(&cells),
+    })
 }
 
-pub fn exact(raw: &[u8]) -> Vec<PyJson> {
+pub fn exact(raw: &[u8]) -> Vec<f64> {
     let mut out = Vec::with_capacity(raw.len() / 4);
     for i in (0..(raw.len() / 4) * 4).step_by(4) {
         let v = f32::from_le_bytes(raw[i..i + 4].try_into().unwrap());
-        out.push(PyJson::Float(f64::from(v)));
+        out.push(f64::from(v));
     }
     out
 }
 
-pub fn cutters(payload: &[u8]) -> Result<Vec<PyJson>> {
+pub fn cutters(payload: &[u8]) -> Result<Vec<CutterRecord>> {
     let mut out = Vec::new();
     let cuts = geometry::child(payload, b"CUTS")?.unwrap_or(b"");
     for (tag, record) in geometry::chunks(cuts, false)? {
@@ -215,13 +275,13 @@ pub fn cutters(payload: &[u8]) -> Result<Vec<PyJson>> {
         }
         let mut plane_arr = Vec::with_capacity(count);
         for i in 0..count {
-            plane_arr.push(PyJson::Arr(exact(&planes[i * 16..i * 16 + 16])));
+            plane_arr.push(exact(&planes[i * 16..i * 16 + 16]));
         }
-        out.push(PyJson::obj_ord([
-            ("name", PyJson::Str(format!("cutter_{}", out.len()))),
-            ("sphere", PyJson::Arr(exact(&info[4..20]))),
-            ("planes", PyJson::Arr(plane_arr)),
-        ]));
+        out.push(CutterRecord {
+            name: format!("cutter_{}", out.len()),
+            sphere: exact(&info[4..20]),
+            planes: plane_arr,
+        });
     }
     Ok(out)
 }
@@ -235,7 +295,7 @@ fn canonical_f64_bits(x: f64) -> u64 {
 }
 
 /// Rectangles of equal height over (x, z, y) rows, [x, z, columns, rows, y].
-pub fn height_fills(rows: &[[f64; 3]], unit: f64) -> Vec<PyJson> {
+pub fn height_fills(rows: &[[f64; 3]], unit: f64) -> Vec<HeightFill> {
     let mut sorted = rows.to_vec();
     sorted.sort_by(|a, b| {
         OrdF64(a[1])
@@ -253,9 +313,8 @@ pub fn height_fills(rows: &[[f64; 3]], unit: f64) -> Vec<PyJson> {
         }
         spans.push((x, 1, y));
     }
-    type SpanRect = (f64, f64, i64, i64, f64);
-    type SpanMap = BTreeMap<(u64, i64, u64), SpanRect>;
-    let mut done: Vec<SpanRect> = Vec::new();
+    type SpanMap = BTreeMap<(u64, i64, u64), HeightFill>;
+    let mut done: Vec<HeightFill> = Vec::new();
     let mut open_spans: SpanMap = BTreeMap::new();
     for (OrdF64(z), spans) in by_row {
         let mut following: SpanMap = BTreeMap::new();
@@ -283,49 +342,37 @@ pub fn height_fills(rows: &[[f64; 3]], unit: f64) -> Vec<PyJson> {
             .cmp(&OrdF64(b.1))
             .then_with(|| OrdF64(a.0).cmp(&OrdF64(b.0)))
     });
-    done.into_iter()
-        .map(|(x, z, c, r, y)| {
-            PyJson::Arr(vec![
-                PyJson::Float(x),
-                PyJson::Float(z),
-                PyJson::Int(c),
-                PyJson::Int(r),
-                PyJson::Float(y),
-            ])
-        })
-        .collect()
+    done
 }
 
 pub fn render_height_fills(
     reference: &[u8],
     donor: &[u8],
     gameplay_samples: &[[f64; 3]],
-) -> Result<(Vec<PyJson>, PyJson)> {
-    let a = geometry::terrain(reference, true)?
+) -> Result<(Vec<HeightFill>, RenderHeightSummary)> {
+    let a = geometry::parse_terrain(reference, true)?
         .into_iter()
         .next()
         .unwrap();
-    let b = geometry::terrain(donor, true)?.into_iter().next().unwrap();
-    if !matches!(
-        a.get("heightfield"),
-        Some(PyJson::Int(1) | PyJson::Bool(true))
-    ) || !matches!(
-        b.get("heightfield"),
-        Some(PyJson::Int(1) | PyJson::Bool(true))
-    ) {
+    let b = geometry::parse_terrain(donor, true)?
+        .into_iter()
+        .next()
+        .unwrap();
+    if a.heightfield == 0 || b.heightfield == 0 {
         return Ok((
             Vec::new(),
-            PyJson::obj_ord([
-                ("samples", PyJson::Int(0)),
-                ("different", PyJson::Int(0)),
-                ("worst_m", PyJson::Float(0.0)),
-                ("worst_at", PyJson::Null),
-            ]),
+            RenderHeightSummary {
+                samples: 0,
+                different: 0,
+                render_only_different: None,
+                worst_m: 0.0,
+                worst_at: None,
+            },
         ));
     }
-    let ga = Grid::from_row(&a)?;
-    let gb = Grid::from_row(&b)?;
-    if ga.unit != gb.unit || a.get("height_scale") != b.get("height_scale") {
+    let ga = Grid::from_terrain(&a)?;
+    let gb = Grid::from_terrain(&b)?;
+    if ga.unit != gb.unit || a.height_scale != b.height_scale {
         bail!("render terrain needs a reviewed grid/quantization conversion");
     }
     let already_corrected: HashSet<(u64, u64)> = gameplay_samples
@@ -357,49 +404,44 @@ pub fn render_height_fills(
         }
     }
     let fills = height_fills(&rows, gb.unit);
-    let worst_at = match at {
-        Some([x, o, z]) => PyJson::Arr(vec![PyJson::Float(x), PyJson::Float(o), PyJson::Float(z)]),
-        None => PyJson::Null,
+    let summary = RenderHeightSummary {
+        samples: (gb.n * gb.n) as i64,
+        different,
+        render_only_different: Some(rows.len() as i64),
+        worst_m: worst,
+        worst_at: at,
     };
-    let summary = PyJson::obj_ord([
-        ("samples", PyJson::Int((gb.n * gb.n) as i64)),
-        ("different", PyJson::Int(different)),
-        ("render_only_different", PyJson::Int(rows.len() as i64)),
-        ("worst_m", PyJson::Float(worst)),
-        ("worst_at", worst_at),
-    ]);
     Ok((fills, summary))
 }
 
 pub fn terrain_record(
-    loc: &[(String, PyJson)],
+    loc: &ResLoc,
     reference: &[u8],
     donor: &[u8],
     polygons: &[Vec<(f64, f64)>],
-) -> Result<(Option<PyJson>, PyJson)> {
-    let a = geometry::terrain(reference, true)?
+) -> Result<(Option<TerrainRecord>, TerrainSummary)> {
+    let a = geometry::parse_terrain(reference, true)?
         .into_iter()
         .next()
         .unwrap();
-    let b = geometry::terrain(donor, true)?.into_iter().next().unwrap();
-    if !matches!(
-        a.get("heightfield"),
-        Some(PyJson::Int(1) | PyJson::Bool(true))
-    ) || !matches!(
-        b.get("heightfield"),
-        Some(PyJson::Int(1) | PyJson::Bool(true))
-    ) {
+    let b = geometry::parse_terrain(donor, true)?
+        .into_iter()
+        .next()
+        .unwrap();
+    if a.heightfield == 0 || b.heightfield == 0 {
         return Ok((
             None,
-            PyJson::obj_ord([
-                ("changed_inside", PyJson::Int(0)),
-                ("changed_outside", PyJson::Int(0)),
-                ("missing_boundary", PyJson::Bool(false)),
-            ]),
+            TerrainSummary {
+                changed_inside: 0,
+                changed_outside: 0,
+                changed_filled: None,
+                missing_boundary: false,
+                render: None,
+            },
         ));
     }
-    let ga = Grid::from_row(&a)?;
-    let gb = Grid::from_row(&b)?;
+    let ga = Grid::from_terrain(&a)?;
+    let gb = Grid::from_terrain(&b)?;
     let mut samples: Vec<[f64; 3]> = Vec::new();
     let mut fills: Vec<[f64; 3]> = Vec::new();
     let mut inside = 0i64;
@@ -440,52 +482,43 @@ pub fn terrain_record(
     let (render_fills, render_summary) = render_height_fills(reference, donor, &combined)?;
     let ac = cutters(reference)?;
     let bc = cutters(donor)?;
-    let summary = PyJson::obj_ord([
-        ("changed_inside", PyJson::Int(inside)),
-        ("changed_outside", PyJson::Int(outside)),
-        ("changed_filled", PyJson::Int(fills.len() as i64)),
-        ("missing_boundary", PyJson::Bool(polygons.is_empty())),
-        ("render", render_summary),
-    ]);
+    let summary = TerrainSummary {
+        changed_inside: inside,
+        changed_outside: outside,
+        changed_filled: Some(fills.len() as i64),
+        missing_boundary: polygons.is_empty(),
+        render: Some(render_summary),
+    };
     if samples.is_empty() && fills.is_empty() && render_fills.is_empty() && ac == bc && ga.n == gb.n
     {
         return Ok((None, summary));
     }
-    let poly_json: Vec<PyJson> = polygons
+    let boundaries: Vec<Vec<[f64; 2]>> = polygons
         .iter()
-        .map(|p| {
-            PyJson::Arr(
-                p.iter()
-                    .map(|&(x, z)| PyJson::Arr(vec![PyJson::Float(x), PyJson::Float(z)]))
-                    .collect(),
-            )
-        })
+        .map(|p| p.iter().map(|&(x, z)| [x, z]).collect())
         .collect();
-    let sample_json: Vec<PyJson> = samples
-        .iter()
-        .map(|&[x, z, y]| PyJson::Arr(vec![PyJson::Float(x), PyJson::Float(z), PyJson::Float(y)]))
-        .collect();
-    let mut out = loc.to_vec();
-    out.push(("grid_size".into(), PyJson::Int(ga.n as i64)));
-    out.push(("grid_unit".into(), PyJson::Float(ga.unit)));
-    out.push((
-        "height_scale".into(),
-        a.get("height_scale").cloned().unwrap_or(PyJson::Float(0.0)),
-    ));
-    out.push(("height_samples".into(), PyJson::Arr(sample_json)));
-    out.push(("boundaries".into(), PyJson::Arr(poly_json)));
-    if !fills.is_empty() {
-        out.push((
-            "height_fills".into(),
-            PyJson::Arr(height_fills(&fills, ga.unit)),
-        ));
-    }
-    if !render_fills.is_empty() {
-        out.push(("render_height_fills".into(), PyJson::Arr(render_fills)));
-        out.push(("render_grid_size".into(), PyJson::Int(gb.n as i64)));
-    }
-    if ac != bc {
-        out.push(("cutters".into(), PyJson::Arr(ac)));
-    }
-    Ok((Some(PyJson::ObjOrd(out)), summary))
+    let height_fills_opt = (!fills.is_empty()).then(|| height_fills(&fills, ga.unit));
+    let (render_height_fills, render_grid_size) = if render_fills.is_empty() {
+        (None, None)
+    } else {
+        (Some(render_fills), Some(gb.n as i64))
+    };
+    let cutters_opt = (ac != bc).then_some(ac);
+    Ok((
+        Some(TerrainRecord {
+            scope: loc.scope.clone(),
+            name: loc.name.clone(),
+            ordinal: loc.ordinal as i64,
+            grid_size: ga.n as i64,
+            grid_unit: ga.unit,
+            height_scale: a.height_scale.unwrap_or(0.0),
+            height_samples: samples,
+            boundaries,
+            height_fills: height_fills_opt,
+            render_height_fills,
+            render_grid_size,
+            cutters: cutters_opt,
+        }),
+        summary,
+    ))
 }
