@@ -8,7 +8,7 @@ use manifest::galactic::{
 };
 use std::collections::BTreeSet;
 
-fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
+pub(super) fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<String, Vec3>) {
     let mut bodies = BTreeMap::new();
     let make_site = |code: &str, role: SiteRole, marker: SiteMarker| Site {
         map: MapRef {

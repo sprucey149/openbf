@@ -1,10 +1,7 @@
-//! Galactic Conquest 3D galaxy renderer, screen-space projection, picking, and
-//! stick-direction lane navigation (`analysis/plan/GALACTIC_CONQUEST.md` §4.3, §4.5, §4.13).
-//!
-//! Grown from [`super::gal::GalPlanetView`]: loads `bf2_gal1` with all planet globes,
-//! the Death Star (`dea`), Tantive IV (`tantive`), `gal_prp_galaxy` backdrop + glow stars,
-//! all four fleet model classes, `<node>_camera` poses, `<node>_fleet1`/`<node>_fleet2`
-//! anchor transforms, and `star01..star20` slot positions.
+//! Galactic Conquest 3D galaxy renderer, projection, picking and stick lane navigation
+//! (`analysis/plan/GALACTIC_CONQUEST.md` §4.3, §4.5, §4.13). Loads `bf2_gal1`: its sky
+//! (`galaxy/sky.rs`), globes, `dea`, `tantive`, the `gal_prp_galaxy` backdrop, the fleet
+//! classes, `<node>_camera` poses, `<node>_fleet1`/`2` anchors and `star01..star20` slots.
 
 #![allow(dead_code)]
 
@@ -34,6 +31,8 @@ mod card_ease;
 mod scene;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
+#[path = "galaxy/sky.rs"]
+mod sky;
 #[path = "galaxy/units.rs"]
 mod units;
 #[path = "galaxy/lanes.rs"]
@@ -819,6 +818,7 @@ impl GalaxyView {
                 return None;
             }
         };
+        sky::drop_untextured(r);
 
         let mut planets: HashMap<String, ModelGroup> = HashMap::new();
         let mut systems: HashMap<String, ModelGroup> = HashMap::new();
