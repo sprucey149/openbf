@@ -30,6 +30,8 @@ mod nav;
 pub(super) mod pan;
 #[path = "galaxy/card_ease.rs"]
 mod card_ease;
+#[path = "galaxy/scene.rs"]
+mod scene;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
 #[path = "galaxy/units.rs"]
@@ -1172,85 +1174,8 @@ impl GalaxyView {
             lerp_camera(self.camera, target_cam, 1.0 - (-dt * CAMERA_LERP_SPEED).exp())
         };
 
-        let show_galaxy = !matches!(self.camera_mode, GalaxyCameraMode::Body(_));
         let mut draws = Vec::new();
-        if show_galaxy {
-            if let Some(gal) = &self.galaxy {
-                let gal_spin = Mat4::from_translation(gal.pivot)
-                    * Mat4::from_rotation_y(self.galaxy_angle)
-                    * Mat4::from_translation(-gal.pivot);
-                self.push_xform_draws(&gal.draws, gal_spin, None, &mut draws);
-            }
-            // `<planet>_system` wireframe rings (`gal_prp_system`, hidden at Zoom 2).
-            for grp in self.systems.values() {
-                self.push_xform_draws(&grp.draws, Mat4::IDENTITY, None, &mut draws);
-            }
-        }
-
-        for (body_id, body) in &state.galaxy.bodies {
-            if body.kind != BodyKind::Star {
-                let entity_key = match &body.anchor {
-                    Anchor::Entity(name) => Some(name.to_ascii_lowercase()),
-                    _ => None,
-                };
-                if let Some(ref key) = entity_key.filter(|k| self.planets.contains_key(k)) {
-                    self.push_planet_group(key, &mut draws);
-                    if key == "yav" {
-                        self.push_planet_group("yav_giant", &mut draws);
-                    } else if key == "end" {
-                        self.push_planet_group("end_giant", &mut draws);
-                    }
-                } else if !self.standin_globe.is_empty() {
-                    let (tilt, spin_rate) = planet_anim(body_id);
-                    let angle = if spin_rate == 0.0 { 0.0 } else { self.spin_angle };
-                    let xform = Mat4::from_translation(self.body_world_pos(body))
-                        * Mat4::from_rotation_x(tilt)
-                        * Mat4::from_rotation_y(angle);
-                    self.push_xform_draws(
-                        &self.standin_globe,
-                        xform,
-                        Some(standin_tint(body_id)),
-                        &mut draws,
-                    );
-                }
-            }
-            for site in body.sites.values() {
-                if let SiteMarker::Entity(ent_name) = &site.marker {
-                    if let Some(group) = self.orbital_props.get(&ent_name.to_ascii_lowercase()) {
-                        self.push_xform_draws(&group.draws, Mat4::IDENTITY, None, &mut draws);
-                    }
-                }
-            }
-        }
-
-        for (body_id, presence) in &state.fleets {
-            let Some(body) = state.galaxy.bodies.get(body_id) else {
-                continue;
-            };
-            for side in [0u8, 1u8] {
-                if !presence.has(side) {
-                    continue;
-                }
-                let class_name = state
-                    .galaxy
-                    .era
-                    .sides
-                    .get(side as usize)
-                    .and_then(|code| state.galaxy.era.side_defs.get(code))
-                    .map(|d| d.fleet_class.to_ascii_lowercase())
-                    .unwrap_or_else(|| {
-                        if side == 0 {
-                            "gal_prp_moncalamaricruiser".to_owned()
-                        } else {
-                            "gal_prp_stardestroyer".to_owned()
-                        }
-                    });
-                if let Some(tpl) = self.fleet_templates.get(&class_name) {
-                    let anchor_mat = self.fleet_anchor_matrix(body, side);
-                    self.push_xform_draws(tpl, anchor_mat, None, &mut draws);
-                }
-            }
-        }
+        self.push_scene(state, &mut draws);
 
         // The camera-space cards or ship over the scene, dimmed behind cards.
         let scene_draws = draws.len();

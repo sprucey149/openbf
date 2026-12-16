@@ -993,3 +993,78 @@ fn only_the_bonus_screen_darkens_the_scene() {
     dim_for_cards(&pick, &mut [], &mut p);
     assert_eq!(p[0].color, [200, 200, 200, 255]);
 }
+
+/// Zoom 2 (body focus, Card Pick, Battle, Results) hides the galaxy disc,
+/// every system ring set and every planet but the selected one, as the
+/// original's per-frame zoom fade does; Zoom 0 and 1 hide nothing.
+#[test]
+fn zoom2_shows_only_the_selected_planet() {
+    let (state, _, _) = sample_state();
+    let ids: Vec<&String> = state.galaxy.bodies.keys().collect();
+    assert!(ids.len() >= 3);
+    for sel in &ids {
+        let mode = GalaxyCameraMode::Body((*sel).clone());
+        assert!(!scene::galaxy_shown(&mode));
+        let shown: Vec<&&String> = ids.iter().filter(|b| scene::body_shown(&mode, b)).collect();
+        assert_eq!(shown, vec![sel], "Zoom 2 on {sel}");
+    }
+    for mode in [
+        GalaxyCameraMode::Overview,
+        GalaxyCameraMode::Zoom1("tat".into()),
+    ] {
+        assert!(scene::galaxy_shown(&mode));
+        assert!(ids.iter().all(|b| scene::body_shown(&mode, b)), "{mode:?}");
+    }
+}
+
+/// The same rule on the baked scene: at Zoom 2 on Tatooine only Tatooine's
+/// globe and orbital prop draw; the overview adds the disc, the rings and
+/// the other globes. Yavin 4 keeps its gas giant, which the original never
+/// hides.
+#[test]
+#[ignore = "requires GPU adapter and baked bf2_gal1"]
+fn zoom2_scene_draws_only_the_selected_globe() {
+    let root = game::assets::baked_root();
+    let mut r = Renderer::new_headless(64, 48).expect("headless GPU");
+    let mut view = GalaxyView::load(&root, &mut r).expect("bf2_gal1 loads");
+    let (state, _, _) = sample_state();
+    let tat = view.planets.get("tat").expect("tat globe").draws.len();
+    let nab = view.planets.get("nab").expect("nab globe").draws.len();
+    // Tatooine's space site flies the Tantive IV model.
+    let tantive = view.orbital_props.get("tantive").map_or(0, |g| g.draws.len());
+    assert!(tat > 0 && nab > 0);
+
+    view.set_camera_mode(GalaxyCameraMode::Body("tat".into()));
+    let mut zoom2 = Vec::new();
+    view.push_scene(&state, &mut zoom2);
+    assert_eq!(
+        zoom2.len(),
+        tat + tantive,
+        "Zoom 2 draws only the selected body"
+    );
+
+    view.set_camera_mode(GalaxyCameraMode::Overview);
+    let mut overview = Vec::new();
+    view.push_scene(&state, &mut overview);
+    let gal = view.galaxy.as_ref().map_or(0, |g| g.draws.len());
+    let rings: usize = view.systems.values().map(|g| g.draws.len()).sum();
+    assert!(gal > 0 && rings > 0);
+    assert!(
+        overview.len() >= gal + rings + tat + nab,
+        "{}",
+        overview.len()
+    );
+
+    let mut state = state;
+    let mut yav = state.galaxy.bodies["nab"].clone();
+    yav.anchor = Anchor::Entity("yav".into());
+    yav.sites.clear();
+    state.galaxy.bodies.insert("yav".into(), yav);
+    let globe = |k: &str| view.planets.get(k).map_or(0, |g| g.draws.len());
+    let (moon, giant) = (globe("yav"), globe("yav_giant"));
+    assert!(moon > 0 && giant > 0);
+    view.set_camera_mode(GalaxyCameraMode::Body("yav".into()));
+    let mut zoom2 = Vec::new();
+    view.push_scene(&state, &mut zoom2);
+    assert_eq!(zoom2.len(), moon + giant, "Yavin 4 keeps its gas giant");
+}
