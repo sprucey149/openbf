@@ -678,8 +678,27 @@ fn price_states(
     // with two pipelined runs, --graphics-tier low against medium.
     let base_look = drawn_look(r, gpu);
     let base_bias = frame.fx.tier_lod_bias;
-    let tier_looks: Vec<Option<render::Look>> =
-        states.iter().map(|s| s.1.tier.map(tier_look)).collect();
+    // An `aniso:` or `aa:` state draws the tier's look, or the run's, at
+    // that anisotropy or edge smoothing.
+    let tier_looks: Vec<Option<render::Look>> = states
+        .iter()
+        .map(|s| {
+            let mut look = s.1.tier.map(tier_look);
+            if let Some(anisotropy) = s.1.anisotropy {
+                look = Some(render::Look {
+                    anisotropy,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(aa) = s.1.aa {
+                look = Some(render::Look {
+                    aa,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            look
+        })
+        .collect();
     let mut rounds = Vec::with_capacity(v.bench_frames as usize);
     for k in 0..=v.bench_frames {
         if k % 2 == 0 {
@@ -693,7 +712,7 @@ fn price_states(
             if let Some(look) = &tier_looks[s] {
                 gpu.apply_look(r, look);
                 frame.fx.tier_lod_bias = look.particle_lod_bias;
-                if v.bench_scale.is_none() {
+                if v.bench_scale.is_none() && ab.tier.is_some() {
                     ab = ab.or_scale(look.world_cap);
                 }
             }

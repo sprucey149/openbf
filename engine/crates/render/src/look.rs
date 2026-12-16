@@ -4,9 +4,15 @@
 //! Graphics page's overrides (Hard shadows, Scene softness, Distant terrain)
 //! and the automatic quality governor's steps down.
 //!
-//! `Look::default()` is the Medium tier: exactly what the renderer drew
-//! before tiers existed. Every field at its default leaves every pass, buffer
-//! and float as it was, so Medium stays the golden referee.
+//! `Look::default()` is the Medium tier. It is what the renderer drew before
+//! tiers existed, plus 4x anisotropic filtering on linear world textures and
+//! FXAA (2026-12-15: Medium gets both; the goldens moved with them).
+//!
+//! Anisotropic filtering needs wgpu::DownlevelFlags::ANISOTROPIC_FILTERING.
+//! An adapter without it (some OpenGL drivers) draws every texture at 1x
+//! whatever the look asks, and the renderer says so once when it starts.
+//! FXAA needs wgpu::DownlevelFlags::VIEW_FORMATS, which OpenGL never has;
+//! there it is left out the same way.
 //!
 //! Some fields are applied by the game where it builds the lists they change
 //! (terrain LOD and softness on the scene, the particle LOD bias in the
@@ -45,6 +51,26 @@ pub struct Look {
     /// The largest world render scale (applied by the game's render scale and
     /// automatic quality). 1 = the window's size.
     pub world_cap: f32,
+    /// The anisotropic filtering clamp of linear world textures: 1, 2, 4, 8
+    /// or 16 (1 = plain trilinear). Nearest textures, the HUD and the
+    /// screen passes never take it.
+    pub anisotropy: u8,
+    /// Edge smoothing of the world (the HUD never takes it).
+    pub aa: Aa,
+}
+
+/// A look's edge smoothing ([`Look::aa`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Aa {
+    /// None: the world draws as it always has.
+    #[default]
+    Off,
+    /// FXAA: the world draws in its own target and one full-screen pass
+    /// writes the frame, upscaled and smoothed together (`world_scale.rs`).
+    /// Its world target needs a non-sRGB view, which OpenGL cannot list;
+    /// there the world draws without it ([`Renderer::aa`]).
+    Fxaa,
+    // A later step adds Msaa here (GRAPHICS_TIERS.md).
 }
 
 impl Default for Look {
@@ -59,6 +85,12 @@ impl Default for Look {
             foliage_density: 1.0,
             particle_lod_bias: 0.0,
             world_cap: 1.0,
+            // OURS, PROVISIONAL, measure: Medium's cost on the couch PC (780M)
+            // with OPENBF_FRAMEAB=tier:medium,tier:medium~aniso:1 or the like.
+            anisotropy: 4,
+            // OURS, PROVISIONAL, measure: Medium's FXAA cost on the couch PC
+            // (780M) with OPENBF_FRAMEAB=tier:medium,tier:medium~aa:off.
+            aa: Aa::Fxaa,
         }
     }
 }
@@ -66,7 +98,8 @@ impl Default for Look {
 impl Look {
     /// The same look with out-of-range numbers held to what the renderer can
     /// draw: a draw distance in 0.25..=4, a density in 0..=1, a cap in
-    /// 0.25..=1, a finite bias. A bad data file never blanks the world.
+    /// 0.25..=1, a finite bias, an anisotropy rounded down to a power of
+    /// two in 1..=16. A bad data file never blanks the world.
     pub fn clamped(self) -> Self {
         let finite = |v: f32, d: f32| if v.is_finite() { v } else { d };
         Self {
@@ -74,8 +107,28 @@ impl Look {
             foliage_density: finite(self.foliage_density, 1.0).clamp(0.0, 1.0),
             particle_lod_bias: finite(self.particle_lod_bias, 0.0).clamp(-4.0, 4.0),
             world_cap: finite(self.world_cap, 1.0).clamp(0.25, 1.0),
+            anisotropy: pow2_floor(self.anisotropy.clamp(1, 16)),
             ..self
         }
+    }
+}
+
+/// The largest power of two at most `v` (1 for 0).
+fn pow2_floor(v: u8) -> u8 {
+    if v == 0 {
+        1
+    } else {
+        1 << (7 - v.leading_zeros())
+    }
+}
+
+/// The edge smoothing an adapter draws for `aa`: FXAA only with texture
+/// view formats (OpenGL has none).
+fn drawn_aa(aa: Aa, view_formats: bool) -> Aa {
+    if view_formats {
+        aa
+    } else {
+        Aa::Off
     }
 }
 
@@ -99,9 +152,10 @@ pub(crate) fn foliage_kept(index: usize, density: f32) -> bool {
 impl Renderer {
     /// Apply a look (module docs). Only what changed is rebuilt: the sun
     /// shadow map when it turns on or off, the bloom chain when its passes
-    /// change, the frame filter's targets when its size changes. Softness
-    /// here gates the strength the game last gave [`Renderer::set_softness`];
-    /// the game's scene passes it on.
+    /// change, the frame filter's targets when its size changes, the
+    /// texture samplers and bind groups when the anisotropy changes (the
+    /// uploaded pixels stay). Softness here gates the strength the game
+    /// last gave [`Renderer::set_softness`]; the game's scene passes it on.
     pub fn set_look(&mut self, look: &Look) {
         let look = look.clamped();
         self.set_sun_shadows(look.sun_shadows);
@@ -113,7 +167,40 @@ impl Renderer {
             self.filter
                 .set_half(&self.device, self.format, look.half_filter);
         }
+        let was = self.anisotropy();
         self.look = look;
+        if self.anisotropy() != was {
+            self.rebuild_texture_samplers();
+        }
+    }
+
+    /// The anisotropy textures are sampled at: the look's, or 1 where the
+    /// adapter cannot filter anisotropically (module docs).
+    pub fn anisotropy(&self) -> u8 {
+        if self.aniso_ok {
+            self.look.anisotropy
+        } else {
+            1
+        }
+    }
+
+    /// The edge smoothing drawn: the look's, or none where the adapter
+    /// cannot list texture view formats (module docs).
+    pub fn aa(&self) -> Aa {
+        drawn_aa(self.look.aa, self.view_formats_ok)
+    }
+
+    /// New samplers and bind groups for every texture at the current
+    /// anisotropy; the uploaded views stay.
+    fn rebuild_texture_samplers(&mut self) {
+        let a = u16::from(self.anisotropy());
+        for t in self
+            .textures
+            .iter_mut()
+            .chain(std::iter::once(&mut self.white))
+        {
+            t.set_anisotropy(&self.device, &self.texture_bgl, a);
+        }
     }
 
     /// The look last applied ([`Renderer::set_look`]).
@@ -127,6 +214,7 @@ impl Renderer {
         Look {
             sun_shadows: self.sun_shadow.is_some(),
             softness: self.softness.is_on(),
+            aa: self.aa(),
             ..self.look
         }
     }
@@ -158,7 +246,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_is_the_untiered_renderer() {
+    fn fxaa_needs_view_formats() {
+        assert_eq!(drawn_aa(Aa::Fxaa, true), Aa::Fxaa);
+        assert_eq!(drawn_aa(Aa::Fxaa, false), Aa::Off, "OpenGL draws no FXAA");
+        assert_eq!(drawn_aa(Aa::Off, true), Aa::Off);
+    }
+
+    #[test]
+    fn default_is_medium() {
         let l = Look::default();
         assert!(l.sun_shadows && !l.softness && !l.terrain_lod && !l.half_bloom && !l.half_filter);
         assert_eq!(
@@ -170,7 +265,24 @@ mod tests {
             ),
             (1.0, 1.0, 0.0, 1.0)
         );
+        assert_eq!(l.anisotropy, 4, "Medium filters at 4x");
+        assert_eq!(l.aa, Aa::Fxaa, "Medium smooths edges");
         assert_eq!(l.clamped(), l);
+    }
+
+    /// The anisotropy rounds down to a power of two in 1..=16.
+    #[test]
+    fn clamped_rounds_the_anisotropy_down_to_a_power_of_two() {
+        let a = |anisotropy| {
+            Look {
+                anisotropy,
+                ..Look::default()
+            }
+            .clamped()
+            .anisotropy
+        };
+        let got: Vec<u8> = [0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 255].map(a).to_vec();
+        assert_eq!(got, [1, 1, 2, 2, 4, 4, 4, 8, 8, 8, 16, 16, 16]);
     }
 
     #[test]

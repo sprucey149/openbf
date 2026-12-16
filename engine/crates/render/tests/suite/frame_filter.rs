@@ -19,6 +19,7 @@ use common::{upload_tex, view_quad};
 fn softness_blends_display_colours_after_the_brightness_filter() {
     for (w, h) in [(96, 448), (96, 1080)] {
         let mut r = Renderer::new_headless(w, h).unwrap();
+        common::no_fxaa(&mut r);
         let mut seed = 2345u32;
         let pixels: Vec<u8> = (0..32 * 32 * 4)
             .map(|i| {
@@ -93,6 +94,7 @@ fn softness_blends_display_colours_after_the_brightness_filter() {
 /// level the pass is off the n × n model, and how many channels it lifted.
 fn pass_against_model(w: u32, h: u32) -> (f32, usize) {
     let mut r = Renderer::new_headless(w, h).expect("headless renderer");
+    common::no_fxaa(&mut r);
     // A 16×16 noise sheet over the whole view: every level from dark to
     // bright, edges everywhere, so the box and the threshold both matter.
     let mut seed = 12345u32;

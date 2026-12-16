@@ -21,3 +21,49 @@ fn vs_upscale(@builtin(vertex_index) i: u32) -> VsOut {
 fn fs_upscale(in: VsOut) -> @location(0) vec4<f32> {
     return textureSample(world, world_sampler, in.uv);
 }
+
+// FXAA (look `aa`, issue #198): the upscale and a luma edge blend in one
+// pass. A console-style variant: four corner taps and the centre decide, and
+// two or four more taps along the edge blend it. Flat and faint areas return
+// exactly what fs_upscale returns. Corners sit half a world texel out on
+// each axis (a linear tap there averages a 2x2 block), and texels are the
+// world's, so it works at any world scale.
+
+fn world_at(uv: vec2<f32>) -> vec4<f32> {
+    return textureSampleLevel(world, world_sampler, uv, 0.0);
+}
+
+// Perceptual luma of a linear colour (the world target is read through its
+// sRGB view).
+fn luma(c: vec3<f32>) -> f32 {
+    return sqrt(dot(c, vec3<f32>(0.299, 0.587, 0.114)));
+}
+
+@fragment
+fn fs_fxaa(in: VsOut) -> @location(0) vec4<f32> {
+    let center = textureSample(world, world_sampler, in.uv);
+    let texel = 1.0 / vec2<f32>(textureDimensions(world));
+    let nw = luma(world_at(in.uv + texel * vec2<f32>(-0.5, -0.5)).rgb);
+    let ne = luma(world_at(in.uv + texel * vec2<f32>(0.5, -0.5)).rgb);
+    let sw = luma(world_at(in.uv + texel * vec2<f32>(-0.5, 0.5)).rgb);
+    let se = luma(world_at(in.uv + texel * vec2<f32>(0.5, 0.5)).rgb);
+    let mid = luma(center.rgb);
+    let lo = min(mid, min(min(nw, ne), min(sw, se)));
+    let hi = max(mid, max(max(nw, ne), max(sw, se)));
+    // OURS, PROVISIONAL, measure: edge threshold by eye on kas2 and mus1
+    // at 1080p (FXAA's own defaults are 1/8 relative, 1/20 absolute).
+    if hi - lo < max(0.05, hi * 0.125) {
+        return center;
+    }
+    // The edge runs across the luma gradient.
+    var dir = vec2<f32>(-((nw + ne) - (sw + se)), (nw + sw) - (ne + se));
+    let reduce = max((nw + ne + sw + se) * 0.03125, 0.0078125);
+    let scale = 1.0 / (min(abs(dir.x), abs(dir.y)) + reduce);
+    dir = clamp(dir * scale, vec2<f32>(-8.0), vec2<f32>(8.0)) * texel;
+    let near = 0.5 * (world_at(in.uv - dir * (1.0 / 6.0)) + world_at(in.uv + dir * (1.0 / 6.0)));
+    let wide = 0.5 * near + 0.25 * (world_at(in.uv - dir * 0.5) + world_at(in.uv + dir * 0.5));
+    let l = luma(wide.rgb);
+    // The wide blend crossed another edge: keep the near one.
+    let rgb = select(wide.rgb, near.rgb, l < lo || l > hi);
+    return vec4<f32>(rgb, center.a);
+}

@@ -8,6 +8,7 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
 
     let size = 256;
     let mut r = Renderer::new_headless(size, size).unwrap();
+    crate::common::no_fxaa(&mut r);
     let floor = [
         [-12., 0., -12.],
         [-12., 0., 12.],
@@ -251,6 +252,7 @@ fn cube() -> ShadowMesh {
 fn capped_box_shadows_match_projected_plane_inside_and_outside() {
     let n = 256;
     let mut r = Renderer::new_headless(n, n).unwrap();
+    crate::common::no_fxaa(&mut r);
     let plane = r
         .add_mesh(&MeshData {
             positions: &[

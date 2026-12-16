@@ -26,6 +26,7 @@ impl Renderer {
         target: Target,
         format: wgpu::TextureFormat,
         adapter_info: wgpu::AdapterInfo,
+        caps: crate::device::AdapterCaps,
         gpu_turn: crate::device::GpuTurn,
     ) -> Result<Self, RenderError> {
         // Bind group layouts: group 0 = globals uniform, group 1 = texture+sampler.
@@ -760,6 +761,7 @@ impl Renderer {
                 blocks: None,
             },
             false,
+            1,
         )?;
 
         let bc_upload = crate::device::bc_upload_wanted(&device);
@@ -888,6 +890,8 @@ impl Renderer {
             atmosphere_time: None,
             lightning: None,
             adapter_info,
+            aniso_ok: caps.aniso,
+            view_formats_ok: caps.view_formats,
             _gpu_turn: gpu_turn,
         })
     }

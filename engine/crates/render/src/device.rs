@@ -231,6 +231,7 @@ impl Renderer {
             },
             format,
             info,
+            AdapterCaps::of(&adapter),
             turn,
         )
     }
@@ -283,6 +284,7 @@ impl Renderer {
             },
             HEADLESS_FORMAT,
             info,
+            AdapterCaps::of(&adapter),
             turn,
         )
     }
@@ -317,6 +319,7 @@ impl Renderer {
             &self.no_env,
             desc,
             self.bc_upload,
+            u16::from(self.anisotropy()),
         )?;
         self.textures.push(tex);
         Ok(TextureHandle(self.textures.len() as u32 - 1))
@@ -684,6 +687,42 @@ fn pick_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMo
         Opaque
     } else {
         modes.first().copied().unwrap_or(Auto)
+    }
+}
+
+/// What the adapter can do that a look asks for (`look.rs`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct AdapterCaps {
+    /// It filters anisotropically. Some OpenGL drivers cannot; there every
+    /// texture draws at 1x whatever the look asks.
+    pub aniso: bool,
+    /// A texture may list other view formats. OpenGL never can; there FXAA
+    /// is left out, as its world target needs a non-sRGB view.
+    pub view_formats: bool,
+}
+
+impl AdapterCaps {
+    /// The adapter's flags; each missing one is said once per process.
+    pub fn of(adapter: &wgpu::Adapter) -> Self {
+        let flags = adapter.get_downlevel_capabilities().flags;
+        let aniso = flags.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING);
+        if !aniso {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                eprintln!("render: this adapter has no anisotropic filtering; textures draw at 1x");
+            });
+        }
+        let view_formats = flags.contains(wgpu::DownlevelFlags::VIEW_FORMATS);
+        if !view_formats {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                eprintln!("render: this adapter has no texture view formats; FXAA is off");
+            });
+        }
+        Self {
+            aniso,
+            view_formats,
+        }
     }
 }
 

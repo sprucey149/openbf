@@ -1,8 +1,14 @@
 //! The world drawn smaller than the window, for the low-power setting: every
 //! world pass runs at the scaled size in a target of its own, the result is
 //! upscaled into the frame, and the HUD then draws at the window's full size so
-//! it stays sharp. At a scale of 1 none of this exists: the world draws straight
-//! into the frame, so the setting costs nothing when it is off.
+//! it stays sharp. At a scale of 1, with FXAA off, none of this exists: the world
+//! draws straight into the frame, so the setting costs nothing when it is off.
+//!
+//! FXAA ([`crate::Aa::Fxaa`]) also draws the world here, at any scale: the one
+//! full-screen pass that writes the frame upscales and smooths edges together
+//! (`fs_fxaa`), and the HUD draws after it, unsmoothed. With it off the frame
+//! takes the plain path above. The world target lists a non-sRGB view, which
+//! OpenGL cannot, so there FXAA is off (`Renderer::aa`).
 //!
 //! The scale comes from the game (`game::dyn_res`). The projection keeps the
 //! window's shape whatever the scale.
@@ -29,6 +35,8 @@ pub(crate) fn scaled((w, h): (u32, u32), scale: f32) -> (u32, u32) {
 /// a few sizes, so each is made once.
 pub(crate) struct WorldScale {
     pipeline: wgpu::RenderPipeline,
+    /// The same pass with FXAA ([`crate::Aa::Fxaa`]).
+    fxaa: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     targets: Vec<WorldTarget>,
@@ -58,7 +66,7 @@ impl WorldScale {
                 source: wgpu::ShaderSource::Wgsl(include_str!("world_scale.wgsl").into()),
             },
         );
-        let pipeline = PipelineDesc {
+        let pipeline_desc = PipelineDesc {
             label: "world upscale",
             layout: &pipeline_layout,
             vs: "vs_upscale",
@@ -67,6 +75,12 @@ impl WorldScale {
             blend: None,
             depth_write: false,
             depth_compare: None,
+        };
+        let pipeline = pipeline_desc.build(device, &shader, format);
+        let fxaa = PipelineDesc {
+            label: "world fxaa",
+            fs: "fs_fxaa",
+            ..pipeline_desc
         }
         .build(device, &shader, format);
         let sampler = crate::made::sampler(
@@ -80,6 +94,7 @@ impl WorldScale {
         );
         Self {
             pipeline,
+            fxaa,
             layout,
             sampler,
             targets: Vec::new(),
@@ -189,12 +204,12 @@ impl WorldScale {
         target: &WorldTarget,
         frame: &wgpu::TextureView,
     ) {
-        self.upscale_into(encoder, target, frame, None, true);
+        self.upscale_into(encoder, target, frame, None, true, false);
     }
 
     /// Draw `target` over `rect` (x, y, width, height in frame pixels) of `frame`, or all of it.
     /// `clear` blacks the frame first; the later views of one present keep what the earlier ones
-    /// drew (issue #194).
+    /// drew (issue #194). `fxaa` smooths edges in the same pass (`fs_fxaa`).
     pub fn upscale_into(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -202,9 +217,11 @@ impl WorldScale {
         frame: &wgpu::TextureView,
         rect: Option<[u32; 4]>,
         clear: bool,
+        fxaa: bool,
     ) {
         let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
-        self.draw(encoder, target, frame, viewport, rect, clear);
+        let pipeline = if fxaa { &self.fxaa } else { &self.pipeline };
+        self.draw(encoder, target, frame, viewport, rect, clear, pipeline);
     }
 
     /// Draw `target` into the `viewport` (x, y, width, height, fractional frame pixels) of a
@@ -216,9 +233,10 @@ impl WorldScale {
         frame: &wgpu::TextureView,
         viewport: Option<[f32; 4]>,
     ) {
-        self.draw(encoder, target, frame, viewport, None, true);
+        self.draw(encoder, target, frame, viewport, None, true, &self.pipeline);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -227,6 +245,7 @@ impl WorldScale {
         viewport: Option<[f32; 4]>,
         scissor: Option<[u32; 4]>,
         clear: bool,
+        pipeline: &wgpu::RenderPipeline,
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world upscale"),
@@ -253,7 +272,7 @@ impl WorldScale {
         if let Some([x, y, w, h]) = scissor {
             pass.set_scissor_rect(x, y, w, h);
         }
-        pass.set_pipeline(&self.pipeline);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
         pass.draw(0..3, 0..1);
     }

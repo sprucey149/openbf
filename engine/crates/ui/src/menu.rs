@@ -715,8 +715,8 @@ fn graphics_quality_help(q: GraphicsQuality) -> String {
         }
         1 => "Medium: the standard look.",
         _ => {
-            "High and Ultra draw as Medium for now: their modern lighting and effects are \
-             coming."
+            "High and Ultra are being built up: so far they keep distant textures \
+             sharper. Their modern lighting and effects are coming."
         }
     };
     match q.custom {

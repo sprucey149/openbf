@@ -112,3 +112,12 @@ pub fn skinned_quad(r: &mut Renderer, z: f32) -> SkinnedMeshHandle {
     })
     .expect("skinned mesh upload")
 }
+
+/// Turn FXAA off (`render::Aa`): for a referee that models one pass pixel by
+/// pixel, where Medium's edge smoothing after it is not part of the model.
+pub fn no_fxaa(r: &mut Renderer) {
+    r.set_look(&render::Look {
+        aa: render::Aa::Off,
+        ..r.current_look()
+    });
+}

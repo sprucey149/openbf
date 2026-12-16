@@ -225,6 +225,7 @@ fn far_speckle_uses_the_current_frames_texture_alpha_and_keeps_the_near_crossfad
 #[ignore = "requires a GPU adapter"]
 fn far_speckle_rounds_weak_highlights_with_the_ps2_dither_pattern() {
     let mut r = unlit();
+    common::no_fxaa(&mut r);
     r.lighting.water_gain = 255.0 / 128.0;
     r.lighting.water.speckle_ambient = [0.5; 4];
     let mut desc = tex_desc(1, 1, &[&[20, 20, 20, 255]], "display bytes");

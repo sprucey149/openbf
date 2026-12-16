@@ -666,3 +666,89 @@ fn look_low_half_filter_differs_and_medium_is_exact_after() {
     );
     assert!(medium == back, "Medium is exact after Low");
 }
+
+/// Issue #198: High draws its own row (8x anisotropic filtering over
+/// Medium's 4x), so it differs from Medium on a map's ground, and Medium
+/// after High is byte-exact.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
+fn look_high_differs_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_kas2")).unwrap();
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    // Low over the ground, so far terrain runs at a grazing angle.
+    let camera = render::Camera {
+        position: Vec3::new(-29.95, 3.23, -46.41),
+        yaw: -0.287f32.to_radians(),
+        pitch: -2.0f32.to_radians(),
+        ..Default::default()
+    };
+    let mut frame = |r: &mut Renderer, tier: GraphicsTier| {
+        let look = table().look(tier, Overrides::of(tier), 0);
+        gpu.apply_look(r, &look);
+        r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+            .unwrap();
+        r.capture_rgba().unwrap().0
+    };
+    let medium = frame(&mut r, GraphicsTier::Medium);
+    let high = frame(&mut r, GraphicsTier::High);
+    let back = frame(&mut r, GraphicsTier::Medium);
+    let moved = medium
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(high.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "High against Medium: {moved} of {} pixels differ",
+        medium.len() / 4
+    );
+    assert!(moved > 0, "High draws differently");
+    assert!(medium == back, "Medium is exact after High");
+}
+
+/// Issue #198: Medium smooths edges with FXAA. Its first governor step
+/// turns FXAA off, which draws differently on a map's edges, and Medium
+/// after that step is byte-exact.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
+fn look_fxaa_off_differs_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_kas2")).unwrap();
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let camera = render::Camera {
+        position: Vec3::new(-29.95, 3.23, -46.41),
+        yaw: -0.287f32.to_radians(),
+        pitch: 3.727f32.to_radians(),
+        ..Default::default()
+    };
+    let mut frame = |r: &mut Renderer, down: usize| {
+        let medium = GraphicsTier::Medium;
+        let look = table().look(medium, Overrides::of(medium), down);
+        gpu.apply_look(r, &look);
+        r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+            .unwrap();
+        r.capture_rgba().unwrap().0
+    };
+    let medium = frame(&mut r, 0);
+    let off = frame(&mut r, 1);
+    let back = frame(&mut r, 0);
+    let moved = medium
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(off.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "Medium without FXAA: {moved} of {} pixels differ",
+        medium.len() / 4
+    );
+    assert!(moved > 0, "FXAA off draws differently");
+    assert!(medium == back, "Medium is exact after FXAA off");
+}

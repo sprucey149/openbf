@@ -74,6 +74,7 @@ fn chain(format: BcFormat, seed: u64) -> Vec<Vec<u8>> {
 /// up as blocks.
 fn frame(format: BcFormat, levels: &[Vec<u8>], cpu_decode: bool) -> (Vec<u8>, bool) {
     let mut r = Renderer::new_headless(SIDE, SIDE).expect("headless renderer");
+    crate::common::no_fxaa(&mut r);
     r.set_bc_cpu_decode(cpu_decode);
     let mips: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
     let desc = TextureDesc {

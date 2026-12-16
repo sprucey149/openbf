@@ -127,7 +127,7 @@ pub use frame_ab::{FrameAb, TIER_NAMES};
 pub use grass::{sprite_quad, sway, GrassClass, GrassPatch, GrassSprite, ViewAxes};
 pub use leaf::{LeafClass, LeafObject, LeafSprite};
 pub use light_beam::{Beam, Cross, TOP_ALPHA as BEAM_TOP_ALPHA};
-pub use look::Look;
+pub use look::{Aa, Look};
 pub use lighting::{
     decode as srgb_decode, encode as srgb_encode, light_sum, CharacterLightRegion,
     CharacterLightVolume, DirLight, FarFade, Fog, Lighting, WaterDiffuse, WaterShading,
@@ -524,6 +524,11 @@ pub struct Renderer {
     /// Which GPU this renderer actually got. Reported by `--bench`, because a
     /// timing number without the adapter beside it means nothing.
     adapter_info: wgpu::AdapterInfo,
+    /// The adapter filters anisotropically ([`Renderer::anisotropy`]).
+    aniso_ok: bool,
+    /// The adapter allows texture view formats, which FXAA needs
+    /// ([`Renderer::aa`]).
+    view_formats_ok: bool,
     /// Held until every field above has dropped its share of the device, so
     /// this field stays last.
     _gpu_turn: device::GpuTurn,

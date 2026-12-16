@@ -955,8 +955,10 @@ impl Renderer {
             }
         }
         // A scaled world draws in its own target, frame and depth, until the
-        // upscale below.
+        // upscale below; so does any world under FXAA (`world_scale.rs`).
+        let fxaa = self.aa() == crate::Aa::Fxaa && !ab.skips("fxaa");
         let world_target = ((width, height) != (frame_width, frame_height)
+            || fxaa
             || slot.is_some()
             || ((particle_blur || reflect_setup.is_some())
                 && !frame_texture
@@ -1758,10 +1760,11 @@ impl Renderer {
                 &frame_view,
                 slot.map(|s| s.rect),
                 first,
+                fxaa,
             );
             draw_calls += 1;
             if let Some(t) = &mut timer {
-                t.mark(&mut encoder, "upscale");
+                t.mark(&mut encoder, if fxaa { "fxaa" } else { "upscale" });
             }
         }
         self.frame_stats = FrameStats {

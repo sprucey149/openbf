@@ -108,8 +108,8 @@ fn fps_counter_draws_on_one_line() {
 
 /// Issue #198: Graphics Quality cycles Low / Medium / High / Ultra in the
 /// shell and the pause menu, by step, confirm and both directions; it reads
-/// Custom when an override differs, and High and Ultra say they draw as
-/// Medium for now.
+/// Custom when an override differs, and High and Ultra say they are being
+/// built up.
 #[test]
 fn graphics_quality_cycles_the_tiers_in_shell_and_pause() {
     for in_shell in [None, Some(String::new())] {
@@ -150,7 +150,7 @@ fn graphics_quality_cycles_the_tiers_in_shell_and_pause() {
                 Some(*name)
             );
             let help = row_help(&menu, Row::GraphicsQuality).unwrap();
-            assert_eq!(help.contains("draw as Medium for now"), tier >= 2, "{help}");
+            assert_eq!(help.contains("being built up"), tier >= 2, "{help}");
         }
         // Wraps both ways.
         assert_eq!(

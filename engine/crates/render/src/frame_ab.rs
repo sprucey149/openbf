@@ -9,7 +9,7 @@ use crate::DrawOrder;
 
 /// The sections of a frame that can be left out, named as the GPU timer names
 /// them (`frame::run_section`).
-const SECTIONS: [&str; 14] = [
+const SECTIONS: [&str; 15] = [
     "sky",
     "terrain",
     "terrain layers",
@@ -24,6 +24,7 @@ const SECTIONS: [&str; 14] = [
     "bolts+particles",
     "bloom",
     "filter",
+    "fxaa",
 ];
 
 /// How the next frame differs from the game's own. The default is the game's.
@@ -42,6 +43,13 @@ pub struct FrameAb {
     /// game's, so the bench resolves the name to a [`crate::Look`] and
     /// applies it around the frame.
     pub tier: Option<&'static str>,
+    /// The texture anisotropy to draw this frame at (`aniso:<n>`, 1..=16),
+    /// over the tier's look or the run's own. Applied by the bench like
+    /// `tier`; the renderer does not read it.
+    pub anisotropy: Option<u8>,
+    /// The edge smoothing to draw this frame with (`aa:off`, `aa:fxaa`), over
+    /// the tier's look or the run's own. Applied by the bench like `tier`.
+    pub aa: Option<crate::Aa>,
 }
 
 /// The graphics tiers a `tier:` state can name (issue #198), lower case. The
@@ -50,7 +58,7 @@ pub const TIER_NAMES: [&str; 4] = ["low", "medium", "high", "ultra"];
 
 impl FrameAb {
     /// A state by name: `base`, `no:<section>`, `order:<order>`, `discard:on`,
-    /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, or several
+    /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, `aniso:<n>`, `aa:<off|fxaa>`, or several
     /// joined by `~`.
     ///
     /// `tier:<name>` (low, medium, high, ultra; any case) draws the frame in
@@ -91,6 +99,21 @@ impl FrameAb {
                         .find(|t| t.eq_ignore_ascii_case(tier))
                         .ok_or_else(|| format!("no graphics tier {tier:?}"))?,
                 );
+            }
+            Some(("aniso", n)) => {
+                let a = n
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|a| (1..=16).contains(a))
+                    .ok_or_else(|| format!("no anisotropy {n:?}"))?;
+                ab.anisotropy = Some(a);
+            }
+            Some(("aa", aa)) => {
+                ab.aa = Some(match aa {
+                    "off" => crate::Aa::Off,
+                    "fxaa" => crate::Aa::Fxaa,
+                    _ => return Err(format!("no edge smoothing {aa:?}")),
+                });
             }
             Some(("scale", fraction)) => {
                 let f = fraction
@@ -157,6 +180,16 @@ mod tests {
                 .world_scale,
             Some(0.75)
         );
+        let aniso = FrameAb::parse("tier:medium~aniso:1").unwrap();
+        assert_eq!((aniso.tier, aniso.anisotropy), (Some("medium"), Some(1)));
+        assert_eq!(FrameAb::default().anisotropy, None);
+        let fxaa = FrameAb::parse("tier:medium~aa:fxaa").unwrap();
+        assert_eq!(
+            (fxaa.tier, fxaa.aa),
+            (Some("medium"), Some(crate::Aa::Fxaa))
+        );
+        assert_eq!(FrameAb::parse("aa:off").unwrap().aa, Some(crate::Aa::Off));
+        assert!(FrameAb::parse("no:fxaa").unwrap().skips("fxaa"));
         let own = FrameAb::parse("scale:0.5~tier:low").unwrap().or_scale(0.75);
         assert_eq!(own.world_scale, Some(0.5));
         for bad in [
@@ -166,6 +199,10 @@ mod tests {
             "foliage:far",
             "tier:bogus",
             "tier:",
+            "aniso:0",
+            "aniso:32",
+            "aniso:x",
+            "aa:msaa",
             "fast",
         ] {
             assert!(FrameAb::parse(bad).is_err(), "{bad}");

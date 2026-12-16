@@ -2,11 +2,12 @@
 //! Graphics Quality setting picks Low, Medium, High or Ultra, and the tier
 //! table ([`SHIPPED`], RON kept in this file) turns it into a [`render::Look`].
 //!
-//! - Medium is the default and today's image: its look is
-//!   `render::Look::default()`, the renderer as it drew before tiers.
-//! - Low is the original look, cheaper (the table's comments).
-//! - High and Ultra are not in the table yet: they draw as Medium until their
-//!   modern effects land ([`GraphicsTier::drawn`]); the menu says so.
+//! - Medium is the default: its look is `render::Look::default()`, the
+//!   renderer as it drew before tiers plus 4x anisotropic filtering and FXAA.
+//! - Low is the original look, cheaper (the table's comments), without FXAA.
+//! - High and Ultra are being built up: so far they are Medium with more
+//!   anisotropic filtering (8x, 16x). Their modern effects land one by one;
+//!   the menu says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
 //!   rows are overrides on top of the tier: choosing a tier sets them to its
 //!   values, and one changed after that shows the tier as Custom.
@@ -65,7 +66,7 @@ impl GraphicsTier {
     }
 
     /// The tier the table draws for this choice: itself when the table lists
-    /// it, else Medium (High and Ultra until their packets land).
+    /// it, else Medium (a table that leaves one out).
     pub fn drawn(self) -> Self {
         if table().entry(self).is_some() {
             self
@@ -105,6 +106,8 @@ pub enum Step {
     FoliageDensity(f32),
     DrawDistance(f32),
     ParticleLodBias(f32),
+    Anisotropy(u8),
+    Aa(render::Aa),
 }
 
 impl Step {
@@ -116,6 +119,8 @@ impl Step {
             Step::FoliageDensity(v) => look.foliage_density = v,
             Step::DrawDistance(v) => look.draw_distance = v,
             Step::ParticleLodBias(v) => look.particle_lod_bias = v,
+            Step::Anisotropy(v) => look.anisotropy = v,
+            Step::Aa(v) => look.aa = v,
         }
     }
 }
@@ -143,9 +148,8 @@ pub struct TierTable {
 pub const SHIPPED: &str = r#"
 // Graphics tiers (issue #198, analysis/plan/GRAPHICS_TIERS.md): each tier's look and
 // the automatic quality governor's steps below it, cheapest last. A look field left
-// out keeps Medium's value (render::Look's default, the renderer before tiers).
-// High and Ultra are not listed yet: they draw as Medium until their modern effects
-// land. OPENBF_GRAPHICS_TIERS=<file> reads another table, for tuning without a build.
+// out keeps Medium's value (render::Look's default). A tier left out draws as
+// Medium. OPENBF_GRAPHICS_TIERS=<file> reads another table, for tuning without a build.
 (
     tiers: [
         (
@@ -161,6 +165,11 @@ pub const SHIPPED: &str = r#"
                 foliage_density: 0.5,
                 particle_lod_bias: 1.0,
                 world_cap: 0.75,
+                // OURS, PROVISIONAL, measure: the Low budget with OPENBF_FRAMEAB
+                // (tier:low against tier:low~aniso:1) on the couch PC.
+                anisotropy: 4,
+                // No FXAA on the weakest hardware (2026-12-15).
+                aa: Off,
             ),
             // The floor: the governor never steps below Low.
             ladder: [],
@@ -170,7 +179,44 @@ pub const SHIPPED: &str = r#"
             look: (),
             // Below the render scales, Medium steps toward Low's look, the most
             // GPU time first. OURS, measure: each step's saving with OPENBF_FRAMEAB.
+            // FXAA goes first: about 1 ms at 1080p on an Intel iGPU, and the
+            // least seen of the steps.
             ladder: [
+                Aa(Off),
+                SunShadows(false),
+                HalfBloom(true),
+                HalfFilter(true),
+                FoliageDensity(0.5),
+                DrawDistance(0.75),
+                ParticleLodBias(1.0),
+            ],
+        ),
+        (
+            tier: High,
+            // Medium plus 8x anisotropic filtering, so far. OURS, PROVISIONAL,
+            // measure: tier:high against tier:medium with OPENBF_FRAMEAB.
+            look: (anisotropy: 8),
+            // Its own extras first, then Medium's steps down to Low's look.
+            ladder: [
+                Aa(Off),
+                Anisotropy(4),
+                SunShadows(false),
+                HalfBloom(true),
+                HalfFilter(true),
+                FoliageDensity(0.5),
+                DrawDistance(0.75),
+                ParticleLodBias(1.0),
+            ],
+        ),
+        (
+            tier: Ultra,
+            // High plus 16x anisotropic filtering, so far. OURS, PROVISIONAL,
+            // measure: tier:ultra against tier:high with OPENBF_FRAMEAB.
+            look: (anisotropy: 16),
+            ladder: [
+                Aa(Off),
+                Anisotropy(8),
+                Anisotropy(4),
                 SunShadows(false),
                 HalfBloom(true),
                 HalfFilter(true),
@@ -411,9 +457,9 @@ impl GovernedTier {
 mod tests {
     use super::*;
 
-    /// Medium is the renderer as it drew before tiers, so the goldens hold.
+    /// Medium is the renderer's default look, and new profiles start on it.
     #[test]
-    fn medium_is_the_untiered_look() {
+    fn medium_is_the_default_look() {
         let t = TierTable::shipped();
         assert_eq!(t.base(GraphicsTier::Medium), Look::default());
         let defaults = crate::profile::Settings::default();
@@ -444,6 +490,8 @@ mod tests {
                 foliage_density: 0.5,
                 particle_lod_bias: 1.0,
                 world_cap: 0.75,
+                anisotropy: 4,
+                aa: render::Aa::Off,
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
@@ -480,13 +528,77 @@ mod tests {
         );
     }
 
+    /// Every tier filters textures anisotropically: Low and Medium 4x, High
+    /// 8x, Ultra 16x. High and Ultra draw their own rows, and their
+    /// ladders step the anisotropy down first, then end at Low's look.
     #[test]
-    fn high_and_ultra_draw_as_medium_for_now() {
+    fn tiers_draw_their_own_anisotropy() {
         let t = TierTable::shipped();
+        let a: Vec<u8> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).anisotropy)
+            .collect();
+        assert_eq!(a, [4, 4, 8, 16]);
         for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
-            assert_eq!(tier.drawn(), GraphicsTier::Medium);
-            assert_eq!(t.base(tier), Look::default());
-            assert_eq!(t.steps(tier), t.steps(GraphicsTier::Medium));
+            assert_eq!(tier.drawn(), tier);
+            assert_eq!(
+                t.base(tier),
+                Look {
+                    anisotropy: t.base(tier).anisotropy,
+                    ..Look::default()
+                },
+                "{tier:?} is Medium but for the anisotropy so far"
+            );
+            let o = Overrides::of(tier);
+            assert_eq!(o, Overrides::of(GraphicsTier::Medium), "{tier:?}");
+            let steps = t.steps(tier);
+            let floor = t.look(tier, o, steps);
+            assert_eq!(
+                floor,
+                Look {
+                    world_cap: 1.0,
+                    ..t.base(GraphicsTier::Low)
+                },
+                "{tier:?}"
+            );
+        }
+        let high = |down| t.look(GraphicsTier::High, Overrides::of(GraphicsTier::High), down);
+        assert_eq!(high(1).aa, render::Aa::Off, "High drops FXAA first");
+        let medium_one = t.look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 1);
+        assert_eq!(
+            high(2),
+            medium_one,
+            "High two steps down is Medium one down"
+        );
+        let ultra = |down| {
+            t.look(
+                GraphicsTier::Ultra,
+                Overrides::of(GraphicsTier::Ultra),
+                down,
+            )
+        };
+        let a: Vec<_> = (0..4).map(|d| (ultra(d).aa, ultra(d).anisotropy)).collect();
+        use render::Aa::{Fxaa, Off};
+        assert_eq!(a, [(Fxaa, 16), (Off, 16), (Off, 8), (Off, 4)]);
+    }
+
+    /// FXAA from Medium up, never on Low (2026-12-15); the governor drops
+    /// it first.
+    #[test]
+    fn fxaa_from_medium_up() {
+        let t = TierTable::shipped();
+        let aa: Vec<render::Aa> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).aa)
+            .collect();
+        use render::Aa::{Fxaa, Off};
+        assert_eq!(aa, [Off, Fxaa, Fxaa, Fxaa]);
+        for tier in [
+            GraphicsTier::Medium,
+            GraphicsTier::High,
+            GraphicsTier::Ultra,
+        ] {
+            assert_eq!(t.look(tier, Overrides::of(tier), 1).aa, Off, "{tier:?}");
         }
     }
 
@@ -562,8 +674,8 @@ mod tests {
             ..Look::default()
         };
         assert_eq!(t.stepped(GraphicsTier::Medium, base, 0), base);
-        let one = t.stepped(GraphicsTier::Medium, base, 1);
-        assert!(one.terrain_lod && !one.sun_shadows);
+        let two = t.stepped(GraphicsTier::Medium, base, 2);
+        assert!(two.terrain_lod && two.aa == render::Aa::Off && !two.sun_shadows);
         assert_eq!(t.stepped(GraphicsTier::Low, base, 3), base);
     }
 

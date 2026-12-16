@@ -7,9 +7,11 @@
 mod common;
 
 mod alpha_blend;
+mod anisotropy;
 mod bc_upload;
 mod detail_map;
 mod frame_filter;
+mod fxaa;
 mod gpu_smoke;
 mod gpu_turns;
 mod light_path;

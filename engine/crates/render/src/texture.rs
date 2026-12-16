@@ -136,12 +136,54 @@ pub(crate) struct GpuTexture {
 struct Views {
     view: wgpu::TextureView,
     sampler: wgpu::Sampler,
+    /// How the sampler was made, so a new anisotropy can remake it
+    /// ([`GpuTexture::set_anisotropy`]).
+    sampling: Sampling,
     detail: Option<wgpu::TextureView>,
     display: wgpu::TextureView,
     bump: Option<wgpu::TextureView>,
     /// The environment cube, or the renderer's blank one, unread
     /// (`material.bump.y` is 0).
     env: wgpu::TextureView,
+}
+
+/// A texture sampler's settings: its filter, its V addressing, its
+/// anisotropy clamp (1 = off) and its label.
+#[derive(Clone)]
+struct Sampling {
+    mode: SamplerMode,
+    wrap_v: WrapV,
+    anisotropy: u16,
+    label: Option<String>,
+}
+
+impl Sampling {
+    /// The sampler. U and W stay REPEAT unconditionally; only V follows the
+    /// desc (see [`WrapV`]). wgpu takes an anisotropy clamp above 1 only
+    /// with every filter linear, so a nearest texture keeps 1.
+    fn sampler(&self, device: &wgpu::Device) -> wgpu::Sampler {
+        let (filter, anisotropy_clamp) = match self.mode {
+            SamplerMode::Nearest => (wgpu::FilterMode::Nearest, 1),
+            SamplerMode::Linear => (wgpu::FilterMode::Linear, self.anisotropy.max(1)),
+        };
+        crate::made::sampler(
+            device,
+            &wgpu::SamplerDescriptor {
+                label: self.label.as_deref(),
+                address_mode_u: wgpu::AddressMode::Repeat,
+                address_mode_v: match self.wrap_v {
+                    WrapV::Repeat => wgpu::AddressMode::Repeat,
+                    WrapV::ClampToEdge => wgpu::AddressMode::ClampToEdge,
+                },
+                address_mode_w: wgpu::AddressMode::Repeat,
+                mag_filter: filter,
+                min_filter: filter,
+                mipmap_filter: filter,
+                anisotropy_clamp,
+                ..Default::default()
+            },
+        )
+    }
 }
 
 /// `MaterialParams` in `shader_base.wgsl`: detail, scroll, the UV offset, then
@@ -162,6 +204,7 @@ impl GpuTexture {
         no_env: &wgpu::TextureView,
         desc: &TextureDesc<'_>,
         bc_gpu: bool,
+        anisotropy: u16,
     ) -> Result<Self, RenderError> {
         let (view, display_view) = match desc.blocks {
             Some(format) => upload_block_views(
@@ -204,28 +247,13 @@ impl GpuTexture {
             None => None,
         };
 
-        let filter = match desc.sampler {
-            SamplerMode::Nearest => wgpu::FilterMode::Nearest,
-            SamplerMode::Linear => wgpu::FilterMode::Linear,
+        let sampling = Sampling {
+            mode: desc.sampler,
+            wrap_v: desc.wrap_v,
+            anisotropy,
+            label: desc.label.map(str::to_owned),
         };
-        // U and W stay REPEAT unconditionally; only V is described by the
-        // desc — see [`WrapV`].
-        let sampler = crate::made::sampler(
-            device,
-            &wgpu::SamplerDescriptor {
-                label: desc.label,
-                address_mode_u: wgpu::AddressMode::Repeat,
-                address_mode_v: match desc.wrap_v {
-                    WrapV::Repeat => wgpu::AddressMode::Repeat,
-                    WrapV::ClampToEdge => wgpu::AddressMode::ClampToEdge,
-                },
-                address_mode_w: wgpu::AddressMode::Repeat,
-                mag_filter: filter,
-                min_filter: filter,
-                mipmap_filter: filter,
-                ..Default::default()
-            },
-        );
+        let sampler = sampling.sampler(device);
 
         let (detail_scale, detail_strength) = match &desc.detail {
             Some(d) => (d.scale, 1.0),
@@ -252,6 +280,7 @@ impl GpuTexture {
         let views = Views {
             view,
             sampler,
+            sampling,
             detail: detail_view,
             display: display_view,
             bump: bump_view,
@@ -276,27 +305,7 @@ impl GpuTexture {
             },
         );
 
-        let bind_group = crate::made::bind_group(
-            device,
-            &wgpu::BindGroupDescriptor {
-                label,
-                layout,
-                entries: &[
-                    bindings::texture_view(0, &views.view),
-                    bindings::sampler(1, &views.sampler),
-                    // No detail map: bind the base view (never sampled, but
-                    // WebGPU requires every binding to be filled).
-                    bindings::texture_view(2, views.detail.as_ref().unwrap_or(&views.view)),
-                    bindings::entire_buffer(3, &params_buf),
-                    bindings::texture_view(4, &views.display),
-                    // No normal map: the base view, unread (`material.bump.x`
-                    // is 0).
-                    bindings::texture_view(5, views.bump.as_ref().unwrap_or(&views.view)),
-                    bindings::texture_view(6, &views.env),
-                ],
-            },
-        );
-
+        let bind_group = bind_group(device, layout, label, &views, &params_buf);
         Self {
             bind_group,
             views,
@@ -305,10 +314,42 @@ impl GpuTexture {
         }
     }
 
+    /// Sample at anisotropy `a` (1 = off): a new sampler and bind group over
+    /// the same views and params, nothing uploaded again. A nearest texture,
+    /// or one already at `a`, is left as it is.
+    pub fn set_anisotropy(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        a: u16,
+    ) {
+        let s = &mut self.views.sampling;
+        if s.mode == SamplerMode::Nearest || s.anisotropy == a {
+            return;
+        }
+        s.anisotropy = a;
+        self.views.sampler = self.views.sampling.sampler(device);
+        let label = self.views.sampling.label.clone();
+        self.bind_group = bind_group(
+            device,
+            layout,
+            label.as_deref(),
+            &self.views,
+            &self.params_buf,
+        );
+    }
+
     /// The same pixels under params of their own, so one draw's UV offset
     /// ([`Self::set_uv_offset`]) leaves every other draw of the texture alone.
     pub fn instance(&self, device: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> Self {
-        Self::bind(device, layout, None, self.views.clone(), self.params)
+        let label = self.views.sampling.label.clone();
+        Self::bind(
+            device,
+            layout,
+            label.as_deref(),
+            self.views.clone(),
+            self.params,
+        )
     }
 
     /// Shift every UV this texture is sampled at by `offset`, after its
@@ -320,6 +361,36 @@ impl GpuTexture {
         self.params[8..10].copy_from_slice(&offset);
         queue.write_buffer(&self.params_buf, OFFSET_AT, bytemuck::cast_slice(&offset));
     }
+}
+
+/// A texture's bind group: its views, its sampler and its params.
+fn bind_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    label: Option<&str>,
+    views: &Views,
+    params_buf: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    crate::made::bind_group(
+        device,
+        &wgpu::BindGroupDescriptor {
+            label,
+            layout,
+            entries: &[
+                bindings::texture_view(0, &views.view),
+                bindings::sampler(1, &views.sampler),
+                // No detail map: bind the base view (never sampled, but
+                // WebGPU requires every binding to be filled).
+                bindings::texture_view(2, views.detail.as_ref().unwrap_or(&views.view)),
+                bindings::entire_buffer(3, params_buf),
+                bindings::texture_view(4, &views.display),
+                // No normal map: the base view, unread (`material.bump.x`
+                // is 0).
+                bindings::texture_view(5, views.bump.as_ref().unwrap_or(&views.view)),
+                bindings::texture_view(6, &views.env),
+            ],
+        },
+    )
 }
 
 /// A 1x1 cube of zeroes (wgpu clears a new texture), for the textures that
