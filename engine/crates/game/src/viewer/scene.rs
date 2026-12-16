@@ -192,6 +192,11 @@ impl SceneGpu {
         lod.enabled = enabled;
     }
 
+    /// Whether the distant terrain sheet draws now ([`Self::set_terrain_lod`]).
+    pub fn terrain_lod_on(&self) -> bool {
+        self.terrain_lod.as_ref().is_some_and(|l| l.enabled)
+    }
+
     /// Apply a graphics tier's look (issue #198, `game::graphics_tier`): the
     /// scene's distant terrain and the map's softness here, the rest in the
     /// renderer ([`Renderer::set_look`]). Cheap when nothing changed: call

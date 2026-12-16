@@ -37,11 +37,27 @@ pub struct FrameAb {
     pub(crate) world_scale: Option<f32>,
     /// Foliage drawn as it was before the distance and frustum filters.
     pub(crate) foliage_unfiltered: bool,
+    /// A graphics tier to draw this frame in (`tier:<name>`, one of
+    /// [`TIER_NAMES`]). The renderer does not read it: the tier table is the
+    /// game's, so the bench resolves the name to a [`crate::Look`] and
+    /// applies it around the frame.
+    pub tier: Option<&'static str>,
 }
+
+/// The graphics tiers a `tier:` state can name (issue #198), lower case. The
+/// game holds its tier names to this list (`game::graphics_tier` tests).
+pub const TIER_NAMES: [&str; 4] = ["low", "medium", "high", "ultra"];
 
 impl FrameAb {
     /// A state by name: `base`, `no:<section>`, `order:<order>`, `discard:on`,
-    /// `scale:<fraction>`, `foliage:unfiltered`, or several joined by `~`.
+    /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, or several
+    /// joined by `~`.
+    ///
+    /// `tier:<name>` (low, medium, high, ultra; any case) draws the frame in
+    /// that graphics tier's look, with the tier's own values for the
+    /// Graphics page's overrides: `game --bench` applies the look before the
+    /// frame and puts the run's own back after it. Its world cap draws as a
+    /// `scale:` unless the state names one or the run sets `--bench-scale`.
     pub fn parse(name: &str) -> Result<Self, String> {
         let mut ab = Self::default();
         for part in name.split('~') {
@@ -68,6 +84,14 @@ impl FrameAb {
             }
             Some(("discard", "on")) => ab.discard = true,
             Some(("foliage", "unfiltered")) => ab.foliage_unfiltered = true,
+            Some(("tier", tier)) => {
+                ab.tier = Some(
+                    TIER_NAMES
+                        .into_iter()
+                        .find(|t| t.eq_ignore_ascii_case(tier))
+                        .ok_or_else(|| format!("no graphics tier {tier:?}"))?,
+                );
+            }
             Some(("scale", fraction)) => {
                 let f = fraction
                     .parse::<f32>()
@@ -77,6 +101,13 @@ impl FrameAb {
             _ => return Err(format!("no frame state {name:?}")),
         }
         Ok(())
+    }
+
+    /// The same state drawn at `scale` of the window, unless it names its
+    /// own `scale:` (the bench's `tier:` states, their world cap).
+    pub fn or_scale(mut self, scale: f32) -> Self {
+        self.world_scale.get_or_insert(scale.clamp(0.25, 1.0));
+        self
     }
 
     /// Whether this frame leaves out `section`.
@@ -114,11 +145,27 @@ mod tests {
                 .unwrap()
                 .foliage_unfiltered
         );
+        assert_eq!(FrameAb::parse("tier:low").unwrap().tier, Some("low"));
+        assert_eq!(FrameAb::parse("tier:Medium").unwrap().tier, Some("medium"));
+        let low_no_filter = FrameAb::parse("tier:low~no:filter").unwrap();
+        assert!(low_no_filter.tier == Some("low") && low_no_filter.skips("filter"));
+        assert_eq!(FrameAb::default().tier, None);
+        assert_eq!(
+            FrameAb::parse("tier:low")
+                .unwrap()
+                .or_scale(0.75)
+                .world_scale,
+            Some(0.75)
+        );
+        let own = FrameAb::parse("scale:0.5~tier:low").unwrap().or_scale(0.75);
+        assert_eq!(own.world_scale, Some(0.5));
         for bad in [
             "no:nothing",
             "order:sideways",
             "scale:big",
             "foliage:far",
+            "tier:bogus",
+            "tier:",
             "fast",
         ] {
             assert!(FrameAb::parse(bad).is_err(), "{bad}");

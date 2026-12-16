@@ -397,3 +397,76 @@ fn bloom_and_surface_keep_the_same_material_clock() {
     assert_eq!(a, at(2000.0), "bloom detached when the water clock wrapped");
     assert_eq!(at(0.0), at(255.0), "material-period mismatch");
 }
+
+/// Issue #198, the Low tier's half-size filter (`Look::half_filter`): its
+/// low-pass comes from the frame boxed 2:1, as the PS2 built it, so it draws
+/// other bytes than the full-size pass but stays close to them; turning it
+/// off again draws the full-size pass's bytes exactly (Medium after Low).
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn the_half_size_filter_is_near_the_full_one_and_switches_back_exactly() {
+    use render::Look;
+    for (w, h) in [(96, 448), (97, 1080), (64, 2160)] {
+        let mut r = Renderer::new_headless(w, h).unwrap();
+        let mut seed = 777u32;
+        let texels: Vec<u8> = (0..16 * 16 * 4)
+            .map(|i| {
+                if i % 4 == 3 {
+                    return 255;
+                }
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        let tex = upload_tex(&mut r, 16, 16, &texels, "noise");
+        let quad = view_quad(&mut r, -3.0);
+        let draws = [DrawCmd::textured(quad, tex, Mat4::IDENTITY)];
+        let draw = |r: &mut Renderer| {
+            r.render(&Camera::default(), &draws, [0.0, 0.0, 0.0, 1.0])
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let off = draw(&mut r);
+        r.set_frame_filter(Some(FrameFilter {
+            threshold: 50.0,
+            intensity: 50.0,
+        }));
+        let full = draw(&mut r);
+        let medium = r.current_look();
+        r.set_look(&Look {
+            half_filter: true,
+            ..medium
+        });
+        let half = draw(&mut r);
+        r.set_look(&medium);
+        let back = draw(&mut r);
+        assert!(
+            back == full,
+            "{h} lines: full size is exact after half size"
+        );
+        assert_ne!(half, full, "{h} lines: the half-size pass draws");
+        let (mut sum, mut worst, mut lifted) = (0u64, 0u8, 0usize);
+        for ((a, b), o) in half
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(full.as_chunks::<4>().0)
+            .zip(off.as_chunks::<4>().0)
+        {
+            for c in 0..3 {
+                let d = a[c].abs_diff(b[c]);
+                sum += u64::from(d);
+                worst = worst.max(d);
+                lifted += usize::from(a[c] > o[c]);
+            }
+            assert_eq!(a[3], b[3], "the alpha plane stays as the scene left it");
+        }
+        let mean = sum as f64 / (w * h * 3) as f64;
+        eprintln!("{w}x{h}: half vs full mean {mean:.3}, worst {worst}, lifted {lifted}");
+        assert!(
+            mean <= 2.0,
+            "{h} lines: half size is {mean} levels off on average"
+        );
+        assert!(lifted > (w * h) as usize, "{h} lines: lifted only {lifted}");
+    }
+}

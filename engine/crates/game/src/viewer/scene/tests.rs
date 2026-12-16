@@ -620,3 +620,49 @@ fn look_medium_is_exact_after_low() {
     assert_ne!(medium, low, "Low draws differently");
     assert!(medium == back, "Medium is exact after Low");
 }
+
+/// Issue #198: Low draws the map's frame filter at half size. On BF1
+/// Kashyyyk (a map that authors the filter) Low with it differs from Low
+/// without it, and Medium after Low is still exact.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF1 Kashyyyk bake"]
+fn look_low_half_filter_differs_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf1_kas2")).unwrap();
+    assert!(
+        scene.manifest.lighting.filter.is_some(),
+        "the bake authors a frame filter"
+    );
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let camera = render::Camera {
+        position: Vec3::new(0.0, 40.0, 0.0),
+        pitch: -10f32.to_radians(),
+        ..Default::default()
+    };
+    let mut frame = |r: &mut Renderer, look: &render::Look| {
+        gpu.apply_look(r, look);
+        r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+            .unwrap();
+        r.capture_rgba().unwrap().0
+    };
+    let look = |tier| table().look(tier, Overrides::of(tier), 0);
+    let low = look(GraphicsTier::Low);
+    assert!(low.half_filter && !look(GraphicsTier::Medium).half_filter);
+    let medium = frame(&mut r, &look(GraphicsTier::Medium));
+    let low_half = frame(&mut r, &low);
+    let low_full = frame(
+        &mut r,
+        &render::Look {
+            half_filter: false,
+            ..low
+        },
+    );
+    let back = frame(&mut r, &look(GraphicsTier::Medium));
+    assert!(
+        low_half != low_full,
+        "the half-size filter draws differently"
+    );
+    assert!(medium == back, "Medium is exact after Low");
+}

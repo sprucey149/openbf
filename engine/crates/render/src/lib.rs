@@ -123,7 +123,7 @@ pub use falling::{ForestBirdType, LeafActor, LeafEmitter};
 pub use filter::{box_side, FrameFilter};
 pub use fog_cloud::FogCloud;
 pub use frame::{Frame, FrameStats, FrameTarget, OverlayFn, ViewFov, ViewProjection, ViewSlot};
-pub use frame_ab::FrameAb;
+pub use frame_ab::{FrameAb, TIER_NAMES};
 pub use grass::{sprite_quad, sway, GrassClass, GrassPatch, GrassSprite, ViewAxes};
 pub use leaf::{LeafClass, LeafObject, LeafSprite};
 pub use light_beam::{Beam, Cross, TOP_ALPHA as BEAM_TOP_ALPHA};

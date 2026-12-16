@@ -633,7 +633,8 @@ fn split_frame(
 }
 
 /// `OPENBF_FRAMEAB=base,order:mesh,no:models`: price these states. The first
-/// is what the others are priced against.
+/// is what the others are priced against. `tier:<name>` states draw in that
+/// graphics tier's look (`render::FrameAb::parse`, [`tier_look`]).
 fn pricing_states() -> Result<Option<Vec<(String, render::FrameAb)>>> {
     let Ok(list) = std::env::var("OPENBF_FRAMEAB") else {
         return Ok(None);
@@ -670,6 +671,15 @@ fn price_states(
         "OPENBF_FRAMEAB prices GPU time: run with OPENBF_GPU_TIMING=1 on an adapter with timestamps"
     );
     let names: Vec<String> = states.iter().map(|s| s.0.clone()).collect();
+    // `tier:` states: the tier's look around its frame, the run's own after.
+    // The switch runs before the timed window: eager rebuilds (the shadow
+    // map) fall outside it, lazy ones (bloom chain, filter targets) inside.
+    // So a tier state's CPU delta is a rough guide; compare main-thread CPU
+    // with two pipelined runs, --graphics-tier low against medium.
+    let base_look = drawn_look(r, gpu);
+    let base_bias = frame.fx.tier_lod_bias;
+    let tier_looks: Vec<Option<render::Look>> =
+        states.iter().map(|s| s.1.tier.map(tier_look)).collect();
     let mut rounds = Vec::with_capacity(v.bench_frames as usize);
     for k in 0..=v.bench_frames {
         if k % 2 == 0 {
@@ -679,7 +689,15 @@ fn price_states(
         let mut round = vec![game::bench::PricedFrame::default(); states.len()];
         for at in 0..states.len() {
             let s = (at + k as usize) % states.len();
-            r.frame_ab = states[s].1;
+            let mut ab = states[s].1;
+            if let Some(look) = &tier_looks[s] {
+                gpu.apply_look(r, look);
+                frame.fx.tier_lod_bias = look.particle_lod_bias;
+                if v.bench_scale.is_none() {
+                    ab = ab.or_scale(look.world_cap);
+                }
+            }
+            r.frame_ab = ab;
             let cpu = cpu_ms();
             frame.render(r, gpu, walk, view, 1.0 / 60.0)?;
             let cpu = cpu.zip(cpu_ms()).map(|(a, b)| b - a);
@@ -699,6 +717,10 @@ fn price_states(
                 let path = path.with_extension(format!("{}.png", states[s].0.replace(':', "_")));
                 image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8)?;
             }
+            if tier_looks[s].is_some() {
+                gpu.apply_look(r, &base_look);
+                frame.fx.tier_lod_bias = base_bias;
+            }
         }
         rounds.push(round);
     }
@@ -716,6 +738,22 @@ fn price_states(
     report["final_hash"] = json!(format!("{:016x}", walk.sim.hash()));
     render::made::enable(false);
     Ok(())
+}
+
+/// The look the bench draws now, whatever set it (a forced tier, the
+/// environment's shadow and softness switches, the scene's terrain sheet).
+fn drawn_look(r: &Renderer, gpu: &SceneGpu) -> render::Look {
+    render::Look {
+        terrain_lod: gpu.terrain_lod_on(),
+        ..r.current_look()
+    }
+}
+
+/// A `tier:` state's look: the tier's own, with its own override values.
+fn tier_look(name: &str) -> render::Look {
+    use game::graphics_tier::{table, GraphicsTier, Overrides};
+    let tier = GraphicsTier::parse(name).unwrap_or_default();
+    table().look(tier, Overrides::of(tier), 0)
 }
 
 /// One sim tick from `pads` (by slot) and everything the frames read from it, as a battle
@@ -850,12 +888,13 @@ fn pipelined(
     // `--bench-governor`: the window's automatic quality, fed as the window feeds it (the last
     // frame's time, its main-thread CPU and its wait for a frame in flight, the headless
     // stand-in for the acquire), held to 60 a second.
-    let mut governor = game::quality_governor::Governor::default();
-    // A forced graphics tier's world cap tops the scales, as in the window
-    // (its own ladder steps are not driven here yet).
-    if let Some(tier) = game::graphics_tier::forced() {
-        governor.set_top(game::graphics_tier::table().base(tier).world_cap);
-    }
+    // The graphics tier (the forced one, else Medium as a new profile) sets
+    // the top of the scales and the ladder below them, as in the window: its
+    // steps go on the look this bench draws.
+    let tier = game::graphics_tier::forced().unwrap_or_default();
+    let mut governor = game::graphics_tier::GovernedTier::new(tier);
+    let base_look = drawn_look(r, gpu);
+    let mut tier_changes = Vec::new();
     let mut governed: Option<(f64, f64)> = None;
     let mut scale_changes = Vec::new();
     let map_label = game::quality_governor::map_label(&scene.dir, &scene.manifest.map, v.xl);
@@ -882,14 +921,21 @@ fn pipelined(
                     Some(cpu as f32),
                     Some(wait as f32),
                     1000.0 / 60.0,
-                    0,
                 );
-                for note in governor.take_notes() {
+                for note in governor.governor.take_notes() {
                     println!("{}", note.line(&map_label, n));
                 }
                 if q.scale != r.world_scale() {
                     r.set_world_scale(q.scale);
                     scale_changes.push(json!([(t0 - start).as_secs_f64(), q.scale]));
+                }
+                let drawn_down = tier_changes.last().map_or(0, |c: &(f64, usize)| c.1);
+                if drawn_down != q.tier_down {
+                    let table = game::graphics_tier::table();
+                    let look = table.stepped(tier, base_look, q.tier_down);
+                    gpu.apply_look(r, &look);
+                    frame.fx.tier_lod_bias = look.particle_lod_bias;
+                    tier_changes.push(((t0 - start).as_secs_f64(), q.tier_down));
                 }
             }
         }
@@ -1170,6 +1216,9 @@ fn pipelined(
         }
         summary["governor"] = json!({
             "changes": scale_changes,
+            "tier": tier.name(),
+            "tier_changes": tier_changes,
+            "final_tier_down": governor.ladder.down,
             "final_scale": r.world_scale(),
             "per_scale": per_scale.iter().map(|(s, f)| json!({"scale": s, "frame_ms": pct(f, &ps)})).collect::<Vec<_>>(),
         });

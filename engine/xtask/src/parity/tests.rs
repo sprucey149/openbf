@@ -115,6 +115,36 @@ impl Fixture {
 }
 
 #[test]
+fn a_worktree_run_caches_main_scores_without_touching_mains_tracked_files() {
+    let mut fx = Fixture::new();
+    let tracked = ["latest.csv", "summary.md", "history.csv"];
+    // Run from a worktree: only the ignored cache is written.
+    fx.paths.repo = fx.root.join("worktree");
+    fs::create_dir_all(&fx.paths.repo).unwrap();
+    let cache = main_scores_with(&fx.paths, false, |_t, _tg, out| {
+        Ok(fx.write_scores(out, 2.0))
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(read_csv(&cache).unwrap()[0].block, 2.0);
+    for f in tracked {
+        assert!(
+            !fx.paths.pub_dir.join(f).exists(),
+            "{f} written from a worktree"
+        );
+    }
+    // The main checkout itself still publishes.
+    fx.paths.repo = fx.root.clone();
+    fs::remove_file(&cache).unwrap();
+    main_scores_with(&fx.paths, false, |_t, _tg, out| {
+        Ok(fx.write_scores(out, 2.0))
+    })
+    .unwrap();
+    assert!(fx.paths.pub_dir.join("latest.csv").exists());
+    assert!(fx.paths.pub_dir.join("history.csv").exists());
+}
+
+#[test]
 fn changed_bake_rescores_same_sha_and_ignores_legacy_cache() {
     let fx = Fixture::new();
     let legacy = fx.paths.pub_dir.join(format!("main/{}.csv", fx.head));

@@ -100,6 +100,14 @@ impl ParityPaths {
     }
 }
 
+/// The same directory, after resolving links.
+fn same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(x), Ok(y)) => x == y,
+        _ => a == b,
+    }
+}
+
 pub fn git_main_root(repo: &Path) -> Option<PathBuf> {
     let out = util::git(
         repo,
@@ -1093,7 +1101,14 @@ where
         let h2_10: String = r.head.chars().take(10).collect();
         bail!("main moved during the parity run ({head10} -> {h2_10}) \u{2014} rerun");
     }
-    publish(paths, &out, &r.pm, r.allm, &head, &bake)?;
+    // From a worktree, keep only the ignored cache: writing main's tracked
+    // latest.csv, summary.md and history.csv there dirties the main checkout
+    // and stops a landing. A run in the main checkout publishes as before.
+    if same_dir(&paths.repo, &paths.main_root) {
+        publish(paths, &out, &r.pm, r.allm, &head, &bake)?;
+    } else {
+        fs::copy(out.join("scores.csv"), &cache)?;
+    }
     Ok(Some(cache))
 }
 

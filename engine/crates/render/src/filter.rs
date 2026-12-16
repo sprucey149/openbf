@@ -21,6 +21,12 @@
 //! target (`FRAME_WRITES`: the alpha plane stays as the scene left it). A
 //! window whose surface cannot be copied draws no filter
 //! (said once on stderr).
+//!
+//! At half size (`Look::half_filter`, the Low tier) the low-pass is built as
+//! the PS2 built it, from the frame boxed 2:1: half-size rows, half-size
+//! columns, then the full-size threshold and add with one linear read of
+//! the half low-pass. Three passes, but the two box passes touch a quarter
+//! of the pixels.
 
 use crate::bindings;
 use crate::Renderer;
@@ -43,6 +49,13 @@ pub fn box_side(height: u32) -> u32 {
     ((height as f32 / 224.0).round() as u32).clamp(1, MAX_BOX)
 }
 
+/// The half-size low-pass's box side in half texels for a `height`-line
+/// target (`Look::half_filter`): one PS2 half-scale pixel at half size, so
+/// 1 at the PS2's 448 lines, where the 2 x 2 boxing alone is the PS2's.
+pub(crate) fn half_box_side(height: u32) -> u32 {
+    box_side(height.div_ceil(2))
+}
+
 /// The shader's `FilterParams`.
 fn params(f: &FrameFilter, height: u32) -> [f32; 4] {
     [
@@ -58,15 +71,26 @@ fn params(f: &FrameFilter, height: u32) -> [f32; 4] {
 /// bytes of a half-float target, which the iGPU's bandwidth shows.
 const ROWS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 
-/// The frame's copy and the row pass's target for one target size.
+/// The frame's copy and the earlier passes' targets for one target size.
 struct FilterDest {
     copy: wgpu::Texture,
-    rows_view: wgpu::TextureView,
-    /// Pass 1 reads the copy's display bytes; pass 2 the rows and the copy.
-    rows_bg: wgpu::BindGroup,
+    /// The passes before the last, each its target and bind group: the row
+    /// means, or at half size the half rows and the half columns. The first
+    /// reads the copy's display bytes, the next the one before.
+    mids: Vec<(wgpu::TextureView, wgpu::BindGroup)>,
+    /// The last pass reads the copy and the last mid target.
     bg: wgpu::BindGroup,
     w: u32,
     h: u32,
+    half: bool,
+}
+
+/// The half-size passes' pipelines, built when a look first turns them on
+/// ([`FilterState::set_half`]).
+struct HalfPipelines {
+    rows: wgpu::RenderPipeline,
+    cols: wgpu::RenderPipeline,
+    out: wgpu::RenderPipeline,
 }
 
 /// The pass's per-renderer state.
@@ -83,6 +107,10 @@ pub(crate) struct FilterState {
     dests: Vec<FilterDest>,
     copyable: bool,
     warned: bool,
+    /// Draw from a half-size low-pass ([`FilterState::set_half`]).
+    half: bool,
+    half_pipelines: Option<HalfPipelines>,
+    shader: wgpu::ShaderModule,
 }
 
 impl FilterState {
@@ -123,32 +151,22 @@ impl FilterState {
                 source: wgpu::ShaderSource::Wgsl(include_str!("filter.wgsl").into()),
             },
         );
-        let build =
-            |label: &str, bgl: &wgpu::BindGroupLayout, fs: &str, format: wgpu::TextureFormat| {
-                let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                    label: Some(label),
-                    bind_group_layouts: &[bgl],
-                    push_constant_ranges: &[],
-                });
-                crate::pipelines::PipelineDesc {
-                    label,
-                    layout: &layout,
-                    vs: "vs_filter",
-                    buffers: &[],
-                    fs,
-                    blend: None,
-                    depth_write: false,
-                    depth_compare: None,
-                }
-                .build(device, &shader, format)
-            };
-        let rows_pipeline = build(
+        let rows_pipeline = build_pipeline(
+            device,
+            &shader,
             "frame filter rows pipeline",
             &rows_bgl,
             "fs_filter_rows",
             ROWS_FORMAT,
         );
-        let pipeline = build("frame filter pipeline", &bgl, "fs_filter", format);
+        let pipeline = build_pipeline(
+            device,
+            &shader,
+            "frame filter pipeline",
+            &bgl,
+            "fs_filter",
+            format,
+        );
         let params_buf = crate::resources::buffer(
             device,
             "frame filter params",
@@ -167,8 +185,87 @@ impl FilterState {
             dests: Vec::new(),
             copyable,
             warned: false,
+            half: false,
+            half_pipelines: None,
+            shader,
         }
     }
+
+    /// Draw from a half-size low-pass or a full-size one. The half pipelines
+    /// are built here, not mid-frame: the quality ladder turns this on when
+    /// frames are already late. The targets are rebuilt at the next frame
+    /// that draws the pass; the full-size ones stay cached for a switch back.
+    pub(crate) fn set_half(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        half: bool,
+    ) {
+        if half {
+            self.half_pipelines(device, format);
+        }
+        self.half = half;
+    }
+
+    /// Whether the pass has a strength set (the softness pass).
+    pub(crate) fn is_on(&self) -> bool {
+        self.softness > 0.0
+    }
+
+    fn half_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+    ) -> &HalfPipelines {
+        let (shader, rows_bgl, bgl) = (&self.shader, &self.rows_bgl, &self.bgl);
+        self.half_pipelines.get_or_insert_with(|| {
+            let build = |label, layout, fs, format| {
+                build_pipeline(device, shader, label, layout, fs, format)
+            };
+            HalfPipelines {
+                rows: build(
+                    "frame filter half rows pipeline",
+                    rows_bgl,
+                    "fs_filter_half_rows",
+                    ROWS_FORMAT,
+                ),
+                cols: build(
+                    "frame filter half columns pipeline",
+                    rows_bgl,
+                    "fs_filter_half_cols",
+                    ROWS_FORMAT,
+                ),
+                out: build("frame filter half pipeline", bgl, "fs_filter_half", format),
+            }
+        })
+    }
+}
+
+/// One of the filter's full-target triangle pipelines.
+fn build_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    label: &str,
+    bgl: &wgpu::BindGroupLayout,
+    fs: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[bgl],
+        push_constant_ranges: &[],
+    });
+    crate::pipelines::PipelineDesc {
+        label,
+        layout: &layout,
+        vs: "vs_filter",
+        buffers: &[],
+        fs,
+        blend: None,
+        depth_write: false,
+        depth_compare: None,
+    }
+    .build(device, shader, format)
 }
 
 impl Renderer {
@@ -242,10 +339,18 @@ impl Renderer {
             threshold: 0.0,
             intensity: 0.0,
         });
+        let half = f.half;
         let mut words = params(&p, h);
+        if half {
+            words[2] = half_box_side(h) as f32;
+        }
         words[3] = f.softness;
         queue.write_buffer(&f.params_buf, 0, bytemuck::cast_slice(&words));
-        if crate::resources::touch_cached(&mut f.dests, |d| (d.w, d.h) == (w, h)) {
+        // Built already by set_half; a no-op then.
+        if half {
+            f.half_pipelines(device, format);
+        }
+        if crate::resources::touch_cached(&mut f.dests, |d| (d.w, d.h, d.half) == (w, h, half)) {
             return;
         }
         // The copy carries a view without the sRGB suffix: `textureLoad`
@@ -259,32 +364,52 @@ impl Renderer {
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             &[display],
         );
-        let rows = crate::resources::texture_2d(
-            device,
-            "frame filter rows",
-            [w, h],
-            ROWS_FORMAT,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[],
-        );
         let frame_view = copy.create_view(&wgpu::TextureViewDescriptor::default());
         let disp_view = copy.create_view(&wgpu::TextureViewDescriptor {
             format: Some(display),
             ..Default::default()
         });
-        let rows_view = rows.create_view(&wgpu::TextureViewDescriptor::default());
-        let rows_bg = crate::made::bind_group(
-            device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("frame filter rows bg"),
-                layout: &f.rows_bgl,
-                entries: &[
-                    bindings::entire_buffer(1, &f.params_buf),
-                    bindings::texture_view(2, &disp_view),
-                    bindings::sampler(4, &f.sampler),
-                ],
-            },
-        );
+        // The earlier passes: the row means at full size, or the half rows
+        // and the half columns. Each reads the one before (the first the
+        // copy's display bytes) through binding 2.
+        let mids: &[(&str, [u32; 2])] = if half {
+            let hs = [w.div_ceil(2), h.div_ceil(2)];
+            &[
+                ("frame filter half rows", hs),
+                ("frame filter half columns", hs),
+            ]
+        } else {
+            &[("frame filter rows", [w, h])]
+        };
+        let mut built: Vec<(wgpu::TextureView, wgpu::BindGroup)> = Vec::new();
+        for &(label, size) in mids {
+            let target = crate::resources::texture_2d(
+                device,
+                label,
+                size,
+                ROWS_FORMAT,
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                &[],
+            );
+            let input = built.last().map_or(&disp_view, |m| &m.0);
+            let bg = crate::made::bind_group(
+                device,
+                &wgpu::BindGroupDescriptor {
+                    label: Some(&format!("{label} bg")),
+                    layout: &f.rows_bgl,
+                    entries: &[
+                        bindings::entire_buffer(1, &f.params_buf),
+                        bindings::texture_view(2, input),
+                        bindings::sampler(4, &f.sampler),
+                    ],
+                },
+            );
+            built.push((
+                target.create_view(&wgpu::TextureViewDescriptor::default()),
+                bg,
+            ));
+        }
+        let low_view = &built.last().expect("one earlier pass at least").0;
         let bg = crate::made::bind_group(
             device,
             &wgpu::BindGroupDescriptor {
@@ -294,7 +419,7 @@ impl Renderer {
                     bindings::texture_view(0, &frame_view),
                     bindings::entire_buffer(1, &f.params_buf),
                     bindings::texture_view(2, &disp_view),
-                    bindings::texture_view(3, &rows_view),
+                    bindings::texture_view(3, low_view),
                     bindings::sampler(4, &f.sampler),
                 ],
             },
@@ -303,17 +428,19 @@ impl Renderer {
             &mut f.dests,
             FilterDest {
                 copy,
-                rows_view,
-                rows_bg,
+                mids: built,
                 bg,
                 w,
                 h,
+                half,
             },
         );
     }
 
     /// Copy `src` (the finished 3D frame) and draw the filter over `view`:
-    /// the row means, then the column means with the threshold and gain.
+    /// the row means, then the column means with the threshold and gain
+    /// (at half size: the half rows, the half columns, then the threshold
+    /// and gain).
     pub(crate) fn filter_pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -341,6 +468,25 @@ impl Renderer {
         let Some(d) = f.dests.last() else {
             return 0;
         };
+        let (mid_pipes, last, labels): (Vec<&wgpu::RenderPipeline>, _, &[&str]) = if d.half {
+            let Some(hp) = f.half_pipelines.as_ref() else {
+                return 0;
+            };
+            (
+                vec![&hp.rows, &hp.cols],
+                &hp.out,
+                &[
+                    "frame filter half rows pass",
+                    "frame filter half columns pass",
+                ],
+            )
+        } else {
+            (
+                vec![&f.rows_pipeline],
+                &f.pipeline,
+                &["frame filter rows pass"],
+            )
+        };
         encoder.copy_texture_to_texture(
             src.as_image_copy(),
             d.copy.as_image_copy(),
@@ -350,20 +496,14 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let passes: [(
-            &wgpu::TextureView,
-            &wgpu::RenderPipeline,
-            &wgpu::BindGroup,
-            &str,
-        ); 2] = [
-            (
-                &d.rows_view,
-                &f.rows_pipeline,
-                &d.rows_bg,
-                "frame filter rows pass",
-            ),
-            (view, &f.pipeline, &d.bg, "frame filter pass"),
-        ];
+        let passes = d
+            .mids
+            .iter()
+            .zip(mid_pipes)
+            .zip(labels)
+            .map(|(((target, bg), pipeline), label)| (target, pipeline, bg, *label))
+            .chain(std::iter::once((view, last, &d.bg, "frame filter pass")));
+        let mut count = 0;
         for (target, pipeline, bg, label) in passes {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some(label),
@@ -383,8 +523,9 @@ impl Renderer {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, bg, &[]);
             pass.draw(0..3, 0..1);
+            count += 1;
         }
-        2
+        count
     }
 }
 
@@ -401,6 +542,10 @@ mod tests {
         assert_eq!(box_side(1080), 5);
         assert_eq!(box_side(100), 1);
         assert_eq!(box_side(8000), MAX_BOX);
+        // At half size: the PS2's own 2 x 2 box at 448 lines.
+        assert_eq!(half_box_side(448), 1);
+        assert_eq!(half_box_side(1080), 2);
+        assert_eq!(half_box_side(2160), 5);
     }
 
     /// TAT1's 50/50: threshold 50/255, gain 50/128.

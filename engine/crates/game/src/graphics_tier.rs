@@ -101,6 +101,7 @@ impl ColourStyle {
 pub enum Step {
     SunShadows(bool),
     HalfBloom(bool),
+    HalfFilter(bool),
     FoliageDensity(f32),
     DrawDistance(f32),
     ParticleLodBias(f32),
@@ -111,6 +112,7 @@ impl Step {
         match self {
             Step::SunShadows(on) => look.sun_shadows = on,
             Step::HalfBloom(on) => look.half_bloom = on,
+            Step::HalfFilter(on) => look.half_filter = on,
             Step::FoliageDensity(v) => look.foliage_density = v,
             Step::DrawDistance(v) => look.draw_distance = v,
             Step::ParticleLodBias(v) => look.particle_lod_bias = v,
@@ -154,6 +156,7 @@ pub const SHIPPED: &str = r#"
             look: (
                 sun_shadows: false,
                 half_bloom: true,
+                half_filter: true,
                 draw_distance: 0.75,
                 foliage_density: 0.5,
                 particle_lod_bias: 1.0,
@@ -170,6 +173,7 @@ pub const SHIPPED: &str = r#"
             ladder: [
                 SunShadows(false),
                 HalfBloom(true),
+                HalfFilter(true),
                 FoliageDensity(0.5),
                 DrawDistance(0.75),
                 ParticleLodBias(1.0),
@@ -217,10 +221,16 @@ impl TierTable {
     /// The look to draw: the tier's, with the player's overrides, then `down`
     /// steps of its ladder.
     pub fn look(&self, tier: GraphicsTier, overrides: Overrides, down: usize) -> Look {
-        let entry = self.drawn_entry(tier);
-        let mut look = entry.look;
+        let mut look = self.drawn_entry(tier).look;
         overrides.apply(&mut look);
-        for step in entry.ladder.iter().take(down) {
+        self.stepped(tier, look, down)
+    }
+
+    /// `base` with the first `down` steps of the tier's ladder on it: the
+    /// bench steps the look it draws, whatever set it.
+    pub fn stepped(&self, tier: GraphicsTier, base: Look, down: usize) -> Look {
+        let mut look = base;
+        for step in self.drawn_entry(tier).ladder.iter().take(down) {
             step.apply(&mut look);
         }
         look.clamped()
@@ -359,6 +369,44 @@ impl crate::quality_governor::TierHook for TierLadder {
     }
 }
 
+/// The automatic quality governor with the tier ladder under it, driven as
+/// the window drives them (`main/windowed/events.rs`), for the pipelined
+/// bench: the render scales from the tier's world cap down, then the
+/// tier's own steps.
+#[derive(Debug, Clone)]
+pub struct GovernedTier {
+    pub governor: crate::quality_governor::Governor,
+    pub ladder: TierLadder,
+}
+
+impl GovernedTier {
+    pub fn new(tier: GraphicsTier) -> Self {
+        let mut governor = crate::quality_governor::Governor::default();
+        governor.set_top(table().base(tier).world_cap);
+        let mut ladder = TierLadder::default();
+        ladder.set_tier(tier);
+        Self { governor, ladder }
+    }
+
+    /// One frame (`Governor::frame`): the quality to draw the next one at.
+    /// The ladder stands down `tier_down` steps; the caller draws
+    /// [`TierTable::stepped`] with `ladder.down` when it moved.
+    pub fn frame(
+        &mut self,
+        dt_ms: f32,
+        busy_ms: Option<f32>,
+        wait_ms: Option<f32>,
+        budget_ms: f32,
+    ) -> crate::quality_governor::Quality {
+        use crate::quality_governor::TierHook;
+        let q = self
+            .governor
+            .frame(dt_ms, busy_ms, wait_ms, budget_ms, self.ladder.steps());
+        self.ladder.apply(q.tier_down);
+        q
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,9 +425,9 @@ mod tests {
         assert!(!is_custom(&defaults));
     }
 
-    /// Low per the plan: shadows off, half the bloom blur, draw distance
-    /// 0.75, half the foliage, particle bias +1, world cap 0.75; nothing
-    /// below it.
+    /// Low per the plan: shadows off, half the bloom blur, the frame filter
+    /// at half size, draw distance 0.75, half the foliage, particle bias +1,
+    /// world cap 0.75; nothing below it. Medium keeps the full-size filter.
     #[test]
     fn low_is_the_plans_steps() {
         let t = TierTable::shipped();
@@ -391,6 +439,7 @@ mod tests {
                 softness: false,
                 terrain_lod: false,
                 half_bloom: true,
+                half_filter: true,
                 draw_distance: 0.75,
                 foliage_density: 0.5,
                 particle_lod_bias: 1.0,
@@ -398,6 +447,7 @@ mod tests {
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
+        assert!(!t.base(GraphicsTier::Medium).half_filter);
     }
 
     /// Medium's ladder ends at Low's look, but for the world cap, which the
@@ -486,5 +536,76 @@ mod tests {
         assert_eq!(l.down, l.steps());
         l.set_tier(GraphicsTier::Low);
         assert_eq!((l.steps(), l.down), (0, 0));
+    }
+
+    /// The bench's names for the tiers (`render::FrameAb`'s `tier:` states)
+    /// are this module's, so every one resolves.
+    #[test]
+    fn frame_ab_tier_names_are_the_tiers() {
+        let names: Vec<String> = GraphicsTier::ALL
+            .iter()
+            .map(|t| t.name().to_ascii_lowercase())
+            .collect();
+        assert_eq!(names, render::TIER_NAMES);
+        for name in render::TIER_NAMES {
+            assert!(GraphicsTier::parse(name).is_some(), "{name}");
+        }
+    }
+
+    /// Stepping a base look applies the ladder to it, not to the tier's own
+    /// look: the bench steps whatever it draws.
+    #[test]
+    fn stepped_starts_from_the_given_look() {
+        let t = TierTable::shipped();
+        let base = Look {
+            terrain_lod: true,
+            ..Look::default()
+        };
+        assert_eq!(t.stepped(GraphicsTier::Medium, base, 0), base);
+        let one = t.stepped(GraphicsTier::Medium, base, 1);
+        assert!(one.terrain_lod && !one.sun_shadows);
+        assert_eq!(t.stepped(GraphicsTier::Low, base, 3), base);
+    }
+
+    /// The pipelined bench's governor (`GovernedTier`): a long over-budget
+    /// stretch walks the render scales down first, and only then the tier
+    /// ladder, to its floor.
+    #[test]
+    fn the_bench_governor_steps_the_tiers_after_the_scales() {
+        use crate::quality_governor::{TierHook, SCALES};
+        let mut g = GovernedTier::new(GraphicsTier::Medium);
+        let floor = SCALES[SCALES.len() - 1];
+        let mut seen = Vec::new();
+        for _ in 0..(600.0 / 0.040) as usize {
+            let q = g.frame(40.0, None, None, 1000.0 / 60.0);
+            assert_eq!(q.tier_down, g.ladder.down);
+            if q.tier_down > 0 {
+                assert_eq!(q.scale, floor, "a tier step before the last scale");
+            }
+            if seen.last() != Some(&(q.scale, q.tier_down)) {
+                seen.push((q.scale, q.tier_down));
+            }
+        }
+        let steps = g.ladder.steps();
+        assert!(steps > 0);
+        assert_eq!(seen.last(), Some(&(floor, steps)), "{seen:?}");
+        assert_eq!(
+            seen.len(),
+            SCALES.len() + steps,
+            "one step at a time: {seen:?}"
+        );
+        // The floor's look is Low's but for the world cap.
+        let look = table().stepped(GraphicsTier::Medium, Look::default(), g.ladder.down);
+        assert!(look.half_filter && !look.sun_shadows);
+    }
+
+    /// Low's world cap tops the bench governor's scales, and Low has no
+    /// steps below it.
+    #[test]
+    fn the_bench_governor_starts_at_the_tier_cap() {
+        use crate::quality_governor::TierHook;
+        let g = GovernedTier::new(GraphicsTier::Low);
+        assert_eq!(g.governor.scales()[0], 0.75);
+        assert_eq!(g.ladder.steps(), 0);
     }
 }

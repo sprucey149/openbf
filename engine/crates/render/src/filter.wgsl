@@ -86,3 +86,55 @@ fn fs_filter(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let out = min(v + add, vec3<f32>(1.0));
     return vec4<f32>(f_srgb_to_linear(out), 1.0);
 }
+
+// Half size (`Look::half_filter`, the Low tier): as the PS2 did, the frame is
+// boxed 2:1 first. Each half texel starts as the mean of its 2 x 2 display
+// texels (one linear sample at their shared corner); the n-wide box then runs
+// in half texels along x and along y, and the last pass reads that half-size
+// low-pass back with one linear sample a pixel. fs_filter stays as it was.
+
+// Half pass 1: along x, the means of n 2 x 2 blocks of the display copy.
+@fragment
+fn fs_filter_half_rows(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let hp = vec2<i32>(pos.xy);
+    let n = i32(fp.p.z);
+    let inv = 1.0 / vec2<f32>(textureDimensions(t_disp));
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < n; i += 1) {
+        let corner = vec2<f32>(f32(2 * (hp.x - n / 2 + i) + 1), f32(2 * hp.y + 1));
+        sum += textureSampleLevel(t_disp, s_pair, corner * inv, 0.0).rgb;
+    }
+    return vec4<f32>(sum / f32(n), 1.0);
+}
+
+// Half pass 2: along y, the means of n of pass 1's texels. Here binding 2
+// (t_disp) holds pass 1's target, not the display copy.
+@fragment
+fn fs_filter_half_cols(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let hp = vec2<i32>(pos.xy);
+    let n = i32(fp.p.z);
+    let sum = box_sum(t_disp, hp, vec2<i32>(0, 1), hp.y - n / 2, n);
+    return vec4<f32>(sum / f32(n), 1.0);
+}
+
+// Half pass 3, full size: the half low-pass (t_rows) at this pixel, then the
+// same threshold and add as fs_filter. An even box is centred half a half
+// texel up-left of its texel, so the read moves down-right by that much.
+@fragment
+fn fs_filter_half(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let px = vec2<i32>(pos.xy);
+    let half_size = vec2<f32>(textureDimensions(t_rows));
+    let shift = select(0.0, 0.5, (i32(fp.p.z) & 1) == 0);
+    let low = textureSampleLevel(t_rows, s_pair, (pos.xy * 0.5 + shift) / half_size, 0.0).rgb;
+    if fp.p.w > 0.0 {
+        let original = textureLoad(t_disp, px, 0).rgb;
+        return vec4<f32>(f_srgb_to_linear(mix(original, low, fp.p.w)), 1.0);
+    }
+    let add = fp.p.y * max(low - vec3<f32>(fp.p.x), vec3<f32>(0.0));
+    if all(add == vec3<f32>(0.0)) {
+        return textureLoad(t_frame, px, 0);
+    }
+    let v = textureLoad(t_disp, px, 0).rgb;
+    let out = min(v + add, vec3<f32>(1.0));
+    return vec4<f32>(f_srgb_to_linear(out), 1.0);
+}

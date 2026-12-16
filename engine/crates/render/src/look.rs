@@ -29,6 +29,10 @@ pub struct Look {
     pub terrain_lod: bool,
     /// Halve the map's authored bloom blur passes (rounded up, at least one).
     pub half_bloom: bool,
+    /// Draw the map's DomeInfo frame filter (`filter.rs`) from a half-size
+    /// low-pass, as the PS2 boxed it to half size; the threshold and the
+    /// add stay per pixel. Not the softness pass.
+    pub half_filter: bool,
     /// Scales the far scene's model/LOWD switch distance and every distance
     /// fade (foliage instances, grass and leaf patches). 1 = as authored.
     /// Never a sim range.
@@ -50,6 +54,7 @@ impl Default for Look {
             softness: false,
             terrain_lod: false,
             half_bloom: false,
+            half_filter: false,
             draw_distance: 1.0,
             foliage_density: 1.0,
             particle_lod_bias: 0.0,
@@ -94,8 +99,9 @@ pub(crate) fn foliage_kept(index: usize, density: f32) -> bool {
 impl Renderer {
     /// Apply a look (module docs). Only what changed is rebuilt: the sun
     /// shadow map when it turns on or off, the bloom chain when its passes
-    /// change. Softness here gates the strength the game last gave
-    /// [`Renderer::set_softness`]; the game's scene passes it on.
+    /// change, the frame filter's targets when its size changes. Softness
+    /// here gates the strength the game last gave [`Renderer::set_softness`];
+    /// the game's scene passes it on.
     pub fn set_look(&mut self, look: &Look) {
         let look = look.clamped();
         self.set_sun_shadows(look.sun_shadows);
@@ -103,12 +109,26 @@ impl Renderer {
             self.bloom.half = look.half_bloom;
             self.bloom.refresh();
         }
+        if self.look.half_filter != look.half_filter {
+            self.filter
+                .set_half(&self.device, self.format, look.half_filter);
+        }
         self.look = look;
     }
 
     /// The look last applied ([`Renderer::set_look`]).
     pub fn look(&self) -> &Look {
         &self.look
+    }
+
+    /// The look drawn now: the last applied, with the sun shadow map and the
+    /// softness pass as last set, also when set without a look (benches).
+    pub fn current_look(&self) -> Look {
+        Look {
+            sun_shadows: self.sun_shadow.is_some(),
+            softness: self.softness.is_on(),
+            ..self.look
+        }
     }
 }
 
@@ -140,7 +160,7 @@ mod tests {
     #[test]
     fn default_is_the_untiered_renderer() {
         let l = Look::default();
-        assert!(l.sun_shadows && !l.softness && !l.terrain_lod && !l.half_bloom);
+        assert!(l.sun_shadows && !l.softness && !l.terrain_lod && !l.half_bloom && !l.half_filter);
         assert_eq!(
             (
                 l.draw_distance,

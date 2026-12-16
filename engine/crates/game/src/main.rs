@@ -157,8 +157,8 @@
 //!                                 per state and print each state's price
 //!                                 against the first (`base`, `no:<section>`,
 //!                                 `order:<order>`, `discard:on`, `scale:<f>`,
-//!                                 `foliage:unfiltered`, joined by `~`;
-//!                                 render::frame_ab)
+//!                                 `foliage:unfiltered`, `tier:<name>`, joined
+//!                                 by `~`; render::frame_ab)
 //!   OPENBF_BENCH_TOTAL_PER_SIDE=<any>  with OPENBF_BENCH_DETAIL: --ai <n>
 //!                                 counts the human, n soldiers a side in all
 //!   OPENBF_BENCH_TARGET_TICKS=<n,n..>  with OPENBF_BENCH_DETAIL: these one-based
@@ -331,7 +331,8 @@ struct ViewerArgs {
     /// `--bench-lockstep <n>`: the pipelined run is n frames of one tick each on a fixed clock.
     bench_lockstep: Option<u32>,
     /// `--bench-governor`: the pipelined run's scale follows automatic quality
-    /// (`game::quality_governor`) as the window's does, from `--bench-scale` or 1.0.
+    /// (`game::quality_governor`) as the window's does, from `--bench-scale` or 1.0,
+    /// then the graphics tier's ladder (the forced tier's, else Medium's).
     bench_governor: bool,
     /// `--bench-seats <idle|script|ai>`: who drives the local players' pads.
     bench_seats: &'static str,
