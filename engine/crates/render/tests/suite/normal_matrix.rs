@@ -182,6 +182,7 @@ fn stretched_rigid_and_skinned_meshes_use_inverse_transpose_normal() {
         layer: DrawLayer::Opaque,
         light: LightPath::Character,
         lit: None,
+        framed: false,
     };
     r.render_frame(&cam, &[], &[skinned_draw], [0.0, 0.0, 0.0, 1.0], None)
         .expect("stretched skinned render");
@@ -239,6 +240,7 @@ fn blended_skin_keeps_the_blended_joint_normal() {
             layer: DrawLayer::Opaque,
             light: LightPath::Character,
             lit: None,
+            framed: false,
         };
         r.render_frame(&cam, &[], &[draw], [0.0, 0.0, 0.0, 1.0], None)
             .expect("blended skinned render");
@@ -247,6 +249,91 @@ fn blended_skin_keeps_the_blended_joint_normal() {
         assert!(
             px[0].abs_diff(expected) <= 3,
             "blended skin pixel {px:?} vs expected {expected} for {model}"
+        );
+    }
+}
+
+// The first-person arms and weapon carry the view's framing as a stretch of
+// the camera's x and y (game::first_person::model_matrix). A framed draw is
+// lit as the unstretched model would be, rigid and skinned alike.
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored)"]
+fn framed_draws_are_lit_as_if_unstretched() {
+    let mut r = headless();
+    r.lighting = overhead_sun();
+    let cam = Camera {
+        position: Vec3::new(3.0, 1.0, 2.0),
+        yaw: 0.7,
+        pitch: -0.2,
+        ..Camera::default()
+    };
+    let eye = cam.view().inverse();
+    // Tilted toward the eye, so the stretch would turn it.
+    let n = Vec3::new(0.0, 1.0, 1.0).normalize();
+    let positions = [
+        [-4.0, -4.0, 0.0],
+        [4.0, -4.0, 0.0],
+        [4.0, 4.0, 0.0],
+        [-4.0, 4.0, 0.0],
+    ];
+    let rigid = r
+        .add_mesh(&MeshData {
+            positions: &positions,
+            normals: &[n.to_array(); 4],
+            uvs: &[[0.0, 0.0]; 4],
+            colors: None,
+            indices: &[0, 1, 2, 0, 2, 3],
+        })
+        .expect("rigid mesh upload");
+    let skinned = r
+        .add_skinned_mesh(&SkinnedMeshData {
+            positions: &positions,
+            normals: &[n.to_array(); 4],
+            uvs: &[[0.0, 0.0]; 4],
+            colors: None,
+            joints: &[[0, 0, 0, 0]; 4],
+            weights: &[[1.0, 0.0, 0.0, 0.0]; 4],
+            indices: &[0, 1, 2, 0, 2, 3],
+        })
+        .expect("skinned mesh upload");
+    let ahead = Mat4::from_translation(Vec3::new(0.0, 0.0, -3.0));
+    let want = gs_sun_byte(0.5, (eye * ahead * n.extend(0.0)).truncate().y);
+    // BF1 at the default view is about 1.43, BF2 about 0.91.
+    for frame in [0.5f32, 0.91, 1.43] {
+        let model = eye * Mat4::from_scale(Vec3::new(frame, frame, 1.0)) * ahead;
+        let bent = gs_sun_byte(
+            0.5,
+            render::normal_matrix::transform_normal(model, n)
+                .normalize()
+                .y,
+        );
+        let draw = DrawCmd::flat(rigid, [1.0; 4], model)
+            .with_light(LightPath::Character)
+            .framed();
+        r.render(&cam, &[draw], [0.0, 0.0, 0.0, 1.0])
+            .expect("framed rigid render");
+        let px = capture_pixel(&mut r, N / 2, N / 2);
+        assert!(
+            px[0].abs_diff(want) <= 3,
+            "frame {frame}: rigid {px:?} vs unstretched {want} (stretched rule {bent})"
+        );
+        let draw = SkinnedDrawCmd {
+            mesh: skinned,
+            texture: None,
+            color: [1.0; 4],
+            model,
+            palette: vec![Mat4::IDENTITY].into(),
+            layer: DrawLayer::Opaque,
+            light: LightPath::Character,
+            lit: None,
+            framed: true,
+        };
+        r.render_frame(&cam, &[], &[draw], [0.0, 0.0, 0.0, 1.0], None)
+            .expect("framed skinned render");
+        let px = capture_pixel(&mut r, N / 2, N / 2);
+        assert!(
+            px[0].abs_diff(want) <= 3,
+            "frame {frame}: skinned {px:?} vs unstretched {want} (stretched rule {bent})"
         );
     }
 }

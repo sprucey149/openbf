@@ -7,6 +7,9 @@
 //! multiply bit-for-bit. For non-uniform scale or shear, the inverse-transpose
 //! of the upper 3x3 (via scale-normalized cofactors) keeps transformed normals
 //! perpendicular to transformed surface tangents without overflow or underflow.
+//!
+//! A framed draw (the first-person arms and weapon) instead drops its view
+//! stretch and is lit as if unstretched: `framed_normal`.
 
 use glam::{Mat4, Vec3};
 
@@ -68,6 +71,36 @@ pub fn transform_normal(model: Mat4, n: Vec3) -> Vec3 {
         return Vec3::ZERO;
     }
     t * (n.length() / t_len2.sqrt())
+}
+
+/// Instance light bit for a [`crate::DrawCmd::framed`] draw.
+pub const FRAMED_BIT: u32 = 0x400;
+
+/// [`FRAMED_BIT`] when `framed`, else 0.
+pub fn framed_bit(framed: bool) -> u32 {
+    if framed {
+        FRAMED_BIT
+    } else {
+        0
+    }
+}
+
+/// A framed draw's normal (WGSL framed_normal). Its model is eye * S * T:
+/// S stretches the camera's x and y (the view's framing), T is a turn with
+/// any uniform scale. In the camera frame each row of S * T is a row of T
+/// times its stretch, so unit rows give T back and the normal is lit as if
+/// unstretched. `eye` turns camera axes into the world (the inverse view).
+/// Rotation plus uniform scale keeps the direct multiply, bit for bit.
+pub fn framed_normal(model: Mat4, eye: Mat4, n: Vec3) -> Vec3 {
+    if is_uniform_orthogonal(model) {
+        return (model * n.extend(0.0)).truncate();
+    }
+    let e = glam::Mat3::from_mat4(eye);
+    let rows = (e.transpose() * glam::Mat3::from_mat4(model)).transpose();
+    let unit = |r: Vec3| r * (1.0 / r.dot(r).max(LEN2_EPS).sqrt());
+    let turn =
+        glam::Mat3::from_cols(unit(rows.x_axis), unit(rows.y_axis), unit(rows.z_axis)).transpose();
+    e * (turn * n)
 }
 
 #[cfg(test)]
@@ -206,5 +239,59 @@ mod tests {
             wn.dot(expected) > 0.9999,
             "tiny scale: {wn:?} vs {expected:?}"
         );
+    }
+
+    // The first-person arms and weapon: eye * S * T, S the view's framing
+    // (game::first_person::model_matrix). The light must see T, not S.
+    #[test]
+    fn a_framed_draw_is_lit_as_if_unstretched() {
+        let eye = Mat4::from_rotation_translation(
+            Quat::from_euler(glam::EulerRot::YXZ, 0.9, -0.3, 0.1),
+            Vec3::new(40.0, 3.0, -12.0),
+        );
+        let turn = Mat4::from_rotation_translation(
+            Quat::from_euler(glam::EulerRot::YXZ, -0.4, 0.7, 0.25),
+            Vec3::new(0.1, -0.2, -0.4),
+        );
+        let n = Vec3::new(-1.0, 1.0, 0.5).normalize();
+        let want = (eye * turn * n.extend(0.0)).truncate();
+        // BF1 at the default view is about 1.43, BF2 about 0.91.
+        for frame in [0.5, 0.91, 1.43, 2.0] {
+            let model = eye * Mat4::from_scale(Vec3::new(frame, frame, 1.0)) * turn;
+            let got = framed_normal(model, eye, n);
+            assert!(
+                (got - want).length() < 1e-5,
+                "frame {frame}: {got} vs {want}"
+            );
+            // A uniform bone scale is dropped with the stretch.
+            let scaled = model * Mat4::from_scale(Vec3::splat(0.5));
+            let got = framed_normal(scaled, eye, n).normalize();
+            assert!((got - want).length() < 1e-5, "scaled {frame}: {got}");
+            // The stretched prop rule tilts it (about a degree at 0.91).
+            let bent = transform_normal(model, n).normalize();
+            assert!(bent.dot(want) < 0.9999, "frame {frame}: {bent} vs {want}");
+        }
+    }
+
+    #[test]
+    fn an_unstretched_framed_draw_keeps_the_direct_multiply() {
+        let eye = Mat4::from_rotation_translation(
+            Quat::from_euler(glam::EulerRot::YXZ, 0.9, -0.3, 0.1),
+            Vec3::new(40.0, 3.0, -12.0),
+        );
+        let model = eye * Mat4::from_rotation_x(0.6);
+        let n = Vec3::new(0.3, -0.8, 0.5);
+        let got = framed_normal(model, eye, n);
+        let old = legacy_normal(model, n);
+        assert_eq!(
+            got.to_array().map(f32::to_bits),
+            old.to_array().map(f32::to_bits)
+        );
+    }
+
+    #[test]
+    fn the_shader_reads_the_same_framed_bit() {
+        let wgsl = crate::world_wgsl::WORLD_WGSL;
+        assert!(wgsl.contains(&format!("const FRAMED_BIT: u32 = {FRAMED_BIT:#x}u;")));
     }
 }

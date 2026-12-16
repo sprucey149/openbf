@@ -133,6 +133,7 @@ impl ShellSoldier {
                 layer: *layer,
                 light: render::LightPath::Iface,
                 lit: None,
+                framed: false,
             };
             push_with_spec(&mut body, base, *spec);
         }

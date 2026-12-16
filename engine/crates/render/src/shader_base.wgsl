@@ -81,6 +81,8 @@ struct Globals {
     // LIGHT_IFACE draws.
     iface_dir: vec3<f32>, _pad11: f32,
     iface_view_proj: mat4x4<f32>,
+    // The inverse view's turn (camera axes in the world), for framed_normal.
+    eye_axes: mat4x4<f32>,
 };
 
 // The twins in `render::NoDiscard` set this false: a draw whose bands and fade
@@ -211,6 +213,8 @@ const AFFINE_COLOUR: bool = true;
 // (`render::affine::AFFINE_BIT`); the low byte is the `render::LightPath`.
 const AFFINE_BIT: u32 = 0x100u;
 const AFFINE_NEAR: f32 = 0.1;
+// `Instance::light`'s bit for a framed draw (`render::normal_matrix::FRAMED_BIT`).
+const FRAMED_BIT: u32 = 0x400u;
 
 fn affine_w(clip: vec4<f32>, light: u32) -> f32 {
     let path = light & 0xffu;
@@ -320,14 +324,40 @@ fn normal_matrix_mul(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
     return t * (length(n) * inverseSqrt(t_len2));
 }
 
+// A framed draw (first-person arms and weapon): the model is eye * S * T, S
+// the view's stretch of the camera's x and y. In the camera frame each row of
+// S * T is a row of T times its stretch, so unit rows give T back: lit as if
+// unstretched. The CPU twin: `render::normal_matrix::framed_normal`.
+fn framed_normal(model: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+    if uniform_orthogonal(model) {
+        return (model * vec4<f32>(n, 0.0)).xyz;
+    }
+    let eye = mat3x3<f32>(globals.eye_axes[0].xyz, globals.eye_axes[1].xyz, globals.eye_axes[2].xyz);
+    let rows = transpose(transpose(eye) * mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz));
+    let turn = transpose(mat3x3<f32>(
+        rows[0] * inverseSqrt(max(dot(rows[0], rows[0]), 1e-24)),
+        rows[1] * inverseSqrt(max(dot(rows[1], rows[1]), 1e-24)),
+        rows[2] * inverseSqrt(max(dot(rows[2], rows[2]), 1e-24)),
+    ));
+    return eye * (turn * n);
+}
+
+// An instance's normal: framed or by the normal matrix.
+fn instance_normal(model: mat4x4<f32>, n: vec3<f32>, light: u32) -> vec3<f32> {
+    if (light & FRAMED_BIT) != 0u {
+        return framed_normal(model, n);
+    }
+    return normal_matrix_mul(model, n);
+}
+
 // A skinned normal: the blended joint matrix turns it directly, as before
 // (a blend of turns is not orthogonal, but that is how the skin is lit).
-// Only a stretched instance matrix takes the inverse-transpose.
-fn skinned_normal(model: mat4x4<f32>, skin: mat4x4<f32>, n: vec3<f32>) -> vec3<f32> {
+// Only a stretched instance matrix takes instance_normal.
+fn skinned_normal(model: mat4x4<f32>, skin: mat4x4<f32>, n: vec3<f32>, light: u32) -> vec3<f32> {
     if uniform_orthogonal(model) {
         return ((model * skin) * vec4<f32>(n, 0.0)).xyz;
     }
-    return normal_matrix_mul(model, (skin * vec4<f32>(n, 0.0)).xyz);
+    return instance_normal(model, (skin * vec4<f32>(n, 0.0)).xyz, light);
 }
 
 fn mesh_vertex(in: VsIn) -> VsOut {
@@ -335,7 +365,7 @@ fn mesh_vertex(in: VsIn) -> VsOut {
     var out: VsOut;
     let world_pos = model * vec4<f32>(in.position, 1.0);
     out.clip_pos = mesh_clip(world_pos, in.light);
-    out.world_normal = normal_matrix_mul(model, in.normal);
+    out.world_normal = instance_normal(model, in.normal, in.light);
     out.uv = in.uv;
     out.color = in.color * in.inst_color;
     // A self-lit BF2 segment's colour word replaces the draw's (card GLOW):

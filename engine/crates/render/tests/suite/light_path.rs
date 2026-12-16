@@ -420,6 +420,7 @@ fn directional_material_lighting_is_gouraud_after_posing_and_in_display_units() 
                     layer: DrawLayer::Opaque,
                     light: path,
                     lit: None,
+                    framed: false,
                 }]
             } else {
                 vec![]
@@ -512,6 +513,7 @@ fn specular_uses_the_same_gouraud_base_for_rigid_and_region_lit_skinned_draws() 
                 centre: Vec3::new(0.0, 0.0, -5.0),
                 radius: 1.0,
             }),
+            framed: false,
         };
         let mut captures = Vec::new();
         for specular in [false, true] {

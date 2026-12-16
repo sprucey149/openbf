@@ -141,6 +141,7 @@ fn skinned_glb_round_trip() {
         layer: uploaded[0].2,
         light: render::LightPath::Character,
         lit: None,
+        framed: false,
     };
     r.render_frame(&cam, &[], &[draw], [1.0, 0.0, 0.0, 1.0], None)
         .expect("frame");

@@ -296,6 +296,8 @@ impl Renderer {
             iface_dir: iface_dir(camera).to_array(),
             _pad11: 0.0,
             iface_view_proj: iface_view_proj.to_cols_array_2d(),
+            eye_axes: glam::Mat4::from_mat3(glam::Mat3::from_mat4(camera.view()).transpose())
+                .to_cols_array_2d(),
         };
         self.queue
             .write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&globals));
@@ -558,7 +560,9 @@ impl Renderer {
                 color: draws[i].color,
                 cull,
                 cull_near,
-                light: draws[i].light as u32 | crate::affine::layer_bit(draws[i].layer),
+                light: draws[i].light as u32
+                    | crate::affine::layer_bit(draws[i].layer)
+                    | crate::normal_matrix::framed_bit(draws[i].framed),
                 fade: draws[i].fade.map_or(mesh::NO_FADE, |f| {
                     let f = crate::look::scaled_fade(f, draw_k);
                     [f.begin, f.end, f.near, f.opacity]
@@ -677,7 +681,9 @@ impl Renderer {
                         // character ambient where the map has one — every
                         // skinned draw the port makes is a soldier — or, for a
                         // spawn screen's soldier, the interface set.
-                        light: d.light as u32 | crate::affine::layer_bit(d.layer),
+                        light: d.light as u32
+                            | crate::affine::layer_bit(d.layer)
+                            | crate::normal_matrix::framed_bit(d.framed),
                         fade: mesh::NO_FADE,
                         lights: skinned_lights(d.lit),
                         region_top: [0.0; 4],

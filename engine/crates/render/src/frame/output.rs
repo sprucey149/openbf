@@ -528,6 +528,7 @@ mod tests {
             layer: DrawLayer::Opaque,
             lit: None,
             light: LightPath::Character,
+            framed: false,
         }];
         let camera = Camera::default();
         for offset in [-0.25, 0.25] {

@@ -55,6 +55,7 @@ fn the_blend_pass_interleaves_world_and_skinned_draws_far_to_near() {
         layer,
         light: LightPath::Character,
         lit: None,
+        framed: false,
     };
     let skinned = [
         skin(-9.0, DrawLayer::Blend),

@@ -161,6 +161,7 @@ fn main() -> anyhow::Result<()> {
                 layer: *layer,
                 light: render::LightPath::Character,
                 lit: None,
+                framed: false,
             });
         }
     }

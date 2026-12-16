@@ -373,12 +373,17 @@ impl SoldierVisuals {
                 lit: Some(crate::point_light::soldier_sphere(
                     model.transform_point3(Vec3::ZERO),
                 )),
+                framed: true,
             });
         }
         if let (Some(bone), Some(weapon)) = (a.weapon, gun.and_then(|g| self.fp.weapons.get(g))) {
             let at: Mat4 = model * bone_global(skel, &state.palette, bone);
             if !hand.hidden {
                 weapon.part_draws(at, &mut draws);
+            }
+            // The frame scale is the view's, not the shape's: lit unstretched.
+            for d in &mut draws {
+                d.framed = true;
             }
         }
         (skinned, draws)
@@ -493,5 +498,42 @@ mod tests {
         assert_eq!(picked.arms, Some(1));
         assert_eq!(picked.weapon_of(0), (Some(1), 0));
         assert_eq!(picked.weapon_of(2), (Some(2), 4));
+    }
+
+    // The frame scale stretches the camera's x and y; the weapon is lit as if
+    // unstretched (render::DrawCmd::framed).
+    #[test]
+    fn first_person_weapon_draws_are_framed() {
+        let mut walk = WalkSim::new(7, Vec3::ZERO, None);
+        walk.sim.units[walk.player.index as usize].first_person = true;
+        let mut vis = SoldierVisuals::default();
+        let mut a = arms();
+        a.weapon = Some(0);
+        vis.fp.arms.push(a);
+        vis.fp.weapons.push(WeaponAsset {
+            parts: vec![(
+                render::MeshHandle::default(),
+                None,
+                render::DrawLayer::Opaque,
+                None,
+            )],
+            ..Default::default()
+        });
+        let class = FpClass {
+            arms: Some(0),
+            primary: (Some(0), 0),
+            ..Default::default()
+        };
+        vis.fp.classes[0].push(class.clone());
+        vis.fp.classes[1].push(class);
+        vis.fp.update(&walk, 1.0 / 30.0, &[]);
+        let camera = Camera {
+            fov_y: 1.2,
+            ..Camera::default()
+        };
+        assert!((frame_scale(camera.fov_y, false) - 1.0).abs() > 0.1);
+        let (_, gun) = vis.first_person_draws(&walk, &camera);
+        assert!(!gun.is_empty());
+        assert!(gun.iter().all(|d| d.framed));
     }
 }

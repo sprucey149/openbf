@@ -230,6 +230,11 @@ pub struct DrawCmd {
     /// lights; `Prelit`, `PrelitAdd` and PC `VertexLit` skip static lights.
     pub lit: Option<LitSphere>,
     pub region_lit: Option<LitSphere>,
+    /// The model's stretch of the camera's x and y is the view's framing,
+    /// not the shape: the first-person arms and weapon, drawn at the PS2's
+    /// field of view (`game::first_person::model_matrix`). Lit unstretched
+    /// ([`crate::normal_matrix::framed_normal`]).
+    pub framed: bool,
 }
 
 /// Which side of the far scene's switch a draw is ([`LodSwitch`]).
@@ -416,6 +421,14 @@ impl DrawCmd {
         Self { light, ..self }
     }
 
+    /// Mark this draw's stretch as the view's framing ([`DrawCmd::framed`]).
+    pub fn framed(self) -> Self {
+        Self {
+            framed: true,
+            ..self
+        }
+    }
+
     /// Gather the local lights for this model sphere ([`DrawCmd::lit`]).
     pub fn with_lit(self, lit: Option<LitSphere>) -> Self {
         Self { lit, ..self }
@@ -556,6 +569,7 @@ impl DrawCmd {
             fade: None,
             lit: None,
             region_lit: None,
+            framed: false,
         }
     }
 }
@@ -591,6 +605,8 @@ pub struct SkinnedDrawCmd {
     /// [`LightPath::Character`] (a soldier in the world) or
     /// [`LightPath::Iface`] (a spawn screen's soldier); no other path.
     pub light: LightPath,
+    /// [`DrawCmd::framed`].
+    pub framed: bool,
 }
 
 impl SkinnedDrawCmd {

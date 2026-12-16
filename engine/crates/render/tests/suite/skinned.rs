@@ -84,6 +84,7 @@ fn two_bone_bar_follows_its_palette() {
         layer: DrawLayer::Opaque,
         light: render::LightPath::Character,
         lit: None,
+        framed: false,
     };
     let clear = [1.0, 0.0, 0.0, 1.0];
 
@@ -161,6 +162,7 @@ fn render_scene(
             layer,
             light: render::LightPath::Character,
             lit: None,
+            framed: false,
         });
     }
     r.render_frame(
@@ -341,6 +343,7 @@ fn a_skinned_draw_on_any_other_pass_is_refused() {
             layer,
             light: render::LightPath::Character,
             lit: None,
+            framed: false,
         };
         let err = r
             .render_frame(&Camera::default(), &[], &[draw], [0.0; 4], None)

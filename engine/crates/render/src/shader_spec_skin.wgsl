@@ -72,7 +72,7 @@ fn vs_spec(in: VsIn) -> VsSpecOut {
     // The same expressions as `vs_main`, so the pass lands on its base's
     // depth and the LessEqual test keeps it.
     let world_pos = model * vec4<f32>(in.position, 1.0);
-    let world_normal = normal_matrix_mul(model, in.normal);
+    let world_normal = instance_normal(model, in.normal, in.light);
     return spec_varyings(world_pos, world_normal, in.uv, in.color, in.inst_color, in.cull, in.cull_near, in.light, fade_alpha(in.m3.xyz, in.fade), in.lights, in.region_bottom, in.region_top);
 }
 
@@ -89,7 +89,7 @@ fn vs_spec_skinned(in: VsSkinnedIn) -> VsSpecOut {
         + in.weights.w * palette.joints[in.joints.w];
     let world = model * skin;
     let world_pos = world * vec4<f32>(in.position, 1.0);
-    let world_normal = skinned_normal(model, skin, in.normal);
+    let world_normal = skinned_normal(model, skin, in.normal, in.light);
     return spec_varyings(world_pos, world_normal, in.uv, in.color, in.inst_color, in.cull, in.cull_near, in.light, 1.0, in.lights, in.region_bottom, vec4<f32>(0.0));
 }
 
@@ -329,7 +329,7 @@ fn vs_skinned(in: VsSkinnedIn) -> VsOut {
     var out: VsOut;
     let world_pos = world * vec4<f32>(in.position, 1.0);
     out.clip_pos = mesh_clip(world_pos, in.light);
-    out.world_normal = skinned_normal(model, skin, in.normal);
+    out.world_normal = skinned_normal(model, skin, in.normal, in.light);
     out.uv = in.uv;
     out.color = in.color * in.inst_color;
     out.view_dist = length(mesh_eye_delta(world_pos.xyz, in.light));

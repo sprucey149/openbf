@@ -110,6 +110,7 @@ fn hit_feedback_captures_all_four_sides_on_bf1_and_bf2_maps() {
                         palette: palette.clone().into(),
                         light: render::LightPath::Character,
                         lit: None,
+                        framed: false,
                     })
                     .collect();
                 renderer

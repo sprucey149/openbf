@@ -437,6 +437,7 @@ impl ReferenceSoldier {
                     lit: Some(crate::point_light::soldier_sphere(
                         model.transform_point3(Vec3::ZERO),
                     )),
+                    framed: false,
                 };
                 crate::soldier_vis::with_spec(base, *spec)
             })
@@ -981,6 +982,7 @@ fn unit_sheet_inner(
                     layer: *layer,
                     light: render::LightPath::Character,
                     lit: None,
+                    framed: false,
                 };
                 crate::soldier_vis::with_spec(base, *spec)
             })

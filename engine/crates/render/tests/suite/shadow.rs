@@ -71,6 +71,7 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         layer: DrawLayer::Opaque,
         lit: None,
         light: LightPath::Unlit,
+        framed: false,
     };
     let render = |r: &mut Renderer, world: &[DrawCmd], shadows, posed| {
         r.set_sun_shadows(shadows);

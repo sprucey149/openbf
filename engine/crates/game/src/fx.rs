@@ -1715,6 +1715,7 @@ impl Fx {
                     fade: None,
                     lit: None,
                     region_lit: None,
+                    framed: false,
                 }
             })
             .collect()

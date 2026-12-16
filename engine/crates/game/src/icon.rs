@@ -155,6 +155,7 @@ pub fn render_icon(assets: &Path, size: u32) -> Result<Vec<u8>> {
             layer,
             light: render::LightPath::Character,
             lit: None,
+            framed: false,
         };
         draws.extend(crate::soldier_vis::with_spec(base, spec));
     }

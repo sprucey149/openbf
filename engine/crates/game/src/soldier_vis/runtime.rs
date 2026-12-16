@@ -1598,6 +1598,7 @@ impl SoldierVisuals {
                 lit: Some(crate::point_light::soldier_sphere(
                     model.transform_point3(glam::Vec3::ZERO),
                 )),
+                framed: false,
             };
             push_with_spec(out, base, *spec);
         }

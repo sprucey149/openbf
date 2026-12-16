@@ -246,6 +246,7 @@ fn skinned_base(
         layer: DrawLayer::Opaque,
         light: render::LightPath::Character,
         lit: None,
+        framed: false,
     }
 }
 

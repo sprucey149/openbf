@@ -244,6 +244,7 @@ fn blur_softens_scene_edges_in_place_through_alpha_and_respects_depth() {
         layer: DrawLayer::Opaque,
         lit: None,
         light: LightPath::Character,
+        framed: false,
     }];
     let wall = [DrawCmd::textured(
         mesh,
