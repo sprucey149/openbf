@@ -967,16 +967,6 @@ fn autopilot_pad(tick: u64) -> PadState {
     }
 }
 
-/// Decode every take the battle can play, behind the loading (card HITCH:
-/// a take decoded at its first play cost its frame up to 5 ms).
-fn preload_sounds(sl: &mut game::sounds::SoundLib) {
-    let (n, bytes, ms) = sl.preload();
-    println!(
-        "sounds: {n} takes decoded at load ({:.1} MB, {ms:.0} ms)",
-        bytes as f64 / (1024.0 * 1024.0)
-    );
-}
-
 /// `OPENBF_QUIT_AT=<seconds>` (dev mode): the battle tick the game quits at.
 fn quit_at() -> Option<u64> {
     let s: f32 = std::env::var("OPENBF_QUIT_AT").ok()?.parse().ok()?;
@@ -2127,52 +2117,25 @@ impl App {
         }
         walk.blend = game::render_blend::Blend::from_env();
         let cpu = std::time::Instant::now();
-        match extras {
-            // Loaded and decoded on the loading worker (`round_prep`).
-            Some(x) => {
-                // Its levels are set in `start_battle`.
-                self.sounds = x.sounds;
-                self.foley = x.foley;
-                self.engines = x.engines;
-                self.ambience = x.ambience;
-                self.feed = x.feed;
-                // The worker built the feed before the single-player
-                // career above: its opening medals are read again.
-                self.feed.set_opening_medals(&walk);
-                self.fx = x.fx;
-                self.weather = x.weather;
-            }
+        // Loaded and decoded on the loading worker (`round_prep`), or here
+        // by the same builder. Its levels are set in `start_battle`.
+        let x = match extras {
+            Some(x) => x,
             None => {
-                self.engines = game::engine_sound::EngineSounds::new(&scene.dir, &walk);
-                self.ambience =
-                    game::ambience::Ambience::load(&scene.manifest, &scene.dir, &setup.classes_dir);
-                let foley_table = self.sounds.as_mut().and_then(|sl| {
-                    let table = sl.for_walk(&scene.dir, &walk);
-                    preload_sounds(sl);
-                    table
-                });
-                self.foley = game::foley::Foley::load(&scene.dir, &walk, foley_table);
-                self.feed = game::event_feed::EventFeed::for_walk(
-                    &self.assets_dir,
-                    &scene.manifest.source_game,
-                    &walk,
-                );
-                self.fx = game::fx::Fx::for_walk(
-                    &self.assets_dir,
-                    &scene.dir,
-                    &scene.manifest.source_game,
-                    &walk,
-                );
-                self.fx.set_water(&scene.manifest);
-                self.fx.set_scene_effects(scene);
-                self.weather = game::weather::Weather::load(
-                    &scene.manifest,
-                    &self.assets_dir,
-                    &scene.dir,
-                    WEATHER_SEED,
-                );
+                let sounds = self.sounds.take();
+                round_prep::Extras::build(scene, &walk, setup, sounds, &self.assets_dir).0
             }
-        }
+        };
+        self.sounds = x.sounds;
+        self.foley = x.foley;
+        self.engines = x.engines;
+        self.ambience = x.ambience;
+        self.feed = x.feed;
+        // A worker's feed was built before the single-player career above:
+        // its opening medals are read again.
+        self.feed.set_opening_medals(&walk);
+        self.fx = x.fx;
+        self.weather = x.weather;
         // Each further local player's own message feed, whichever way the round loaded (the
         // loading worker's extras carry the round's one feed only): a split player without
         // one has no HUD model, so no HUD and no spawn screen.

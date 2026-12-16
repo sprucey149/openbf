@@ -51,7 +51,7 @@ impl VoiceLog {
             let started = c.frame(&walk.sim, None, core::TICK_DT, |l| {
                 let len = sounds
                     .take_path(&l.name, 0)
-                    .and_then(|p| audio::decode(&p).ok())
+                    .and_then(|p| audio::load(&p).ok())
                     .map(|d| d.duration_secs());
                 if len.is_none() {
                     silent.push(l.name.clone());

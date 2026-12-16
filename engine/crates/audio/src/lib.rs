@@ -130,6 +130,10 @@ pub struct SoundData {
     /// Nonzero: kept as decoded and converted at first play ([`lazy`]).
     #[cfg(feature = "backend")]
     lazy: u64,
+    /// An Ogg take kept as read until its first play ([`load`]); `inner`
+    /// holds no frames then.
+    #[cfg(feature = "backend")]
+    packed: Option<std::sync::Arc<[u8]>>,
 }
 
 #[cfg(feature = "backend")]
@@ -162,6 +166,7 @@ impl SoundData {
                 wrap: None,
                 looped: Default::default(),
                 lazy: 0,
+                packed: None,
             };
         }
         let from = data.sample_rate;
@@ -198,6 +203,7 @@ impl SoundData {
             wrap: Some(resample::Wrap::keep(&channels, from, target)),
             looped: Default::default(),
             lazy: 0,
+            packed: None,
         }
     }
 
@@ -209,14 +215,38 @@ impl SoundData {
         d
     }
 
+    /// An Ogg file's `bytes`, kept as read: `rate` and `frames` are what
+    /// its decode will give ([`lazy::probe`]).
+    #[cfg(feature = "backend")]
+    fn packed(bytes: std::sync::Arc<[u8]>, rate: u32, frames: usize) -> SoundData {
+        SoundData {
+            inner: kira::sound::static_sound::StaticSoundData {
+                sample_rate: rate,
+                frames: std::sync::Arc::new([]),
+                settings: Default::default(),
+                slice: None,
+            },
+            source: (rate, frames, true),
+            wrap: None,
+            looped: Default::default(),
+            lazy: lazy::new_id(),
+            packed: Some(bytes),
+        }
+    }
+
     /// The cache key a play of this take converts under now, or None to
     /// play it as it is (converted at load, no device, or a rate the
-    /// sinc does not take).
+    /// sinc does not take). A packed take always has one: the worker
+    /// decodes it, and converts it when the rate asks for that.
     #[cfg(feature = "backend")]
     fn late_key(&self, looped: bool) -> Option<lazy::Key> {
         let to = resample::target_rate();
         let from = self.inner.sample_rate;
         let takes = (resample::MIN_SOURCE_RATE..=resample::MAX_SOURCE_RATE).contains(&from);
+        if self.packed.is_some() {
+            let to = if to != 0 && takes { to } else { from };
+            return Some((self.lazy, to, looped));
+        }
         (self.lazy != 0 && to != 0 && from != to && takes && self.source.1 != 0)
             .then_some((self.lazy, to, looped))
     }
@@ -274,7 +304,8 @@ impl SoundData {
         }
     }
 
-    /// Whether any decoded sample is not silence; true without a backend.
+    /// Whether any decoded sample is not silence; true without a backend
+    /// and for a take still packed ([`load`]).
     pub fn has_signal(&self) -> bool {
         #[cfg(feature = "backend")]
         {
@@ -299,10 +330,14 @@ impl SoundData {
     }
 
     /// Bytes the mixer holds for this take (8 per stereo f32 frame, its
-    /// loop form included once made), 0 without a backend.
+    /// loop form included once made; a packed take's file size), 0 without
+    /// a backend.
     pub fn bytes(&self) -> u64 {
         #[cfg(feature = "backend")]
         {
+            if let Some(b) = &self.packed {
+                return b.len() as u64;
+            }
             let looped = self.looped.get().map_or(0, |l| l.frames.len());
             (self.inner.frames.len() + looped) as u64 * 8
         }
@@ -338,13 +373,42 @@ impl SoundData {
 pub fn decode(path: &Path) -> anyhow::Result<SoundData> {
     #[cfg(feature = "backend")]
     {
-        let data = kira::sound::static_sound::StaticSoundData::from_cursor(std::io::Cursor::new(
-            pak::read(path)?,
-        ))?;
+        decode_bytes(path, pak::read(path)?)
+    }
+    #[cfg(not(feature = "backend"))]
+    {
+        let _ = path;
+        Ok(SoundData {})
+    }
+}
+
+#[cfg(feature = "backend")]
+fn decode_bytes(path: &Path, bytes: Vec<u8>) -> anyhow::Result<SoundData> {
+    let data =
+        kira::sound::static_sound::StaticSoundData::from_cursor(std::io::Cursor::new(bytes))?;
+    if resample::converts(path) {
+        Ok(SoundData::new(data, resample::target_rate()))
+    } else {
+        Ok(SoundData::lazy(data))
+    }
+}
+
+/// [`decode`] for a battle's sound bank: a WAV take is decoded now; an Ogg
+/// take (the voice-over) is only read, and decoded on the worker at its
+/// first play with its conversion ([`lazy`]). Its rate, frames and length
+/// come from its headers and match the decode's, so it is timed at once.
+/// A file the probe cannot read is decoded now, as [`decode`] does.
+pub fn load(path: &Path) -> anyhow::Result<SoundData> {
+    #[cfg(feature = "backend")]
+    {
+        let bytes = pak::read(path)?;
         if resample::converts(path) {
-            Ok(SoundData::new(data, resample::target_rate()))
-        } else {
-            Ok(SoundData::lazy(data))
+            return decode_bytes(path, bytes);
+        }
+        let bytes: std::sync::Arc<[u8]> = bytes.into();
+        match lazy::probe(&bytes) {
+            Some((rate, frames)) => Ok(SoundData::packed(bytes, rate, frames)),
+            None => decode_bytes(path, bytes.to_vec()),
         }
     }
     #[cfg(not(feature = "backend"))]
@@ -942,7 +1006,11 @@ impl Audio {
             pan,
             air,
         };
-        let late = lazy::Late::new(key, &sound.inner, start);
+        let src = match &sound.packed {
+            Some(bytes) => lazy::Src::Ogg(bytes.clone()),
+            None => lazy::Src::Pcm(Box::new(sound.inner.clone())),
+        };
+        let late = lazy::Late::new(key, src, start);
         let pending = late.pending();
         self.play_data(bus, lazy::Placeholder(pending.clone()))?;
         late.queue();
@@ -1207,6 +1275,22 @@ mod tests {
             lazy::cached(key).is_none(),
             "a dropped take leaves the cache"
         );
+    }
+
+    /// A packed take reads as its probed source and always plays through
+    /// the worker, at the device rate or, with none, at its own.
+    #[cfg(feature = "backend")]
+    #[test]
+    fn a_packed_take_always_waits_for_the_worker() {
+        let data = SoundData::packed(std::sync::Arc::from(&[0u8; 64][..]), 22_050, 2205);
+        assert_eq!(
+            (data.frames(), data.sample_rate(), data.bytes()),
+            (2205, 22_050, 64)
+        );
+        assert_eq!(data.duration_secs(), 0.1);
+        let to = resample::target_rate();
+        let key = data.late_key(true).expect("a packed take has a key");
+        assert_eq!(key, (data.lazy, if to == 0 { 22_050 } else { to }, true));
     }
 
     /// A looping voice starts, takes new values and stops when dropped -

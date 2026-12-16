@@ -1,12 +1,12 @@
-//! First-play conversion of the voice-over on the real mixer: decodes every
-//! Ogg take under the given directories as a battle's preload does
-//! (`audio::decode`), then plays `plays` lines drawn from a pool of `pool`
+//! First play of the voice-over on the real mixer: loads every Ogg take
+//! under the given directories as a battle's preload does (`load`: kept
+//! packed until it plays; `decode`: decoded now, as before), then plays `plays` lines drawn from a pool of `pool`
 //! of them on the voice bus, one every `gap_ms`, and prints what each play
-//! call cost the calling frame, what the conversion path measured
+//! call cost the calling frame, what the first-play path measured
 //! (`audio::lazy::stats`) and the process memory. Needs an output device;
 //! run it with a null ALSA sink so nothing is heard.
 //!
-//! cargo run --release -p audio --example vo_first_play -- <plays> <pool> <gap_ms> <dir>...
+//! cargo run --release -p audio --example vo_first_play -- <load|decode> <plays> <pool> <gap_ms> <dir>...
 
 use std::path::{Path, PathBuf};
 
@@ -40,10 +40,11 @@ fn rss_mb() -> (f64, f64) {
 
 fn main() {
     let mut args = std::env::args().skip(1);
+    let packed = args.next().as_deref() != Some("decode");
     let mut num = |d: usize| args.next().and_then(|a| a.parse().ok()).unwrap_or(d);
     let (plays, pool, gap_ms) = (num(300), num(400), num(100));
     let mut files = Vec::new();
-    for d in std::env::args().skip(4) {
+    for d in std::env::args().skip(5) {
         walk(Path::new(&d), &mut files);
     }
     files.sort();
@@ -52,10 +53,19 @@ fn main() {
         return;
     };
     let t0 = std::time::Instant::now();
-    let takes: Vec<audio::SoundData> = files.iter().filter_map(|f| audio::decode(f).ok()).collect();
+    let takes: Vec<audio::SoundData> = files
+        .iter()
+        .filter_map(|f| {
+            if packed {
+                audio::load(f).ok()
+            } else {
+                audio::decode(f).ok()
+            }
+        })
+        .collect();
     let bytes: u64 = takes.iter().map(|t| t.bytes()).sum();
     println!(
-        "decoded {} Ogg takes ({:.1} MB) in {} ms; rss {:.0} MB (peak {:.0})",
+        "loaded {} Ogg takes ({:.1} MB held) in {} ms; rss {:.0} MB (peak {:.0})",
         takes.len(),
         bytes as f64 / 1048576.0,
         t0.elapsed().as_millis(),
@@ -94,7 +104,7 @@ fn main() {
         worst_us
     );
     println!(
-        "converted at first play {} times, to the mixer mean {:.2} ms, max {:.2} ms; \
+        "made ready at first play {} times, to the mixer mean {:.2} ms, max {:.2} ms; \
          {} replays from the cache ({:.1} MB); rss {rss:.0} MB (peak {peak:.0})",
         st.converted,
         st.mean_ms,

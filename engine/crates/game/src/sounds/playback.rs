@@ -1,7 +1,7 @@
 //! Sound playback: prepared voices, one-shots, cries, station starts and delayed layers.
 //! Shared state, lookup, loop voices, mixing and rules remain in the parent sounds module.
 use super::{
-    attenuation, decode_noted, ears_3d, mixer_pair, side, Cry, Ears, Handed, Listener, LoopRequest,
+    attenuation, ears_3d, load_noted, mixer_pair, side, Cry, Ears, Handed, Listener, LoopRequest,
     LoopSource, Refused, SoundLib, Start, Timer, WeaponAsk, CHATTER_KEY_MAX, LAYER_TIMERS,
 };
 use crate::classdb::fnv1a_lowercase;
@@ -210,7 +210,7 @@ impl SoundLib {
             return Ok(());
         }
         let _ = audio;
-        let data = decode_noted(path).with_context(|| format!("decode {}", path.display()))?;
+        let data = load_noted(path).with_context(|| format!("decode {}", path.display()))?;
         self.cache.insert(path.to_path_buf(), data);
         Ok(())
     }
@@ -447,7 +447,7 @@ impl SoundLib {
 
     pub(super) fn voice_secs(&mut self, path: &Path) -> Option<f32> {
         if !self.cache.contains_key(path) {
-            let data = decode_noted(path)
+            let data = load_noted(path)
                 .map_err(|e| eprintln!("decode {}: {e:#}", path.display()))
                 .ok()?;
             self.cache.insert(path.to_path_buf(), data);
@@ -769,10 +769,10 @@ impl SoundLib {
         }
     }
 
-    /// A take decoded without the mixer, for its length ([`decode_noted`]).
+    /// A take loaded without the mixer, for its length ([`load_noted`]).
     fn decoded(&mut self, path: &Path) -> Option<&audio::SoundData> {
         if !self.cache.contains_key(path) {
-            let data = decode_noted(path).ok()?;
+            let data = load_noted(path).ok()?;
             self.cache.insert(path.to_path_buf(), data);
         }
         self.cache.get(path)

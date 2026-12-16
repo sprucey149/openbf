@@ -964,11 +964,11 @@ impl SoundLib {
         self.import_bf1_heroes(map_dir, names)
     }
 
-    /// Decode every take the battle can play (card HITCH): each sample of
-    /// the map's and the core bank, and each segment a property of either
-    /// names, into the cache - at the battle's load, so no first shot,
-    /// footstep or line decodes a file inside a frame. Returns the takes,
-    /// their decoded bytes and the ms it took.
+    /// Load every take the battle can play (card HITCH): each sample of the
+    /// map's and the core bank and each segment their properties name, at
+    /// load, so no shot, footstep or line reads a file in a frame. WAV effects
+    /// decode here; Ogg voice-over stays packed until it plays ([`audio::load`]).
+    /// Returns the takes, the bytes held and the ms it took.
     pub fn preload(&mut self) -> (usize, u64, f32) {
         let t0 = std::time::Instant::now();
         let mut paths: Vec<PathBuf> = Vec::new();
@@ -982,7 +982,7 @@ impl SoundLib {
         paths.dedup();
         paths.retain(|p| !self.cache.contains_key(p));
         let (mut n, mut bytes) = (0, 0u64);
-        for (path, data) in decode_all(paths) {
+        for (path, data) in load_all(paths) {
             n += 1;
             bytes += data.bytes();
             self.cache.insert(path, data);
@@ -2056,12 +2056,12 @@ impl SoundLib {
     }
 }
 
-/// Decode a take ([`audio::decode`]) and, for the frame recorder (card
-/// HITCH), note it with its bytes and ms (`render::made`: a take decoded in
+/// Load a take ([`audio::load`]) and, for the frame recorder (card
+/// HITCH), note it with its bytes and ms (`render::made`: a take loaded in
 /// a battle frame is that frame's cost).
-fn decode_noted(path: &Path) -> anyhow::Result<audio::SoundData> {
+fn load_noted(path: &Path) -> anyhow::Result<audio::SoundData> {
     let t0 = std::time::Instant::now();
-    let data = audio::decode(path)?;
+    let data = audio::load(path)?;
     if render::made::on() {
         let name = path.file_name().map(|n| n.to_string_lossy());
         render::made::note(
@@ -2073,18 +2073,18 @@ fn decode_noted(path: &Path) -> anyhow::Result<audio::SoundData> {
     }
     Ok(data)
 }
-/// Decode `paths` on up to [`DECODE_THREADS`] threads, leaving a core for the
-/// window and one for the net thread (LAN §10.5). A take that will not
-/// decode stays out, as at its first play. Only the sound cache reads the
+/// Load `paths` ([`audio::load`]) on up to [`LOAD_THREADS`] threads, leaving
+/// a core for the window and one for the net thread (LAN §10.5). A take that
+/// will not load stays out, as at its first play. Only the sound cache reads the
 /// result; the order it is returned in does not matter.
-fn decode_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, audio::SoundData)> {
+fn load_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, audio::SoundData)> {
     let threads = std::thread::available_parallelism()
         .map_or(1, |n| n.get().saturating_sub(2))
-        .clamp(1, DECODE_THREADS);
+        .clamp(1, LOAD_THREADS);
     let decode = |chunk: &[PathBuf]| -> Vec<(PathBuf, audio::SoundData)> {
         chunk
             .iter()
-            .filter_map(|p| Some((p.clone(), audio::decode(p).ok()?)))
+            .filter_map(|p| Some((p.clone(), audio::load(p).ok()?)))
             .collect()
     };
     if threads == 1 || paths.len() < 2 {
@@ -2103,8 +2103,8 @@ fn decode_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, audio::SoundData)> {
     })
 }
 
-/// The most threads [`SoundLib::preload`] decodes on.
-const DECODE_THREADS: usize = 4;
+/// The most threads [`SoundLib::preload`] loads on.
+const LOAD_THREADS: usize = 4;
 
 #[cfg(test)]
 mod tests;

@@ -24,7 +24,7 @@
 use super::BattleSetup;
 use anyhow::Result;
 use game::walk::WalkSim;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// What the round build reads (module rules).
@@ -58,6 +58,91 @@ pub(super) struct Extras {
     pub feed: game::event_feed::EventFeed,
     pub fx: game::fx::Fx,
     pub weather: Option<game::weather::Weather>,
+}
+
+/// The two laps of [`Extras::build`], in ms.
+pub(super) struct ExtrasLaps {
+    pub decode_ms: f64,
+    pub resources_ms: f64,
+}
+
+impl Extras {
+    /// The battle's CPU-only resources for `walk`: the sound library's
+    /// selection and decode on its own thread, beside the foley-free
+    /// resources, then the foley (it reads the bank's table). The loading
+    /// worker and the event thread's serial load both build them here.
+    pub fn build(
+        scene: &game::assets::Scene,
+        walk: &WalkSim,
+        setup: &BattleSetup,
+        mut sounds: Option<game::sounds::SoundLib>,
+        assets_dir: &Path,
+    ) -> (Extras, ExtrasLaps) {
+        let source_game = &scene.manifest.source_game;
+        // The bank's foley table comes with its selection.
+        let select = |sounds: &mut Option<game::sounds::SoundLib>| {
+            let t = Instant::now();
+            let mut table = None;
+            let preloaded = sounds.as_mut().map(|sl| {
+                table = sl.for_walk(&scene.dir, walk);
+                sl.preload()
+            });
+            (preloaded, table, ms(t))
+        };
+        let (decoded, rest) = std::thread::scope(|s| {
+            let decode = std::thread::Builder::new()
+                .name("loading-decode".into())
+                .spawn_scoped(s, || select(&mut sounds))
+                .ok();
+            let t = Instant::now();
+            let mut fx = game::fx::Fx::for_walk(assets_dir, &scene.dir, source_game, walk);
+            fx.set_water(&scene.manifest);
+            fx.set_scene_effects(scene);
+            let rest = (
+                game::engine_sound::EngineSounds::new(&scene.dir, walk),
+                game::ambience::Ambience::load(&scene.manifest, &scene.dir, &setup.classes_dir),
+                game::event_feed::EventFeed::for_walk(assets_dir, source_game, walk),
+                fx,
+                game::weather::Weather::load(
+                    &scene.manifest,
+                    assets_dir,
+                    &scene.dir,
+                    super::WEATHER_SEED,
+                ),
+                ms(t),
+            );
+            (decode.and_then(|h| h.join().ok()), rest)
+        });
+        // A failed decode thread decodes here, so the battle never plays a
+        // take it did not decode.
+        let (preloaded, foley_table, decode_ms) = match decoded {
+            Some(d) => d,
+            None => select(&mut sounds),
+        };
+        if let Some((n, bytes, ms)) = preloaded {
+            println!(
+                "sounds: {n} takes ready at load ({:.1} MB held, {ms:.0} ms)",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+        // Foley reads the bank's table, so it loads once the decode is in.
+        let foley = game::foley::Foley::load(&scene.dir, walk, foley_table);
+        let (engines, ambience, feed, fx, weather, resources_ms) = rest;
+        let laps = ExtrasLaps {
+            decode_ms,
+            resources_ms,
+        };
+        let extras = Extras {
+            sounds,
+            foley,
+            engines,
+            ambience,
+            feed,
+            fx,
+            weather,
+        };
+        (extras, laps)
+    }
 }
 
 /// The built round (module rules).
@@ -159,7 +244,7 @@ impl RoundJob {
             let lib = game::sounds::SoundLib::load_with_fallback(&dir, &banks);
             (lib, ms(t))
         };
-        let (built, (mut sounds, sounds_load_ms)) = std::thread::scope(|s| {
+        let (built, (sounds, sounds_load_ms)) = std::thread::scope(|s| {
             let loader = std::thread::Builder::new()
                 .name("loading-sounds".into())
                 .spawn_scoped(s, load_sounds);
@@ -173,85 +258,18 @@ impl RoundJob {
         let (setup, walk) = built?;
         let walk_ms = ms(started);
         let rest = Instant::now();
-        let source_game = scene.manifest.source_game.clone();
-        let (decode, extras) = std::thread::scope(|s| {
-            let decode = std::thread::Builder::new()
-                .name("loading-decode".into())
-                .spawn_scoped(s, || {
-                    let t = Instant::now();
-                    // The bank's foley table comes with its selection.
-                    let mut table = None;
-                    let preloaded = sounds.as_mut().map(|sl| {
-                        table = sl.for_walk(&scene.dir, &walk);
-                        sl.preload()
-                    });
-                    (preloaded, ms(t), table)
-                })
-                .ok();
-            let t = Instant::now();
-            let mut fx = game::fx::Fx::for_walk(&self.assets_dir, &scene.dir, &source_game, &walk);
-            fx.set_water(&scene.manifest);
-            fx.set_scene_effects(scene);
-            let extras = (
-                game::engine_sound::EngineSounds::new(&scene.dir, &walk),
-                game::ambience::Ambience::load(&scene.manifest, &scene.dir, &setup.classes_dir),
-                game::event_feed::EventFeed::for_walk(&self.assets_dir, &source_game, &walk),
-                fx,
-                game::weather::Weather::load(
-                    &scene.manifest,
-                    &self.assets_dir,
-                    &scene.dir,
-                    super::WEATHER_SEED,
-                ),
-                ms(t),
-            );
-            let decode = match decode {
-                Some(h) => h.join().ok(),
-                None => None,
-            };
-            (decode, extras)
-        });
-        // A failed decode thread decodes here, so the battle never plays a
-        // take it did not decode.
-        let (preloaded, decode_ms, foley_table) = match decode {
-            Some(d) => d,
-            None => {
-                let t = Instant::now();
-                let mut table = None;
-                let p = sounds.as_mut().map(|sl| {
-                    table = sl.for_walk(&scene.dir, &walk);
-                    sl.preload()
-                });
-                (p, ms(t), table)
-            }
-        };
-        // Foley reads the bank's table, so it loads once the decode is in.
-        let foley = game::foley::Foley::load(&scene.dir, &walk, foley_table);
-        if let Some((n, bytes, ms)) = preloaded {
-            println!(
-                "sounds: {n} takes decoded at load ({:.1} MB, {ms:.0} ms)",
-                bytes as f64 / (1024.0 * 1024.0)
-            );
-        }
-        let (engines, ambience, feed, fx, weather, extras_ms) = extras;
+        let (extras, laps) = Extras::build(scene, &walk, &setup, sounds, &self.assets_dir);
         let laps = format!(
             "round_build_ms={walk_ms:.3} sounds_load_ms={sounds_load_ms:.3} \
-             sounds_decode_ms={decode_ms:.3} resources_ms={extras_ms:.3} \
-             overlap_wall_ms={:.3}",
+             sounds_decode_ms={:.3} resources_ms={:.3} overlap_wall_ms={:.3}",
+            laps.decode_ms,
+            laps.resources_ms,
             ms(rest)
         );
         Ok(PreparedRound {
             setup,
             walk,
-            extras: Extras {
-                sounds,
-                foley,
-                engines,
-                ambience,
-                feed,
-                fx,
-                weather,
-            },
+            extras,
             laps,
         })
     }
@@ -260,7 +278,6 @@ impl RoundJob {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn job(map: &str, net: Option<(game::netplay::RoundSetup, u8)>) -> RoundJob {
         RoundJob {

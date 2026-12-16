@@ -1,14 +1,15 @@
-//! Voice-over converted to the device rate at its first play (OURS).
+//! Voice-over decoded and converted to the device rate at its first play
+//! (OURS).
 //!
-//! A battle decodes about 4,400 Ogg voice-over takes (1.2 GB as decoded at
-//! ~22 kHz on BF2 KAM1); converting them all at load doubled that. So an
-//! Ogg take keeps its source frames, and when it first plays a worker
-//! thread converts it with the take sinc ([`crate::resample`]) while the
-//! mixer holds a silent placeholder that starts the converted take as soon
-//! as it is ready. Neither the game frame nor the audio thread waits on the
-//! conversion. Converted takes stay in a cache of at most [`BUDGET`] bytes,
-//! least recently played dropped first, so a line heard again starts at
-//! once.
+//! A battle holds about 4,400 Ogg voice-over takes (1.2 GB as decoded at
+//! ~22 kHz on BF2 KAM1), and most never play. So a battle's Ogg take is
+//! kept as read ([`crate::load`]), its rate and length from its headers
+//! ([`probe`]), and when it first plays a worker thread decodes it and
+//! converts it with the take sinc ([`crate::resample`]) while the mixer
+//! holds a silent placeholder that starts the take as soon as it is
+//! ready. Neither the game frame nor the audio thread waits on that.
+//! Ready takes stay in a cache of at most [`BUDGET`] bytes, least recently
+//! played dropped first, so a line heard again starts at once.
 
 use crate::{air, resample};
 use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
@@ -147,6 +148,36 @@ pub fn log_stats() {
     }
 }
 
+/// The rate and frame count an Ogg file decodes to, read from its headers
+/// and its last pages without decoding it; None when it does not probe
+/// as a mono or stereo take of known length.
+pub(crate) fn probe(bytes: &Arc<[u8]>) -> Option<(u32, usize)> {
+    use symphonia::core::io::MediaSourceStream;
+    let source = Box::new(std::io::Cursor::new(bytes.clone()));
+    let mss = MediaSourceStream::new(source, Default::default());
+    let format = symphonia::default::get_probe()
+        .format(
+            &Default::default(),
+            mss,
+            &Default::default(),
+            &Default::default(),
+        )
+        .ok()?
+        .format;
+    let p = &format.default_track()?.codec_params;
+    let channels = p.channels?.count();
+    let frames = usize::try_from(p.n_frames?).ok()?;
+    ((1..=2).contains(&channels) && frames > 0).then_some((p.sample_rate?, frames))
+}
+
+/// Where a take waiting for the worker comes from.
+pub(crate) enum Src {
+    /// Decoded at load.
+    Pcm(Box<StaticSoundData>),
+    /// An Ogg file as read ([`crate::load`]).
+    Ogg(Arc<[u8]>),
+}
+
 /// `src` converted to `to` Hz, each ear on its own, as a loop when
 /// `looped`.
 pub(crate) fn convert(src: &StaticSoundData, to: u32, looped: bool) -> StaticSoundData {
@@ -267,9 +298,23 @@ impl Handle {
 
 struct Job {
     key: Key,
-    src: StaticSoundData,
+    src: Src,
     start: Start,
     pending: Arc<Pending>,
+}
+
+/// The take `src` ready to play at `to` Hz: decoded if packed, then
+/// converted unless it is at that rate already.
+fn ready(src: Src, to: u32, looped: bool) -> Option<StaticSoundData> {
+    let pcm = match src {
+        Src::Pcm(d) => *d,
+        Src::Ogg(bytes) => StaticSoundData::from_cursor(std::io::Cursor::new(bytes)).ok()?,
+    };
+    Some(if pcm.sample_rate == to {
+        pcm
+    } else {
+        convert(&pcm, to, looped)
+    })
 }
 
 fn run(job: Job) {
@@ -277,11 +322,19 @@ fn run(job: Job) {
         return;
     }
     let (_, to, looped) = job.key;
-    let data = cached(job.key).unwrap_or_else(|| {
-        let d = convert(&job.src, to, looped);
-        put(job.key, &d);
-        d
-    });
+    let data = match cached(job.key) {
+        Some(d) => d,
+        None => match ready(job.src, to, looped) {
+            Some(d) => {
+                put(job.key, &d);
+                d
+            }
+            None => {
+                job.pending.gone.store(true, Ordering::Release);
+                return;
+            }
+        },
+    };
     let s = &job.start;
     let mut data = data
         .volume(s.volume_db)
@@ -304,24 +357,40 @@ fn run(job: Job) {
     }
 }
 
-/// Queue a conversion on the worker thread.
+/// OURS: worker threads that make takes ready. Decoding at first play costs
+/// about a third of a take's conversion, so a burst of first plays (eight at
+/// once) waited up to twice as long on one thread as it did when the takes
+/// were decoded at load; two bring it back. measure: vo_first_play bursts.
+const WORKERS: usize = 2;
+
+/// Queue a take on the worker threads.
 fn submit(job: Job) {
     static WORKER: OnceLock<Mutex<Option<mpsc::Sender<Job>>>> = OnceLock::new();
     let worker = WORKER.get_or_init(|| {
         let (tx, rx) = mpsc::channel::<Job>();
-        let spawned = std::thread::Builder::new()
-            .name("openbf-vo-sinc".into())
-            .spawn(move || {
-                let mut logged = Instant::now();
-                for job in rx {
+        let rx = Arc::new(Mutex::new(rx));
+        let logged = Arc::new(Mutex::new(Instant::now()));
+        let mut any = false;
+        for _ in 0..WORKERS {
+            let (rx, logged) = (rx.clone(), logged.clone());
+            let spawned = std::thread::Builder::new()
+                .name("openbf-vo-sinc".into())
+                .spawn(move || loop {
+                    // The lock is held only while waiting for the next job.
+                    let next = rx.lock().unwrap_or_else(|p| p.into_inner()).recv();
+                    let Ok(job) = next else {
+                        return;
+                    };
                     run(job);
-                    if logged.elapsed() >= LOG_EVERY {
+                    let mut at = logged.lock().unwrap_or_else(|p| p.into_inner());
+                    if at.elapsed() >= LOG_EVERY {
                         log_stats();
-                        logged = Instant::now();
+                        *at = Instant::now();
                     }
-                }
-            });
-        Mutex::new(spawned.ok().map(|_| tx))
+                });
+            any |= spawned.is_ok();
+        }
+        Mutex::new(any.then_some(tx))
     });
     let tx = worker.lock().unwrap_or_else(|p| p.into_inner());
     match tx.as_ref() {
@@ -342,7 +411,7 @@ pub(crate) struct Late {
 }
 
 impl Late {
-    pub(crate) fn new(key: Key, src: &StaticSoundData, start: Start) -> Late {
+    pub(crate) fn new(key: Key, src: Src, start: Start) -> Late {
         let pending = Arc::new(Pending {
             state: Default::default(),
             slot: Mutex::new(None),
@@ -352,7 +421,7 @@ impl Late {
         Late {
             job: Job {
                 key,
-                src: src.clone(),
+                src,
                 start,
                 pending,
             },
@@ -488,7 +557,7 @@ mod tests {
         let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         let src = take(22_050, 22_050, 3);
         let key = (new_id(), 48_000, false);
-        let late = Late::new(key, &src, start());
+        let late = Late::new(key, Src::Pcm(Box::new(src.clone())), start());
         let pending = late.pending();
         let (mut sound, ()) = Placeholder(pending.clone()).into_sound().unwrap();
         let quiet = render(sound.as_mut(), 4);
@@ -512,7 +581,11 @@ mod tests {
     #[test]
     fn a_stopped_wait_ends_and_a_loop_converts_wrapped() {
         let src = take(5_000, 16_000, 9);
-        let late = Late::new((new_id(), 48_000, false), &src, start());
+        let late = Late::new(
+            (new_id(), 48_000, false),
+            Src::Pcm(Box::new(src.clone())),
+            start(),
+        );
         let pending = late.pending();
         let (sound, ()) = Placeholder(pending.clone()).into_sound().unwrap();
         Handle::Late(pending.clone()).stop();
@@ -532,7 +605,7 @@ mod tests {
         let _serial = SERIAL.lock().unwrap_or_else(|p| p.into_inner());
         let src = take(8_000, 16_000, 5);
         let key = (new_id(), 48_000, false);
-        let late = Late::new(key, &src, start());
+        let late = Late::new(key, Src::Pcm(Box::new(src.clone())), start());
         let pending = late.pending();
         let (mut sound, ()) = Placeholder(pending.clone()).into_sound().unwrap();
         Handle::Late(pending.clone()).set(-40.0, 1.0, 0.0, 0.0);
@@ -545,6 +618,38 @@ mod tests {
         let (mut loud, _) = convert(&src, 48_000, false).into_sound().unwrap();
         assert!(got == want && got != render(loud.as_mut(), 40));
         forget(key.0);
+    }
+
+    /// A packed Ogg take made ready on the worker has the samples of the
+    /// same file decoded at load and then converted, at the device rate and
+    /// at its own; it probes to the decode's rate and length. Skips when
+    /// the global voice-over is not baked.
+    #[test]
+    fn a_packed_take_plays_the_samples_of_its_decode() {
+        let dir = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets_baked/audio/global_bf2"
+        );
+        let Some(path) = std::fs::read_dir(dir).ok().and_then(|rd| {
+            rd.flatten()
+                .flat_map(|e| std::fs::read_dir(e.path()).into_iter().flatten().flatten())
+                .map(|e| e.path())
+                .find(|p| p.extension().is_some_and(|x| x == "ogg"))
+        }) else {
+            eprintln!("SKIP: the global voice-over is not baked");
+            return;
+        };
+        let bytes: Arc<[u8]> = std::fs::read(&path).unwrap().into();
+        let full = StaticSoundData::from_cursor(std::io::Cursor::new(bytes.clone())).unwrap();
+        let from = full.sample_rate;
+        assert_eq!(probe(&bytes), Some((from, full.frames.len())));
+        for looped in [false, true] {
+            let got = ready(Src::Ogg(bytes.clone()), 48_000, looped).unwrap();
+            assert!(got.frames == convert(&full, 48_000, looped).frames);
+            let same = ready(Src::Ogg(bytes.clone()), from, looped).unwrap();
+            assert!(same.frames == full.frames && same.sample_rate == from);
+        }
+        assert!(ready(Src::Ogg(Arc::from(&b"not an ogg"[..])), 48_000, false).is_none());
     }
 
     /// The cache holds at most its budget and drops the least recently
