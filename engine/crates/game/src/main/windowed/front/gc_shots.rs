@@ -158,6 +158,45 @@ impl Shots {
         }
     }
 
+    /// The end screen over frame `k` of the victory movie `name` (its last
+    /// frame for `usize::MAX`); false when the bake lacks the movie.
+    fn gc_end_over_movie(&mut self, shot: &str, menus: &ShellMenus, name: &str, k: usize) -> bool {
+        let Some(movie) = self.movie.as_ref().filter(|m| m.has(name)) else {
+            return false;
+        };
+        let k = if k == usize::MAX {
+            // The last frame: halve the gap between one that decodes and one that does not.
+            let (mut lo, mut hi) = (0usize, 1 << 14);
+            while hi - lo > 1 {
+                let mid = (lo + hi) / 2;
+                if movie.frame_now(name, 0, mid).is_some() {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            lo
+        } else {
+            k
+        };
+        let Some((rgba, w, h)) = movie.frame_now(name, 0, k) else {
+            return false;
+        };
+        println!(
+            "{shot}: {name} frame {k}, end clock {}",
+            menus.galactic.end_clock
+        );
+        self.view.set_movie_frame(rgba, w, h);
+        let mut anims = GcAnimations::default();
+        anims.advance(&menus.galactic, 2.0);
+        self.r.set_particles(Vec::new());
+        self.view
+            .update_shell_galactic(menus, true, &anims, self.size);
+        self.paint(&render::Camera::default(), &[]);
+        save(&self.out, shot, &self.r);
+        true
+    }
+
     fn movie_frame(&mut self, menus: &ShellMenus) -> bool {
         let name = menus.movie();
         let Some(movie) = self.movie.as_ref().filter(|_| !name.is_empty()) else {
@@ -633,7 +672,23 @@ fn gc_shared_renderer_shots() {
                 ],
             });
             m.galactic.set_screen(GcScreen::CampaignEnd);
+            m.galactic.end_clock = 3.0;
             s.gc("19b_gc_campaign_end", &mut m, &session);
+            // Over the victory movie: its first second (banner fading in), 20 s
+            // in and its last frame (banner gone after 8 s).
+            let name = super::galactic::victory_movie_name(&m.galactic.side_codes[0]);
+            m.galactic.end_movie = true;
+            m.on_page = 5.0;
+            for (shot, clock, k) in [
+                ("19c_gc_campaign_end_movie_start", 1.0, 30),
+                ("19c2_gc_campaign_end_movie_middle", 20.0, 600),
+                ("19d_gc_campaign_end_movie_end", 30.0, usize::MAX),
+            ] {
+                m.galactic.end_clock = clock;
+                if !s.gc_end_over_movie(shot, &m, &name, k) {
+                    missing.push(format!("{shot}: no {name} in the bake"));
+                }
+            }
         } else {
             missing.push(format!("BattleResult (PickCard gave {res:?})"));
         }

@@ -225,6 +225,7 @@ fn every_screen_draws_inside(size: [f32; 2]) {
         m.galactic.bodies = super::tests::sample_bodies();
         m.galactic.battle_result = Some(super::tests::sample_result());
         m.galactic.campaign_end = Some(super::tests::sample_end(false));
+        m.galactic.end_clock = 3.0;
         m.galactic.overlay.bodies = vec![GcProjectedBody {
             id: "tat".into(),
             name: "Tatooine".into(),
@@ -879,6 +880,7 @@ fn the_campaign_end_banner_shows_the_players_half_in_the_winners_colour() {
     for won in [true, false] {
         let mut m = menus_on(GcScreen::CampaignEnd);
         m.galactic.campaign_end = Some(super::tests::sample_end(won));
+        m.galactic.end_clock = 3.0;
         let a = settled(&m);
         let f = frame(&m, &a, size);
         let banner = sheet_verts(&f, "common_bf1/ig_victory_defeat");
@@ -1093,4 +1095,42 @@ fn scenario_rows_sit_where_the_original_frame_puts_them() {
     };
     let title = centre(crate::shell_ps2::stack_layout(&font, &stack).title);
     assert!((title - (ours[0] - 16.0)).abs() < 1.0e-3);
+}
+
+/// `ifs_freeform_end` main.f2: over the movie the banner and its line fade
+/// in for 2 s, hold to 6 s, fade out by 8 s and are then gone.
+#[test]
+fn the_campaign_end_banner_fades_in_and_out_over_the_movie() {
+    let size = [1280.0, 720.0];
+    let mut m = menus_on(GcScreen::CampaignEnd);
+    m.galactic.campaign_end = Some(super::tests::sample_end(true));
+    m.galactic.end_movie = true;
+    let a = settled(&m);
+    let alpha_at = |m: &mut crate::shell_ps2::ShellMenus, t: f32| {
+        m.galactic.end_clock = t;
+        let f = frame(m, &a, size);
+        let banner = sheet_verts(&f, "common_bf1/ig_victory_defeat");
+        banner
+            .iter()
+            .map(|(_, c)| c[3])
+            .fold(None, |acc: Option<f32>, x| {
+                Some(acc.map_or(x, |y| y.max(x)))
+            })
+    };
+    for (t, want) in [
+        (1.0, Some(0.5)),
+        (3.0, Some(1.0)),
+        (7.0, Some(0.5)),
+        (8.5, None),
+    ] {
+        let got = alpha_at(&mut m, t);
+        match (got, want) {
+            (Some(g), Some(w)) => assert!((g - w).abs() < 0.01, "t {t}: {g}"),
+            (None, None) => {}
+            _ => panic!("t {t}: {got:?}, want {want:?}"),
+        }
+    }
+    // A copy without the movie keeps the banner once it has faded in.
+    m.galactic.end_movie = false;
+    assert!(alpha_at(&mut m, 30.0).is_some_and(|g| (g - 1.0).abs() < 0.01));
 }

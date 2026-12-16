@@ -1271,6 +1271,23 @@ impl GcSession {
         }
     }
 
+    /// Leaving for the shell: a won campaign is over, so its autosave is
+    /// removed (the end screen clears the campaign, main.f3); any other
+    /// campaign is autosaved.
+    fn autosave_or_clear(&mut self, save_dir: &Path) {
+        let Some(state) = self.state.as_ref().filter(|s| s.winner.is_some()) else {
+            return self.autosave(save_dir);
+        };
+        if self.read_only_reason.is_some() {
+            return;
+        }
+        let id = autosave_id(state);
+        let _ = std::fs::remove_file(save_dir.join(format!("{id}.gcs")));
+        if self.save_id.as_deref() == Some(id.as_str()) {
+            self.save_id = None;
+        }
+    }
+
     /// Apply a completed battle's outcome, autosave, and advance the UI to `BattleResult` or `CampaignEnd`.
     pub(in super::super) fn apply_battle_outcome(
         &mut self,
@@ -2042,7 +2059,7 @@ impl GcSession {
             }
             GcUiCommand::ReturnToShell | GcUiCommand::QuitToShell => {
                 if !self.is_lan_peer() {
-                    self.autosave(save_dir);
+                    self.autosave_or_clear(save_dir);
                 }
                 GcCommandResult::ReturnToShell
             }
@@ -3415,6 +3432,8 @@ pub(in super::super) mod tests {
             ),
             GcCommandResult::ReturnToShell
         );
+        // The won campaign is over: its autosave is gone, not rewritten.
+        assert!(!save_dir.join(format!("{save_id}.gcs")).exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -530,6 +530,10 @@ pub struct GcUiState {
     pub card_pick_choices: Vec<GcCardChoice>,
     pub battle_result: Option<GcResultSummary>,
     pub campaign_end: Option<GcEndSummary>,
+    /// Seconds on the end screen (`campaign_end.rs`).
+    pub end_clock: f32,
+    /// The victory movie plays behind the end screen (set by the game).
+    pub end_movie: bool,
     pub saves: Vec<GcSaveSummary>,
     pub saves_mode_save: bool,
     /// The popup over the save list (`saves.rs`) and its focused button.
@@ -608,6 +612,8 @@ impl Default for GcUiState {
             card_pick_choices: Vec::new(),
             battle_result: None,
             campaign_end: None,
+            end_clock: 0.0,
+            end_movie: false,
             saves: Vec::new(),
             saves_mode_save: false,
             save_ask: None,
@@ -641,13 +647,16 @@ impl GcUiState {
                 | GcScreen::Purchase
                 | GcScreen::CardPick
                 | GcScreen::BattleResult
-                | GcScreen::CampaignEnd
                 | GcScreen::GcPause
-        )
+        ) || (self.screen == GcScreen::CampaignEnd && !self.end_movie)
     }
 
     /// Switch to `screen` and reset its primary/secondary cursors.
     pub fn set_screen(&mut self, screen: GcScreen) {
+        if self.screen != screen {
+            self.end_clock = 0.0;
+            self.end_movie = false;
+        }
         self.screen = screen;
         self.cursor = 0;
         self.secondary_cursor = 0;
@@ -828,7 +837,7 @@ pub fn step_state(
         GcScreen::Purchase => step_purchase(gc, input, extra),
         GcScreen::CardPick => step_card_pick(gc, input, extra),
         GcScreen::BattleResult => step_battle_result(gc, input, start),
-        GcScreen::CampaignEnd => step_campaign_end(input, start),
+        GcScreen::CampaignEnd => step_campaign_end(gc, input, extra.end_turn),
         GcScreen::GcPause => step_gc_pause(gc, input, start),
         GcScreen::Saves => step_saves(gc, input, extra),
         GcScreen::TurnSummary => step_turn_summary(gc, input, start),
@@ -1243,20 +1252,6 @@ fn step_battle_result(
     (None, false, None)
 }
 
-fn step_campaign_end(
-    input: MenuInput,
-    start: bool,
-) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    if input.confirm || input.back || start {
-        return (
-            Some(GcUiCommand::ReturnToShell),
-            false,
-            Some(MenuSound::Accept),
-        );
-    }
-    (None, false, None)
-}
-
 fn step_gc_pause(
     gc: &mut GcUiState,
     input: MenuInput,
@@ -1376,7 +1371,10 @@ impl ShellMenus {
 }
 
 mod bodies;
+mod campaign_end;
 pub use bodies::{planet_desc_key, planet_description, GcBodySummary, GcSiteSummary};
+use campaign_end::step_campaign_end;
+pub use campaign_end::{end_banner_alpha, END_FADE_IN, END_HIDE_AT, END_HOLD_UNTIL};
 mod chrome;
 pub mod custom;
 pub use chrome::GC_FIXED_SHEETS;

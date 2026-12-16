@@ -463,13 +463,16 @@ impl Ctx<'_> {
     /// no chrome or prompts; the `ig_victory_defeat` banner (256x64 above
     /// the screen centre, its top half when the player's side won, else its
     /// bottom half) in the winner's colour, and the winner's line under it.
-    /// `[ours]` It stays until Accept (the PS2 plays the gcwin movie and
-    /// fades both out at 8 s). replace: the movie and its fade.
+    /// Both fade in and out over the victory movie (`campaign_end.rs`).
     fn campaign_end_page(&mut self, gc: &GcUiState, size: [f32; 2]) {
         let centre = screen_at(size, Anchor::Centre);
         let Some(e) = &gc.campaign_end else {
             return;
         };
+        let alpha = gc.end_banner_alpha();
+        if alpha <= 0.0 {
+            return;
+        }
         let rgb = gc_team_rgb(Some(e.winner_side));
         if self.art.no_bf1_victory_sheet {
             let word = if e.human_won { "VICTORY" } else { "DEFEAT" };
@@ -479,7 +482,7 @@ impl Ctx<'_> {
                 word,
                 (256.0, 190.0),
                 HAlign::Center,
-                (rgb, 1.0),
+                (rgb, alpha),
             );
         } else {
             let v = if e.human_won { [0.0, 0.5] } else { [0.5, 1.0] };
@@ -488,7 +491,7 @@ impl Ctx<'_> {
                 [128.0, 160.0, 384.0, 224.0],
                 [0.0, v[0], 1.0, v[1]],
                 "common_bf1/ig_victory_defeat",
-                (rgb, 1.0),
+                (rgb, alpha),
             );
         }
         let code = gc.side_codes.get(usize::from(e.winner_side));
@@ -500,7 +503,7 @@ impl Ctx<'_> {
             .enumerate()
         {
             let at = (256.0, 224.0 + k as f32 * TITLE.line);
-            self.text(&centre, &TITLE, l, at, HAlign::Center, ([255.0; 3], 1.0));
+            self.text(&centre, &TITLE, l, at, HAlign::Center, ([255.0; 3], alpha));
         }
     }
 

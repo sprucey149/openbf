@@ -32,6 +32,8 @@ mod gal;
 pub(super) mod galactic;
 #[path = "front/galaxy.rs"]
 pub(super) mod galaxy;
+#[path = "front/gc_end_movie.rs"]
+mod gc_end_movie;
 #[path = "front/gc_voice_player.rs"]
 pub(super) mod gc_voice_player;
 #[path = "front/players.rs"]
@@ -91,6 +93,8 @@ pub(super) struct FrontShell {
     pub(super) cutscenes: std::collections::VecDeque<String>,
     /// Mission index in `ui::campaign::RISE_OF_THE_EMPIRE` waiting on `cutscenes`.
     pub(super) pending_campaign: Option<usize>,
+    /// The GC victory movie playing behind the end screen (`front/gc_end_movie.rs`).
+    pub(super) gc_end_movie: Option<String>,
     credits: Option<credits::Crawl>,
     /// Lazy 3D spinning planet backdrop (`bf2_gal1`) for the campaign battle screen.
     gal: Option<gal::GalPlanetView>,
@@ -199,6 +203,7 @@ impl FrontShell {
             sounds,
             music: None,
             movie_audio: None,
+            gc_end_movie: None,
             cutscenes: std::collections::VecDeque::new(),
             pending_campaign: None,
             credits: None,
@@ -1379,25 +1384,12 @@ impl App {
                 );
             }
         }
-        if front.menus.page == ui::shell_ps2::Page::GalacticConquest
-            && front.menus.galactic.screen == ui::shell_ps2::galactic::GcScreen::CampaignEnd
-        {
-            if let Some(movie_name) = self
-                .active_gc
-                .as_mut()
-                .and_then(|gc| gc.take_victory_movie())
-            {
-                if front.movie.as_ref().is_some_and(|m| m.has(&movie_name)) {
-                    front.cutscenes.push_back(movie_name);
-                    if let Some(m) = front.movie.as_mut() {
-                        m.stop();
-                    }
-                    front.stop_music();
-                }
-            }
-        }
+        let end_movie = self.step_gc_end_movie(&mut front, dt);
         let mut has_movie = false;
-        if !front.cutscenes.is_empty() {
+        if let Some(shown) = end_movie {
+            has_movie = shown;
+            launch_campaign = None;
+        } else if !front.cutscenes.is_empty() {
             let (shown, launch) = self.step_shell_cutscene(
                 &mut front,
                 dt,

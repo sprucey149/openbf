@@ -54,6 +54,14 @@ pub const CAMPAIGN_TRANSITIONS: [&str; 18] = [
     "yav1tran1",
     "hot1tran1",
 ];
+/// Galactic Conquest's victory movies, one per winning side, in the shell
+/// movie and its LVL's mcfg on every copy (PS2 MPEG-2, PC Bink, Xbox XMV),
+/// each one segment named as itself. `ifs_freeform_end` main.f0 plays
+/// `gcwin<side>1` with its sound. Baked with the prefix [`GC_VICTORY_PREFIX`]:
+/// the PC menus loop two of the same segments without sound.
+pub const GC_VICTORY_MOVIES: [&str; 4] = ["gcwinrep1", "gcwincis1", "gcwinall1", "gcwinimp1"];
+/// The frame packs' name prefix of [`GC_VICTORY_MOVIES`].
+pub const GC_VICTORY_PREFIX: &str = "gc_";
 /// In-game campaign movies stored in `INGAME.MVS` and configured in `INSHELL.LVL`.
 pub const INGAME_MOVIES: [&str; 40] = [
     "crawl1", "crawl2", "hot1cam1", "hot1cam2", "geomon01", "geomon02", "mygmon01", "mygmon02",
@@ -887,12 +895,19 @@ pub fn bake_shell_with_campaign(
             required: false,
         }));
     }
+    shell_specs.extend(GC_VICTORY_MOVIES.iter().map(|&prop| MovieSpec {
+        prop,
+        prefix: GC_VICTORY_PREFIX,
+        demux_audio: true,
+        required: false,
+    }));
     let mut movies = bake_movie_group(&shell_specs, lvl, &mvs, &segs, pc_shell, &movie_dir)?;
     if pc_shell {
         println!("  campaign transitions: the PC copy has none; the campaign plays without them");
     } else {
         report_absent("campaign transitions", &CAMPAIGN_TRANSITIONS, &movies);
     }
+    report_absent("victory movies", &GC_VICTORY_MOVIES, &movies);
 
     // Campaign crawls & monologues (`INSHELL.LVL` + the movies that hold them), if available.
     let auto_inshell = inshell_lvl
@@ -1238,6 +1253,42 @@ mod tests {
         );
         let bank = std::fs::read_to_string(dir.join("sounds/sounds.ron")).unwrap();
         assert!(bank.contains(&format!("name_hash: {}", fnv(MUSIC))));
+    }
+
+    /// The four GC victory movies: one prefixed pack each, 512 x 448, with
+    /// a sound track as long as the picture. Skips on a bake before them.
+    #[test]
+    fn the_baked_shell_holds_the_victory_movies_with_sound() {
+        let dir = Path::new(crate::BAKED_ROOT).join("common_bf2/shell");
+        let Ok(text) = std::fs::read_to_string(dir.join("shell.ron")) else {
+            eprintln!("skip: no {} (bake common)", dir.display());
+            return;
+        };
+        let index: ShellIndex = ron::from_str(&text).unwrap();
+        if !index.movies.iter().any(|m| m.name == GC_VICTORY_MOVIES[0]) {
+            eprintln!("skip: the bake has no victory movies (bake common)");
+            return;
+        }
+        for name in GC_VICTORY_MOVIES {
+            let m = index.movies.iter().find(|m| m.name == name).expect(name);
+            assert_eq!(m.segments.len(), 1, "{name}");
+            let seg = &m.segments[0];
+            assert!(seg.starts_with(GC_VICTORY_PREFIX), "{seg}");
+            assert!(seg.ends_with(&format!("_{:08x}.objm", fnv(name))), "{seg}");
+            let pack =
+                FramePack::parse(std::fs::read(dir.join("movies").join(seg)).unwrap()).unwrap();
+            assert_eq!([pack.width, pack.height], MOVIE_SIZE);
+            let wav =
+                std::fs::read(dir.join("movies").join(m.audio.as_ref().expect(name))).unwrap();
+            // 48 kHz stereo 16-bit or the PS2's own rate: compare by the header's byte rate.
+            let byte_rate = u32::from_le_bytes([wav[28], wav[29], wav[30], wav[31]]) as f32;
+            let sound = (wav.len() - 44) as f32 / byte_rate;
+            assert!(
+                (sound - pack.seconds()).abs() < 2.0,
+                "{name}: sound {sound} s, picture {} s",
+                pack.seconds()
+            );
+        }
     }
 
     #[test]
