@@ -28,6 +28,8 @@ use super::gal::{
 mod nav;
 #[path = "galaxy/pan.rs"]
 pub(super) mod pan;
+#[path = "galaxy/card_ease.rs"]
+mod card_ease;
 #[path = "galaxy/showcase.rs"]
 mod showcase;
 #[path = "galaxy/units.rs"]
@@ -194,6 +196,7 @@ pub(super) struct GalaxyView {
     card_templates: HashMap<String, Vec<(usize, Mat4)>>,
     standin_globe: Vec<(usize, Mat4)>,
     showcase: GalaxyShowcase,
+    card_ease: card_ease::CardEase,
     units: units::UnitShowcase,
     /// Half the card plate's width and height (gal_shell_empty's bounds).
     card_half: [f32; 2],
@@ -911,6 +914,7 @@ impl GalaxyView {
             card_templates,
             standin_globe,
             showcase: GalaxyShowcase::None,
+            card_ease: Default::default(),
             units: Default::default(),
             card_half,
             cameras,
@@ -1159,6 +1163,7 @@ impl GalaxyView {
         self.spin_angle = (self.spin_angle + dt * PLANET_SPIN_RAD_PER_SEC).rem_euclid(TAU);
         self.galaxy_angle = (self.galaxy_angle + dt * GALAXY_SPIN_RAD_PER_SEC).rem_euclid(TAU);
         self.clock += dt.fmax(0.0);
+        self.advance_showcase(dt.fmax(0.0));
 
         let target_cam = self.target_camera(state);
         self.camera = if dt <= 0.0 {

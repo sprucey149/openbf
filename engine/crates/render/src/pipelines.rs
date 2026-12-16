@@ -102,15 +102,15 @@ impl Renderer {
             },
         );
 
-        // `shader.wgsl` is the world's module; the pipelines below pick entry
-        // points out of it. The grass, the bolts and the terrain light pass
-        // each build their own from it plus their file. Attribution and the
-        // shape they share: [`PipelineDesc`].
+        // `WORLD_WGSL` (`world_wgsl.rs`) is the world's module; the pipelines
+        // below pick entry points out of it. The grass, the bolts and the
+        // terrain light pass each build their own from it plus their file.
+        // Attribution and the shape they share: [`PipelineDesc`].
         let shader = crate::made::shader_module(
             &device,
             wgpu::ShaderModuleDescriptor {
                 label: Some("map shader"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("shader.wgsl").into()),
+                source: wgpu::ShaderSource::Wgsl(crate::world_wgsl::WORLD_WGSL.into()),
             },
         );
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -496,7 +496,7 @@ impl Renderer {
             wgpu::ShaderModuleDescriptor {
                 label: Some("grass shader"),
                 source: wgpu::ShaderSource::Wgsl(
-                    concat!(include_str!("shader.wgsl"), include_str!("grass.wgsl")).into(),
+                    crate::world_wgsl::world_wgsl!("grass.wgsl").into(),
                 ),
             },
         );
@@ -521,12 +521,7 @@ impl Renderer {
             wgpu::ShaderModuleDescriptor {
                 label: Some("bolt shader"),
                 source: wgpu::ShaderSource::Wgsl(
-                    concat!(
-                        include_str!("shader.wgsl"),
-                        include_str!("grass.wgsl"),
-                        include_str!("bolt.wgsl")
-                    )
-                    .into(),
+                    crate::world_wgsl::world_wgsl!("grass.wgsl", "bolt.wgsl").into(),
                 ),
             },
         );
@@ -642,11 +637,7 @@ impl Renderer {
             wgpu::ShaderModuleDescriptor {
                 label: Some("terrain light shader"),
                 source: wgpu::ShaderSource::Wgsl(
-                    concat!(
-                        include_str!("shader.wgsl"),
-                        include_str!("terrain_light.wgsl")
-                    )
-                    .into(),
+                    crate::world_wgsl::world_wgsl!("terrain_light.wgsl").into(),
                 ),
             },
         );

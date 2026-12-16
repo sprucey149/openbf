@@ -56,7 +56,7 @@ pub struct DetailDesc<'a> {
 /// A PC Battlefront II normal map (`TNAM` slot 1 of a material with `MTRL`
 /// bit 0x20, baked beside its diffuse as `<name>.bump.ktx2` by
 /// `bake::bump`): tangent-space normal in RGB (`_bx2`), the specular pass's
-/// gloss weight in alpha. `shader.wgsl`'s `bump_lit` draws a texture that
+/// gloss weight in alpha. `shader_lighting.wgsl`'s `bump_lit` draws a texture that
 /// carries one by the PC's per-pixel rule (`analysis/re-pc-bump.md`).
 #[derive(Debug, Clone, Copy)]
 pub struct BumpDesc<'a> {
@@ -144,7 +144,7 @@ struct Views {
     env: wgpu::TextureView,
 }
 
-/// `MaterialParams` in `shader.wgsl`: detail, scroll, the UV offset, then
+/// `MaterialParams` in `shader_base.wgsl`: detail, scroll, the UV offset, then
 /// the PC bump and environment switches.
 const PARAMS_LEN: usize = 16;
 /// The byte offset of `MaterialParams::offset`.
@@ -312,7 +312,7 @@ impl GpuTexture {
     }
 
     /// Shift every UV this texture is sampled at by `offset`, after its
-    /// scroll (`material_uv` in `shader.wgsl`).
+    /// scroll (`material_uv` in `shader_base.wgsl`).
     pub fn set_uv_offset(&mut self, queue: &wgpu::Queue, offset: [f32; 2]) {
         if self.params[8..10] == offset {
             return;

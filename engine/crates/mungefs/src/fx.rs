@@ -282,10 +282,11 @@ impl WaterConfig {
     ///
     /// **The sign is PROVISIONAL.** §3 reads the ELF's texture matrix as
     /// translating by `−Velocity/INFO5 · t`; the port adds `scroll · t` to a
-    /// UV built from world XZ (`shader.wgsl`'s `uv + material.scroll.xy * globals.time`), and whether that composes
-    /// to the same apparent flow direction depends on the GS's UV handedness,
-    /// which no `analysis/` document settles. The magnitude is [V]; this
-    /// returns it unnegated.
+    /// UV built from world XZ (`shader_lighting.wgsl`'s `water_color`:
+    /// `in.uv * material.scroll.zw + material.scroll.xy * globals.time`), and
+    /// whether that composes to the same apparent flow direction depends on
+    /// the GS's UV handedness, which no `analysis/` document settles. The
+    /// magnitude is [V]; this returns it unnegated.
     pub fn scroll_per_second(&self, info5: u32) -> Option<[f32; 2]> {
         let v = self.velocity?;
         let n = info5.max(1) as f32;

@@ -1,4 +1,4 @@
-//! Normal transform helper mirroring WGSL normal_matrix_mul in shader.wgsl
+//! Normal transform helper mirroring WGSL normal_matrix_mul in shader_base.wgsl
 //! (also used by grass.wgsl). Skinned draws blend joints first, then apply
 //! this to the instance matrix only (skinned_normal).
 //!

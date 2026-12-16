@@ -208,10 +208,7 @@ fn source_stamp() -> BTreeMap<&'static str, String> {
             "walker",
             include_bytes!("../src/viewer/walker_pose.rs").as_slice(),
         ),
-        (
-            "world_shader",
-            include_bytes!("../../render/src/shader.wgsl").as_slice(),
-        ),
+        ("world_shader", render::WORLD_WGSL.as_bytes()),
     ]
     .into_iter()
     .map(|(n, b)| (n, digest(b)))

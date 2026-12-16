@@ -11,6 +11,7 @@ use game::soldier_vis::shell::ShellSoldier;
 use glam::{Mat3, Mat4, Vec3};
 use render::{DrawCmd, Renderer, SkinnedDrawCmd};
 
+use super::card_ease::Interp;
 use super::{GalaxyShowcase, GalaxyView};
 
 // Carousel (purchase_unit main pc 0-7 and the closure upvalues, f20-f24):
@@ -129,57 +130,14 @@ pub(super) struct UnitPlace {
     pub yaw: f32,
 }
 
-/// A value easing in a straight line to its target over a fixed time.
-/// `[ours]` Linear. trace: the shell interpolator's curve (purchase_unit
-/// carousel_interpolator, make_purchase_interpolator).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub(super) struct Ease {
-    from: f32,
-    to: f32,
-    t: f32,
-    secs: f32,
-}
-
-impl Ease {
-    fn at(v: f32) -> Self {
-        Self {
-            from: v,
-            to: v,
-            t: 0.0,
-            secs: 0.0,
-        }
-    }
-
-    pub(super) fn value(&self) -> f32 {
-        if self.secs <= 0.0 || self.t >= self.secs {
-            self.to
-        } else {
-            self.from + (self.to - self.from) * (self.t / self.secs)
-        }
-    }
-
-    fn retarget(&mut self, to: f32, secs: f32) {
-        if to != self.to {
-            *self = Self {
-                from: self.value(),
-                to,
-                t: 0.0,
-                secs,
-            };
-        }
-    }
-
-    fn advance(&mut self, dt: f32) {
-        self.t += dt.fmax(0.0);
-    }
-}
-
-/// The carousel's turn and radii between frames.
+/// The carousel's turn and radii between frames. Both ease with the shell's
+/// purchase interpolator (purchase_unit carousel_interpolator and
+/// radius_interpolator, make_purchase_interpolator).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Carousel {
     selected: Option<usize>,
-    turn: Ease,
-    radii: Vec<Ease>,
+    turn: Interp,
+    radii: Vec<Interp>,
 }
 
 fn radius_for(i: usize, selected: usize) -> f32 {
@@ -192,20 +150,31 @@ fn radius_for(i: usize, selected: usize) -> f32 {
 
 impl Carousel {
     /// Step `dt` toward `selected` of `n`. A new screen (or a new list)
-    /// starts settled; a new selection eases.
+    /// starts settled; a new selection eases from where it is now.
     pub(super) fn step(&mut self, n: usize, selected: usize, dt: f32) {
-        if self.selected.is_none() || self.radii.len() != n {
-            self.turn = Ease::at(UNIT_STEP * selected as f32);
-            self.radii = (0..n).map(|i| Ease::at(radius_for(i, selected))).collect();
-        } else {
-            self.turn.retarget(UNIT_STEP * selected as f32, TURN_EASE_S);
-            for (i, r) in self.radii.iter_mut().enumerate() {
-                r.retarget(radius_for(i, selected), RADIUS_EASE_S);
+        match self.selected {
+            Some(old) if self.radii.len() == n => {
+                if old != selected {
+                    let to = UNIT_STEP * selected as f32;
+                    self.turn = Interp::new(self.turn.value(), to, TURN_EASE_S);
+                    for (i, r) in self.radii.iter_mut().enumerate() {
+                        let to = radius_for(i, selected);
+                        if to != radius_for(i, old) {
+                            *r = Interp::new(r.value(), to, RADIUS_EASE_S);
+                        }
+                    }
+                }
+            }
+            _ => {
+                self.turn = Interp::rest(UNIT_STEP * selected as f32);
+                self.radii = (0..n)
+                    .map(|i| Interp::rest(radius_for(i, selected)))
+                    .collect();
             }
         }
         self.selected = Some(selected);
-        self.turn.advance(dt);
-        self.radii.iter_mut().for_each(|r| r.advance(dt));
+        self.turn.update(dt);
+        self.radii.iter_mut().for_each(|r| r.update(dt));
     }
 
     pub(super) fn reset(&mut self) {

@@ -47,7 +47,7 @@ pub const TRANSPARENT: u32 = 0x04;
 
 /// The WORLD alpha-test threshold as an 8-bit disc alpha: the first alpha
 /// `fs_mask` keeps. It is the PS2's own test in disc terms — the derivation
-/// is on `MASK_CUTOFF` in `render/src/shader.wgsl`. Skinned draws are never
+/// is on `MASK_CUTOFF` in `render/src/shader_base.wgsl`. Skinned draws are never
 /// alpha-tested (the disc tests no side model, `crate::soldier::segment_blends`),
 /// so this constant does not describe them.
 pub const ALPHA_TEST: u8 = 193;
@@ -153,12 +153,17 @@ mod tests {
     /// longer runs — so pin all three to each other here, for every alpha.
     #[test]
     fn alpha_test_threshold_matches_the_shader() {
-        const SHADER: &str = include_str!("../../render/src/shader.wgsl");
+        // Same files as render::WORLD_WGSL; bake does not depend on render.
+        const SHADER: &str = concat!(
+            include_str!("../../render/src/shader_base.wgsl"),
+            include_str!("../../render/src/shader_lighting.wgsl"),
+            include_str!("../../render/src/shader_spec_skin.wgsl")
+        );
         let cutoff: f32 = SHADER
             .lines()
             .find_map(|l| l.trim().strip_prefix("const MASK_CUTOFF: f32 = "))
             .and_then(|v| v.strip_suffix(';'))
-            .expect("shader.wgsl declares `const MASK_CUTOFF: f32 = <x>;`")
+            .expect("the world shader declares `const MASK_CUTOFF: f32 = <x>;`")
             .parse()
             .expect("MASK_CUTOFF is a float literal");
         assert!(

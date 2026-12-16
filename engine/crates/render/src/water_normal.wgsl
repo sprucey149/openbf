@@ -1,5 +1,5 @@
 // PC Battlefront II normal-mapped water composite (`water_reflect.rs`, appended
-// after `shader.wgsl`), modeled after `core.lvl`'s `water_shader.xml` and PC
+// after the world shader), modeled after `core.lvl`'s `water_shader.xml` and PC
 // `BattlefrontII.exe` (`0x6fee10`–`0x6ff82a`):
 // - Underwater pass: multiplies the unperturbed opaque scene (`t_water_scene`)
 //   by `RefractionColor` (`in.color`) in display units.

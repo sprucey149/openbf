@@ -210,7 +210,7 @@ pub fn decode(d: f32) -> f32 {
 }
 
 /// The CPU twin of the world shader's light sum (`shade_unfogged` /
-/// `vertex_lighting` in `shader.wgsl`; PC D3D9 `normal_shader.xml` and PS2 GS
+/// `vertex_lighting` in `shader_lighting.wgsl`; PC D3D9 `normal_shader.xml` and PS2 GS
 /// `MODULATE`). Both PC Direct3D 9 and the PS2 VU1+GS sum lights in display
 /// (sRGB) units and multiply `texel_display * lighting_display` in display
 /// units, clamped at white.

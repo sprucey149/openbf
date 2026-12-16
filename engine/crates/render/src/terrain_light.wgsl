@@ -1,5 +1,5 @@
 // ── BF2's terrain light pass (`terrain_light.rs`, card FXBL) ────────────────
-// Appended after `shader.wgsl`. `analysis/re-bolt.md` §5.3 [O]: per patch,
+// Appended after the world shader (`world_wgsl.rs`). `analysis/re-bolt.md` §5.3 [O]: per patch,
 // each of its lights adds com_sfx_omniproj projected straight down from 5 m
 // above the light, × the light's colour × f (already folded in by the
 // caller), at vertex alpha 0x20 — Cs·As = T·c·f/4 — added in the GS's gamma

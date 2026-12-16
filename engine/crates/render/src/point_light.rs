@@ -2,7 +2,7 @@
 //! §5–§7, [O]): the frame's light list ([`Renderer::set_point_lights`]), the
 //! per-view filing, and the per-draw gather that picks each lit draw's ≤ 4
 //! lights ([`gather`]). The term itself is the vertex shader's
-//! (`point_sum` in `shader.wgsl`).
+//! (`point_sum` in `shader_base.wgsl`).
 //!
 //! - **Filing** (B2 `FUN_00597918`): a light is in the view's list when its
 //!   range + 10 m sphere meets the frustum. The port keeps at most

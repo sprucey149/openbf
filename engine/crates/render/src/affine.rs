@@ -1,5 +1,5 @@
 //! The PS2's vertex-colour blend (card BPRL, `analysis/re-vertex-colour-interp.md`
-//! §3-§5 `[O]`), CPU side: the constants `shader.wgsl`'s `affine_w` reads and
+//! §3-§5 `[O]`), CPU side: the constants `shader_base.wgsl`'s `affine_w` reads and
 //! its twin, with the referee test.
 //!
 //! The GS blends a triangle's vertex colour linearly in SCREEN space and the
@@ -146,7 +146,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_the_same_constants() {
-        let wgsl = include_str!("shader.wgsl");
+        let wgsl = crate::world_wgsl::WORLD_WGSL;
         assert!(wgsl.contains(&format!("const AFFINE_BIT: u32 = {AFFINE_BIT:#x}u;")));
         assert!(wgsl.contains(&format!("const AFFINE_NEAR: f32 = {NEAR};")));
         assert!(wgsl.contains("const AFFINE_COLOUR: bool = true;"));

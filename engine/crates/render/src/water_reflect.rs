@@ -77,11 +77,7 @@ impl WaterReflectState {
             wgpu::ShaderModuleDescriptor {
                 label: Some("water normal shader"),
                 source: wgpu::ShaderSource::Wgsl(
-                    concat!(
-                        include_str!("shader.wgsl"),
-                        include_str!("water_normal.wgsl")
-                    )
-                    .into(),
+                    crate::world_wgsl::world_wgsl!("water_normal.wgsl").into(),
                 ),
             },
         );

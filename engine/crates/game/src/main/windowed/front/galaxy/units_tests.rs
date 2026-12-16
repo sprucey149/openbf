@@ -39,22 +39,28 @@ fn the_ring_holds_the_ps2_places() {
     assert!(near(p[0].pos.x, 0.0) && near(p[0].yaw, 0.0));
 }
 
-/// The turn eases over 0.3 s, the radii over 0.5 s; a new list starts settled.
+/// The turn eases over 0.3 s, the radii over 0.5 s, on the shell's
+/// smoothstep one frame behind; a new list starts settled.
 #[test]
 fn a_new_selection_eases_and_a_new_screen_does_not() {
     let mut c = settled(8, 0);
-    c.step(8, 1, 0.15);
     let front = |c: &Carousel, i: usize| *c.places().iter().find(|p| p.index == i).unwrap();
-    // Half way: the turn is at 0.25, radius 1 at 2.6 and radius 0 at 2.7.
+    let radius = |p: UnitPlace| (p.pos.x.powi(2) + (p.pos.z + 5.6).powi(2)).sqrt();
+    // The first frame still shows the start.
+    c.step(8, 1, 0.15);
+    assert!(near(front(&c, 1).yaw, 0.5));
+    assert!(near(radius(front(&c, 1)), 2.0));
+    // Half the turn's time gone: smoothstep at 0.5 puts it half way.
+    c.step(8, 1, 0.15);
     let one = front(&c, 1);
     assert!(near(one.yaw, 0.25), "{one:?}");
-    let r1 = (one.pos.x.powi(2) + (one.pos.z + 5.6).powi(2)).sqrt();
-    assert!(near(r1, 2.3), "{r1}");
-    c.step(8, 1, 0.15);
+    // 0.35 s of 0.5 left: s = 0.784, so 2.216; radius 0 eases back alike.
+    assert!(near(radius(one), 2.216), "{one:?}");
+    assert!(near(radius(front(&c, 0)), 2.784));
+    c.step(8, 1, 0.25);
     assert!(near(front(&c, 1).yaw, 0.0));
-    c.step(8, 1, 0.2);
-    let one = front(&c, 1);
-    assert!(near(one.pos.z, -2.6), "{one:?}");
+    c.step(8, 1, 0.0);
+    assert!(near(front(&c, 1).pos.z, -2.6));
     // A screen that comes back starts where it is.
     c.reset();
     c.step(8, 5, 0.0);

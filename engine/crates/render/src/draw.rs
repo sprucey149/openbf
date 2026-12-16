@@ -307,7 +307,7 @@ impl DrawOrder {
     }
 }
 
-/// The shader's `far_cull` distance test (`shader.wgsl`), for the tests: is
+/// The shader's `far_cull` distance test (`shader_base.wgsl`), for the tests: is
 /// a fragment `dist` metres from the eye, at a pixel whose dither value is
 /// `u` (0..1), kept by these bands?
 pub fn fragment_kept(cull: [f32; 2], cull_near: [f32; 2], dist: f32, u: f32) -> bool {

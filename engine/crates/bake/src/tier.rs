@@ -420,7 +420,7 @@ impl Resolved {
 
     /// BF2 PC stores `DTLX` terrain-detail maps (`hoth_detail`, etc.) as RGB
     /// luminance with `alpha = 255` everywhere, while PS2 stores the signal in
-    /// alpha (`shader.wgsl` reads `.a * 2.0`). Promote RGB average into alpha
+    /// alpha (`shader_base.wgsl` reads `.a * 2.0`). Promote RGB average into alpha
     /// when every mip texel is opaque; leave PS2 alpha-channel detail maps as-is.
     pub fn promote_rgb_to_alpha_if_opaque(&mut self) {
         let opaque = self

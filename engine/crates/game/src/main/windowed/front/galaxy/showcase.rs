@@ -10,6 +10,7 @@ use galactic::GcState;
 use glam::{Mat4, Vec3};
 use render::{DrawCmd, PointLight, Renderer};
 
+use super::card_ease::CardEase;
 use super::GalaxyView;
 
 /// The 3D foreground a GC screen shows over the galaxy scene.
@@ -190,29 +191,35 @@ pub(super) fn shell_place(anchor: [f32; 2], elem: Vec3, depth: f32, t: Vec3) -> 
     depth * parent + Vec3::new(kx * t.x, ky * t.y, t.z)
 }
 
-/// The Bonus arc's visible cards, nearest first. [ours] They jump to
-/// their places. replace: the PS2's eases (radius over 0.6 s, the arc's turn).
+/// The Bonus arc at rest with `selected` out front, nearest first.
+#[cfg(test)]
 pub(super) fn bonus_arc(n: usize, selected: usize) -> Vec<CardPlace> {
-    let mut out: Vec<CardPlace> = (0..n)
+    bonus_arc_eased(&CardEase::settled(n, selected))
+}
+
+/// The Bonus arc's visible cards as `ease` has them now, nearest first
+/// (purchase_tech f8): card i at angle ARC_STEP i - offset.
+pub(super) fn bonus_arc_eased(ease: &CardEase) -> Vec<CardPlace> {
+    let mut out: Vec<CardPlace> = (0..ease.len())
         .filter_map(|i| {
-            let a = ARC_STEP * (i as f32 - selected as f32);
+            let a = ARC_STEP * i as f32 - ease.offset();
             let c = a.cos();
             if c <= 0.0 {
+                // [ours] Not drawn. f8 draws them at alpha 0.125 behind
+                // the arc. replace: draw them so.
                 return None;
             }
-            let r = if i == selected {
-                ARC_RADIUS_SELECTED
-            } else {
-                ARC_RADIUS
-            };
+            let r = ease.radius(i);
             let t = Vec3::new(r * a.sin(), ARC_Y, ARC_Z + r * c);
             Some(CardPlace {
                 index: i,
                 pos: shell_place(ARC_ANCHOR, Vec3::ZERO, ARC_DEPTH, t),
-                // [ours] Faces out from the arc's centre.
-                // trace: the ifs_purchase_tech_rotate quaternion (f8 pc 46-76).
+                // purchase_tech f8 pc 43-76: the card turns by a + spin
+                // about the up axis, the spin from ifs_purchase_tech_rotate
+                // (0 unlocked, -pi locked, 0.5 s when bought). Every GC
+                // card is unlocked (accept reads Buy, f6 pc 144), so 0.
                 yaw: a,
-                // purchase_tech f8: alpha 0.825 c^2 + 0.125.
+                // purchase_tech f8 pc 28-36: alpha 0.825 c^2 + 0.125.
                 shade: 0.825 * c * c + 0.125,
             })
         })
@@ -362,10 +369,37 @@ impl GalaxyView {
         }
     }
 
-    /// Show `showcase`, loading any soldier it stands into `r`.
+    /// Show `showcase`, loading any soldier it stands into `r`. The Bonus
+    /// arc rests when the screen opens or its cards change, and eases to a
+    /// new selection.
     pub(in super::super) fn set_showcase(&mut self, showcase: GalaxyShowcase, r: &mut Renderer) {
+        if let GalaxyShowcase::PurchaseCards {
+            cards, selected, ..
+        } = &showcase
+        {
+            let open = matches!(self.showcase, GalaxyShowcase::PurchaseCards { .. });
+            self.card_ease.show(open, cards.len(), *selected);
+        }
         self.showcase = showcase;
         self.load_unit_models(r);
+    }
+
+    /// One frame of the Bonus arc's motion.
+    pub(super) fn advance_showcase(&mut self, dt: f32) {
+        if matches!(self.showcase, GalaxyShowcase::PurchaseCards { .. }) {
+            self.card_ease.update(dt);
+        }
+    }
+
+    /// Put the Bonus arc at rest on its selection.
+    #[cfg(test)]
+    pub(in super::super) fn settle_showcase(&mut self) {
+        if let GalaxyShowcase::PurchaseCards {
+            cards, selected, ..
+        } = &self.showcase
+        {
+            self.card_ease = CardEase::settled(cards.len(), *selected);
+        }
     }
 
     /// The pointer's boxes for the cards `gc` shows, nearest first, in the
@@ -377,9 +411,12 @@ impl GalaxyView {
         viewport: [f32; 2],
     ) -> Vec<ui::shell_ps2::galactic::GcProjectedCard> {
         let places = match Self::showcase_for_ui(gc, state) {
+            GalaxyShowcase::PurchaseCards { cards, .. } if self.card_ease.len() == cards.len() => {
+                bonus_arc_eased(&self.card_ease)
+            }
             GalaxyShowcase::PurchaseCards {
                 cards, selected, ..
-            } => bonus_arc(cards.len(), selected),
+            } => bonus_arc_eased(&CardEase::settled(cards.len(), selected)),
             GalaxyShowcase::BattleCardPick { cards, selected } => {
                 card_pick_row(cards.len(), selected)
             }
@@ -426,13 +463,11 @@ impl GalaxyView {
             }
         };
         match &self.showcase {
-            GalaxyShowcase::PurchaseCards {
-                cards,
-                selected,
-                held,
-            } => {
-                for p in bonus_arc(cards.len(), *selected) {
-                    card(draws, &cards[p.index], &p);
+            GalaxyShowcase::PurchaseCards { cards, held, .. } => {
+                for p in bonus_arc_eased(&self.card_ease) {
+                    if let Some(key) = cards.get(p.index) {
+                        card(draws, key, &p);
+                    }
                 }
                 for (slot, mesh) in held.iter().enumerate() {
                     let p = CardPlace {

@@ -80,6 +80,7 @@ impl Shots {
                     GalaxyView::showcase_for_ui(&menus.galactic, state),
                     &mut self.r,
                 );
+                self.galaxy.settle_showcase();
                 self.galaxy.set_viewport(size);
                 self.galaxy.snap_camera(state);
                 let mut frame = self.galaxy.advance_and_build(state, 1.0 / 60.0);
@@ -104,6 +105,53 @@ impl Shots {
             .update_shell_galactic(menus, movie, &anims, self.size);
         self.paint_with(&cam, &draws, &skinned);
         save(&self.out, name, &self.r);
+    }
+
+    /// The Bonus arc easing from the selection it shows (settled) to
+    /// `selected`: one capture every `every` frames of 1/60 s for `frames`.
+    fn gc_card_ease(
+        &mut self,
+        prefix: &str,
+        menus: &mut ShellMenus,
+        session: &GcSession,
+        selected: usize,
+        frames: usize,
+        every: usize,
+    ) {
+        let Some(state) = session.shown_state() else {
+            return;
+        };
+        let dt = 1.0 / 60.0;
+        let mut anims = GcAnimations::default();
+        anims.advance(&menus.galactic, 2.0);
+        menus.on_page = 5.0;
+        let size = self.size.map(|v| v as f32);
+        self.galaxy.set_showcase(
+            GalaxyView::showcase_for_ui(&menus.galactic, state),
+            &mut self.r,
+        );
+        self.galaxy.settle_showcase();
+        menus.galactic.cursor = selected;
+        self.galaxy.set_showcase(
+            GalaxyView::showcase_for_ui(&menus.galactic, state),
+            &mut self.r,
+        );
+        self.galaxy.snap_camera(state);
+        for k in 0..=frames {
+            (self.r.time, self.r.water_time) =
+                render::advance_clocks(self.r.time, self.r.water_time, dt);
+            let frame = self.galaxy.advance_and_build(state, dt);
+            if k % every != 0 && k != frames {
+                continue;
+            }
+            self.r.set_point_lights(frame.lights);
+            self.r.set_particles(frame.particles);
+            menus.galactic.overlay = self.galaxy.build_ui_overlay(state, &menus.galactic, size);
+            self.view
+                .update_shell_galactic(menus, false, &anims, self.size);
+            self.paint(&frame.camera, &frame.draws);
+            save(&self.out, &format!("{prefix}_{k:02}"), &self.r);
+        }
     }
 
     fn movie_frame(&mut self, menus: &ShellMenus) -> bool {
@@ -356,6 +404,17 @@ fn gc_shared_renderer_shots() {
         m.galactic.cursor = i;
         s.gc(&format!("15e_gc_card_{i}_{id}"), &mut m, &session);
     }
+    // The arc easing from card 0 to card 1 (0.6 s), then at rest: its last
+    // frame matches 15e_gc_card_1.
+    m.galactic.cursor = 0;
+    s.gc_card_ease(
+        "15f_gc_card_ease",
+        &mut m,
+        &session,
+        1.min(ids.len().saturating_sub(1)),
+        48,
+        6,
+    );
     m.galactic.purchase_tab = ui::shell_ps2::galactic::GcPurchaseTab::Fleet;
     m.galactic.cursor = 0;
     s.gc("15c_gc_purchase_fleet", &mut m, &session);

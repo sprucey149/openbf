@@ -59,11 +59,7 @@ impl ParticleBlur {
             wgpu::ShaderModuleDescriptor {
                 label: Some("particle blur"),
                 source: wgpu::ShaderSource::Wgsl(
-                    concat!(
-                        include_str!("shader.wgsl"),
-                        include_str!("particle_blur.wgsl")
-                    )
-                    .into(),
+                    crate::world_wgsl::world_wgsl!("particle_blur.wgsl").into(),
                 ),
             },
         );

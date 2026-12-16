@@ -105,6 +105,7 @@ mod reticle;
 mod visor;
 mod water_reflect;
 mod world_scale;
+mod world_wgsl;
 
 pub use bc::BcFormat;
 pub use bloom::Bloom;
@@ -149,6 +150,7 @@ pub use texture::{BumpDesc, DetailDesc, EnvDesc, SamplerMode, TextureDesc, Textu
 pub use reticle::{ReticlePass, WorldReticle};
 pub use underwater::UnderwaterTint;
 pub use visor::{Visor, VisorEye, VisorPass};
+pub use world_wgsl::WORLD_WGSL;
 
 use mesh::GpuMesh;
 use std::sync::Arc;
@@ -180,7 +182,7 @@ pub enum RenderError {
 /// dynamic-offset alignment).
 const PALETTE_STRIDE: usize = MAX_JOINTS * 64;
 
-/// GPU-side globals, layout mirrored in shader.wgsl `Globals` (368 bytes —
+/// GPU-side globals, layout mirrored in shader_base.wgsl `Globals` (368 bytes —
 /// `globals_matches_the_wgsl_uniform_size` pins it).
 /// Pattern from an earlier wgpu project's `CameraUniform` (camera_m.rs): repr(C) + explicit pads.
 #[repr(C)]

@@ -121,7 +121,7 @@ impl Renderer {
     /// Install the +Y face of the PC core's `specularcubemap` (`bake
     /// pc-spec-cube`: 128×128 RGBA8), or remove it with `None`. Uploaded
     /// LINEAR, one level, and sampled with the table's sampler at a
-    /// coordinate inside the face (`pc_bump_spec` in `shader.wgsl`).
+    /// coordinate inside the face (`pc_bump_spec` in `shader_spec_skin.wgsl`).
     ///
     /// OURS: bilinear without mips; the PC binds it on stage 3 of
     /// `0x702449` under sampler states not read.

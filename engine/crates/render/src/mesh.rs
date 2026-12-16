@@ -523,8 +523,8 @@ mod tests {
     fn the_shader_palette_holds_max_joints() {
         let decl = format!("array<mat4x4<f32>, {MAX_JOINTS}>");
         assert!(
-            include_str!("shader.wgsl").contains(&decl),
-            "shader.wgsl's palette is not `{decl}`"
+            crate::world_wgsl::WORLD_WGSL.contains(&decl),
+            "shader_base.wgsl's palette is not `{decl}`"
         );
     }
 }

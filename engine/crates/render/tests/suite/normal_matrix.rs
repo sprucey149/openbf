@@ -1,4 +1,4 @@
-//! Headless GPU referee for non-uniform normal transforms in shader.wgsl
+//! Headless GPU referee for non-uniform normal transforms in shader_base.wgsl
 //! (vs_main / mesh_vertex and vs_skinned). Ignored by default because it needs
 //! a GPU adapter; run through scripts/gpu_tests.sh.
 
