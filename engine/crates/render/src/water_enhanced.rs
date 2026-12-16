@@ -9,9 +9,14 @@
 //!   specular colour the same way.
 //! - A soft shoreline: the surface's alpha rises over the first [`SHORE_M`]
 //!   metres of water depth under it.
-//! - Depth absorption: what is seen through the water fades toward the
-//!   map's water fog colour over the path through it ([`ABSORB_M`]). A map
-//!   without fog has no such colour and absorbs nothing.
+//! - Depth absorption: what is seen through the water fades over the path
+//!   through it ([`ABSORB_M`]) toward the map's own water fog colour where
+//!   it authors one (`Lighting::water_fog`), else toward the water's own
+//!   colour: the flat water grows opaque, and the PC reflection path, which
+//!   has no colour of its own, absorbs nothing. Never toward the world's
+//!   distance fog: that colour is authored for a kilometre away, and BF1
+//!   Kashyyyk 2's is pure red (255, 0, 0 from 1000 m), which turned its
+//!   whole sea red. A map with no fog at all absorbs nothing, as before.
 //!
 //! The water depth comes from the scene depth, copied into an R32Float
 //! target by one full-screen pass just before the first water run (the
@@ -72,16 +77,21 @@ fn schlick(f0: f32, cos_v: f32) -> f32 {
 struct Params {
     depth: [f32; 4],
     fresnel: [f32; 4],
+    /// rgb: the water fog colour to absorb toward; w: 1 with one, 0 without.
+    absorb: [f32; 4],
 }
 
 /// The params for a view; `absorb` false for a layer drawn over the water
-/// (the foam), which must not absorb the scene a second time.
-fn params(view_proj: Mat4, absorb: bool) -> Params {
+/// (the foam), which must not absorb the scene a second time. `water_fog`
+/// is the map's own water fog colour, if it authors one.
+fn params(view_proj: Mat4, absorb: bool, water_fog: Option<[f32; 3]>) -> Params {
     let [k, b] = crate::energy_dome::depth_to_w(view_proj);
-    let absorb = if absorb { 1.0 / ABSORB_M } else { 0.0 };
+    let rate = if absorb { 1.0 / ABSORB_M } else { 0.0 };
+    let [r, g, bl] = water_fog.unwrap_or([0.0; 3]);
     Params {
-        depth: [k, b, 1.0 / SHORE_M, absorb],
+        depth: [k, b, 1.0 / SHORE_M, rate],
         fresnel: [F0, 0.0, 0.0, 0.0],
+        absorb: [r, g, bl, f32::from(u8::from(water_fog.is_some()))],
     }
 }
 
@@ -480,9 +490,13 @@ impl Renderer {
             both.map(|n| state.flat_pipe(&self.device, key.with_samples(n), display, culls))
         });
         let normal = reflect.map(|_| both.map(|n| state.normal_pipe(&self.device, n, surface)));
+        // The water fog as the frame's globals take it (a lightning flash's
+        // lighting when one is on), but never the world fog in its place.
+        let lighting = self.lightning.map_or(self.lighting, |(l, _)| l);
+        let water_fog = lighting.water_fog.map(|f| f.color);
         for (buf, absorb) in state.params.iter().zip([true, false]) {
-            self.queue
-                .write_buffer(buf, 0, bytemuck::bytes_of(&params(view_proj, absorb)));
+            let p = params(view_proj, absorb, water_fog);
+            self.queue.write_buffer(buf, 0, bytemuck::bytes_of(&p));
         }
         let t = state.target(&self.device, size);
         let (depth, flat_group) = (t.view.clone(), t.flat.clone());

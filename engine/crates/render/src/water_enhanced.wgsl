@@ -5,8 +5,10 @@
 // (water colours, specular, Fresnel band, fog); this adds:
 // - Schlick Fresnel from the view angle in place of the authored curve's shape;
 // - a soft shoreline: alpha rises over the first metres of water depth;
-// - depth absorption: what is seen through the water fades toward the
-//   water's fog colour with the path length through it.
+// - depth absorption: what is seen through the water fades with the path
+//   length through it toward the map's own water fog colour, or without
+//   one toward the water's own colour (never the world's distance fog); a
+//   map with no fog at all absorbs nothing.
 // Both read the scene depth copied just before the water draws.
 
 struct WaterHi {
@@ -15,6 +17,8 @@ struct WaterHi {
     depth: vec4<f32>,
     // x = the base reflectance at normal incidence.
     fresnel: vec4<f32>,
+    // rgb = the map's own water fog colour; w = 1 when it authors one.
+    absorb: vec4<f32>,
 };
 
 // The flat-water pipeline (world layout plus group 2); the palette at group
@@ -49,6 +53,7 @@ fn hi_behind(p: WaterHi, scene_d: f32, in: VsOut) -> vec2<f32> {
     let r = max(hi_w(p, scene_d) / hi_w(p, in.clip_pos.z) - 1.0, 0.0);
     let below = to_eye.y * r;
     let path = length(to_eye) * r;
+    // The world fog only switches absorption on; it never picks its colour.
     let absorb = select(0.0, p.depth.w, globals.water_fog_on > 0.5);
     return vec2<f32>(clamp(below * p.depth.z, 0.0, 1.0), exp(-path * absorb));
 }
@@ -95,12 +100,15 @@ fn water_color_hi(in: VsOut) -> vec4<f32> {
         alpha = min(texel.a * tint.a, 1.0);
     }
     // Absorption as one layer: the scene behind keeps behind.y of its light
-    // and the rest becomes the fog colour, under the surface's own alpha.
+    // and the rest becomes the water fog colour, or without one the water's
+    // own (its alpha alone rises), under the surface's own alpha.
     let absorbed = 1.0 - behind.y * (1.0 - alpha);
     if absorbed > alpha && absorbed > 0.0 {
-        let display = (linear_to_srgb(rgb) * alpha
-            + linear_to_srgb(globals.water_fog_color) * (absorbed - alpha)) / absorbed;
-        rgb = srgb_to_linear(display);
+        if p.absorb.w > 0.5 {
+            let display = (linear_to_srgb(rgb) * alpha
+                + linear_to_srgb(p.absorb.rgb) * (absorbed - alpha)) / absorbed;
+            rgb = srgb_to_linear(display);
+        }
         alpha = absorbed;
     }
     // Each path's own fog, as Classic draws it.
@@ -149,8 +157,10 @@ fn water_normal_color_hi(in: VsOut) -> vec4<f32> {
     let screen_uv = clamp(in.clip_pos.xy / dims, vec2<f32>(0.0), vec2<f32>(1.0));
 
     let scene_g = water_rt_display(textureSample(t_water_scene, s_water_rt, screen_uv).rgb);
-    let fog_g = linear_to_srgb(globals.water_fog_color);
-    let refracted_g = mix(fog_g, scene_g * in.color.rgb, behind.y);
+    // No colour of its own here: without a water fog it absorbs nothing.
+    let fog_g = linear_to_srgb(p.absorb.rgb);
+    let kept = select(1.0, behind.y, p.absorb.w > 0.5);
+    let refracted_g = mix(fog_g, scene_g * in.color.rgb, kept);
 
     let w_xz = vec2<f32>(globals.view_proj[0].w, globals.view_proj[2].w);
     let w_len = length(w_xz);

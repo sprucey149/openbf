@@ -280,6 +280,41 @@ fn enhanced_water_absorbs_toward_its_fog_colour_with_depth() {
     );
 }
 
+/// A map whose only fog is the world's distance fog, with no water fog of
+/// its own (every BF1 map): Enhanced absorbs toward the water's own colour,
+/// never the fog's. BF1 Kashyyyk 2 authors a red far fog (255, 0, 0 from
+/// 1000 m, checked against the original game) that turned its sea red.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn enhanced_water_never_absorbs_toward_the_world_fog() {
+    let mut s = Scene::new();
+    s.r.lighting.fog = Some(Fog {
+        color: [1.0, 0.0, 0.0],
+        near: 1000.0,
+        far: 2000.0,
+    });
+    s.r.set_look(&look(Water::Enhanced, 1));
+    if s.r.current_look().water != Water::Enhanced {
+        eprintln!("SKIPPED: this adapter draws Classic water");
+        return;
+    }
+    let classic = s.frame(&look(Water::Classic, 1), true);
+    let enhanced = s.frame(&look(Water::Enhanced, 1), true);
+    let deep = row_at(4.0..6.0);
+    let cast = |f: &[u8]| -blue(f, deep.0);
+    let (c, e) = (cast(&classic), cast(&enhanced));
+    let (lc, le) = (red(&classic, deep.0), red(&enhanced, deep.0));
+    eprintln!(
+        "world fog only: deep row {} ({:.2} m) red - blue classic {c} enhanced {e}; \
+         linear red classic {lc:.1} enhanced {le:.1}",
+        deep.0, deep.1
+    );
+    assert!(c.abs() < 4.0, "Classic shows no fog colour ({c})");
+    assert!(e.abs() < 4.0, "Enhanced takes no fog colour ({e})");
+    // The water (0.9 grey) still hides the dark ground more with depth.
+    assert!(le > lc + 10.0, "deep water turns toward its own colour");
+}
+
 /// The PC reflection's target: half the view at Classic, the view's size at
 /// Enhanced.
 #[test]
@@ -360,6 +395,34 @@ fn enhanced_pc_reflection_water_absorbs_with_depth() {
         "Enhanced turns deep water toward the fog colour ({e})"
     );
     assert!(es < e, "absorption grows with depth");
+}
+
+/// The PC reflection path with only the world's distance fog: it has no
+/// colour of its own, so it absorbs nothing and never turns toward the fog.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn enhanced_pc_reflection_water_never_absorbs_toward_the_world_fog() {
+    let mut s = Scene::with([0.1, 0.1, 0.1, 1.0], [0.9, 0.9, 0.9, 1.0], true);
+    s.r.lighting.fog = Some(Fog {
+        color: [1.0, 0.0, 0.0],
+        near: 1000.0,
+        far: 2000.0,
+    });
+    s.r.set_look(&look(Water::Enhanced, 1));
+    if s.r.current_look().water != Water::Enhanced {
+        eprintln!("SKIPPED: this adapter draws Classic water");
+        return;
+    }
+    let classic = s.frame(&look(Water::Classic, 1), true);
+    let enhanced = s.frame(&look(Water::Enhanced, 1), true);
+    let deep = row_at(4.0..6.0);
+    let (c, e) = (-blue(&classic, deep.0), -blue(&enhanced, deep.0));
+    eprintln!(
+        "pc path, world fog only: deep row {} ({:.2} m) red - blue classic {c} enhanced {e}",
+        deep.0, deep.1
+    );
+    assert!(c.abs() < 4.0, "Classic shows no fog colour ({c})");
+    assert!(e.abs() < 4.0, "Enhanced takes no fog colour ({e})");
 }
 
 /// The ocean's foam is a second draw of the same surface. Named with
