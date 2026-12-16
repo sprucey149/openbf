@@ -116,6 +116,8 @@ pub(in super::super) struct GcSession {
     pub save_id: Option<String>,
     pub last_result: Option<BattleResult>,
     pub selected_fleet_body: Option<String>,
+    /// The turn and side the fleet was picked up in (`gc_pick.rs`).
+    fleet_pick: Option<(u32, u8)>,
     pub splitscreen: bool,
     pub read_only_reason: Option<String>,
     /// Whether the victory cutscene for the current finished campaign has already been checked/queued.
@@ -1161,6 +1163,7 @@ impl GcSession {
             save_id: None,
             last_result: None,
             selected_fleet_body: None,
+            fleet_pick: None,
             splitscreen,
             read_only_reason: None,
             victory_movie_queued: false,
@@ -1369,11 +1372,16 @@ impl GcSession {
         ui.turn = state.turn;
         ui.victory_goal = victory_goal_label(state.setup.victory);
         ui.fleet_count = state.fleet_count(active) as usize;
-        ui.selected_fleet_body = self.selected_fleet_body.clone();
+        ui.selected_fleet_body = self.picked_fleet().map(str::to_owned);
         ui.fleet_cost = fleet_cost(state, active);
         ui.held_cards = state.sides[active as usize].cards.clone();
 
-        let legal_moves = move_actions(state);
+        // With a fleet picked, only its own moves count: the Move prompt and
+        // the ghost show where that fleet can go.
+        let mut legal_moves = move_actions(state);
+        if let Some(p) = self.picked_fleet() {
+            legal_moves.retain(|m| !matches!(m, GcAction::Move { from, .. } if from != p));
+        }
 
         let texts = planet_text::texts(&self.assets_dir, &self.active_mod_ids);
         let mut bodies = Vec::with_capacity(state.galaxy.bodies.len());
@@ -1951,7 +1959,7 @@ impl GcSession {
                     ui.selected_body = idx;
                 }
                 if let Some(state) = &self.state {
-                    if state.has_fleet(&body_id, state.active_side) {
+                    if state.has_fleet(&body_id, state.active_side) && self.picked_fleet().is_none() {
                         self.selected_fleet_body = Some(body_id);
                     }
                 }
@@ -1996,6 +2004,7 @@ impl GcSession {
                 }
                 GcCommandResult::Stay
             }
+            GcUiCommand::PickFleet { body_id } => self.pick_fleet(body_id, ui),
             GcUiCommand::OpenPurchase => {
                 self.sync_ui(ui);
                 GcCommandResult::Stay
@@ -2083,6 +2092,7 @@ impl GcSession {
                     Ok(mut state) => {
                         self.last_result = None;
                         self.card_picked = [false, false];
+                        self.fleet_pick = None;
                         self.save_id = Some(save_id);
                         if let Some(mod_id) = missing_era_mod(&state, &self.active_mod_ids) {
                             let reason = format!("Needs mod {mod_id}");
@@ -2265,6 +2275,7 @@ impl GcSession {
                     Ok(_) => {
                         self.autosave(save_dir);
                         self.selected_fleet_body = Some(body);
+                        self.fleet_pick = None;
                         self.sync_ui(ui);
                     }
                     Err(e) => ui.status_message = Some(e),
@@ -2379,6 +2390,7 @@ impl GcSession {
         self.read_only_reason = None;
         self.victory_movie_queued = false;
         self.card_picked = [false, false];
+        self.fleet_pick = None;
         self.ensure_selected_fleet();
         // The LAN host saves once its sides are LAN's (`lan_confirm_sides`),
         // so its single-player autosave of the same scenario is never touched.
@@ -2927,6 +2939,10 @@ impl GcSession {
     fn find_fleet_source_for(&self, to_body: &str) -> Option<String> {
         let state = self.state.as_ref()?;
         let active = state.active_side;
+        // A picked fleet is the only one that moves; out of reach, no move.
+        if let Some(p) = self.picked_fleet() {
+            return state.galaxy.are_lane_linked(p, to_body).then(|| p.to_owned());
+        }
         if let Some(selected) = &self.selected_fleet_body {
             if state.has_fleet(selected, active) && state.galaxy.are_lane_linked(selected, to_body)
             {
@@ -3000,6 +3016,9 @@ mod scenarios;
 
 #[path = "gc_replay.rs"]
 mod replay;
+
+#[path = "gc_pick.rs"]
+mod pick;
 
 #[cfg(test)]
 #[path = "galactic_lan_tests.rs"]

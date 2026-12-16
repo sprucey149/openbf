@@ -184,6 +184,13 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
         m.step(key(|i| i.left = true), false, 0.1),
         Some(ShellCommand::Galactic(GcUiCommand::SelectBody("tat".into())))
     );
+    // Accept picks up the fleet here, then opens its own planet.
+    assert_eq!(
+        m.step(key(|i| i.confirm = true), false, 0.1),
+        Some(ShellCommand::Galactic(GcUiCommand::PickFleet {
+            body_id: Some("tat".into())
+        }))
+    );
     assert_eq!(
         m.step(key(|i| i.confirm = true), false, 0.1),
         Some(ShellCommand::Galactic(GcUiCommand::OpenBody("tat".into())))

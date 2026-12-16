@@ -259,6 +259,7 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
         info_box,
         left_prompts: [
             Some(GcPrompt {
+                alpha: 1.0,
                 sheet: Some(icons.sheet(Prompt::Back)),
                 label: back.to_owned(),
             }),
@@ -267,6 +268,7 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
         ],
         right_prompts: [
             Some(GcPrompt {
+                alpha: 1.0,
                 sheet: Some(icons.sheet(Prompt::Accept)),
                 label: accept.into(),
             }),
@@ -326,10 +328,12 @@ pub(crate) fn card_pick_chrome(gc: &GcUiState, icons: Icons) -> GcChrome {
         left_prompts: [None, None],
         right_prompts: [
             (can && !gc.card_pick_choices.is_empty()).then(|| GcPrompt {
+                alpha: 1.0,
                 sheet: Some(icons.sheet(Prompt::Accept)),
                 label: "Choose Bonus".into(),
             }),
             can.then(|| GcPrompt {
+                alpha: 1.0,
                 sheet: Some(icons.sheet(Prompt::Done)),
                 label: "Skip".into(),
             }),

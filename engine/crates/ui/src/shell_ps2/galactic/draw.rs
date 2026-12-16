@@ -201,9 +201,15 @@ impl Ctx<'_> {
         } else {
             (None, None)
         };
-        // Accept opens the planet; `[ours]` Back opens the menu (the PS2's
-        // is Start, its Back only drops a picked fleet). Misc ends the turn:
-        // the PS2's "Skip" (`ifs.freeform.skip`).
+        // Accept: Select, Build or Move, else hidden (`map_accept.rs`). Back
+        // drops a picked fleet ("Deselect"); else `[ours]` it opens the menu
+        // (the PS2 has Start for it). Misc ends the turn: the PS2's "Skip".
+        let accept = gc.map_accept();
+        let back = if gc.picked_fleet().is_some() {
+            "Deselect"
+        } else {
+            "Menu"
+        };
         let chrome = GcChrome {
             title: "Move".into(),
             left_tab,
@@ -213,18 +219,21 @@ impl Ctx<'_> {
             info_box: galaxy_info_box(gc),
             left_prompts: [
                 Some(GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(menu_sheet(icons)),
-                    label: "Menu".into(),
+                    label: back.into(),
                 }),
                 // Help, upper left (main.f40 pc 521-529).
                 super::help::help_prompt(gc, icons),
             ],
             right_prompts: [
-                gc.current_body().map(|_| GcPrompt {
+                accept.label().map(|label| GcPrompt {
+                    alpha: accept.alpha(),
                     sheet: Some(icons.sheet(Prompt::Accept)),
-                    label: "Select".into(),
+                    label: label.into(),
                 }),
                 gc.can_act.then(|| GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Done)),
                     label: "Skip".into(),
                 }),
@@ -253,6 +262,7 @@ impl Ctx<'_> {
             info_box,
             left_prompts: [
                 Some(GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(menu_sheet(icons)),
                     label: back.to_owned(),
                 }),
@@ -261,6 +271,7 @@ impl Ctx<'_> {
             ],
             right_prompts: [
                 Some(GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Accept)),
                     label: select.to_owned(),
                 }),
@@ -359,6 +370,7 @@ impl Ctx<'_> {
             info_box: None,
             left_prompts: [
                 (!gc.lan_guest).then(|| GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Back)),
                     label: back.to_owned(),
                 }),
@@ -366,10 +378,12 @@ impl Ctx<'_> {
             ],
             right_prompts: [
                 (!gc.lan_guest).then(|| GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Accept)),
                     label: "Select".into(),
                 }),
                 Some(GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::DPadLr)),
                     label: "Change".into(),
                 }),
@@ -403,6 +417,7 @@ impl Ctx<'_> {
             left_prompts: [None, None],
             right_prompts: [
                 Some(GcPrompt {
+                    alpha: 1.0,
                     sheet: Some(icons.sheet(Prompt::Accept)),
                     label: "Done".into(),
                 }),

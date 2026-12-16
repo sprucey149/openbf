@@ -190,10 +190,12 @@ pub(crate) fn help_prompt(gc: &GcUiState, icons: Icons) -> Option<GcPrompt> {
     let label = &gc.help_pages.label;
     Some(match icons.set {
         IconSet::KeyboardMouse => GcPrompt {
+            alpha: 1.0,
             sheet: None,
             label: format!("{KB_KEY} {label}"),
         },
         set => GcPrompt {
+            alpha: 1.0,
             sheet: Some(pad_sheet(set, PadButton::Select)),
             label: label.clone(),
         },

@@ -292,6 +292,8 @@ pub enum GcUiCommand {
     CycleFleet {
         delta: i8,
     },
+    /// Pick up the own fleet at a body on the map, or drop it (`None`).
+    PickFleet { body_id: Option<String> },
     MoveFleet {
         to_body: String,
         land_site: Option<String>,
@@ -1034,6 +1036,12 @@ fn step_galaxy_overview(
     start: bool,
     extra: GcExtraInput,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
+    // Back drops a picked fleet ("Deselect"); else `[ours]` it opens the menu.
+    if input.back && !start {
+        if let Some(r) = map_accept::map_back(gc) {
+            return r;
+        }
+    }
     if start || input.back {
         gc.return_screen = GcScreen::GalaxyOverview;
         gc.set_screen(GcScreen::GcPause);
@@ -1129,32 +1137,8 @@ fn step_galaxy_overview(
         );
     }
     if input.confirm {
-        if let Some(body) = gc.current_body() {
-            let id = body.id.clone();
-            // A star has no sites, so nothing to pick on a planet screen:
-            // Select on the map (or a second click) moves the fleet there.
-            if body.kind == "Star" {
-                if !(gc.can_act && body.can_move_here) {
-                    return (None, false, None);
-                }
-                return (
-                    Some(GcUiCommand::MoveFleet {
-                        to_body: id,
-                        land_site: None,
-                    }),
-                    false,
-                    Some(MenuSound::Accept),
-                );
-            }
-            gc.selected_site = 0;
-            gc.secondary_cursor = 0;
-            gc.screen = GcScreen::BodyView;
-            return (
-                Some(GcUiCommand::OpenBody(id)),
-                false,
-                Some(MenuSound::Accept),
-            );
-        }
+        // Select, Build or Move (`map_accept.rs`).
+        return map_accept::map_confirm(gc);
     }
     (None, false, None)
 }
@@ -1401,6 +1385,8 @@ mod help;
 pub use help::{gc_help_target_at, GcHelpOpen, GcHelpPages, GcHelpTopic};
 mod hit;
 mod labels;
+mod map_accept;
+pub use map_accept::MapAccept;
 mod saves;
 mod scenarios;
 mod shop;
@@ -1421,6 +1407,8 @@ use summary::{open_summary, step_turn_summary};
 
 #[cfg(test)]
 mod bodies_tests;
+#[cfg(test)]
+mod map_accept_tests;
 #[cfg(test)]
 mod help_tests;
 #[cfg(test)]

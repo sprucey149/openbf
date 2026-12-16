@@ -115,10 +115,17 @@ impl GcSession {
                     Vec::new()
                 }
             }
+            // A fleet picked up on the map, or put down (Back).
+            GcUiCommand::PickFleet { body_id: Some(b) } if state.has_fleet(b, side) => {
+                say("fleet_move")
+            }
+            GcUiCommand::PickFleet { body_id: None } if self.picked_fleet().is_some() => {
+                say("fleet_cancel_move")
+            }
             // Backing out of a body the chosen fleet could move to: the move is called off.
             GcUiCommand::CloseBody => {
                 let target = ui.current_body().is_some_and(|b| b.can_move_here);
-                if target && self.selected_fleet_body.is_some() {
+                if target && self.picked_fleet().is_some() {
                     say("fleet_cancel_move")
                 } else {
                     Vec::new()

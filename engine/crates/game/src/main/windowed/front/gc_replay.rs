@@ -209,12 +209,14 @@ impl GcSession {
         };
         let real = self.state.replace(r.shown);
         let real_fleet = std::mem::replace(&mut self.selected_fleet_body, r.fleet.clone());
+        let real_pick = self.pick_shown(r.fleet.is_some());
         self.sync_ui(ui);
         if let Some(i) = select.and_then(|id| ui.bodies.iter().position(|b| b.id == id)) {
             ui.selected_body = i;
         }
         r.shown = std::mem::replace(&mut self.state, real).expect("the shown state");
         self.selected_fleet_body = real_fleet;
+        self.fleet_pick = real_pick;
         self.replay = Some(r);
         ui.can_act = false;
         ui.waiting_for = None;

@@ -167,6 +167,7 @@ pub(super) fn summary_chrome(ctx: &Ctx<'_>, gc: &GcUiState, back: &str) -> GcChr
         }),
         left_prompts: [
             Some(GcPrompt {
+                alpha: 1.0,
                 sheet: Some(menu_sheet(icons)),
                 label: back.to_owned(),
             }),
@@ -174,6 +175,7 @@ pub(super) fn summary_chrome(ctx: &Ctx<'_>, gc: &GcUiState, back: &str) -> GcChr
         ],
         right_prompts: [
             gc.can_act.then(|| GcPrompt {
+                alpha: 1.0,
                 sheet: Some(icons.sheet(Prompt::Accept)),
                 label: t.end_turn.clone(),
             }),

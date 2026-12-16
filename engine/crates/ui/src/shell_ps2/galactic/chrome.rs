@@ -152,6 +152,8 @@ pub(crate) struct GcTab {
 pub(crate) struct GcPrompt {
     pub sheet: Option<&'static str>,
     pub label: String,
+    /// Icon and label alpha (half: an Accept that cannot be paid for).
+    pub alpha: f32,
 }
 
 /// Configuration for [`Ctx::gc_chrome`], shared across GC screens.
@@ -398,7 +400,7 @@ impl Ctx<'_> {
             Some(sheet) => {
                 let x0 = if right { edge_x - ICON[0] } else { edge_x };
                 let rect = [x0, icon_y, x0 + ICON[0], icon_y + ICON[1]];
-                self.sheet(s, rect, [0.0, 0.0, 1.0, 1.0], sheet, 1.0);
+                self.sheet(s, rect, [0.0, 0.0, 1.0, 1.0], sheet, prompt.alpha);
                 if right {
                     edge_x - ICON[0] - gap
                 } else {
@@ -408,6 +410,14 @@ impl Ctx<'_> {
             None => edge_x,
         };
         let align = if right { HAlign::Right } else { HAlign::Left };
-        self.text(s, &HELP, &prompt.label, (text_x, text_y), align, tint::HELP);
+        let (rgb, a) = tint::HELP;
+        self.text(
+            s,
+            &HELP,
+            &prompt.label,
+            (text_x, text_y),
+            align,
+            (rgb, a * prompt.alpha),
+        );
     }
 }

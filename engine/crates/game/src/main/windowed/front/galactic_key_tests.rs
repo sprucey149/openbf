@@ -18,11 +18,15 @@ struct Rig {
 
 impl Rig {
     fn new(tag: &str) -> Self {
+        Self::with_def(tag, test_galaxy_def())
+    }
+
+    fn with_def(tag: &str, def: manifest::galactic::GalaxyDef) -> Self {
         let tmp = std::env::temp_dir().join(format!("openbf_gc_keys_{tag}_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let save_dir = saves_dir(&tmp, "Keys");
         let session = GcSession::new_with_def(
-            test_galaxy_def(),
+            def,
             test_installed_maps(),
             BTreeSet::new(),
             false,
@@ -92,9 +96,9 @@ fn enter_accepts_and_escape_pauses_on_the_galaxy_screens() {
     let mut acted = 0;
     for i in 0..r.menus.galactic.bodies.len() {
         r.menus.galactic.selected_body = i;
-        // A star has no planet screen: Enter moves a fleet there or does
-        // nothing.
-        if r.menus.galactic.bodies[i].kind == "Star" {
+        // A star has no planet screen; Enter picks up a fleet or builds
+        // one where the prompt says so (map_accept_tests).
+        if r.menus.galactic.bodies[i].kind == "Star" || r.menus.galactic.map_accept().label().is_some() {
             continue;
         }
         assert!(matches!(r.key(KeyCode::Enter), Some(GcUiCommand::OpenBody(_))), "body {i}");
@@ -122,12 +126,8 @@ fn enter_accepts_and_escape_pauses_on_the_galaxy_screens() {
     assert_eq!(acted, 1, "no planet offered an action");
 }
 
-#[test]
-fn a_new_fleet_can_move_with_the_keyboard() {
-    let mut r = Rig::new("fleet");
-    r.key(KeyCode::Enter);
-    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
-    // As after a move: the home planet holds no fleet, and the side can pay.
+/// The home planet with no fleet and credits to pay: (side, home).
+fn empty_home(r: &mut Rig, credits: u32) -> (u8, String) {
     let state = r.session.state.as_mut().expect("campaign");
     let side = state.active_side;
     let home = state
@@ -137,55 +137,66 @@ fn a_new_fleet_can_move_with_the_keyboard() {
         .map(|(b, _)| b.clone())
         .expect("a fleet at home");
     state.set_fleet(&home, side, false);
-    state.sides[usize::from(side)].credits = 1000;
+    state.sides[usize::from(side)].credits = credits;
     r.session.sync_ui(&mut r.menus.galactic);
-    let count = |r: &Rig| {
-        let s = r.session.state.as_ref().unwrap();
-        s.fleets.values().filter(|f| f.has(side)).count()
-    };
-    let before = count(&r);
-    // Build a fleet where the planet offers it, all on Enter and the arrows.
-    let mut built = false;
-    for i in 0..r.menus.galactic.bodies.len() {
-        r.menus.galactic.selected_body = i;
-        // A star moves straight from the map.
-        if matches!(r.key(KeyCode::Enter), Some(GcUiCommand::MoveFleet { .. })) {
-            assert_eq!(r.menus.galactic.bodies[i].kind, "Star");
-            return;
-        }
-        if r.screen() != GcScreen::BodyView {
-            continue;
-        }
-        if let Some(k) =
-            r.menus.galactic.body_actions().iter().position(|a| *a == BodyAction::BuildFleet)
-        {
-            for _ in 0..k {
-                r.key(KeyCode::ArrowRight);
-            }
-            assert!(matches!(r.key(KeyCode::Enter), Some(GcUiCommand::BuildFleet { .. })));
-            built = true;
-            break;
-        }
-        r.key(KeyCode::Backspace);
-    }
-    assert!(built, "no planet offered Build Fleet");
-    assert_eq!(count(&r), before + 1);
-    assert_ne!(r.screen(), GcScreen::GcPause);
-    // Back on the galaxy, some planet offers Move Fleet, and Enter moves.
-    if r.screen() == GcScreen::BodyView {
-        r.key(KeyCode::Backspace);
-    }
+    let i = r.menus.galactic.bodies.iter().position(|b| b.id == home).unwrap();
+    r.menus.galactic.selected_body = i;
+    (side, home)
+}
+
+fn fleets(r: &Rig, side: u8) -> usize {
+    let s = r.session.state.as_ref().unwrap();
+    s.fleets.values().filter(|f| f.has(side)).count()
+}
+
+#[test]
+fn a_new_fleet_can_move_with_the_keyboard() {
+    let mut r = Rig::new("fleet");
+    r.key(KeyCode::Enter);
     assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+    let (side, home) = empty_home(&mut r, 1000);
+    let before = fleets(&r, side);
+    // Enter on the empty home planet builds there, from the map.
+    assert_eq!(r.key(KeyCode::Enter), Some(GcUiCommand::BuildFleet { body_id: home.clone() }));
+    assert_eq!(fleets(&r, side), before + 1);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+
+    // The planet screen's Build Fleet still works (R2 opens the planet).
+    let (side, home) = empty_home(&mut r, 1000);
+    r.edges(game::kbm::MENU_ZOOM_IN);
+    assert_eq!(r.screen(), GcScreen::BodyView);
+    let k = r
+        .menus
+        .galactic
+        .body_actions()
+        .iter()
+        .position(|a| *a == BodyAction::BuildFleet)
+        .expect("the planet offers Build Fleet");
+    for _ in 0..k {
+        r.key(KeyCode::ArrowRight);
+    }
+    assert!(matches!(r.key(KeyCode::Enter), Some(GcUiCommand::BuildFleet { .. })));
+    assert_eq!(fleets(&r, side), before + 1);
+    r.key(KeyCode::Backspace);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+
+    // Enter picks the new fleet up; Enter on a reachable body moves it (a
+    // star at once, a planet through its Move Fleet action).
+    let i = r.menus.galactic.bodies.iter().position(|b| b.id == home).unwrap();
+    r.menus.galactic.selected_body = i;
+    assert_eq!(r.key(KeyCode::Enter), Some(GcUiCommand::PickFleet { body_id: Some(home.clone()) }));
+    assert_eq!(r.menus.galactic.selected_fleet_body.as_deref(), Some(home.as_str()));
     for i in 0..r.menus.galactic.bodies.len() {
+        let b = &r.menus.galactic.bodies[i];
+        if b.id == home || !b.can_move_here {
+            continue;
+        }
         r.menus.galactic.selected_body = i;
-        // A star moves straight from the map.
         if matches!(r.key(KeyCode::Enter), Some(GcUiCommand::MoveFleet { .. })) {
             assert_eq!(r.menus.galactic.bodies[i].kind, "Star");
             return;
         }
-        if r.screen() != GcScreen::BodyView {
-            continue;
-        }
+        assert_eq!(r.screen(), GcScreen::BodyView);
         if let Some(k) =
             r.menus.galactic.body_actions().iter().position(|a| *a == BodyAction::MoveFleet)
         {
@@ -198,7 +209,132 @@ fn a_new_fleet_can_move_with_the_keyboard() {
         }
         r.key(KeyCode::Backspace);
     }
-    panic!("no planet offered Move Fleet after the build");
+    panic!("no body offered Move Fleet after the build");
+}
+
+/// Accept on the map's own empty planet through the session: the fleet is
+/// in the campaign and paid for; short of credits, or with a fleet there,
+/// nothing is built. Back drops a picked fleet, and a new turn starts with
+/// none picked.
+#[test]
+fn accept_on_the_map_builds_in_the_campaign() {
+    let mut r = Rig::new("build");
+    r.key(KeyCode::Enter);
+    let (side, home) = empty_home(&mut r, 1000);
+    let cost = r.menus.galactic.fleet_cost;
+    let before = fleets(&r, side);
+    r.key(KeyCode::Enter);
+    let state = r.session.state.as_ref().unwrap();
+    assert!(state.has_fleet(&home, side), "the built fleet is in the campaign");
+    assert_eq!(state.sides[usize::from(side)].credits, 1000 - cost);
+    assert_eq!(fleets(&r, side), before + 1);
+    // A fleet there now: Enter picks it up, nothing more is built.
+    let credits = r.session.state.as_ref().unwrap().sides[usize::from(side)].credits;
+    assert_eq!(r.key(KeyCode::Enter), Some(GcUiCommand::PickFleet { body_id: Some(home.clone()) }));
+    assert_eq!(fleets(&r, side), before + 1);
+    assert_eq!(r.session.state.as_ref().unwrap().sides[usize::from(side)].credits, credits);
+    assert_eq!(r.menus.galactic.picked_fleet(), Some(home.as_str()));
+    // Backspace drops it (Deselect), then pauses.
+    assert_eq!(r.key(KeyCode::Backspace), Some(GcUiCommand::PickFleet { body_id: None }));
+    assert_eq!(r.menus.galactic.selected_fleet_body, None);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+    r.key(KeyCode::Backspace);
+    assert_eq!(r.screen(), GcScreen::GcPause);
+    r.key(KeyCode::Escape);
+
+    // Short of credits: the prompt dims and Enter builds nothing. A fleet
+    // kept elsewhere (the enemy's planet: the test galaxy has two) so the
+    // next one has a price.
+    let enemy_home = r.menus.galactic.bodies.iter().find(|b| b.id != home).unwrap().id.clone();
+    r.session.state.as_mut().unwrap().set_fleet(&enemy_home, side, true);
+    let (side, home) = empty_home(&mut r, 0);
+    assert!(r.menus.galactic.fleet_cost > 0);
+    let before = fleets(&r, side);
+    assert_eq!(
+        r.menus.galactic.map_accept(),
+        ui::shell_ps2::galactic::MapAccept::Build { affordable: false }
+    );
+    r.key(KeyCode::Enter);
+    let state = r.session.state.as_ref().unwrap();
+    assert!(!state.has_fleet(&home, side));
+    assert_eq!(state.sides[usize::from(side)].credits, 0);
+    assert_eq!(fleets(&r, side), before);
+
+    // A fleet picked this turn is dropped when the turn ends.
+    let state = r.session.state.as_mut().unwrap();
+    state.set_fleet(&enemy_home, side, false);
+    state.set_fleet(&home, side, true);
+    r.session.sync_ui(&mut r.menus.galactic);
+    r.key(KeyCode::Enter);
+    assert_eq!(r.menus.galactic.picked_fleet(), Some(home.as_str()));
+    // Skip opens the summary; its Back returns with the fleet still picked.
+    r.edges(game::kbm::MENU_SQUARE);
+    assert_eq!(r.screen(), GcScreen::TurnSummary);
+    assert_eq!(r.key(KeyCode::Backspace), None);
+    assert_eq!(r.screen(), GcScreen::GalaxyOverview);
+    assert_eq!(r.menus.galactic.picked_fleet(), Some(home.as_str()));
+    // The summary's End Turn ends the turn.
+    r.edges(game::kbm::MENU_SQUARE);
+    assert_eq!(r.key(KeyCode::Enter), Some(GcUiCommand::SkipTurn));
+    assert_eq!(r.session.picked_fleet(), None);
+    assert_eq!(r.menus.galactic.selected_fleet_body, None);
+}
+
+/// A picked fleet is the only one that moves: Move and the ghost show only
+/// where it can go, and a move it cannot make is refused, never sent with
+/// another fleet that could.
+#[test]
+fn only_the_picked_fleet_moves() {
+    use manifest::galactic::{Anchor, Body, Lane, LaneEras};
+    let mut def = test_galaxy_def();
+    for id in ["s1", "s2"] {
+        def.bodies.insert(
+            id.into(),
+            Body {
+                kind: manifest::galactic::BodyKind::Star,
+                name: id.into(),
+                name_key: None,
+                anchor: Anchor::Entity(id.into()),
+                model: None,
+                sky_world: String::new(),
+                retired_hold_bonus: Default::default(),
+                sites: BTreeMap::new(),
+            },
+        );
+    }
+    for (a, b) in [("tat", "s1"), ("s1", "s2")] {
+        def.lanes.push(Lane { a: a.into(), b: b.into(), eras: LaneEras::All });
+    }
+    let mut r = Rig::with_def("picked", def);
+    r.key(KeyCode::Enter);
+    let state = r.session.state.as_mut().unwrap();
+    let side = state.active_side;
+    assert!(state.has_fleet("nab", side));
+    state.set_fleet("s2", side, true);
+    r.session.sync_ui(&mut r.menus.galactic);
+    let at = |r: &Rig, id: &str| r.menus.galactic.bodies.iter().position(|b| b.id == id).unwrap();
+
+    // Unpicked, s1 is in reach of the s2 fleet.
+    let s1 = at(&r, "s1");
+    assert!(r.menus.galactic.bodies[s1].can_move_here);
+    // Pick the nab fleet: s1 is out of its reach.
+    r.menus.galactic.selected_body = at(&r, "nab");
+    assert_eq!(r.key(KeyCode::Enter), Some(GcUiCommand::PickFleet { body_id: Some("nab".into()) }));
+    r.menus.galactic.selected_body = s1;
+    assert!(!r.menus.galactic.bodies[s1].can_move_here);
+    assert_eq!(r.menus.galactic.map_accept(), ui::shell_ps2::galactic::MapAccept::Nothing);
+    assert_eq!(r.menus.galactic.ghost_body(), None);
+    assert_eq!(r.key(KeyCode::Enter), None);
+    // Sent anyway (a stale or remote request): refused, nothing moves.
+    r.session.handle_command(
+        GcUiCommand::MoveFleet { to_body: "s1".into(), land_site: None },
+        &mut r.menus.galactic,
+        &r.save_dir,
+        "Keys",
+    );
+    let state = r.session.state.as_ref().unwrap();
+    assert!(state.has_fleet("nab", side) && state.has_fleet("s2", side));
+    assert!(!state.has_fleet("s1", side));
 }
 
 #[test]

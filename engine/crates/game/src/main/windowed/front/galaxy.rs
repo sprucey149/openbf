@@ -1428,12 +1428,7 @@ impl GalaxyView {
             }
             // The ghost: the picked fleet's target, or an own planet with
             // no fleet where one can be built (`ifs_freeform_fleet` main.f21).
-            let ghost_at = gc_ui.current_body().and_then(|b| {
-                let moving = selected_fleet_body.is_some() && b.can_move_here;
-                let building =
-                    selected_fleet_body.is_none() && b.can_build_fleet && !b.has_own_fleet;
-                (!on_summary && (moving || building)).then_some(b.id.as_str())
-            });
+            let ghost_at = gc_ui.ghost_body().filter(|_| !on_summary);
             // Projected 3D fleet icon + stroke billboards (`DrawFleetIcons`, main.f28).
             overlay.fleets = fleet_markers(
                 state,
