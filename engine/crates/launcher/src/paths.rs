@@ -326,7 +326,7 @@ fn query_extensions_from_bin(bin: &Path) -> Option<Vec<extensions::ExtensionMani
         return None;
     }
     let text = String::from_utf8(out.stdout).ok()?;
-    ron::from_str(&text).ok()
+    extensions::parse_list_output(&text)
 }
 
 /// A release version folder name such as `v0.2.0`.

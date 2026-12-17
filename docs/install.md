@@ -140,7 +140,9 @@ The launcher checks GitHub for a new release each time it starts.
 1. When a new version is out, the **Play** page shows "openbf vX.Y.Z is
    available". **What's new** lists the changes. To look again by hand, use
    **Check for updates** in **Options**.
-2. Press **Install**. It usually downloads only the files that changed.
+2. Press **Install**. When it can, it downloads only the files that changed;
+   otherwise it downloads the whole release. The update from v0.2.0
+   downloads the whole release.
 3. When it says "Restart to finish", close the launcher and start it again.
    It shows what is new.
 4. Press **Play**.

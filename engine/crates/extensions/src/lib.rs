@@ -168,6 +168,12 @@ pub fn bundled_vr_manifest(vr_compiled: bool) -> ExtensionManifest {
     }
 }
 
+/// Parses the game's --list-extensions stdout, as the launcher reads it.
+/// Any other text on stdout makes it fail, so diagnostics go to stderr.
+pub fn parse_list_output(stdout: &str) -> Option<Vec<ExtensionManifest>> {
+    ron::from_str(stdout).ok()
+}
+
 /// Default bundled extension catalog (used as fallback when probing the game binary is unavailable).
 pub fn bundled_extensions_catalog(vr_compiled: bool) -> Vec<ExtensionManifest> {
     vec![bundled_vr_manifest(vr_compiled)]

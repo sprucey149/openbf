@@ -105,7 +105,7 @@ pub fn prune_at_launch() {
     }
     let n = crate::dev::prune(&dir, "jsonl", std::time::SystemTime::now());
     if n > 0 {
-        println!(
+        eprintln!(
             "matchlog: {n} logs over 7 days old deleted from {}",
             dir.display()
         );

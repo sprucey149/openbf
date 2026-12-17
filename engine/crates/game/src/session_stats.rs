@@ -224,7 +224,7 @@ pub fn prune_at_launch() {
         } else {
             "rounds played at the window write"
         };
-        println!(
+        eprintln!(
             "session stats: on, {what} {} ({n} old files deleted)",
             d.display()
         );
