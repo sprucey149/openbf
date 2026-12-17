@@ -1,5 +1,5 @@
 //! P2 map viewer: baked Scene -> render resources + draw list (the fly-cam is
-//! the binary's `App::drive_fly_camera`, `main/windowed.rs`).
+//! the binary's `App::drive_fly_camera`, `main/windowed/loading_flow.rs`).
 //!
 //! Transform convention (verified empirically on TAT1, see RE_LOG §Instance
 //! transforms): XFRM's 3x3 rows are the object's basis vectors expressed in

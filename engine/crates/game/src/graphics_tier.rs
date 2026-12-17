@@ -511,7 +511,7 @@ impl crate::quality_governor::TierHook for TierLadder {
 }
 
 /// The automatic quality governor with the tier ladder under it, driven as
-/// the window drives them (`main/windowed/events.rs`), for the pipelined
+/// the window drives them (`main/windowed/events/render.rs`), for the pipelined
 /// bench: the render scales from the tier's world cap down, then the
 /// tier's own steps.
 #[derive(Debug, Clone)]
