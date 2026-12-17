@@ -203,6 +203,36 @@ impl Sim {
         self.units[i].zoom = zoom;
     }
 
+    /// [ours] (the maintainer, 2026-12-16: a shot goes exactly where the
+    /// reticle is drawn). A human's FIRE press on foot: the turn the window
+    /// drew before it (`Sim::look_preview` with the trigger up). The press
+    /// refills the assist's pull timer, so the tick turns further than was
+    /// drawn; the shot takes the drawn turn. Call before the assist.
+    pub(super) fn drawn_turn(
+        &self,
+        h: crate::unit::UnitHandle,
+        p: &PadState,
+    ) -> Option<(f32, f32)> {
+        let i = h.index as usize;
+        let u = self.units.get(i)?;
+        let press = p.pressed(buttons::FIRE) && u.soldier.prev_buttons() & buttons::FIRE == 0;
+        if !press
+            || !u.alive
+            || u.mount.is_some()
+            || !matches!(u.controller, Controller::Player { .. })
+        {
+            return None;
+        }
+        let up = PadState {
+            buttons: p.buttons & !buttons::FIRE,
+            ..*p
+        };
+        match self.look_preview(h, &up)? {
+            crate::sim::LookPreview::Foot { unit, yaw, pitch } if unit == i => Some((yaw, pitch)),
+            _ => None,
+        }
+    }
+
     pub(super) fn put_aim(&mut self, i: usize, (yaw, pitch): (f32, f32)) {
         let s = &mut self.units[i].soldier;
         (s.yaw, s.pitch) = (yaw, pitch);

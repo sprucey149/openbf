@@ -785,7 +785,8 @@ pub fn share(walk: &WalkSim) -> f32 {
 
 pub fn blend_in_looking(walk: &mut WalkSim, look: &PadState) {
     let mut preview = walk.sim.look_preview(walk.player, look);
-    let share = share(walk);
+    // On the fire lag's steps, so a press fires on the drawn reticle.
+    let share = PadState::lag_share(PadState::lag_of(share(walk)));
     walk.blend.drawn = None;
     let stick = !look.has_look() && !look.mouse_aim();
     if let (true, Some(LookPreview::Foot { unit, yaw, pitch })) = (stick, preview.as_mut()) {
@@ -895,6 +896,7 @@ pub fn folded_look(
                 .map(|u| (u.soldier.yaw, u.soldier.pitch)),
         };
         if let Some((y0, p0)) = before {
+            let share = PadState::lag_share(PadState::lag_of(share));
             *yaw = y0 + (*yaw - y0) * share;
             *pitch = p0 + (*pitch - p0) * share;
             drawn = Some(share);

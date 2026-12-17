@@ -397,7 +397,13 @@ impl PadState {
 
     /// The share of the tick's turn taken before the shot (1 at lag 0).
     pub fn fire_share(&self) -> f32 {
-        1.0 - f32::from(self.fire_lag) / 255.0
+        Self::lag_share(self.fire_lag)
+    }
+
+    /// The share of the turn a fire lag stands for. A reticle drawn at
+    /// `lag_share(lag_of(s))` is drawn where its press fires, to the bit.
+    pub fn lag_share(lag: u8) -> f32 {
+        1.0 - f32::from(lag) / 255.0
     }
 }
 

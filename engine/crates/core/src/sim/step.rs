@@ -726,6 +726,8 @@ impl Sim {
         //    (`analysis/re-aim-assist.md` §3.1). A slot whose player is dead
         //    keeps its last magnet (nothing re-acquires until it respawns).
         self.sync_slot_tables();
+        // A FIRE press's drawn turn per unit (`Sim::drawn_turn`).
+        let mut drawn_turns: Vec<(usize, (f32, f32))> = Vec::new();
         for slot in 0..self.players.len() {
             let Some(ph) = self.players[slot] else {
                 continue;
@@ -769,6 +771,9 @@ impl Sim {
             let p = unit_pads[ph.index as usize];
             let flying = self.controlled_droid(ph).is_some();
             if let Some(m) = self.magnet[slot].filter(|_| !p.mouse_aim() && !flying) {
+                if let Some(to) = self.drawn_turn(ph, &p) {
+                    drawn_turns.push((ph.index as usize, to));
+                }
                 unit_pads[ph.index as usize] = self.apply_assist(slot, ph, m, &p, dt);
             } else {
                 self.assist_lead[slot] = None;
@@ -794,21 +799,26 @@ impl Sim {
         //     placed at the gun's pose (`BuildingTurret::posed`).
         self.pose_building_turrets();
 
-        // [ours] A FIRE press with a fire lag (`PadState::fire_lag`): the
-        // aim before the turn, so phase 4 fires part way into it.
-        let lagged: Vec<(usize, (f32, f32))> = unit_pads
+        // [ours] A FIRE press with a fire lag (`PadState::fire_lag`) or a
+        // drawn turn: the aim before the turn and the turn drawn, so phase 4
+        // fires part way into the drawn turn.
+        let lagged: Vec<fire::LaggedPress> = unit_pads
             .iter()
             .enumerate()
             .filter(|&(i, p)| {
                 let u = &self.units[i];
-                p.fire_lag != 0
+                (p.fire_lag != 0 || drawn_turns.iter().any(|(j, _)| *j == i))
                     && u.alive
                     && u.mount.is_none()
                     && matches!(u.controller, Controller::Player { .. })
                     && p.pressed(buttons::FIRE)
                     && u.soldier.prev_buttons() & buttons::FIRE == 0
             })
-            .map(|(i, _)| (i, (self.units[i].soldier.yaw, self.units[i].soldier.pitch)))
+            .map(|(i, _)| {
+                let s = &self.units[i].soldier;
+                let to = drawn_turns.iter().find(|(j, _)| *j == i).map(|(_, t)| *t);
+                (i, (s.yaw, s.pitch), to)
+            })
             .collect();
 
         self.press_edges.clear();

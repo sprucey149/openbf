@@ -9,15 +9,15 @@ use crate::soldier::Stance;
 use crate::unit::Controller;
 use crate::weapon::FireInput;
 
+/// A FIRE press fired part way into its turn: the unit, its aim before
+/// the turn and, if the press changed the turn, the turn drawn before it.
+pub(super) type LaggedPress = (usize, (f32, f32), Option<(f32, f32)>);
+
 impl Sim {
     /// Step 4 with this tick's pads; `lagged` holds each lagged FIRE press's
-    /// unit and its aim before the turn.
-    pub(super) fn fire_pass(
-        &mut self,
-        unit_pads: &[PadState],
-        lagged: &[(usize, (f32, f32))],
-        dt: f32,
-    ) {
+    /// unit, its aim before the turn and, if the press changed the turn,
+    /// the turn drawn before it.
+    pub(super) fn fire_pass(&mut self, unit_pads: &[PadState], lagged: &[LaggedPress], dt: f32) {
         // 4. Weapons → bolts. Each player's view lag first (issue #168).
         self.take_view_lags(unit_pads);
         let first_bolt = self.bolts.len();
@@ -31,15 +31,14 @@ impl Sim {
             if let Some((j, aim)) = turned.take() {
                 self.put_aim(j, aim);
             }
-            if let Some(&(_, from)) = lagged.iter().find(|(j, _)| *j == i) {
-                // Turn the share drawn, fire, then the rest of the turn.
+            if let Some(&(_, from, drawn)) = lagged.iter().find(|(j, ..)| *j == i) {
+                // Turn the share drawn of the turn drawn, fire, then put the
+                // tick's own turn back.
                 let s = &self.units[i].soldier;
                 let to = (s.yaw, s.pitch);
+                let (dy, dp) = drawn.unwrap_or(to);
                 let k = p.fire_share();
-                self.put_aim(
-                    i,
-                    (from.0 + (to.0 - from.0) * k, from.1 + (to.1 - from.1) * k),
-                );
+                self.put_aim(i, (from.0 + (dy - from.0) * k, from.1 + (dp - from.1) * k));
                 turned = Some((i, to));
             }
             if !self.units[i].alive || matches!(self.units[i].controller, Controller::Pacer { .. })

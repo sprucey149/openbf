@@ -709,3 +709,119 @@ fn a_swinging_controller_beside_the_body_still_misses() {
         }
     }
 }
+
+/// The angle between two directions, good to 1e-7 rad (`angle_between`'s
+/// acos is not, near 0).
+fn angle(a: Vec3, b: Vec3) -> f32 {
+    a.cross(b).length().atan2(a.dot(b))
+}
+
+/// One press from a swinging controller (`swing_shot`'s, without the turn
+/// back): the drawn frame's reticle ray, then the shot the press fired.
+/// The drawn origin and the drawn point the shot must go to (`Sim::aim_hit`
+/// of the drawn aim), the shot's origin and direction.
+fn swing_press(r: &mut Range, rx: f32, alpha: f32) -> ((Vec3, Vec3), (Vec3, Vec3)) {
+    const DT: f32 = core::TICK_DT;
+    let pi = r.player();
+    let w = &mut r.walk.sim.units[pi].weapon;
+    (w.clip, w.reload_timer) = (w.clip.max(50), 0.0);
+    r.walk.blend.on = true;
+    let pad = |b: u32| PadState {
+        buttons: b,
+        rx: PadState::quantize(rx),
+        ..Default::default()
+    };
+    for _ in 0..35 {
+        r.tick(0);
+    }
+    let lag = (alpha * DT - r.walk.accum()).rem_euclid(DT);
+    r.walk.advance(lag, &[PadState::default()]);
+    // Swing onto the chest: a tick of turn short of it.
+    r.aim_at(r.bone("ribcage"));
+    let me = &mut r.walk.sim.units[pi].soldier;
+    me.yaw += rx.signum() * 0.01;
+    r.walk.advance(DT, &[pad(0)]);
+    r.pose(DT);
+    game::render_blend::blend_in_looking(&mut r.walk, &pad(0));
+    let u = &r.walk.sim.units[pi];
+    let from = if u.scope_path() {
+        u.scope_point(r.walk.sim.ground_rules)
+    } else {
+        u.fire_point()
+    };
+    let drawn = (from, r.walk.sim.aim_hit(pi));
+    r.walk.blend_out();
+    r.walk.blend.stamp(pad(0));
+    let p = r.walk.blend.stamp(pad(buttons::FIRE));
+    let ticks = r.walk.advance(DT, &[p]);
+    r.walk.blend.consumed(ticks);
+    r.pose(DT);
+    let shot = r
+        .walk
+        .sim
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Shot {
+                unit, origin, dir, ..
+            } if *unit == r.walk.player => Some((*origin, *dir)),
+            _ => None,
+        })
+        .expect("the shot fired");
+    for _ in 0..30 {
+        r.tick(0);
+    }
+    (drawn, shot)
+}
+
+/// The maintainer's rule (2026-12-16): a shot goes exactly where the
+/// reticle is drawn, assist on or off. The marksman swings a pad stick of
+/// +-0.2 and +-0.5 across a trooper at 80 m and presses in frames 0, 1/4,
+/// 1/2 and 3/4 into the next tick's turn, in third person, first person and
+/// scoped at x2 and x8: the shot leaves where the drawn frame's shot would
+/// and toward the drawn reticle's point, within 0.1 mrad. Before, with the
+/// assist on, the press refilled the pull timer and the tick turned past
+/// the drawn reticle: up to 2.8 mrad (22 cm at 80 m) at frame 3/4. With it
+/// off, the fire lag's 1/255 steps left up to 0.13 mrad.
+#[test]
+fn the_shot_leaves_along_the_drawn_reticle_ray() {
+    let Some(mut r) = range(MAP, "bf1", SIDES, "all_inf_marksman", TROOPER, 80.0) else {
+        eprintln!("skip: no bake");
+        return;
+    };
+    let pi = r.player();
+    let mut worst = (0.0f32, String::new());
+    for view in ["third person", "first person", "x2", "x8"] {
+        match view {
+            "first person" => r.walk.sim.units[pi].first_person = true,
+            "x2" => {
+                r.walk.sim.units[pi].first_person = false;
+                r.scope_in();
+            }
+            "x8" => {
+                r.tick(buttons::ZOOM);
+                for _ in 0..15 {
+                    r.tick(0);
+                }
+            }
+            _ => {}
+        }
+        for intensity in [0.0, 1.0] {
+            r.walk.sim.assist_intensity = intensity;
+            for rx in [0.2, -0.2, 0.5, -0.5] {
+                for alpha in SWING_FRAMES {
+                    r.walk.sim.unit_mut(r.enemy).unwrap().health.cur = 1.0e6;
+                    let ((from, to), (o, d)) = swing_press(&mut r, rx, alpha);
+                    let what = format!("{view} assist {intensity} rx {rx} frame {alpha}");
+                    assert!(o.distance(from) < 1e-3, "{what}: left {o}, drawn {from}");
+                    let off = angle(d, to - o);
+                    if off > worst.0 {
+                        worst = (off, what.clone());
+                    }
+                    assert!(off < 1e-4, "{what}: {off} rad off the drawn reticle");
+                }
+            }
+        }
+    }
+    eprintln!("worst {} rad: {}", worst.0, worst.1);
+}
