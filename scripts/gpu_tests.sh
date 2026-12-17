@@ -18,6 +18,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/engine"
 export RUST_TEST_THREADS=1
+# Each wgpu instance loads the NVIDIA Vulkan driver again; after 10-16 in one
+# process glibc runs out of static TLS and the loader drops the NVIDIA GPU.
+export GLIBC_TUNABLES="${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=1048576"
 
 if [ "${1:-}" = "--presentation-meshes" ]; then
     exec cargo test -p game --test presentation_meshes presentation_owned_world_upload -- --ignored --test-threads=1 --nocapture

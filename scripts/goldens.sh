@@ -14,6 +14,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/engine"
+# Each wgpu instance loads the NVIDIA Vulkan driver again; after 10-16 in one
+# process glibc runs out of static TLS and the loader drops the NVIDIA GPU.
+export GLIBC_TUNABLES="${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=1048576"
 
 CHECK=0
 if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
