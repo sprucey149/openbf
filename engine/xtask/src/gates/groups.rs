@@ -482,6 +482,9 @@ impl Gates {
         println!("[gates] goldens: {} ({why})", groups.join(" "));
         let t = self.tree.display().to_string();
         let tree = self.tree.clone();
+        // The goldens are not tracked by git, so git status cannot see
+        // them move: compare hashes before and after the run instead.
+        let before = super::goldens::snapshot(&tree)?;
         let rc1 = self.sh(
             &format!("{t}/scripts/gpu_tests.sh --render"),
             &tree,
@@ -496,27 +499,18 @@ impl Gates {
             &self.p("goldens_regen.txt"),
             Lock::Gpu,
         )?;
-        let st = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&self.tree)
-            .args(["status", "--porcelain", "--", "engine/goldens"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let moved: Vec<String> = st
-            .lines()
-            .filter(|l| !super::policy::strip(l).is_empty())
-            .map(|l| super::policy::strip(l.get(3..).unwrap_or("")).to_string())
-            .collect();
+        let after = super::goldens::snapshot(&tree)?;
+        let moved = super::goldens::moved_between(&before, &after);
+        drop(after);
         if !moved.is_empty() {
-            super::goldens::golden_report(&self.tree, &moved, &self.p("goldens"))?;
+            super::goldens::golden_report(&tree, &before, &moved, &self.p("goldens"))?;
             println!(
                 "[gates] goldens moved: {} {DASH} numbers in goldens/QUANT.md, sheets in goldens/",
                 moved.len()
             );
             if !self.keep_goldens {
                 for rel in &moved {
-                    super::goldens::restore_from_head(&self.tree, rel);
+                    super::goldens::restore_from_snapshot(&tree, &before, rel)?;
                 }
             }
         }
@@ -1415,3 +1409,7 @@ pub fn alignment_summary(
         clean,
     ))
 }
+
+#[cfg(test)]
+#[path = "groups_tests.rs"]
+mod tests;

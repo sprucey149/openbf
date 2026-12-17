@@ -1,43 +1,95 @@
-//! The gpu group's golden helpers: quantify moved goldens against HEAD,
-//! restore them, and check deps.toml's skip list against what the golden
-//! test binaries link.
+//! The gpu group's golden helpers: snapshot the goldens before a run,
+//! quantify and restore what moved, and check deps.toml's skip list against
+//! what the golden test binaries link.
 
 use super::plan::{core_modules, linked_core, skipped_but_linked};
 use crate::parity::png_io::{decode_png_rgb_bytes, encode_png_rgb, RgbImage};
-use anyhow::Result;
+use crate::util::sha256_hex;
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-fn git_show(tree: &Path, rel: &str) -> Option<Vec<u8>> {
-    let o = Command::new("git")
-        .arg("-C")
-        .arg(tree)
-        .args(["show", &format!("HEAD:{rel}")])
-        .output()
-        .ok()?;
-    o.status.success().then_some(o.stdout)
+/// Repo-relative golden path -> (sha256 hex, bytes).
+pub type Snapshot = BTreeMap<String, (String, Vec<u8>)>;
+
+const GOLDENS_DIR: &str = "engine/goldens";
+const WALKABOUT_RON: &str = "engine/goldens/walkabout_stats.ron";
+
+fn collect_pngs(tree: &Path, dir: &Path, out: &mut Snapshot) -> Result<()> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e).with_context(|| format!("listing {}", dir.display())),
+    };
+    for ent in rd {
+        let path = ent?.path();
+        if path.is_dir() {
+            collect_pngs(tree, &path, out)?;
+        } else if path.extension().is_some_and(|x| x == "png") {
+            add_file(tree, &path, out)?;
+        }
+    }
+    Ok(())
 }
 
-/// Rewrite a file with its HEAD content (the guard hook denies
-/// `git checkout -- <path>`); delete it when HEAD lacks it.
-pub fn restore_from_head(tree: &Path, rel: &str) {
+fn add_file(tree: &Path, path: &Path, out: &mut Snapshot) -> Result<()> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let rel = path
+        .strip_prefix(tree)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    out.insert(rel, (sha256_hex(&bytes), bytes));
+    Ok(())
+}
+
+/// Every engine/goldens/**/*.png plus walkabout_stats.ron, with hash and
+/// bytes. The PNGs are not tracked by git, so this is the only record of
+/// what they were before a run.
+pub fn snapshot(tree: &Path) -> Result<Snapshot> {
+    let mut out = Snapshot::new();
+    collect_pngs(tree, &tree.join(GOLDENS_DIR), &mut out)?;
+    let ron = tree.join(WALKABOUT_RON);
+    if ron.is_file() {
+        add_file(tree, &ron, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// Sorted paths whose hash differs, plus paths added or removed.
+pub fn moved_between(before: &Snapshot, after: &Snapshot) -> Vec<String> {
+    let keys: std::collections::BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+    keys.into_iter()
+        .filter(|k| before.get(*k).map(|v| &v.0) != after.get(*k).map(|v| &v.0))
+        .cloned()
+        .collect()
+}
+
+/// Put a golden back as the snapshot had it; delete it when the snapshot
+/// lacks it (a file the run added).
+pub fn restore_from_snapshot(tree: &Path, before: &Snapshot, rel: &str) -> Result<()> {
     let path = tree.join(rel);
-    match git_show(tree, rel) {
-        Some(data) => {
-            let _ = std::fs::write(&path, data);
+    match before.get(rel) {
+        Some((_, data)) => {
+            std::fs::write(&path, data).with_context(|| format!("restoring {}", path.display()))
         }
-        None => {
-            if path.exists() {
-                let _ = std::fs::remove_file(&path);
-            }
+        None if path.exists() => {
+            std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))
         }
+        None => Ok(()),
     }
 }
 
-/// Quantify every moved golden against HEAD and write before|after|diff
-/// sheets (pair_NN_<name>) and QUANT.md. The pictures are compared in RGB
-/// (the goldens are opaque); the sheets carry no text labels.
-pub fn golden_report(tree: &Path, moved: &[String], outdir: &Path) -> Result<Vec<[String; 5]>> {
+/// Quantify every moved golden against the pre-run snapshot and write
+/// before|after|diff sheets (pair_NN_<name>) and QUANT.md. The pictures are
+/// compared in RGB (the goldens are opaque); the sheets carry no text labels.
+pub fn golden_report(
+    tree: &Path,
+    before: &Snapshot,
+    moved: &[String],
+    outdir: &Path,
+) -> Result<Vec<[String; 5]>> {
     std::fs::create_dir_all(outdir)?;
     let mut rows = Vec::new();
     let e = String::new;
@@ -47,14 +99,25 @@ pub fn golden_report(tree: &Path, moved: &[String], outdir: &Path) -> Result<Vec
             rows.push([rel.clone(), "not an image".into(), e(), e(), e()]);
             continue;
         }
-        let new = std::fs::read(tree.join(rel))
+        let path = tree.join(rel);
+        if !path.exists() {
+            rows.push([rel.clone(), "REMOVED by the run".into(), e(), e(), e()]);
+            continue;
+        }
+        let new = std::fs::read(&path)
             .map_err(anyhow::Error::from)
             .and_then(|b| decode_png_rgb_bytes(&b))?;
-        let Some(old) = git_show(tree, rel).filter(|b| !b.is_empty()) else {
-            rows.push([rel.clone(), "NEW (not in HEAD)".into(), e(), e(), e()]);
+        let Some((_, old)) = before.get(rel).filter(|(_, b)| !b.is_empty()) else {
+            rows.push([
+                rel.clone(),
+                "NEW (not before the run)".into(),
+                e(),
+                e(),
+                e(),
+            ]);
             continue;
         };
-        let old = decode_png_rgb_bytes(&old)?;
+        let old = decode_png_rgb_bytes(old)?;
         if (old.width, old.height) != (new.width, new.height) {
             rows.push([
                 rel.clone(),
