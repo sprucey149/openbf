@@ -719,8 +719,10 @@ fn angle(a: Vec3, b: Vec3) -> f32 {
 /// One press from a swinging controller (`swing_shot`'s, without the turn
 /// back): the drawn frame's reticle ray, then the shot the press fired.
 /// The drawn origin and the drawn point the shot must go to (`Sim::aim_hit`
-/// of the drawn aim), the shot's origin and direction.
-fn swing_press(r: &mut Range, rx: f32, alpha: f32) -> ((Vec3, Vec3), (Vec3, Vec3)) {
+/// of the drawn aim), the shot's origin and direction. `release`: the
+/// trigger is held from before the swing and the shot is its release's (a
+/// charge weapon's).
+fn swing_press(r: &mut Range, rx: f32, alpha: f32, release: bool) -> ((Vec3, Vec3), (Vec3, Vec3)) {
     const DT: f32 = core::TICK_DT;
     let pi = r.player();
     let w = &mut r.walk.sim.units[pi].weapon;
@@ -731,18 +733,49 @@ fn swing_press(r: &mut Range, rx: f32, alpha: f32) -> ((Vec3, Vec3), (Vec3, Vec3
         rx: PadState::quantize(rx),
         ..Default::default()
     };
+    // Held through the swing for a release; up for a press.
+    let (held, edge) = if release {
+        (buttons::FIRE, 0)
+    } else {
+        (0, buttons::FIRE)
+    };
     for _ in 0..35 {
         r.tick(0);
     }
+    for _ in 0..u32::from(release) * 2 {
+        r.tick(held);
+    }
+    // The window saw the hold begin and a tick took its press.
+    r.walk.blend.stamp(PadState {
+        buttons: held,
+        ..Default::default()
+    });
+    r.walk.blend.consumed(1);
     let lag = (alpha * DT - r.walk.accum()).rem_euclid(DT);
-    r.walk.advance(lag, &[PadState::default()]);
+    r.walk.advance(
+        lag,
+        &[PadState {
+            buttons: held,
+            ..Default::default()
+        }],
+    );
     // Swing onto the chest: a tick of turn short of it.
     r.aim_at(r.bone("ribcage"));
     let me = &mut r.walk.sim.units[pi].soldier;
     me.yaw += rx.signum() * 0.01;
-    r.walk.advance(DT, &[pad(0)]);
+    r.walk.advance(DT, &[pad(held)]);
     r.pose(DT);
-    game::render_blend::blend_in_looking(&mut r.walk, &pad(0));
+    if r.walk.sim.assist_intensity >= 1.0 {
+        let slot = r
+            .walk
+            .sim
+            .players
+            .iter()
+            .position(|p| *p == Some(r.walk.player));
+        let magnet = slot.and_then(|k| r.walk.sim.magnet[k]);
+        assert!(magnet.is_some(), "the assist has a magnet before the edge");
+    }
+    game::render_blend::blend_in_looking(&mut r.walk, &pad(held));
     let u = &r.walk.sim.units[pi];
     let from = if u.scope_path() {
         u.scope_point(r.walk.sim.ground_rules)
@@ -751,8 +784,8 @@ fn swing_press(r: &mut Range, rx: f32, alpha: f32) -> ((Vec3, Vec3), (Vec3, Vec3
     };
     let drawn = (from, r.walk.sim.aim_hit(pi));
     r.walk.blend_out();
-    r.walk.blend.stamp(pad(0));
-    let p = r.walk.blend.stamp(pad(buttons::FIRE));
+    r.walk.blend.stamp(pad(held));
+    let p = r.walk.blend.stamp(pad(edge));
     let ticks = r.walk.advance(DT, &[p]);
     r.walk.blend.consumed(ticks);
     r.pose(DT);
@@ -811,7 +844,7 @@ fn the_shot_leaves_along_the_drawn_reticle_ray() {
             for rx in [0.2, -0.2, 0.5, -0.5] {
                 for alpha in SWING_FRAMES {
                     r.walk.sim.unit_mut(r.enemy).unwrap().health.cur = 1.0e6;
-                    let ((from, to), (o, d)) = swing_press(&mut r, rx, alpha);
+                    let ((from, to), (o, d)) = swing_press(&mut r, rx, alpha, false);
                     let what = format!("{view} assist {intensity} rx {rx} frame {alpha}");
                     assert!(o.distance(from) < 1e-3, "{what}: left {o}, drawn {from}");
                     let off = angle(d, to - o);
@@ -820,6 +853,46 @@ fn the_shot_leaves_along_the_drawn_reticle_ray() {
                     }
                     assert!(off < 1e-4, "{what}: {off} rad off the drawn reticle");
                 }
+            }
+        }
+    }
+    eprintln!("worst {} rad: {}", worst.0, worst.1);
+}
+
+/// The same rule for a charge weapon, which fires on the trigger's release
+/// (`WeaponClass::max_pressed_time`): the marksman's rifle made a charge
+/// weapon, held from before the swing and let go in frames 0, 1/4, 1/2 and
+/// 3/4 into the next tick's turn, third person, assist on and off: the
+/// shot leaves where the drawn frame's would and toward the drawn
+/// reticle's point within 0.1 mrad. Before, a release fired after the
+/// tick's whole turn (no fire lag was stamped on it: the shot left 7 mm
+/// from the drawn fire point); and with the lag but this tick's reticle
+/// pick, 5.4 mrad off at a stick of 0.5 (the held trigger's wider cone kept
+/// a pick the release lost, so the drawn point was abreast of the trooper
+/// and the shot's 100 m past).
+#[test]
+fn a_charge_release_leaves_along_the_drawn_reticle_ray() {
+    let Some(mut r) = range(MAP, "bf1", SIDES, "all_inf_marksman", TROOPER, 80.0) else {
+        eprintln!("skip: no bake");
+        return;
+    };
+    let pi = r.player();
+    let wc = r.walk.sim.units[pi].weapon_class;
+    r.walk.sim.weapon_classes[wc].max_pressed_time = 1.0;
+    let mut worst = (0.0f32, String::new());
+    for intensity in [0.0, 1.0] {
+        r.walk.sim.assist_intensity = intensity;
+        for rx in [0.2, -0.2, 0.5, -0.5] {
+            for alpha in SWING_FRAMES {
+                r.walk.sim.unit_mut(r.enemy).unwrap().health.cur = 1.0e6;
+                let ((from, to), (o, d)) = swing_press(&mut r, rx, alpha, true);
+                let what = format!("assist {intensity} rx {rx} frame {alpha}");
+                assert!(o.distance(from) < 1e-3, "{what}: left {o}, drawn {from}");
+                let off = angle(d, to - o);
+                if off > worst.0 {
+                    worst = (off, what.clone());
+                }
+                assert!(off < 1e-4, "{what}: {off} rad off the drawn reticle");
             }
         }
     }

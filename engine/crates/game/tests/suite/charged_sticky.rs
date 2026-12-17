@@ -70,11 +70,14 @@ fn fire(mut weapon: WeaponClass, hold: u32, bf2: bool) -> (bool, Vec3, f32) {
 }
 
 #[test]
-#[ignore = "requires CHARGED_STICKY_ASSETS pointing to a retained source profile"]
 fn stock_thrown_rounds_use_authored_charge() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("CHARGED_STICKY_ASSETS").expect("explicit retained profile required"),
-    );
+    // The baked class rows (`CHARGED_STICKY_ASSETS` names another profile).
+    let root = std::env::var_os("CHARGED_STICKY_ASSETS")
+        .map_or_else(game::assets::baked_root, std::path::PathBuf::from);
+    if !root.join("classes").join("bf1_ewk.ron").exists() {
+        eprintln!("SKIP: no baked classes");
+        return;
+    }
     // Local side installation belongs to its own lane. Load the retained
     // Ewok rows explicitly through ClassDb, without changing team ownership.
     let load = |era: &str, common: &str| {

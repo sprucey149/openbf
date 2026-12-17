@@ -726,8 +726,11 @@ impl Sim {
         //    (`analysis/re-aim-assist.md` §3.1). A slot whose player is dead
         //    keeps its last magnet (nothing re-acquires until it respawns).
         self.sync_slot_tables();
-        // A FIRE press's drawn turn per unit (`Sim::drawn_turn`).
+        // A fire edge's drawn turn per unit (`Sim::drawn_turn`), and the
+        // reticle picks the window drew (last tick's, before this tick's
+        // acquisition below).
         let mut drawn_turns: Vec<(usize, (f32, f32))> = Vec::new();
+        let drawn_picks = self.reticle_pick.clone();
         for slot in 0..self.players.len() {
             let Some(ph) = self.players[slot] else {
                 continue;
@@ -751,6 +754,9 @@ impl Sim {
                 if self.gunner_turret(ph).is_some() {
                     let p = unit_pads[ph.index as usize];
                     if let Some(m) = self.magnet[slot].filter(|_| !p.mouse_aim()) {
+                        if let Some(to) = self.drawn_turn(ph, &p) {
+                            drawn_turns.push((ph.index as usize, to));
+                        }
                         unit_pads[ph.index as usize] = self.apply_seat_assist(slot, ph, m, &p, dt);
                     } else {
                         self.assist_lead[slot] = None;
@@ -799,25 +805,21 @@ impl Sim {
         //     placed at the gun's pose (`BuildingTurret::posed`).
         self.pose_building_turrets();
 
-        // [ours] A FIRE press with a fire lag (`PadState::fire_lag`) or a
-        // drawn turn: the aim before the turn and the turn drawn, so phase 4
-        // fires part way into the drawn turn.
+        // [ours] A fire edge (`Sim::fire_edge`: a press, or a charge
+        // weapon's release) with a fire lag (`PadState::fire_lag`) or a drawn
+        // turn: the aim before the turn (a seat's gun look) and the turn
+        // drawn, so phase 4 fires part way into the drawn turn.
         let lagged: Vec<fire::LaggedPress> = unit_pads
             .iter()
             .enumerate()
             .filter(|&(i, p)| {
-                let u = &self.units[i];
                 (p.fire_lag != 0 || drawn_turns.iter().any(|(j, _)| *j == i))
-                    && u.alive
-                    && u.mount.is_none()
-                    && matches!(u.controller, Controller::Player { .. })
-                    && p.pressed(buttons::FIRE)
-                    && u.soldier.prev_buttons() & buttons::FIRE == 0
+                    && self.fire_edge(i, p)
             })
-            .map(|(i, _)| {
-                let s = &self.units[i].soldier;
+            .filter_map(|(i, _)| {
                 let to = drawn_turns.iter().find(|(j, _)| *j == i).map(|(_, t)| *t);
-                (i, (s.yaw, s.pitch), to)
+                let seated = self.units[i].mount.is_some();
+                Some((i, self.lag_from(i)?, to, seated))
             })
             .collect();
 
@@ -931,7 +933,7 @@ impl Sim {
         self.expire_forced_moves();
         self.saber_hits_with(&unit_pads, &tracked_targets);
         // 4. Weapons → bolts, then their lag compensation (`step/fire.rs`).
-        self.fire_pass(&unit_pads, &lagged, dt);
+        self.fire_pass(&unit_pads, &lagged, &drawn_picks, dt);
 
         // Regenerate station shields before combat so linked shields zeroing this tick reach HUD and script dispatch intact.
         self.tick_station_shields(dt);

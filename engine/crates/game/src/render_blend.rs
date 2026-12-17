@@ -8,7 +8,8 @@
 //! What is blended (the drawn state the frame's builders read): each unit's
 //! feet, yaw and pitch (the chase camera hangs off them, so the camera blends
 //! too), each vehicle's place and turn, its guns' looks (and their aimers) and a walker's
-//! aim, and the camera's zoom ease (`zoom_s`, `zoom_fov_mix`) and its collision's
+//! aim (the player's own gun look is drawn by its preview instead,
+//! [`blend_in_looking`], so a press fires on the drawn reticle), and the camera's zoom ease (`zoom_s`, `zoom_fov_mix`) and its collision's
 //! stored pull-in (`cam_pull`), and modelled projectiles
 //! (position and flight direction, matched by producer identity). Not blended: the
 //! door / station animations (they step with
@@ -614,12 +615,13 @@ impl Blend {
         (self.drawn, self.fire_down, self.lag) = (None, false, 0);
     }
 
-    /// The frame's pad with the fire lag of a FIRE press: the share of the
-    /// turn the reticle was drawn at when it was pressed (the last frame's),
-    /// kept until a tick takes it ([`Blend::consumed`]).
+    /// The frame's pad with the fire lag of a FIRE press or release: the
+    /// share of the turn the reticle was drawn at when it was made (the last
+    /// frame's), kept until a tick takes it ([`Blend::consumed`]).
     pub fn stamp(&mut self, pad: PadState) -> PadState {
         let down = pad.pressed(core::sim::buttons::FIRE);
-        if down && !self.fire_down {
+        // A release too: a charge weapon fires on it (`Sim::fire_edge`).
+        if down != self.fire_down {
             self.lag = self.drawn.map_or(0, PadState::lag_of);
         }
         self.fire_down = down;
@@ -770,9 +772,10 @@ fn stabilized_walker(walk: &WalkSim) -> Option<core::vehicle::VehicleHandle> {
 }
 
 /// The frame's blend with the player's look preview drawn in. The mouse's
-/// preview is drawn whole. A controller's on foot is drawn the frame's share
-/// of the way into the next tick's turn (all of it with the blend off), so
-/// the aim moves smoothly; [`Blend::stamp`] fires a press there.
+/// preview is drawn whole. A controller's (on foot, or a gunner's seat
+/// look) is drawn the frame's share of the way into the next tick's turn
+/// (all of it with the blend off), so the aim moves smoothly;
+/// [`Blend::stamp`] fires a press or a charge release there.
 /// The share of the way from the last tick to this one a frame draws at:
 /// [`fraction`] with the blend on, 1 (the tick itself) with it off.
 pub fn share(walk: &WalkSim) -> f32 {
@@ -789,11 +792,9 @@ pub fn blend_in_looking(walk: &mut WalkSim, look: &PadState) {
     let share = PadState::lag_share(PadState::lag_of(share(walk)));
     walk.blend.drawn = None;
     let stick = !look.has_look() && !look.mouse_aim();
-    if let (true, Some(LookPreview::Foot { unit, yaw, pitch })) = (stick, preview.as_mut()) {
-        if let Some(u) = walk.sim.units.get(*unit) {
-            let (y0, p0) = (u.soldier.yaw, u.soldier.pitch);
-            *yaw = y0 + (*yaw - y0) * share;
-            *pitch = p0 + (*pitch - p0) * share;
+    if let (true, Some(p)) = (stick, preview.as_mut()) {
+        if let Some(from) = stick_from(&walk.sim, p) {
+            stick_share(p, from, share);
             walk.blend.drawn = Some(share);
         }
     }
@@ -883,26 +884,81 @@ pub fn folded_look(
     };
     let stick = !open.has_look() && !open.mouse_aim();
     let mut drawn = None;
-    if let (true, Some(LookPreview::Foot { unit, yaw, pitch })) = (stick, preview.as_mut()) {
-        let before = match sim.look_preview_over(h, done) {
-            Some(LookPreview::Foot {
-                unit: u,
-                yaw,
-                pitch,
-            }) if u == *unit => Some((yaw, pitch)),
-            _ => sim
-                .units
-                .get(*unit)
-                .map(|u| (u.soldier.yaw, u.soldier.pitch)),
-        };
-        if let Some((y0, p0)) = before {
+    if let (true, Some(p)) = (stick, preview.as_mut()) {
+        let before = sim
+            .look_preview_over(h, done)
+            .and_then(|b| same_aim(&b, p))
+            .or_else(|| stick_from(sim, p));
+        if let Some(from) = before {
             let share = PadState::lag_share(PadState::lag_of(share));
-            *yaw = y0 + (*yaw - y0) * share;
-            *pitch = p0 + (*pitch - p0) * share;
+            stick_share(p, from, share);
             drawn = Some(share);
         }
     }
     (preview, drawn)
+}
+
+/// The aim a stick preview `p` turns from: its soldier's, or (a gunner's,
+/// not a walker pilot's) its seat gun's look as the last tick left it.
+fn stick_from(sim: &core::sim::Sim, p: &LookPreview) -> Option<(f32, f32)> {
+    match *p {
+        LookPreview::Foot { unit, .. } => sim
+            .units
+            .get(unit)
+            .map(|u| (u.soldier.yaw, u.soldier.pitch)),
+        LookPreview::Seat {
+            vehicle,
+            seat,
+            walker: false,
+            ..
+        } => Some(sim.vehicles.get(vehicle)?.guns.get(seat)?.as_ref()?.look),
+        _ => None,
+    }
+}
+
+/// `b`'s aim when it is the same soldier's or seat's as `p`.
+fn same_aim(b: &LookPreview, p: &LookPreview) -> Option<(f32, f32)> {
+    match (*b, *p) {
+        (LookPreview::Foot { unit, yaw, pitch }, LookPreview::Foot { unit: u, .. })
+            if unit == u =>
+        {
+            Some((yaw, pitch))
+        }
+        (
+            LookPreview::Seat {
+                vehicle,
+                seat,
+                look,
+                walker: false,
+            },
+            LookPreview::Seat {
+                vehicle: v,
+                seat: s,
+                walker: false,
+                ..
+            },
+        ) if (vehicle, seat) == (v, s) => Some(look),
+        _ => None,
+    }
+}
+
+/// Draw the stick preview `p` the share `k` of the way from `from` into
+/// its turn, as the sim fires a lagged edge (`Sim::drive_seat_gun` for a
+/// seat: the yaw's turn the short way round).
+fn stick_share(p: &mut LookPreview, from: (f32, f32), k: f32) {
+    match p {
+        LookPreview::Foot { yaw, pitch, .. } => {
+            *yaw = from.0 + (*yaw - from.0) * k;
+            *pitch = from.1 + (*pitch - from.1) * k;
+        }
+        LookPreview::Seat { look, .. } => {
+            *look = (
+                from.0 + core::vehicle::gun::wrap(look.0 - from.0) * k,
+                from.1 + (look.1 - from.1) * k,
+            );
+        }
+        LookPreview::Droid { .. } => {}
+    }
 }
 
 /// [`blend_in_looking`] with a preview already made ([`folded_look`]): the
@@ -1311,8 +1367,8 @@ mod tests {
     }
 
     /// A FIRE press takes the share of the turn the last frame drew, once:
-    /// held, it latches nothing new; a stepped tick clears it; a mouse aim
-    /// draws no share.
+    /// held, it latches nothing new; a stepped tick clears it; the release
+    /// takes it again; a mouse aim draws no share.
     #[test]
     fn a_press_takes_the_share_drawn_before_it() {
         use core::sim::buttons::FIRE;
@@ -1335,6 +1391,9 @@ mod tests {
         assert_eq!(b.stamp(fire).fire_lag, PadState::lag_of(0.25), "no tick");
         b.consumed(1);
         assert_eq!(b.stamp(fire).fire_lag, 0, "taken");
+        // A release takes it too (a charge weapon fires on it).
+        assert_eq!(b.stamp(stick).fire_lag, PadState::lag_of(0.25), "release");
+        b.consumed(1);
         assert_eq!(b.stamp(stick).fire_lag, 0);
         w.blend = b;
         let mouse = PadState {

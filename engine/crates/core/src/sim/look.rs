@@ -246,14 +246,18 @@ impl Sim {
     /// `pad` - the aim assist on the stick as that tick applies it (last
     /// tick's magnet), the zoom's divided rates, the stance's turn factor -
     /// so the reticle is drawn where the next tick fires. The tick's zoom
-    /// press is not foreseen. `None` in a seat, flying a droid or a rocket.
+    /// press is not foreseen. In a seat, [`Sim::seat_stick_preview`]; `None`
+    /// flying a droid or a rocket.
     fn stick_preview(
         &self,
         h: UnitHandle,
         pad: &PadState,
         from: Option<LookPreview>,
     ) -> Option<LookPreview> {
-        let u = self.unit(h).filter(|u| u.alive && u.mount.is_none())?;
+        let u = self.unit(h).filter(|u| u.alive)?;
+        if u.mount.is_some() {
+            return self.seat_stick_preview(h, pad, from);
+        }
         if self.controlled_droid(h).is_some() || self.controlled_guided(h).is_some() {
             return None;
         }
@@ -289,6 +293,48 @@ impl Sim {
             unit: h.index as usize,
             yaw,
             pitch,
+        })
+    }
+}
+
+impl Sim {
+    /// [ours] (the maintainer, 2026-12-16: a shot goes exactly where the
+    /// reticle is drawn): a controller gunner's preview, as on foot - the
+    /// look the next tick's seat step turns to under `pad` (a building
+    /// turret's turn law with its seat assist toward last tick's magnet,
+    /// else the stick at the aimer's rates), so the reticle is drawn where
+    /// the next tick fires. `None` for a flyer's or walker's pilot (the
+    /// craft's own pose is the view), a gun that follows its owner's aim,
+    /// and a seat with no gun or one not yet armed.
+    fn seat_stick_preview(
+        &self,
+        h: UnitHandle,
+        pad: &PadState,
+        from: Option<LookPreview>,
+    ) -> Option<LookPreview> {
+        let m = self.unit(h)?.mount?;
+        let g = self.seat_gun_setup(h)?;
+        let vehicle = m.vehicle.index as usize;
+        let seat = usize::from(m.seat);
+        let v = self.vehicles.get(vehicle)?;
+        let piloted = g.pilot && matches!(v.kind, VehicleKind::Flyer | VehicleKind::Walker);
+        if piloted || g.follows_owner {
+            return None;
+        }
+        let st = v.guns.get(seat)?.as_ref()?;
+        let slot = self.players.iter().position(|p| *p == Some(h));
+        let magnet = slot.and_then(|k| Some((k, self.magnet.get(k).copied().flatten()?)));
+        let pad = magnet
+            .filter(|_| self.gunner_turret(h).is_some())
+            .and_then(|(k, m)| self.seat_assisted(k, h, m, pad, crate::TICK_DT))
+            .map_or(*pad, |(p, _, _)| p);
+        let look = seat_from(from, vehicle, seat).unwrap_or(st.look);
+        let (look, _) = self.seat_stick_look(&g, look, st.rate, st.zoom, &pad, false);
+        Some(LookPreview::Seat {
+            vehicle,
+            seat,
+            look,
+            walker: false,
         })
     }
 }

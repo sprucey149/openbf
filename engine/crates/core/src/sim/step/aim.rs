@@ -204,33 +204,91 @@ impl Sim {
     }
 
     /// [ours] (the maintainer, 2026-12-16: a shot goes exactly where the
-    /// reticle is drawn). A human's FIRE press on foot: the turn the window
-    /// drew before it (`Sim::look_preview` with the trigger up). The press
-    /// refills the assist's pull timer, so the tick turns further than was
-    /// drawn; the shot takes the drawn turn. Call before the assist.
+    /// reticle is drawn). A human's fire edge (`Sim::fire_edge`): the turn
+    /// the window drew before it (`Sim::look_preview` with the trigger as
+    /// last tick held it), on foot or in a seat with a stick preview. A
+    /// press refills the assist's pull timer (and a held trigger keeps it
+    /// full), so the tick turns other than was drawn; the shot takes the
+    /// drawn turn. Call before the assist.
     pub(super) fn drawn_turn(
         &self,
         h: crate::unit::UnitHandle,
         p: &PadState,
     ) -> Option<(f32, f32)> {
+        // A force or prop lock has zeroed the pad by now: no edge, no lag.
         let i = h.index as usize;
         let u = self.units.get(i)?;
-        let press = p.pressed(buttons::FIRE) && u.soldier.prev_buttons() & buttons::FIRE == 0;
-        if !press
-            || !u.alive
-            || u.mount.is_some()
-            || !matches!(u.controller, Controller::Player { .. })
-        {
+        if !self.fire_edge(i, p) {
             return None;
         }
-        let up = PadState {
-            buttons: p.buttons & !buttons::FIRE,
+        let drawn = PadState {
+            buttons: (p.buttons & !buttons::FIRE) | (u.soldier.prev_buttons() & buttons::FIRE),
             ..*p
         };
-        match self.look_preview(h, &up)? {
-            crate::sim::LookPreview::Foot { unit, yaw, pitch } if unit == i => Some((yaw, pitch)),
+        match (self.look_preview(h, &drawn)?, u.mount) {
+            (crate::sim::LookPreview::Foot { unit, yaw, pitch }, None) if unit == i => {
+                Some((yaw, pitch))
+            }
+            (
+                crate::sim::LookPreview::Seat {
+                    vehicle,
+                    seat,
+                    look,
+                    walker: false,
+                },
+                Some(m),
+            ) if vehicle == m.vehicle.index as usize && seat == usize::from(m.seat) => Some(look),
             _ => None,
         }
+    }
+
+    /// [ours] Whether unit `i`'s pad `p` is a human's fire edge that a fire
+    /// lag times: a FIRE press, or a FIRE release when the weapon it fires
+    /// (in hand, or its seat's first) fires on the release (a charge
+    /// weapon, `WeaponClass::max_pressed_time`).
+    pub(super) fn fire_edge(&self, i: usize, p: &PadState) -> bool {
+        let Some(u) = self.units.get(i) else {
+            return false;
+        };
+        if !u.alive || !matches!(u.controller, Controller::Player { .. }) {
+            return false;
+        }
+        let was = u.soldier.prev_buttons() & buttons::FIRE != 0;
+        let now = p.pressed(buttons::FIRE);
+        if now && !was {
+            return true;
+        }
+        if now || !was {
+            return false;
+        }
+        let class = match u.mount {
+            Some(_) => self.seat_primary_weapon(self.handle(i)),
+            None => Some(u.weapon_class),
+        };
+        class
+            .and_then(|c| self.weapon_classes.get(c))
+            .is_some_and(|c| c.max_pressed_time > 0.0)
+    }
+
+    /// [ours] The aim a fire lag turns from: unit `i`'s own on foot, its
+    /// seat gun's look in a seat whose stick look is previewed
+    /// (`Sim::look_preview`); `None` in any other seat.
+    pub(super) fn lag_from(&self, i: usize) -> Option<(f32, f32)> {
+        let u = self.units.get(i)?;
+        let Some(m) = u.mount else {
+            return Some((u.soldier.yaw, u.soldier.pitch));
+        };
+        let g = self.seat_gun_setup(self.handle(i))?;
+        let v = self.vehicle(m.vehicle)?;
+        let piloted = g.pilot
+            && matches!(
+                v.kind,
+                crate::vehicle::VehicleKind::Walker | crate::vehicle::VehicleKind::Flyer
+            );
+        if piloted || g.follows_owner {
+            return None;
+        }
+        Some(v.guns.get(usize::from(m.seat))?.as_ref()?.look)
     }
 
     pub(super) fn put_aim(&mut self, i: usize, (yaw, pitch): (f32, f32)) {

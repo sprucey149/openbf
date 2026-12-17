@@ -9,21 +9,31 @@ use crate::soldier::Stance;
 use crate::unit::Controller;
 use crate::weapon::FireInput;
 
-/// A FIRE press fired part way into its turn: the unit, its aim before
-/// the turn and, if the press changed the turn, the turn drawn before it.
-pub(super) type LaggedPress = (usize, (f32, f32), Option<(f32, f32)>);
+/// A fire edge fired part way into its turn: the unit, its aim before the
+/// turn (in a seat, its gun's look), the turn drawn before it if the edge
+/// changed the turn, and whether the unit was seated.
+pub(super) type LaggedPress = (usize, (f32, f32), Option<(f32, f32)>, bool);
 
 impl Sim {
-    /// Step 4 with this tick's pads; `lagged` holds each lagged FIRE press's
-    /// unit, its aim before the turn and, if the press changed the turn,
-    /// the turn drawn before it.
-    pub(super) fn fire_pass(&mut self, unit_pads: &[PadState], lagged: &[LaggedPress], dt: f32) {
+    /// Step 4 with this tick's pads; `lagged` holds each lagged fire edge
+    /// ([`LaggedPress`]), `drawn_picks` each slot's reticle pick as the
+    /// window drew it (before this tick's acquisition).
+    pub(super) fn fire_pass(
+        &mut self,
+        unit_pads: &[PadState],
+        lagged: &[LaggedPress],
+        drawn_picks: &[Option<(super::super::input::AimTarget, i8)>],
+        dt: f32,
+    ) {
         // 4. Weapons → bolts. Each player's view lag first (issue #168).
         self.take_view_lags(unit_pads);
         let first_bolt = self.bolts.len();
         let mut shots = Vec::new();
         // A lagged press: its unit and the turned aim, put back after it fires.
         let mut turned: Option<(usize, (f32, f32))> = None;
+        // A lagged edge on foot: its slot and this tick's pick, put back
+        // after it fires.
+        let mut picked: Option<(usize, Option<(super::super::input::AimTarget, i8)>)> = None;
         // The teams' tiers for the AI spread below, read once: nothing in
         // this loop changes a team, a slot or a proxy.
         let skill_rows = self.skill_rows();
@@ -31,7 +41,15 @@ impl Sim {
             if let Some((j, aim)) = turned.take() {
                 self.put_aim(j, aim);
             }
-            if let Some(&(_, from, drawn)) = lagged.iter().find(|(j, ..)| *j == i) {
+            if let Some((k, pick)) = picked.take() {
+                self.reticle_pick[k] = pick;
+            }
+            let lag = lagged.iter().find(|(j, ..)| *j == i);
+            let seated = self.units[i].mount.is_some();
+            let seat_lag = lag
+                .filter(|l| l.3 && seated)
+                .map(|&(_, from, drawn, _)| (from, drawn, p.fire_share()));
+            if let Some(&(_, from, drawn, _)) = lag.filter(|l| !l.3 && !seated) {
                 // Turn the share drawn of the turn drawn, fire, then put the
                 // tick's own turn back.
                 let s = &self.units[i].soldier;
@@ -40,6 +58,15 @@ impl Sim {
                 let k = p.fire_share();
                 self.put_aim(i, (from.0 + (dy - from.0) * k, from.1 + (dp - from.1) * k));
                 turned = Some((i, to));
+                // The shot converges on the pick the reticle was drawn with
+                // (`Sim::aim_hit`): firing widens the pick's cone, so an
+                // edge can gain or lose one in its own tick.
+                let h = self.handle(i);
+                if let Some(k) = self.players.iter().position(|p| *p == Some(h)) {
+                    if let Some(&drawn) = drawn_picks.get(k) {
+                        picked = Some((k, std::mem::replace(&mut self.reticle_pick[k], drawn)));
+                    }
+                }
             }
             if !self.units[i].alive || matches!(self.units[i].controller, Controller::Pacer { .. })
             {
@@ -47,7 +74,7 @@ impl Sim {
             }
             // A rider fires its seat's guns, not its own weapon (card VTUR).
             if self.units[i].mount.is_some() {
-                self.seat_gun(i, &p, &skill_rows);
+                self.seat_gun_with(i, &p, &skill_rows, seat_lag);
                 continue;
             }
             // Both channels lose their triggers below the fire point, including
@@ -231,6 +258,9 @@ impl Sim {
 
         if let Some((j, aim)) = turned.take() {
             self.put_aim(j, aim);
+        }
+        if let Some((k, pick)) = picked.take() {
+            self.reticle_pick[k] = pick;
         }
         // 4'. Lag compensation (issue #168): a lagged player's new bolts fly
         //     their first ticks through the volumes he saw. No lag: nothing.
