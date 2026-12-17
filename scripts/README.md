@@ -127,7 +127,7 @@ These read files extracted from your own copy; nothing here ships game data.
 
 | script | what it does |
 |---|---|
-| `cargo xtask re check`, `cargo xtask re calc`, `re_calc_selftest.sh` | the main RE checks and arithmetic (engine/xtask) |
+| `cargo xtask re check`, `cargo xtask re calc` | the main RE checks and arithmetic (engine/xtask) |
 | `cargo xtask re annotate-hashes`, `cargo xtask re analysis-index` | annotate name hashes in the listings; generate the research notes' index |
 | `missiongen` (engine/crates/missiongen) | translate the original campaign scripts into the action tree the interpreter reads and generate the mission RON (local game data, gitignored) |
 | `cargo xtask re ucfb-tree` | print an LVL's chunk tree |
