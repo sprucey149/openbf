@@ -623,20 +623,27 @@ fn every_flyer_class_reads_the_ps2s_landed_height() {
 /// and HOT1): a conquest battle's `vehicle_pads::install` places every
 /// health, ammo and vehicle droid of the six showcase maps' loaded layers,
 /// each with its instance `Radius` (5.0; the vehicle droids 15.0), and the
-/// classes' numbers are the discs'.
+/// classes' numbers are the discs'. Since c33a35b5c a command post with
+/// building health is a station too: Hoth's shield generator.
 #[test]
 fn the_showcase_maps_place_their_droids() {
+    let none: &[&str] = &[];
     let want = [
-        ("bf1_nab1", "bf1_nab1_con", [5, 5, 5]),
-        ("tat1", "tat1_con", [4, 5, 2]),
-        ("bf1_yav2", "bf1_yav2_con", [9, 9, 0]),
-        ("bf2_uta1", "bf2_uta1_con", [7, 10, 0]),
-        ("bf2_myg1", "bf2_myg1_con", [5, 7, 0]),
-        ("bf2_hot1", "bf2_hot1_con", [9, 9, 0]),
+        ("bf1_nab1", "bf1_nab1_con", [5, 5, 5], none),
+        ("tat1", "tat1_con", [4, 5, 2], none),
+        ("bf1_yav2", "bf1_yav2_con", [9, 9, 0], none),
+        ("bf2_uta1", "bf2_uta1_con", [7, 10, 0], none),
+        ("bf2_myg1", "bf2_myg1_con", [5, 7, 0], none),
+        (
+            "bf2_hot1",
+            "bf2_hot1_con",
+            [9, 9, 0],
+            &["hoth_bldg_shieldgenerator"],
+        ),
     ];
     let classes = game::assets::baked_root().join("classes");
     let mut ran = 0;
-    for (map, mission, [health, ammo, vehicle]) in want {
+    for (map, mission, [health, ammo, vehicle], buildings) in want {
         let dir = game::assets::baked_root().join(map);
         let (Some(m), Ok(mission)) = (
             conquest_manifest(&dir),
@@ -667,8 +674,23 @@ fn the_showcase_maps_place_their_droids() {
             sim.stations.len()
         );
         assert_eq!(got, [health, ammo, vehicle], "{map}");
-        assert_eq!(sim.stations.len(), health + ammo + vehicle, "{map}");
+        let mut built: Vec<_> = sim
+            .stations
+            .iter()
+            .map(|s| sim.station_classes[usize::from(s.class)].name.as_str())
+            .filter(|n| !n.starts_with("com_item_"))
+            .collect();
+        built.sort_unstable();
+        assert_eq!(built, buildings, "{map}");
+        assert_eq!(
+            sim.stations.len(),
+            health + ammo + vehicle + buildings.len(),
+            "{map}"
+        );
         for c in &sim.station_classes {
+            if buildings.contains(&c.name.as_str()) {
+                continue;
+            }
             let (delay, hp, clips, veh) = match c.name.as_str() {
                 // One healing rate on every map (`game::normalize`; BF1's
                 // disc says 15).

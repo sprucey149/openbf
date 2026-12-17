@@ -835,6 +835,12 @@ fn baked_spa1_hangar_loudspeaker_plays_inside_its_region_only() {
                 walk.rosters(),
             );
             commander.gate_calls(&mut sl, ears);
+            // The speaker's take is a sample-bank sound, not a stream line:
+            // it comes back as a positional one-shot for the caller to play
+            // (Commander::shots), outside every voice slot.
+            for l in std::mem::take(&mut commander.shots) {
+                lines.push(sl.line_secs(&l));
+            }
             commander.queue.step(core::TICK_DT, |l| {
                 let length = sl.line_secs(l);
                 lines.push(length);

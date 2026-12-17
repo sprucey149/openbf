@@ -61,6 +61,10 @@ pub(super) fn world_mode(map: &str, factions: [&str; 2], mode: &str) -> Option<W
     for t in &mut sim.battle.teams {
         t.reinforcements = 200.0;
     }
+    // No battlefield edge. The cases keep a gunner's side out of its endgame
+    // with team-mates 400 m off, outside the map, and the boundary countdown
+    // (Sim::tick_boundary) would kill them after 6.5 s.
+    sim.boundary = core::boundary::Boundary::default();
     Some(World {
         sim,
         classes: build.classes.clone(),

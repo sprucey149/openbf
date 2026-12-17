@@ -83,7 +83,9 @@ fn every_sniper_rifle_and_only_those_gets_a_magnet() {
             assert_eq!(w.lock_on_range, reach, "{} range", w.name);
             assert_eq!(w.lock_on_angle, core::weapon::DEG, "{} angle", w.name);
             assert_eq!(w.target_team, 1, "{} enemies only", w.name);
-            assert_eq!(w.target_kind & 0x1f, 0b1111);
+            // Soldiers, animals and droids; never vehicles (the maintainer's
+            // fourth playtest, 2026-11-21: no sniper assist on vehicles).
+            assert_eq!(w.target_kind & 0x1f, 0b0111, "{} kinds", w.name);
             assert!(w.extreme_range >= w.lock_on_range, "{} reach", w.name);
         }
     }

@@ -1326,7 +1326,11 @@ mod tests {
             return;
         }
         let mut missions = Vec::new();
-        for path in std::fs::read_dir(missions_dir()).unwrap() {
+        let campaign = missions_dir().join("campaign");
+        let paths = std::fs::read_dir(missions_dir())
+            .unwrap()
+            .chain(std::fs::read_dir(&campaign).into_iter().flatten());
+        for path in paths {
             let path = path.unwrap().path();
             if path.extension().is_none_or(|x| x != "ron") {
                 continue;
@@ -1336,9 +1340,10 @@ mod tests {
                 missions.push((path, m));
             }
         }
-        // 34 Instant Action ground missions plus the 6 ground Rise of the
-        // Empire campaign missions (the space ones are excluded above).
-        assert_eq!(missions.len(), 40);
+        // 73 Instant Action ground missions (33 Conquest, 17 two-flag CTF,
+        // 16 one-flag CTF, 6 Hunt, 1 Hero Assault) plus the 14 ground Rise of
+        // the Empire missions in campaign/ (the space ones are excluded above).
+        assert_eq!(missions.len(), 87);
         if missions.iter().all(|(_, m)| m.class_load_order.is_empty()) {
             eprintln!(
                 "SKIP: all BF2 missions predate SIDE load-order metadata; regenerate missions"
@@ -1363,7 +1368,8 @@ mod tests {
                 );
             }
         }
-        assert_eq!(heroes, 66);
+        // Two per Conquest and CTF mission, 132, and the campaign's own 8.
+        assert_eq!(heroes, 140);
         let cw = MissionDef::load(&missions_dir().join("tat2_con_cw.ron")).unwrap();
         let at = |name: &str| {
             cw.class_load_order
@@ -1689,7 +1695,18 @@ mod tests {
             let m = MissionDef::load(p).unwrap_or_else(|e| panic!("{e:#}"));
             let stem = p.file_stem().unwrap().to_str().unwrap();
             if m.mode != "con" {
-                assert_eq!(stem, format!("{}_{}", m.map, m.mode));
+                // A mode's clone-wars twin is `<map>_<mode>_cw` (the CTF and
+                // one-flag missions of both eras), beside its default file.
+                let base = format!("{}_{}", m.map, m.mode);
+                if stem == format!("{base}_cw") {
+                    assert_eq!(m.era.as_deref(), Some("cw"), "{stem}: not the clone wars");
+                    assert!(
+                        dir.join(format!("{base}.ron")).exists(),
+                        "{stem}: a `_cw` file with no default twin"
+                    );
+                } else {
+                    assert_eq!(stem, base);
+                }
                 continue;
             }
             // `_con_cw` always means the clone wars; the reverse does not

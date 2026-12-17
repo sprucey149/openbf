@@ -272,6 +272,9 @@ fn spider_shots_meet_close_targets_on_the_reticle() {
             ..UnitSpec::trooper(enemy, Vec3::new(0.0, -500.0, 0.0))
         };
         let t = m.walk.sim.spawn(&target).unwrap();
+        // The target is held in the air on the reticle's ray: the stuck
+        // soldier rescue would take him for wedged and kill him.
+        m.walk.sim.rescue_off = true;
         // Hold the target on the reticle's ray, `d` m out from the walker's
         // centre along the ground; its capsule's middle on the ray.
         let hold = |m: &mut super::seat_camera::Map, t: UnitHandle, d: f32| {

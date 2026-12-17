@@ -253,6 +253,26 @@ fn side_material_names(side: &Path, overrides: bool) -> std::collections::BTreeS
                 .map(|(_, _, m, _)| m.to_ascii_lowercase()),
         );
     }
+    // The first-person arms (`bake fpm`, `soldier_vis::first_person`) draw
+    // with the side's textures too, tier 2 included (their PC copies).
+    for e in std::fs::read_dir(side.join("fpm"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let p = e.path();
+        if p.extension().is_none_or(|x| x != "glb") {
+            continue;
+        }
+        let a =
+            game::assets::load_skinned_glb(&p).unwrap_or_else(|e| panic!("{}: {e:#}", p.display()));
+        names.extend(
+            a.mesh
+                .submeshes
+                .iter()
+                .map(|(_, _, m, _)| m.to_ascii_lowercase()),
+        );
+    }
     for e in std::fs::read_dir(side.join("weapons"))
         .into_iter()
         .flatten()

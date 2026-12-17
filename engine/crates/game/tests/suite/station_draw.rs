@@ -59,13 +59,34 @@ fn the_droids_turn_idle_and_move_their_nodes_while_serving() {
             .map(|c| &c.name)
             .collect::<Vec<_>>()
     );
-    assert_eq!(gpu.stations.len(), 15, "every droid is drawn as one");
+    // Since c33a35b5c a command post is a station base too (Hoth's shield
+    // generator has building health), so the five posts also get a station
+    // draw; with no sim station to follow they stay as placed.
+    let (droids, posts): (Vec<_>, Vec<_>) = gpu
+        .stations
+        .iter()
+        .partition(|d| sim.stations.iter().any(|s| s.pos == d.pos));
+    assert_eq!(droids.len(), 15, "every droid is drawn as one");
+    for d in &posts {
+        let class = &scene.manifest.instances[d.instance].class;
+        let base = scene.resolve_class(class).map(|c| c.base.as_str());
+        assert!(
+            base.is_some_and(|b| b.eq_ignore_ascii_case("commandpost")),
+            "a station draw that is no droid: {class} ({base:?})"
+        );
+    }
+    assert_eq!(posts.len(), 5, "the five command posts");
     for st in &sim.stations {
         assert!(gpu.stations.iter().any(|d| d.pos == st.pos), "{st:?}");
     }
+    // The class of the droid at `pos` (empty for a command post's draw).
     let class_of = |sim: &core::sim::Sim, pos: Vec3| {
-        let st = sim.stations.iter().find(|s| s.pos == pos).unwrap();
-        sim.station_classes[st.class as usize].name.clone()
+        sim.stations
+            .iter()
+            .find(|s| s.pos == pos)
+            .map_or(String::new(), |st| {
+                sim.station_classes[st.class as usize].name.clone()
+            })
     };
     let pick = |name: &str| {
         gpu.stations
@@ -118,6 +139,9 @@ fn the_droids_turn_idle_and_move_their_nodes_while_serving() {
     }
     for d in &gpu.stations {
         let name = class_of(&sim, d.pos);
+        if name.is_empty() {
+            continue;
+        }
         let speed = if name == "com_item_weaponrecharge" {
             0.5
         } else {

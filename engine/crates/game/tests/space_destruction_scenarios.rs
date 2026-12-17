@@ -636,6 +636,12 @@ fn test_turret_and_station_destruction_chunk_launch() {
     ];
 
     chunks.tick(&walk, None);
+    assert_eq!(chunks.len(), 2, "the turret's two authored chunks");
+
+    // The station's ExplosionDestruct going off throws its NumChunks pieces
+    // by the explosion's own law (Chunks::blast, from Fx::explode), not with
+    // the destroyed object's (since 2026-11-13).
+    chunks.blast("all_station_shield_exp", Vec3::new(20.0, 5.0, 20.0), None);
 
     // 2 pieces from turret + 3 pieces from station explosion NumChunks = 5 pieces total!
     assert_eq!(

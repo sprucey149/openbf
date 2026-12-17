@@ -68,6 +68,10 @@ fn scoped(
     let at = layout.cps.first().map_or(Vec3::ZERO, |c| c.pos);
     let mut walk =
         game::walk::WalkSim::with_teams(sim, scene.heightfield(), at, [t, enemy_t.clone()], None);
+    // No battlefield edge: the lane search drops the enemy round the posts,
+    // some spots outside the map, and the boundary countdown
+    // (Sim::tick_boundary) killed him there before a lane was found.
+    walk.sim.boundary = core::boundary::Boundary::default();
     let pi = walk.player.index as usize;
     let h = walk
         .sim
@@ -78,6 +82,10 @@ fn scoped(
             walk.step_tick(&[PadState::default()]);
         }
     };
+    let immune = (
+        walk.sim.units[pi].consts.collision_damage_immune,
+        walk.sim.unit(h).unwrap().consts.collision_damage_immune,
+    );
     let tries = layout.cps.iter().flat_map(|c| {
         [Vec3::new(8.0, 1.0, 8.0), Vec3::new(-8.0, 1.0, -8.0)]
             .into_iter()
@@ -86,7 +94,11 @@ fn scoped(
     for (base, k) in tries {
         let a = k as f32 * std::f32::consts::FRAC_PI_8;
         let dir = Vec3::new(a.sin(), 0.0, a.cos());
+        // Dropped into place by hand: no landing damage (since the PS2
+        // landing rule, each drop of the search hurt and killed the enemy).
+        walk.sim.units[pi].consts.collision_damage_immune = true;
         let u = walk.sim.unit_mut(h).unwrap();
+        u.consts.collision_damage_immune = true;
         u.soldier.pos = base + dir * dist + Vec3::Y * 0.5;
         u.soldier.vel = Vec3::ZERO;
         settle(&mut walk);
@@ -104,6 +116,8 @@ fn scoped(
             [None, None],
         );
         if (e.y - p.y).abs() < 1.0 && clear {
+            walk.sim.units[pi].consts.collision_damage_immune = immune.0;
+            walk.sim.unit_mut(h).unwrap().consts.collision_damage_immune = immune.1;
             let mut s = Scoped {
                 scene,
                 walk,

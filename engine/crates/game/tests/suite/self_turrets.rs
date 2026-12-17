@@ -38,11 +38,14 @@ fn hoth_ia_self_seats_fire_and_track_without_riders() {
     let from = v.pos + v.rot * g.fire_point;
     // Preserve map bodies and turret transform, hold a target on a clear
     // sightline. This is a gun/LOS fixture, not a bot navigation playthrough.
+    // He stands on the ground (`at` is 0.9 m over his feet): held in the air
+    // or under the terrain, the rescue would take him for stuck and kill him.
     let (right, forward) = (v.rot * Vec3::X, v.rot * Vec3::Z);
     let at = (0..16)
         .find_map(|k| {
             let a = k as f32 * std::f32::consts::TAU / 16.0;
-            let p = from + (forward * a.cos() + right * a.sin()) * 60.0;
+            let mut p = from + (forward * a.cos() + right * a.sin()) * 60.0;
+            p.y = w.sim.spawn_ground(p) + 0.9;
             core::perception::los_seat(
                 &w.sim,
                 from,

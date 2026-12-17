@@ -197,7 +197,12 @@ fn every_bf2_mission_resolves_only_its_ordered_native_resource_programs() {
     }
     let missions = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../missions");
     let mut count = 0;
-    for path in pak::read_dir(&missions).unwrap() {
+    let campaign = pak::read_dir(missions.join("campaign")).unwrap_or_default();
+    for path in pak::read_dir(&missions)
+        .unwrap()
+        .into_iter()
+        .chain(campaign)
+    {
         if path.extension().is_none_or(|e| e != "ron") {
             continue;
         }
@@ -211,9 +216,10 @@ fn every_bf2_mission_resolves_only_its_ordered_native_resource_programs() {
             count += 1;
         }
     }
-    // 34 Instant Action ground missions plus the 6 ground Rise of the
-    // Empire campaign missions (space maps are excluded above).
-    assert_eq!(count, 40);
+    // 73 Instant Action ground missions (33 Conquest, 17 two-flag CTF, 16
+    // one-flag CTF, 6 Hunt, 1 Hero Assault) plus the 14 ground Rise of the
+    // Empire missions in campaign/ (space maps are excluded above).
+    assert_eq!(count, 87);
 }
 
 #[test]

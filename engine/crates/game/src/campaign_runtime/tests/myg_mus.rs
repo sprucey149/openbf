@@ -18,6 +18,8 @@ fn myg1c_script_voice_lines_reach_the_commander_queue() {
     for _ in 0..(10 * core::TICK_HZ) {
         tick(&mut walk, &mut rt, &def);
         rt.close_popup();
+        // The script's own voice slots, as the walk routes them each tick.
+        v.route_streams(rt.stream_slots());
         v.ask_script_sounds(rt.take_sounds());
         assert!(v.gate_script_sounds(&lib).is_empty());
         heard.extend(v.queue.pending().iter().map(|l| l.name.clone()));

@@ -332,6 +332,9 @@ fn coruscant_pad_builds_just_after_the_republic_captures_the_nearest_post() {
         .sim
         .spawn(&rc.spec(1, spot, 0.0, Controller::Ai, 1, 0))
         .unwrap();
+    // He is held at the capture region's centre, off the ground: the stuck
+    // soldier rescue would take him for wedged and kill him.
+    w.sim.rescue_off = true;
     let mut captured = false;
     for _ in 0..30 * 90 {
         let u = w.sim.unit_mut(rep).unwrap();

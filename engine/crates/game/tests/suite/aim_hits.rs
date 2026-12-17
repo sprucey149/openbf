@@ -81,6 +81,10 @@ fn range(
             walk.step_tick(&[PadState::default()]);
         }
     };
+    let immune = (
+        walk.sim.units[pi].consts.collision_damage_immune,
+        walk.sim.unit(h).unwrap().consts.collision_damage_immune,
+    );
     let tries = layout.cps.iter().flat_map(|c| {
         [
             Vec3::new(8.0, 1.0, 8.0),
@@ -107,7 +111,11 @@ fn range(
         if !walk.sim.units[pi].alive {
             break;
         }
+        // Dropped into place by hand: no landing damage (since the PS2
+        // landing rule, each drop of the search hurt and killed the player).
+        walk.sim.units[pi].consts.collision_damage_immune = true;
         let u = walk.sim.unit_mut(h).unwrap();
+        u.consts.collision_damage_immune = true;
         u.soldier.pos = base + dir * dist + Vec3::Y * 0.5;
         u.soldier.vel = Vec3::ZERO;
         settle(&mut walk);
@@ -140,6 +148,8 @@ fn range(
         if (e.y - p.y).abs() < 1.5 && clear {
             let d = e - p;
             let dir = Vec3::new(d.x, 0.0, d.z).normalize();
+            walk.sim.units[pi].consts.collision_damage_immune = immune.0;
+            walk.sim.unit_mut(h).unwrap().consts.collision_damage_immune = immune.1;
             let mut r = Range {
                 walk,
                 vis,

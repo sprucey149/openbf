@@ -6,6 +6,20 @@
 
 use std::path::Path;
 
+/// Baked scenes that are no battle map: BF2's galaxy (`GAL/GAL1.LVL`, the
+/// campaign's planet screen and Galactic Conquest's backdrop, baked since
+/// 2026-11-15). No mission names it, so it has no command posts, and its
+/// sound bank is the galaxy's music and advisor, not a planet's.
+const NOT_BATTLE_MAPS: &[&str] = &["bf2_gal1"];
+
+/// The baked battle maps: every map directory but [`NOT_BATTLE_MAPS`].
+fn battle_maps(dir: &Path) -> Vec<(String, String, std::path::PathBuf)> {
+    game::assets::discover_maps(dir)
+        .into_iter()
+        .filter(|(key, _, _)| !NOT_BATTLE_MAPS.contains(&key.as_str()))
+        .collect()
+}
+
 #[test]
 fn every_baked_map_loads() {
     let dir = game::assets::baked_root();
@@ -48,7 +62,14 @@ fn every_baked_map_loads() {
 #[test]
 fn every_baked_map_has_command_posts_for_conquest() {
     let dir = game::assets::baked_root();
-    let maps = game::assets::discover_maps(&dir);
+    // BF2's Coruscant space battle is a campaign map only (scripts/rebake.sh)
+    // and its world has no posts: no Instant Action mode asks it for any.
+    // Mustafar space, campaign-only too, does carry them.
+    let campaign_only = ["bf2_spa2"];
+    let maps: Vec<_> = battle_maps(&dir)
+        .into_iter()
+        .filter(|(key, _, _)| !campaign_only.contains(&key.as_str()))
+        .collect();
     if maps.is_empty() {
         eprintln!("SKIP: no baked maps");
         return;
@@ -130,7 +151,7 @@ fn baked_map_missions_parse() {
 #[test]
 fn every_baked_map_has_its_sound_bank() {
     let dir = game::assets::baked_root();
-    let maps = game::assets::discover_maps(&dir);
+    let maps = battle_maps(&dir);
     if maps.is_empty() || !dir.join("tat1/sounds/sounds.ron").exists() {
         eprintln!("SKIP: no baked maps with sounds (scripts/rebake.sh sounds)");
         return;
