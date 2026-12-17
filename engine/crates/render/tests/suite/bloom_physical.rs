@@ -30,6 +30,16 @@ fn image(r: &mut Renderer, value: f32, weight: Option<f32>) -> Vec<[u8; 4]> {
 #[test]
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn physical_bloom_spreads_and_falls_off() {
+    // Physical bloom needs the HDR world, which OpenGL refuses.
+    if crate::common::skipped_without("HDR", |r| {
+        r.set_look(&Look {
+            hdr: true,
+            ..r.current_look()
+        });
+        r.hdr()
+    }) {
+        return;
+    }
     let mut r = headless();
     let plain = image(&mut r, 4.0, None);
     let bloom = image(&mut r, 4.0, Some(1.0));
@@ -107,6 +117,9 @@ fn medium_after_physical_high_is_exact() {
     };
     let before = frame(&mut r, medium);
     let physical = frame(&mut r, high);
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
     assert_eq!(r.bloom_style(), BloomStyle::Physical(6), "HDR refused?");
     let authored = frame(
         &mut r,
