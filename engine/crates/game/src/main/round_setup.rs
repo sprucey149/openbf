@@ -397,6 +397,7 @@ pub(super) fn mission_layers_for(
 /// kills. The dev runners (`--net-soak`, `--net-host`, `--static-digest`)
 /// load through here so they play the world the game and the LAN host's
 /// self-check play.
+#[cfg(feature = "dev-tools")]
 pub(super) fn load_round_scene(
     assets: &Path,
     missions: &Path,

@@ -68,7 +68,7 @@ jobs:
         run: |
           cargo build --profile dist --locked -p launcher --bin openbf-launcher
           cargo build --profile dist --locked -p bake --bin bake
-          cargo build --profile dist --locked -p game --bin game
+          cargo build --profile dist --locked -p game --bin game --no-default-features --features vr
 
       - name: Run core determinism, launcher, and extensions tests
         working-directory: engine

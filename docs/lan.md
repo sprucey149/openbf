@@ -24,42 +24,7 @@ that all players have. Each map is checked when it loads. If one player's
 copy plays that map differently, that player goes back to the lobby with a
 message naming the map, and the others continue.
 
-## 2. Check the connection (optional, one minute)
-
-Before your first game, run this check between two machines from a terminal,
-in your OpenBF folder (on macOS, the folder that holds `OpenBF.app`). Start
-the host first.
-
-Linux and macOS:
-
-```bash
-# on the host
-openbf_data/game/openbf --net-host --map bf2_kas2 --seconds 30
-# on the guest (the host's LAN or VPN address)
-openbf_data/game/openbf --net-join 100.101.102.103 --seconds 30
-```
-
-Windows (Command Prompt or PowerShell), first on the host, then on the guest:
-
-```bat
-openbf_data\game\openbf.exe --net-host --map bf2_kas2 --seconds 30
-openbf_data\game\openbf.exe --net-join 100.101.102.103 --seconds 30
-```
-
-`--map bf2_kas2` (Kashyyyk) works with any build. The host picks the map; the
-guest takes it from the host.
-
-Both sides print the ping and the hash checks while the round runs, and count
-the 30 seconds from the moment the round starts. The last line is the
-verdict:
-
-- **`PASS: N hash checks, 0 desyncs`**: the two builds play the same game.
-- **`FAIL: ...`** (exit status 1): the line says why. Nothing was compared
-  when the other side never connected or the round never started (check the
-  address and the firewall), the host refused the build, the copies of the
-  map play differently, or a desync was found.
-
-## 3. Host a game
+## 2. Host a game
 
 1. Choose a profile, then **Multiplayer → LAN: Host Game**.
 2. Set the maximum players, cheats and awards:
@@ -90,7 +55,7 @@ verdict:
    the **Kick** buttons and **Hide** / **Players**. Guests can open the list
    too, without Kick.
 
-## 4. Join a game
+## 3. Join a game
 
 1. Choose a profile, then **Multiplayer → LAN: Join Game**.
 2. Games on your network appear in the list.

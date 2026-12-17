@@ -233,7 +233,7 @@ jobs:
         run: |
           cargo build --profile dist --locked -p launcher --bin openbf-launcher
           cargo build --profile dist --locked -p bake --bin bake
-          cargo build --profile dist --locked -p game --bin game
+          cargo build --profile dist --locked -p game --bin game --no-default-features --features vr
 
       - name: Download the CI-built LGPL FFmpeg
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4

@@ -74,6 +74,7 @@ fn every_authored_post_stands_including_the_one_with_no_regions() {
     assert!(!conquest.manifest.spawn_only_posts);
 }
 
+#[cfg(feature = "dev-tools")]
 #[test]
 fn a_timed_battle_fields_concurrent_heroes_and_scores_kills() {
     if mission().is_none() {
@@ -209,6 +210,7 @@ fn partial_assault_keeps_authored_heroes_and_empty_team_cannot_fall_back() {
     assert!(rosters[0].classes.iter().any(|c| c.class.contains("_inf_")));
 }
 
+#[cfg(feature = "dev-tools")]
 fn timed_args(extra: &[&str], output: &Path) -> std::process::Output {
     std::process::Command::new(env!("CARGO_BIN_EXE_game"))
         .current_dir(engine_dir())
@@ -227,6 +229,7 @@ fn timed_args(extra: &[&str], output: &Path) -> std::process::Output {
         .unwrap()
 }
 
+#[cfg(feature = "dev-tools")]
 #[test]
 fn timed_assault_rejects_bad_inputs_without_a_panic_or_trooper_substitution() {
     if mission().is_none() {
@@ -259,6 +262,7 @@ fn timed_assault_rejects_bad_inputs_without_a_panic_or_trooper_substitution() {
     }
 }
 
+#[cfg(feature = "dev-tools")]
 #[test]
 fn timed_assault_discovers_before_seating_the_reversed_mission_pair() {
     if mission().is_none() {

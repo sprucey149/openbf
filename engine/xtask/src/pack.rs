@@ -206,7 +206,7 @@ impl Tools {
         let release = target_dir(root).join("release");
         let ico = root.join("engine/branding_baked/windows/openbf.ico");
         if o.scan_only {
-            cargo_build(root, &["-p", "launcher"], false, &ico)?;
+            let release = cargo_build(root, &["-p", "launcher"], false, &ico)?;
             return Ok(Tools {
                 bake: PathBuf::new(),
                 launcher: release.join(format!("openbf-launcher{EXE}")),
@@ -225,7 +225,7 @@ impl Tools {
             if !o.bake_only {
                 packages.extend(["-p", "game"]);
             }
-            cargo_build(root, &packages, o.no_vr, &ico)?;
+            let release = cargo_build(root, &packages, o.no_vr, &ico)?;
             return Ok(Tools {
                 bake: release.join(format!("bake{EXE}")),
                 launcher: release.join(format!("openbf-launcher{EXE}")),
@@ -264,23 +264,57 @@ fn target_dir(root: &Path) -> PathBuf {
     }
 }
 
+/// The folder a build of packages goes to. A game build leaves out
+/// dev-tools, so it gets its own folder under the target folder: the shared
+/// target/release/game stays the default build that scripts and gates run.
+fn build_dir(root: &Path, packages: &[&str]) -> PathBuf {
+    let target = target_dir(root);
+    if packages.contains(&"game") {
+        target.join(PACK_TARGET)
+    } else {
+        target
+    }
+}
+
+/// The subfolder of the target folder for pack's game builds.
+const PACK_TARGET: &str = "pack";
+
 /// `cargo build --release` of `packages`, with OPENBF_ICON naming the .ico
-/// that engine/crates/game/build_icon.rs embeds on Windows.
-fn cargo_build(root: &Path, packages: &[&str], no_vr: bool, ico: &Path) -> Result<()> {
+/// that engine/crates/game/build_icon.rs embeds on Windows. Returns the
+/// release folder the binaries are in.
+fn cargo_build(root: &Path, packages: &[&str], no_vr: bool, ico: &Path) -> Result<PathBuf> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let dir = build_dir(root, packages);
     let mut cmd = Command::new(cargo);
     cmd.current_dir(root.join("engine"))
-        .args(["build", "--locked", "--release"])
+        .args(["build", "--locked", "--release", "--target-dir"])
+        .arg(&dir)
         .args(packages)
-        .env("OPENBF_ICON", ico);
-    if no_vr && packages.contains(&"game") {
-        cmd.arg("--no-default-features");
-        // That flag reaches every package named; the launcher keeps its window.
-        if packages.contains(&"launcher") {
-            cmd.args(["--features", "launcher/gui"]);
-        }
+        .env("OPENBF_ICON", ico)
+        .args(feature_args(packages, no_vr));
+    status(cmd, "cargo build")?;
+    Ok(dir.join("release"))
+}
+
+/// The feature flags of a pack build. A game build drops the default
+/// features, so dev-tools stays out, and keeps VR unless no_vr.
+fn feature_args(packages: &[&str], no_vr: bool) -> Vec<String> {
+    if !packages.contains(&"game") {
+        return Vec::new();
     }
-    status(cmd, "cargo build").map(|_| ())
+    let mut features = Vec::new();
+    if !no_vr {
+        features.push("game/vr");
+    }
+    // --no-default-features reaches every package named; the launcher keeps its window.
+    if packages.contains(&"launcher") {
+        features.push("launcher/gui");
+    }
+    let mut args = vec!["--no-default-features".to_string()];
+    if !features.is_empty() {
+        args.extend(["--features".to_string(), features.join(",")]);
+    }
+    args
 }
 
 fn on_path(tool: &str) -> bool {

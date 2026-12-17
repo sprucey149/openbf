@@ -111,10 +111,12 @@ fn kam1_capture_asks_commander_lines_the_bank_can_play() {
     }
 }
 
+#[cfg(feature = "dev-tools")]
 fn engine_dir() -> PathBuf {
     PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
+#[cfg(feature = "dev-tools")]
 /// Runs a headless timed KAM1 conquest at seed 7 with the voice log on.
 fn timed_battle(mission: bool, seconds: &str) -> String {
     let tmp = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("kam1_commander_vo");
@@ -149,6 +151,7 @@ fn timed_battle(mission: bool, seconds: &str) -> String {
     stdout
 }
 
+#[cfg(feature = "dev-tools")]
 /// The time and line of each `voice t=<s> team <t> <kind> <line>` row of `kind`.
 fn voice_rows<'a>(stdout: &'a str, kind: &str) -> Vec<(f32, &'a str)> {
     stdout
@@ -162,6 +165,7 @@ fn voice_rows<'a>(stdout: &'a str, kind: &str) -> Vec<(f32, &'a str)> {
         .collect()
 }
 
+#[cfg(feature = "dev-tools")]
 #[test]
 fn kam1_timed_battle_with_the_mission_speaks_within_150_s() {
     if setup().is_none() {
@@ -179,6 +183,7 @@ fn kam1_timed_battle_with_the_mission_speaks_within_150_s() {
     );
 }
 
+#[cfg(feature = "dev-tools")]
 #[test]
 fn kam1_timed_battle_without_a_mission_has_no_commander() {
     if setup().is_none() {

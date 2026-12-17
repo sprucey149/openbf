@@ -63,7 +63,9 @@ then runs the launcher's own setup on your copies, so it takes the same path
 as a player's build. It reads an `iso/` folder at the repository root (and
 `PC_swbf1_exe/`, `PC_swbf2_exe/` when present), or the paths you name with
 `--game-files <path>` or `--bf2-ps2 <disc>`-style flags, and writes
-`dist/openbf` and `dist/openbf.pak`. Use it for:
+`dist/openbf` and `dist/openbf.pak`. Its game leaves out the developer tools
+(the `dev-tools` feature), so it builds in `target/pack/` and leaves the
+default `target/release/game` alone. Use it for:
 
 - `cargo xtask pack --bake-only`: keep the checkout's own
   `engine/assets_baked` and `engine/missions` current for tests and sweeps

@@ -507,3 +507,34 @@ fn cli_stage_then_smoke_check() {
     let notice = std::fs::read_to_string(t.join("NOTICE.txt")).unwrap();
     assert!(notice.contains("https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz"));
 }
+
+/// The game builds of ci.yml and release.yml leave the dev-tools feature
+/// out: each names --no-default-features and never dev-tools, directly or
+/// through every matrix game_flags value.
+#[test]
+fn shipped_game_builds_leave_out_dev_tools() {
+    for name in ["ci.yml", "release.yml"] {
+        let text = workflow(name);
+        let flags: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix("game_flags:"))
+            .collect();
+        assert!(!flags.is_empty(), "{name}: no matrix game_flags");
+        for f in &flags {
+            assert!(f.contains("--no-default-features"), "{name}: {f}");
+            assert!(!f.contains("dev-tools"), "{name}: {f}");
+        }
+        let builds: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains("cargo build") && l.contains("-p game"))
+            .collect();
+        assert!(builds.len() >= 2, "{name}: game builds {builds:?}");
+        for b in builds {
+            assert!(!b.contains("dev-tools"), "{name}: {b}");
+            assert!(
+                b.contains("--no-default-features") || b.contains("${{ matrix.game_flags }}"),
+                "{name}: game build keeps the default features: {b}"
+            );
+        }
+    }
+}
