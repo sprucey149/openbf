@@ -11,8 +11,7 @@
 #                                       engine/crates/*/src/**/*.rs has its own
 #                                       row in engine/CRATES.md and every path named
 #                                       there exists, except local game data;
-#                                       rows whose recorded line
-#                                       count is stale are listed (not a failure)
+#                                       map rows carry no line counts
 #   scripts/size_report.sh --strict     also: exit 1 for any src file over 2,000
 #                                       lines that scripts/size_waivers.txt does
 #                                       not name (the flags combine)

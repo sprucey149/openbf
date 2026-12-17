@@ -72,17 +72,17 @@ fn strict_fails_unwaived_and_waivers_are_read() {
 }
 
 #[test]
-fn check_map_rows_paths_and_drift() {
+fn check_map_rows_and_paths() {
     let t = fixture();
     let (rc, out) = run_on(t.path(), true, false);
     assert_eq!(rc, 2);
     assert!(out.ends_with("\n--check-map: engine/CRATES.md is missing\n"));
     let map = "\
-| `core` | sim | 1,000 |
-- `core/src/lib.rs` 10 the root
-- `core/src/big.rs` 2000 a table
-- `core/src/sim/tests.rs` 1600 tests
-See `engine/crates/core/src/lib.rs`, `no/such/file.rs`, `engine/assets_baked/`, `a::b` and `core/src/`.
+| `core` | sim |
+- `core/src/lib.rs` — the root
+- `core/src/big.rs` — a table
+- `core/src/sim/tests.rs` — tests
+See `engine/crates/core/src/lib.rs`, `core/src/tests/x.rs`, `no/such/file.rs`, `engine/assets_baked/`, `a::b` and `core/src/`.
 ";
     write(t.path(), "engine/CRATES.md", map);
     let (rc, out) = run_on(t.path(), true, false);
@@ -90,11 +90,9 @@ See `engine/crates/core/src/lib.rs`, `no/such/file.rs`, `engine/assets_baked/`, 
     let tail = out.split("\n--check-map: ").nth(1).unwrap();
     assert_eq!(
         tail,
-        "4 src files, 1 not in engine/CRATES.md; 1 named paths missing; 2 stale line counts
+        "4 src files, 1 not in engine/CRATES.md; 1 named paths missing
   NOT IN MAP  core/src/tests/x.rs
   NO SUCH PATH  no/such/file.rs
-  stale count (info)  core/src/big.rs: 2000 in the map, 2100 now
-  stale count (info)  crate core: 1,000 src lines in the map, 5,410 now
 "
     );
 }
@@ -109,8 +107,6 @@ fn helpers() {
     assert!(is_test_module("core/src/a/tests/b.rs"));
     assert!(!is_test_module("tests/src/a.rs"));
     assert!(!is_test_module("core/src/tests_x.rs"));
-    assert_eq!(parse_int("0123").unwrap(), 123);
-    assert!(parse_int("").is_err());
 }
 
 #[test]
@@ -119,24 +115,24 @@ fn check_map_reads_every_part_of_a_split_map() {
     write(
         t.path(),
         "engine/CRATES.md",
-        "- `core/src/lib.rs` 10 the root\n",
+        "- `core/src/lib.rs` — the root\n",
     );
     write(
         t.path(),
         "engine/CRATES_MORE.md",
-        "- `core/src/big.rs` 2100 a table\n- `core/src/sim/tests.rs` 1600 tests\n- `core/src/tests/x.rs` 1700 more\nSee `no/such/part.rs`.\n",
+        "- `core/src/big.rs` — a table\n- `core/src/sim/tests.rs` — tests\n- `core/src/tests/x.rs` — more\nSee `no/such/part.rs`.\n",
     );
     write(
         t.path(),
         "engine/CRATES_NOTES.txt",
-        "- `core/src/never.rs` 1 not a map part\n",
+        "- `core/src/never.rs` — not a map part\n",
     );
     let (rc, out) = run_on(t.path(), true, false);
     assert_eq!(rc, 1, "{out}");
     let tail = out.split("\n--check-map: ").nth(1).unwrap();
     assert_eq!(
         tail,
-        "4 src files, 0 not in engine/CRATES.md; 1 named paths missing; 0 stale line counts
+        "4 src files, 0 not in engine/CRATES.md; 1 named paths missing
   NO SUCH PATH  no/such/part.rs
 "
     );

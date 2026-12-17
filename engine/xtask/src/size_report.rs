@@ -10,7 +10,7 @@
 //! token of letters, digits, _ . - / with a / in it, resolved against the
 //! repo root, engine/ and engine/crates/.
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 use regex::Regex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -22,7 +22,7 @@ size-report [--check-map] [--strict]               per-crate line totals and src
                                                   (env ROOT: repo or worktree root, default this checkout)
                                                   --check-map: exit 1 unless every engine/crates/*/src/**/*.rs
                                                   has its own row in engine/CRATES.md (or a CRATES_*.md part) and every path named there
-                                                  exists (stale line counts are listed, not a failure)
+                                                  exists; map rows carry no line counts
                                                   --strict: exit 1 for a src file over 2,000 lines that
                                                   scripts/size_waivers.txt does not name
                                                   exit 0 clean, 1 a check failed, 2 bad args or a missing input";
@@ -31,9 +31,7 @@ const CAP: u64 = 1500;
 const HARD: u64 = 2000;
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]+)`").unwrap());
-static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^- `([^`]+)` (\d+) ").unwrap());
-static CRATE_ROW: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?m)^\| `(\w+)` \|.*\| ([\d,]+) \|$").unwrap());
+static ROW: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?m)^- `([^`]+)`").unwrap());
 static PATHLIKE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^[\w./-]+$").unwrap());
 static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w").unwrap());
 
@@ -275,8 +273,8 @@ pub fn report(root: &Path, check_map: bool, strict: bool, out: &mut dyn Write) -
             .captures_iter(&text)
             .map(|c| c.get(1).unwrap().as_str())
             .collect();
-        // A file is mapped by its OWN row ('- <path> <lines> ...'), not by a
-        // mention anywhere else.
+        // A file is mapped by its OWN row ('- `<path>` ...'), not by a
+        // mention anywhere else. Rows carry no line counts.
         let map_rows: BTreeSet<&str> = ROW
             .captures_iter(&text)
             .map(|c| c.get(1).unwrap().as_str())
@@ -315,48 +313,18 @@ pub fn report(root: &Path, check_map: bool, strict: bool, out: &mut dyn Write) -
                 missing.push(*t);
             }
         }
-        let mut drift = Vec::new();
-        for c in ROW.captures_iter(&text) {
-            let p = c.get(1).unwrap().as_str();
-            let n = parse_int(c.get(2).unwrap().as_str())?;
-            let full = crates_dir.join(p);
-            if full.is_file() {
-                let now = wc_l(&full)?;
-                if now != n {
-                    drift.push(format!("{p}: {n} in the map, {now} now"));
-                }
-            }
-        }
-        let now: BTreeMap<&str, u64> = rows.iter().map(|r| (r.name.as_str(), r.lines)).collect();
-        for c in CRATE_ROW.captures_iter(&text) {
-            let name = c.get(1).unwrap().as_str();
-            let n = parse_int(&c.get(2).unwrap().as_str().replace(',', ""))?;
-            if let Some(&have) = now.get(name) {
-                if have != n {
-                    drift.push(format!(
-                        "crate {name}: {} src lines in the map, {} now",
-                        commas(n),
-                        commas(have)
-                    ));
-                }
-            }
-        }
         writeln!(
             out,
-            "\n--check-map: {} src files, {} not in engine/CRATES.md; {} named paths missing; {} stale line counts",
+            "\n--check-map: {} src files, {} not in engine/CRATES.md; {} named paths missing",
             src.len(),
             unmapped.len(),
-            missing.len(),
-            drift.len()
+            missing.len()
         )?;
         for p in &unmapped {
             writeln!(out, "  NOT IN MAP  {p}")?;
         }
         for t in &missing {
             writeln!(out, "  NO SUCH PATH  {t}")?;
-        }
-        for d in &drift {
-            writeln!(out, "  stale count (info)  {d}")?;
         }
         if !unmapped.is_empty() || !missing.is_empty() {
             rc = 1;
@@ -408,35 +376,6 @@ fn map_text(root: &Path, main: &Path) -> Result<String> {
         text.push_str(&read_text(p)?);
     }
     Ok(text)
-}
-
-/// A decimal count from the map (Python int(): ASCII or other decimal digits).
-fn parse_int(s: &str) -> Result<u64> {
-    let mut n: u64 = 0;
-    if s.is_empty() {
-        bail!("invalid literal for int(): {s:?}");
-    }
-    for ch in s.chars() {
-        let d = ch
-            .to_digit(10)
-            .or_else(|| unicode_digit(ch))
-            .with_context(|| format!("invalid literal for int(): {s:?}"))?;
-        n = n
-            .checked_mul(10)
-            .and_then(|v| v.checked_add(d as u64))
-            .context("count too large")?;
-    }
-    Ok(n)
-}
-
-/// The value of a non-ASCII decimal digit (Unicode Nd blocks are runs of ten).
-fn unicode_digit(ch: char) -> Option<u32> {
-    const ZEROS: &[u32] = &[
-        0x660, 0x6F0, 0x7C0, 0x966, 0x9E6, 0xA66, 0xAE6, 0xB66, 0xBE6, 0xC66, 0xCE6, 0xD66, 0xE50,
-        0xED0, 0xF20, 0xFF10,
-    ];
-    let c = ch as u32;
-    ZEROS.iter().find(|&&z| c >= z && c < z + 10).map(|z| c - z)
 }
 
 #[cfg(test)]
