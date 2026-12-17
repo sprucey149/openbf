@@ -424,7 +424,13 @@ impl WalkSim {
         frame: Mat4,
         rot: Quat,
     ) -> (Vec3, Track) {
+        // OURS: the frame hangs on the seat's MountPos, which can sit well off
+        // the hull (BF1 TIE bomber seat 1: 15 m behind), so the pull point is
+        // kept on the vehicle's side of the sheet as the pilot's is. That
+        // MountPos is the pivot was read from the original (BF1 FUN_00225cd8,
+        // K+0x10f0), not run. trace: the original's seat 1 camera on Kashyyyk 1.
         let target = frame.transform_point3(Vec3::Y * CAMERA_PULL_Y);
+        let target = self.pull_point_on_own_side(v, target);
         let ideal = frame.transform_point3(section.center) + rot * section.offset;
         self.settle_camera(CamKind::Seat, target, ideal, v.instance, Some(handle))
     }

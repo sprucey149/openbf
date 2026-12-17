@@ -533,10 +533,12 @@ impl WalkSim {
         Some((Camera { position, ..cam }, Some(track)))
     }
 
-    /// `[ours]` A pilot's pull point, stopped short of any wall or terrain between it and
-    /// the section's fixed point on the vehicle. A tall model's point stands metres off
-    /// the hull, so without this it passes a hangar's sheet or, banked, a wall beside
-    /// the flyer, and the camera settles on the far side of them.
+    /// `[ours]` A pilot's or a flyer gunner's pull point, stopped short of any wall or
+    /// terrain between it and the section's fixed point on the vehicle. A tall model's
+    /// point stands metres off the hull, and a gunner's hangs on his seat's MountPos
+    /// (BF1 TIE bomber seat 1: 15 m behind). Without this it passes a hangar's sheet,
+    /// a wall beside a banked flyer or the ground behind a parked one, and the camera
+    /// settles on the far side of them.
     pub(super) fn pull_point_on_own_side(&self, v: &core::vehicle::Vehicle, point: Vec3) -> Vec3 {
         let base = v.pos + v.rot * (Vec3::Y * CAMERA_PULL_Y);
         let f = self.camera_blockers.fraction(

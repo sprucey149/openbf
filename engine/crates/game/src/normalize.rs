@@ -173,6 +173,20 @@ pub const HEALTH: &[HealthRow] = &[
         twin: "tat_inf_jawa",
         classes: &["tat_inf_jawa"],
     },
+    // The Naboo guards. BF2 has no guard pilot, so he takes the soldier's.
+    // Their weapons land on BF2's guard weapons through the side-wide rows
+    // and the scale (rifle 80, pistol 60, grenade 450, rocket blast 400).
+    HealthRow {
+        health: 400.0,
+        twin: "gar_inf_soldier",
+        classes: &["gar_inf_soldier", "gar_inf_pilot"],
+    },
+    // BF2's guard vanguard authors 400, not the 550 of the other rocketeers.
+    HealthRow {
+        health: 400.0,
+        twin: "gar_inf_vanguard",
+        classes: &["gar_inf_vanguard"],
+    },
     HealthRow {
         health: 200.0,
         twin: "gun_inf_soldier",
