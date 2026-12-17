@@ -43,6 +43,15 @@ security prompt, is in [docs/install.md](docs/install.md).
 See [docs/playing.md](docs/playing.md) for controls, mods and texture packs,
 and [docs/lan.md](docs/lan.md) for LAN games.
 
+## Graphics settings
+
+The graphics settings are a work in progress.
+
+- **Medium** is mostly the original game's look.
+- **Low** is lighter, for old or slow computers.
+- **High** and **Ultra** add modern lighting and effects on top. They are
+  still being worked on, and some maps do not look right there yet.
+
 ## Known limits
 
 - This is a work in progress. Open problems are listed in the
