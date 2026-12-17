@@ -629,47 +629,4 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
-
-    /// Parity with the old scripts/extract_lua.py (now deleted) on a
-    /// real LVL: with that script from git history, extract LVL to EXPECTED,
-    /// then run this with
-    /// OPENBF_TEST_LVL=LVL OPENBF_TEST_LVL_EXPECTED_DIR=EXPECTED.
-    #[test]
-    #[ignore = "requires OPENBF_TEST_LVL and OPENBF_TEST_LVL_EXPECTED_DIR"]
-    fn real_lvl_extraction_matches_python() {
-        let lvl = std::path::PathBuf::from(std::env::var("OPENBF_TEST_LVL").unwrap());
-        let expected =
-            std::path::PathBuf::from(std::env::var("OPENBF_TEST_LVL_EXPECTED_DIR").unwrap());
-        let dir = temp_dir("real_lvl");
-        extract_lvl_scripts(&lvl, &dir).expect("extract real LVL");
-        fn files(root: &Path) -> Vec<(String, Vec<u8>)> {
-            let mut out = Vec::new();
-            let mut stack = vec![root.to_path_buf()];
-            while let Some(d) = stack.pop() {
-                for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
-                    let p = e.path();
-                    if p.is_dir() {
-                        stack.push(p);
-                    } else {
-                        let rel = p
-                            .strip_prefix(root)
-                            .unwrap()
-                            .to_string_lossy()
-                            .replace('\\', "/");
-                        out.push((rel, std::fs::read(&p).unwrap()));
-                    }
-                }
-            }
-            out.sort();
-            out
-        }
-        let (rust, py) = (files(&dir), files(&expected));
-        let names = |v: &[(String, Vec<u8>)]| v.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>();
-        assert_eq!(names(&rust), names(&py), "file lists differ");
-        for ((n, a), (_, b)) in rust.iter().zip(&py) {
-            assert!(a == b, "{n} differs");
-        }
-        println!("parity with Python: {} files identical", rust.len());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

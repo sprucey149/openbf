@@ -223,48 +223,6 @@ fn bc7_files_match_the_game_layout_and_the_pack_check() {
     assert!(!wants_bc7(&stock6, &odd));
 }
 
-/// Seconds to encode one 2048x2048 full chain (opaque and with alpha).
-/// Run in release: cargo test --release -p launcher bc7_encode_time -- --ignored --nocapture
-#[test]
-#[ignore]
-fn bc7_encode_time_2048() {
-    let (w, h) = (2048, 2048);
-    for opaque in [true, false] {
-        let levels = chain(w, h, |x, y| {
-            let s = smooth(w, h)(x, y);
-            let n = ((x * 7919 + y * 104729) % 23) as u8; // some texture
-            let a = if opaque { 255 } else { (x / 8) as u8 };
-            [s[0].saturating_add(n), s[1], s[2].saturating_sub(n), a]
-        });
-        let raw = rgba8_ktx2(w, h, &levels);
-        let mut best = f64::MAX;
-        for _ in 0..3 {
-            let t = std::time::Instant::now();
-            let out = encode_ktx2(&raw).unwrap();
-            best = best.min(t.elapsed().as_secs_f64());
-            assert!(out.len() > raw.len() / 5);
-        }
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        let bc7 = encode_ktx2(&raw).unwrap();
-        // The game's CPU decode, used where the adapter has no BC support
-        // (OpenGL): one thread, full chain, at texture load.
-        let t = std::time::Instant::now();
-        let decoded = game_decode(&bc7);
-        let decode_s = t.elapsed().as_secs_f64();
-        let p = psnr_rgb(&levels[0], &decoded[0]);
-        println!(
-            "BC7 encode 2048x2048 full chain, opaque {opaque}: {best:.2} s (best of 3, {threads} threads), level 0 {p:.2} dB"
-        );
-        println!("  game CPU decode, full chain, one thread: {decode_s:.3} s");
-        // One thread, level 0 only: the cost on a machine with few cores.
-        let t = std::time::Instant::now();
-        let mut one = vec![0u8; level_bytes(w, h) as usize];
-        let variant = CompressionVariant::BC7(settings(opaque));
-        block_compression::encode::compress_rgba8(variant, &levels[0], &mut one, w, h, w * 4);
-        println!("  one thread, level 0: {:.2} s", t.elapsed().as_secs_f64());
-    }
-}
-
 // ---------- packs ----------
 
 const BIG: &str = "bf1_rhn2/textures/wall.ktx2";

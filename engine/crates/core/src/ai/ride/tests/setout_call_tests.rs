@@ -328,32 +328,6 @@ fn turning_toward_route_consumes_departure_before_translation() {
 }
 
 #[test]
-#[ignore = "probe: prints hash traces to compare across branches; asserts nothing"]
-fn affected_bf1_and_unaffected_bf2_trace_controls() {
-    for kind in [VehicleKind::Hover, VehicleKind::Walker] {
-        for rules in [GroundRules::Bf1, GroundRules::Bf2] {
-            let (mut s, p, vh) = pickup_world(kind);
-            s.ground_rules = rules;
-            // WGSEAT affects BF1 unarmed state/calls; BF2 armed stays a null control.
-            if rules == GroundRules::Bf2 {
-                arm_gunner_seat(&mut s);
-            }
-            assert!(s.enter_vehicle(p, vh, 0));
-            let mut hashes = Vec::new();
-            for _ in 0..230 {
-                s.step(&[]);
-                hashes.push(s.hash());
-            }
-            eprintln!(
-                "CONTROL {kind:?} {rules:?} hashes={hashes:?} rng={:?} lcg={:?}",
-                s.rng.state(),
-                s.lcg.state()
-            );
-        }
-    }
-}
-
-#[test]
 fn claim_delayed_departure_and_actual_release_edge_have_one_attempt() {
     use crate::sim::buttons;
     for kind in [VehicleKind::Hover, VehicleKind::Walker] {

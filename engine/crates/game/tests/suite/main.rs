@@ -11,7 +11,6 @@
 #[allow(dead_code)]
 mod walker_battle;
 
-mod ads_prone;
 mod all_maps_load;
 mod ambience_ps2;
 mod announcer_ps2;

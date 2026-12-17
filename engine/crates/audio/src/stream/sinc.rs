@@ -376,20 +376,6 @@ mod tests {
         }
     }
 
-    /// The streaming cost: one second of stereo music, 44.1 to 48 kHz
-    /// (printed; release builds for real numbers).
-    #[test]
-    fn cost_per_second_of_stereo_music() {
-        let (_, _, mut dec) = take(441_000, 44_100);
-        dec.chunk = 16_384 / 16 * 28;
-        let mut s = Sinc::new(dec, 48_000, true);
-        let t0 = std::time::Instant::now();
-        let (l, _) = period(&mut s);
-        let ms = t0.elapsed().as_secs_f64() * 1e3 / 10.0;
-        assert_eq!(l.len(), 480_000);
-        println!("44.1 -> 48 kHz stereo stream: {ms:.2} ms per second of music");
-    }
-
     /// Records what a track outputs.
     struct Capture(Arc<std::sync::Mutex<Vec<Frame>>>);
 

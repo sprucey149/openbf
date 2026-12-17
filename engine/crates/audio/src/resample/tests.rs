@@ -179,19 +179,6 @@ fn a_periodic_tone_loops_without_a_seam() {
     assert!(err < 1e-4, "{err}");
 }
 
-/// The load cost: one second of a 16 kHz take to 48 kHz.
-#[test]
-fn conversion_cost_per_second_of_sound() {
-    let src = tone(1000.0, 16_000, 16_000);
-    let t0 = std::time::Instant::now();
-    let reps = 20;
-    for _ in 0..reps {
-        std::hint::black_box(resample(&src, 16_000, 48_000, false));
-    }
-    let ms = t0.elapsed().as_secs_f64() * 1000.0 / f64::from(reps);
-    println!("16 kHz -> 48 kHz: {ms:.2} ms per second of mono sound (this build's profile)");
-}
-
 #[test]
 fn wav_takes_convert_at_load_and_ogg_takes_at_first_play() {
     use std::path::Path;

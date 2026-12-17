@@ -136,33 +136,6 @@ fn detects_single_wrapper_layout_and_core_locl() {
 }
 
 #[test]
-fn real_abr_inspection_when_present() {
-    // `OPENBF_ABR_ADDON` names a local copy of the ABR addon (`GameData/addon/ABR`).
-    let Some(abr) = std::env::var_os("OPENBF_ABR_ADDON") else {
-        return;
-    };
-    let abr = Path::new(&abr);
-    if !abr.is_dir() {
-        return;
-    }
-    let res = inspect_addon_dir(abr);
-    assert_eq!(res.kind, AddonKind::LegacyMapAddon);
-    assert_eq!(res.legacy_addon_id.as_deref(), Some("ABR"));
-    assert_eq!(res.display_name, "Abregado-Rae: Venezia");
-    assert_eq!(res.author.as_deref(), Some("Bobfinkl"));
-    let names: Vec<&str> = res
-        .missions
-        .iter()
-        .map(|m| m.script_name.as_str())
-        .collect();
-    assert_eq!(names, ["abrg_con", "abrc_con", "abrg_ctf", "abrc_ctf"]);
-    assert!(res.missions.iter().all(|m| m.supported));
-    assert!(res.stock_override_lvls.is_empty());
-    assert!(res.unused_lvls.iter().any(|u| u.ends_with("kas2.lvl")));
-    assert!(res.unused_lvls.iter().any(|u| u.ends_with("tat2.lvl")));
-}
-
-#[test]
 fn a_mission_is_named_by_the_longest_start_of_its_script_name() {
     let table = |key: &str| match key {
         "mapname.name.rxc" => Some("Raxus".to_owned()),

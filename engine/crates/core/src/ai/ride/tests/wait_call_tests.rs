@@ -393,33 +393,6 @@ fn wgcal_bailout_preempts_start_and_player_orders_keep_priority() {
 }
 
 #[test]
-#[ignore = "probe: prints hash traces to compare across branches; asserts nothing"]
-fn wgcal_foot_bf2_controls_and_affected_unarmed_traces() {
-    for case in 0..3 {
-        let (mut s, p, vh) = pickup_world(VehicleKind::Hover);
-        match case {
-            0 => s.remove_vehicle(vh),
-            1 => {
-                s.ground_rules = GroundRules::Bf2;
-                arm_gunner_seat(&mut s);
-            }
-            _ => s.ground_rules = GroundRules::Bf1,
-        }
-        s.unit_mut(p).unwrap().ai.next_think = 9;
-        let mut trace = 0u64;
-        for _ in 0..180 {
-            s.step(&[]);
-            trace = trace.rotate_left(7) ^ s.hash();
-        }
-        eprintln!(
-            "WGCAL_NULL {case}: {trace:016x} rng={} lcg={}",
-            s.rng.state(),
-            s.lcg.state()
-        );
-    }
-}
-
-#[test]
 fn wgcal_non_ground_entry_pass_keeps_its_existing_call() {
     // Dispatch control only: retain the old non-ground entry pass, using its
     // ordinary queued-use request. Ground timing scenes above use natural or

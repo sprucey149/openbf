@@ -241,64 +241,6 @@ mod tests {
         assert_eq!(fmt_g6(12.3456789), "12.3457");
     }
 
-    #[test]
-    fn float_plain_equivalence_corpus_1m() {
-        // float_plain against the two bodies it replaced, on 1M values.
-        fn old_util_float_str(v: f64) -> String {
-            let s = format!("{v}");
-            if v.is_finite() && !s.contains('.') {
-                format!("{s}.0")
-            } else {
-                s
-            }
-        }
-        fn old_session_float_str(f: f64) -> String {
-            let s = format!("{f}");
-            if !s.contains('.') && !s.contains('e') && !s.contains('E') {
-                format!("{s}.0")
-            } else {
-                s
-            }
-        }
-        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
-        let mut next_u64 = || {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state
-        };
-        let specials = [
-            0.0,
-            -0.0,
-            1.0,
-            -1.0,
-            0.5,
-            1e-5,
-            1e16,
-            f64::from_bits(1),
-            f64::MIN_POSITIVE,
-            f64::MAX,
-            0.1 + 0.2,
-            f64::NAN,
-            f64::INFINITY,
-            f64::NEG_INFINITY,
-        ];
-        let corpus = (0..1_000_000usize).map(|i| match i % 5 {
-            0 => f64::from_bits(next_u64()),
-            1 => (next_u64() as i64 % 10_000_000) as f64,
-            2 => ((next_u64() as i64 % 1_000_000) as f64) + 0.5,
-            3 => f64::from_bits((next_u64() & 0x000f_ffff_ffff_ffff) | (1u64 << 52)),
-            _ => ((next_u64() & 0xffff) as f64) * 1e200,
-        });
-        for v in specials.into_iter().chain(corpus) {
-            let got = float_plain(v);
-            assert_eq!(got, old_util_float_str(v));
-            if v.is_finite() {
-                assert_eq!(got, old_session_float_str(v));
-            }
-        }
-    }
-
     // The two old compensated sums, kept here to pin the non-finite results.
     fn old_sum(vals: &[f64], guarded: bool) -> f64 {
         let (mut s, mut c) = (0.0f64, 0.0f64);

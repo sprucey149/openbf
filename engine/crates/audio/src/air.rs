@@ -287,38 +287,4 @@ mod tests {
         println!("480 m, 6 kHz through kira: {got:.2} dB (law {want:.2})");
         assert!((got - want).abs() < 0.2, "{got} vs {want}");
     }
-
-    /// The per-frame cost: one second of a 48 kHz voice rendered bare and
-    /// through the filter (printed; release builds for real numbers).
-    #[cfg(feature = "backend")]
-    #[test]
-    fn cost_per_voice_second() {
-        use kira::sound::{static_sound::StaticSoundData, SoundData};
-        let frames: std::sync::Arc<[kira::Frame]> = (0..48_000)
-            .map(|i| kira::Frame::from_mono((i % 97) as f32 * 1e-3))
-            .collect();
-        let data = StaticSoundData {
-            sample_rate: 48_000,
-            frames,
-            settings: Default::default(),
-            slice: None,
-        };
-        let info = kira::info::MockInfoBuilder::new().build();
-        let time = |mut d: Box<dyn kira::sound::Sound>| {
-            let mut out = vec![kira::Frame::ZERO; 512];
-            let t0 = std::time::Instant::now();
-            for _ in 0..(48_000 / 512) {
-                d.on_start_processing();
-                d.process(&mut out, 1.0 / 48_000.0, &info);
-            }
-            t0.elapsed().as_secs_f64() * 1e3
-        };
-        let bare = time(data.clone().into_sound().unwrap().0);
-        let air = Air {
-            data,
-            cutoff: Cutoff::new(Some(200.0)),
-        };
-        let filtered = time(air.into_sound().unwrap().0);
-        println!("one voice-second at 48 kHz: bare {bare:.3} ms, with air filter {filtered:.3} ms");
-    }
 }

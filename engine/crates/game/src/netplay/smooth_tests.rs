@@ -441,13 +441,10 @@ pub(super) fn run_guest(case: &Case) -> (Run, Run) {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Steadiness {
     pub frames: usize,
-    pub median: f64,
     /// The largest |step − median| / median.
     pub max_dev: f64,
     /// The 99th percentile of it.
     pub p99_dev: f64,
-    /// Frames off by more than 10%.
-    pub over_10pct: usize,
     /// Steps against the motion.
     pub reversals: usize,
 }
@@ -471,10 +468,8 @@ pub(super) fn steadiness(steps: &[(f64, f64)]) -> Steadiness {
     devs.sort_by(|a, b| a.partial_cmp(b).unwrap());
     Steadiness {
         frames: r.len(),
-        median,
         max_dev: *devs.last().unwrap(),
         p99_dev: devs[(devs.len() * 99 / 100).min(devs.len() - 1)],
-        over_10pct: devs.iter().filter(|d| **d > 0.10).count(),
         reversals,
     }
 }
@@ -553,25 +548,6 @@ pub(super) fn report(case: &Case, run: &Run) -> Report {
     }
 }
 
-fn show(name: &str, r: &Report) {
-    let f = |s: &Steadiness| {
-        format!(
-            "n={:4} median={:8.4} max={:6.3} p99={:6.3} >10%={:4} rev={:3}",
-            s.frames, s.median, s.max_dev, s.p99_dev, s.over_10pct, s.reversals
-        )
-    };
-    println!("{name:<38} starved {:3}", r.starved);
-    println!("{:<6} yaw [{}]", "", f(&r.yaw));
-    println!("{:<6} cam [{}]", "", f(&r.cam_yaw));
-    println!("{:<6} cmv [{}]", "", f(&r.cam_move));
-    if r.speed.frames > 0 {
-        println!("{:<6} spd [{}]", "", f(&r.speed));
-    }
-    if r.other_speed.frames > 0 {
-        println!("{:<6} oth [{}]", "", f(&r.other_speed));
-    }
-}
-
 /// Every combination, off the tick clock's phase, plus the 60 Hz frame
 /// clock on it (`Case::phase_us`).
 fn cases() -> Vec<Case> {
@@ -620,25 +596,6 @@ fn case_name(case: &Case) -> String {
         case.input,
         if case.run { "run" } else { "stand" }
     )
-}
-
-/// The measurement table (run with `--ignored --nocapture`); trace frames
-/// with `SMOOTH_TRACE=from..to`.
-#[test]
-#[ignore]
-fn lan_view_smoothness_table() {
-    for case in cases() {
-        let name = case_name(&case);
-        let sp = Run {
-            samples: run_single_player(&case),
-            starved: 0,
-        };
-        show(&format!("SP    {name}"), &report(&case, &sp));
-        show(&format!("HOST  {name}"), &report(&case, &run_host(&case)));
-        let (g, h) = run_guest(&case);
-        show(&format!("GUEST {name}"), &report(&case, &g));
-        show(&format!("HOST+ {name}"), &report(&case, &h));
-    }
 }
 
 /// Issue #168 (the maintainer's playtest: "panning around with the camera

@@ -352,59 +352,6 @@ fn hunt_post_class_reach_follows_each_games_rule() {
     }
 }
 
-/// Census (run by hand, `--ignored --nocapture`): per Hunt and side, each
-/// class's kit as the round fields it - weapon, fired speed, life, lift,
-/// damage to a soldier, ammo, the HUD key - its animation family and root
-/// scale, and whether a class change at one of its posts is reachable.
-#[test]
-#[ignore]
-fn census_hunt_kits() {
-    let Some(root) = root() else { return };
-    for key in HUNTS {
-        let m = mission(&root, key);
-        let rosters = rosters(&root, &m);
-        for (team, roster) in rosters.iter().enumerate() {
-            for class in &roster.classes {
-                println!(
-                    "{key} t{team} {} [{}] {} HP, anim {:?} x{}",
-                    class.class,
-                    class.label,
-                    class.max_health,
-                    class.anim.family,
-                    class.anim.root_scale
-                );
-                let kit = std::iter::once((&class.weapon, &class.weapon_hud, class.total_clips))
-                    .chain(class.held.iter().map(|h| (&h.weapon, &h.hud, h.clips)));
-                for (w, hud, clips) in kit {
-                    let shot = w.shot_ordnance();
-                    println!(
-                        "    {}: {:.1} m/s, life {:.2}, lift {:?}, {:.1} to a soldier, blast {}, clip {} x {clips}, hud {} (bf2 {})",
-                        w.name,
-                        shot.velocity,
-                        shot.life_span,
-                        w.thrown.map(|t| t.shot_elevate),
-                        shot.damage * shot.scales[0],
-                        w.ordnance.explosion.is_some(),
-                        w.rounds_per_clip,
-                        hud.key,
-                        hud.bf2
-                    );
-                }
-            }
-        }
-        let mut walk = hunt_walk(&root, key);
-        for team in 0..2 {
-            if walk.sim.classes[team as usize].len() < 2 {
-                println!("{key} t{team}: one class, no class change");
-                continue;
-            }
-            spawn_on(&mut walk, team);
-            let post = at_own_post(&mut walk).map(|ci| walk.sim.cps[ci].def.name.clone());
-            println!("{key} t{team}: class change at {post:?}");
-        }
-    }
-}
-
 /// The maintainer (2026-11-20): each BF2 Hunt plays the original's Hunt world.
 /// The scene merges the sublevel that holds the mission's `<map>_hunt` world,
 /// every object the script's `KillObject` names is gone from the scene (model

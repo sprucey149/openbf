@@ -201,59 +201,6 @@ mod tests {
     use super::*;
     use manifest::hud::HudDistanceFont;
 
-    /// Compare decoded role data, including every native metric and UV, and
-    /// exact atlas/mip bytes. Textual RON line wrapping carries no font data.
-    #[test]
-    #[ignore = "requires BF2_LIGHT_REFERENCE_FONTS and BF2_LIGHT_CASE_FONTS local outputs"]
-    fn approved_overlay_roles_and_atlases() {
-        let reference = std::path::PathBuf::from(
-            std::env::var_os("BF2_LIGHT_REFERENCE_FONTS").expect("reference fonts"),
-        );
-        let cases = std::env::var_os("BF2_LIGHT_CASE_FONTS").expect("fresh font cases");
-        let cases: Vec<_> = std::env::split_paths(&cases).collect();
-        assert!(!cases.is_empty(), "no font cases");
-        for case in cases {
-            for (name, _) in MENU_FONTS {
-                let metrics = |dir: &Path| -> HudFont {
-                    ron::from_str(
-                        &std::fs::read_to_string(dir.join(format!("{name}.ron"))).unwrap(),
-                    )
-                    .unwrap()
-                };
-                let distance = |dir: &Path| -> HudDistanceFont {
-                    ron::from_str(
-                        &std::fs::read_to_string(dir.join(format!("{name}.sdf.ron"))).unwrap(),
-                    )
-                    .unwrap()
-                };
-                let expected = metrics(&reference);
-                assert_eq!(
-                    metrics(&case),
-                    expected,
-                    "{} / {name} metrics",
-                    case.display()
-                );
-                assert_eq!(
-                    distance(&case),
-                    distance(&reference),
-                    "{} / {name} distance",
-                    case.display()
-                );
-                for page in &expected.pages {
-                    assert_eq!(
-                        std::fs::read(case.join(format!("{page}.ktx2"))).unwrap(),
-                        std::fs::read(reference.join(format!("{page}.ktx2"))).unwrap(),
-                        "{} / {page} bytes",
-                        case.display()
-                    );
-                }
-            }
-            println!(
-                "{}: six decoded roles and three atlas/mip payloads match approved overlay",
-                case.display()
-            );
-        }
-    }
     fn directory(label: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("openbf-light-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);

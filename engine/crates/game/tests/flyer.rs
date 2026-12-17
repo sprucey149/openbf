@@ -686,41 +686,6 @@ fn flight_admission_metadata_reaches_sim_with_retail_names_and_follower_class() 
 }
 
 #[test]
-#[ignore = "requires owned before/after bakes at OPENBF_ROUTE_BAKES"]
-fn flight_bakes_change_only_genuinely_authored_manifest_properties() {
-    let root =
-        PathBuf::from(std::env::var_os("OPENBF_ROUTE_BAKES").expect("set OPENBF_ROUTE_BAKES"));
-    for key in ["bf1_bes1", "bf2_hot1", "bf2_spa1"] {
-        let a = root.join("assets-before").join(key).join("manifest.ron");
-        let b = root.join("assets-after").join(key).join("manifest.ron");
-        let before = std::fs::read(&a).unwrap();
-        let after = std::fs::read(&b).unwrap();
-        let original: manifest::Manifest = ron::de::from_bytes(&before).unwrap();
-        let mut current: manifest::Manifest = ron::de::from_bytes(&after).unwrap();
-        if key.starts_with("bf1") {
-            assert_eq!(before, after);
-        } else {
-            assert_ne!(before, after);
-            let routes = game::vehicle_pads::flight_paths(&current);
-            assert!(!routes.is_empty());
-            if key == "bf2_hot1" {
-                assert_eq!(routes.len(), 6);
-                assert_eq!(routes.iter().filter(|p| p.single_direction).count(), 2);
-            } else {
-                assert!(routes.iter().any(|p| !p.classes.is_empty()));
-            }
-        }
-        for p in &mut current.paths {
-            p.flight_props.clear();
-        }
-        assert_eq!(
-            original, current,
-            "every other manifest field stays equal: {key}"
-        );
-    }
-}
-
-#[test]
 fn flight_limits_use_ps2_decimal_prefix_and_unsigned_float_readers() {
     for (text, expected) in [
         ("2.5", 2),

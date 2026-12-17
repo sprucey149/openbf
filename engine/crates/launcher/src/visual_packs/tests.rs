@@ -849,48 +849,6 @@ fn strict_json_matches_python() {
     assert!(!truthy(&json!(0.0)) && !truthy(&json!([])) && truthy(&json!("x")));
 }
 
-/// Parity with the old scripts/visual_packs.py over a real pack folder and bake.
-/// Run with OPENBF_PACK_PARITY="<lookup>|<assets_baked>|<out.json>" and --ignored.
-#[test]
-#[ignore]
-fn parity_with_python_over_real_packs() {
-    let spec = std::env::var("OPENBF_PACK_PARITY").expect("OPENBF_PACK_PARITY");
-    let parts: Vec<&str> = spec.split('|').collect();
-    let started = std::time::Instant::now();
-    let mut out = serde_json::Map::new();
-    match discover(Path::new(parts[0]), true, &|_| false) {
-        Err(e) => {
-            out.insert("error".into(), json!(format!("{e:#}")));
-        }
-        Ok((packs, mut report)) => {
-            out.insert(
-                "packs".into(),
-                json!(packs.iter().map(|p| &p.name).collect::<Vec<_>>()),
-            );
-            let r = resolve(
-                &packs,
-                &mut report,
-                &DirStock(PathBuf::from(parts[1])),
-                true,
-            );
-            out.insert("error".into(), json!(r.err().map(|e| format!("{e:#}"))));
-            let targets: Vec<Value> = report
-                .targets
-                .iter()
-                .map(
-                    |t| json!({"pack": t.pack, "file": t.file, "path": t.path, "status": t.status}),
-                )
-                .collect();
-            out.insert("targets".into(), json!(targets));
-            out.insert("ignored".into(), json!(report.ignored));
-            out.insert("warnings".into(), json!(report.warnings));
-            out.insert("counts".into(), json!(report.counts));
-        }
-    }
-    out.insert("seconds".into(), json!(started.elapsed().as_secs_f64()));
-    std::fs::write(parts[2], serde_json::to_vec_pretty(&out).unwrap()).unwrap();
-}
-
 struct PrintSink;
 impl crate::pipeline::ProgressSink for PrintSink {
     fn on_step(&self, _index: u8, _total: u8, _label: &str) {}

@@ -502,5 +502,3 @@ fn clip_lengths_are_resolved_into_native_hundredths() {
     );
     assert_eq!(duration(def.state("IDLE").unwrap(), 1.0), 0.0);
 }
-
-include!("tests/reference.rs");

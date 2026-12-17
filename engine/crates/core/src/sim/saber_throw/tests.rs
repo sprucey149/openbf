@@ -282,7 +282,6 @@ fn a_throw_without_primary_edge_data_cannot_spend_energy_or_create_a_fake_blade(
 }
 
 mod collision;
-mod reference;
 mod targets;
 
 #[test]

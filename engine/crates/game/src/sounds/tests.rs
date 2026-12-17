@@ -1700,55 +1700,6 @@ fn voice_lines_are_played_on_the_voice_bus() {
     assert_eq!(audio.num_sounds(), 0);
 }
 
-/// Rows supplied by the content census: mission path, faction0, faction1,
-/// requested commander property (tab separated). Prints both resolutions and
-/// every take; the input inventory must cover all selectable mixed battles.
-#[test]
-#[ignore = "requires actual mission/bank inputs and a complete commander inventory"]
-fn voicep_bank_census() {
-    let root = PathBuf::from(std::env::var_os("OPENBF_SOUND_ROOT").expect("baked root"));
-    let inventory = std::fs::read_to_string(
-        std::env::var_os("VOICEP_CENSUS_TSV").expect("complete battle/name inventory"),
-    )
-    .unwrap();
-    let mut rows = 0;
-    for row in inventory
-        .lines()
-        .filter(|s| !s.is_empty() && !s.starts_with('#'))
-    {
-        let fields: Vec<_> = row.split('\t').collect();
-        assert_eq!(fields.len(), 4, "mission, faction0, faction1, name: {row}");
-        let mission = crate::mission::MissionDef::load(Path::new(fields[0])).unwrap();
-        let map_dir = root.join(&mission.map);
-        let mut sl = SoundLib::load_for(&map_dir, &mission).expect("actual sound bank");
-        sl.for_battle(&map_dir, [fields[1], fields[2]], &mission.sound_levels());
-        let name = fields[3];
-        let named = sl.find_named(name);
-        let hashed = sl.find(fnv1a_lowercase(name));
-        println!("RESOLVE\t{row}\tnamed={named:?}\thashed={hashed:?}");
-        // Full SoundProp Debug includes level, sample/segment ids and weights,
-        // pitch, gain and bus. Preserve absent rows rather than assuming audio.
-        if let Some((p, _)) = &named {
-            let old_pitch = hashed.as_ref().map_or(1.0, |(p, _)| p.pitch.max(0.05));
-            for nth in 0..p.samples.len().max(p.segments.len()) {
-                let path = sl.take_path(name, nth).expect("indexed take");
-                let decoded = sl.voice_secs(&path).expect("actual decoded take");
-                println!(
-                    "TAKE\t{row}\t{nth}\t{}\tdecoded={decoded}\told_rate={old_pitch}\told_play_secs={}\told_return_secs={}\tnew_rate={}\tnew_secs={}",
-                    path.display(),
-                    decoded / old_pitch,
-                    decoded / p.pitch.max(0.05),
-                    p.pitch.max(0.05),
-                    decoded / p.pitch.max(0.05)
-                );
-            }
-        }
-        rows += 1;
-    }
-    assert!(rows > 0, "empty census is not evidence");
-    println!("VOICEP census input rows {rows}; inventory completeness requires separate review");
-}
-
 #[test]
 fn dlc_sounds_join_the_core_bank_only_with_their_bake_and_never_over_retail() {
     let root = std::env::temp_dir().join(format!("openbf_dlc_sounds_{}", std::process::id()));
