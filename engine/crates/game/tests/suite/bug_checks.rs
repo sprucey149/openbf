@@ -468,13 +468,15 @@ fn bugx_d_suicide_menu_cancel_accept_delay_and_spawn_flow() {
         &mut menu,
     );
     paused = true;
+    // The Respawn row stays while dead, as in the original menu, so the
+    // request opens its popup (dbc79660c); confirming it is a no-op.
     game::pause::apply_menu_action(
         &mut w,
         ui::menu::MenuAction::RequestRespawn,
         &mut paused,
         &mut menu,
     );
-    assert!(menu.confirm.is_none());
+    assert_eq!(menu.confirm, Some(ui::menu::Popup::Respawn));
     game::pause::apply_menu_action(
         &mut w,
         ui::menu::MenuAction::Respawn,

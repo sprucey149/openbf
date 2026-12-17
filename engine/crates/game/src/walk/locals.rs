@@ -1246,10 +1246,14 @@ mod tests {
     /// identity"): a kill, a medal, class kills flushed as the window does each frame, the round
     /// recorded. The new per-local calls do nothing with one local player, so the bytes are the
     /// ones the same script saved before B3 (`SAVE_IDENTITY_PIN`, made on `fddea3b0b` with the two
-    /// per-local calls left out).
+    /// per-local calls left out). The pin covers the whole file, settings too: it moved only for the
+    /// settings fields added since (graphics_tier and colour_style in place of
+    /// low_power_resolution, ec7da5a76; vehicle and starfighter fov scales, 500d88095). Taking
+    /// those four lines back out of today's text gives the old pin 3_505_798_455_005_844_255, so
+    /// the career and campaign bytes are unchanged.
     #[test]
     fn a_one_player_rounds_saved_profile_is_unchanged() {
-        const SAVE_IDENTITY_PIN: u64 = 3_505_798_455_005_844_255;
+        const SAVE_IDENTITY_PIN: u64 = 7_582_364_156_307_187_307;
         let mut w = WalkSim::new(1, Vec3::ZERO, None);
         let mut p = profile("Solo", &[("trooper", 2)]);
         p.career.medals = [3; 9];

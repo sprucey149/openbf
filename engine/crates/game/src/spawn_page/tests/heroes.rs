@@ -42,9 +42,11 @@ fn hero_class_page_and_lineup_use_only_the_current_owners_visible_rows() {
         }
         p => panic!("{p:?}"),
     }
+    // An owner who has not answered the offer yet sees every row.
     let state = &mut walk.sim.heroes.as_mut().unwrap().teams[0];
     state.unlocked = true;
     state.owner = Some(p.index);
+    state.pending = true;
     match page(&walk, &feed, 0).unwrap() {
         SpawnPage::Class {
             title,
@@ -54,6 +56,21 @@ fn hero_class_page_and_lineup_use_only_the_current_owners_visible_rows() {
         } => {
             assert_eq!(title, "Hero");
             assert_eq!((class, classes), (1, vec![0, 1, 2]));
+        }
+        p => panic!("{p:?}"),
+    }
+    // From the Yes the hero is the owner's only row (a7f842a23).
+    walk.sim.heroes.as_mut().unwrap().teams[0].pending = false;
+    walk.sim.spawn_choice[0] = 2;
+    match page(&walk, &feed, 0).unwrap() {
+        SpawnPage::Class {
+            title,
+            class,
+            classes,
+            ..
+        } => {
+            assert_eq!(title, "Hero");
+            assert_eq!((class, classes), (0, vec![1]));
         }
         p => panic!("{p:?}"),
     }
@@ -103,6 +120,8 @@ fn a_second_players_dead_class_page_uses_that_slots_own_team_and_reservation() {
     walk.sim.spawn_choice[1] = 1;
     assert!(!walk.sim.units[second.index as usize].alive);
     let feed = EventFeed::default();
+    // Before he answers the offer every row of his team shows.
+    walk.sim.heroes.as_mut().unwrap().teams[1].pending = true;
     match page(&walk, &feed, 1).unwrap() {
         SpawnPage::Class {
             team,
@@ -114,6 +133,23 @@ fn a_second_players_dead_class_page_uses_that_slots_own_team_and_reservation() {
             assert_eq!(
                 (team, title.as_str(), class, classes),
                 (1, "Team1 hero", 1, vec![0, 1])
+            );
+        }
+        p => panic!("{p:?}"),
+    }
+    walk.sim.heroes.as_mut().unwrap().teams[1].pending = false;
+    match page(&walk, &feed, 1).unwrap() {
+        SpawnPage::Class {
+            team,
+            title,
+            class,
+            classes,
+            ..
+        } => {
+            // The owner's only row is his own team's hero (a7f842a23).
+            assert_eq!(
+                (team, title.as_str(), class, classes),
+                (1, "Team1 hero", 0, vec![1])
             );
         }
         p => panic!("{p:?}"),
