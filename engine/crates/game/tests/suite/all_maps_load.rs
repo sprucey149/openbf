@@ -20,6 +20,14 @@ fn battle_maps(dir: &Path) -> Vec<(String, String, std::path::PathBuf)> {
         .collect()
 }
 
+// Merged scene-loading checks over every baked map so each map loads once:
+// 1. loads (non-empty meshes, instances, and drawable models)
+// 2. orbits its own centre (framing bounds and 8 orbit poses)
+// 3. every baked model texture resolves via lowercase keys (with case-folding canary)
+// 4. only bf1_bes1 has an unresolvable terrain texture (kam1_water)
+// 5. every map clears to black (including bf1_kas2 and bf2_uta1)
+// 6. conquest command posts exist for every non-campaign battle map (runs last
+//    because apply_mode_layer mutates the loaded scene)
 #[test]
 fn every_baked_map_loads() {
     let dir = game::assets::baked_root();
@@ -28,64 +36,207 @@ fn every_baked_map_loads() {
         eprintln!("SKIP: no baked maps under {}", dir.display());
         return;
     }
-    let mut checked = 0;
+    // BF2 Coruscant space battle is campaign-only and its world has no posts:
+    // no Instant Action mode asks it for any. Mustafar space does carry them.
+    let campaign_only = ["bf2_spa2"];
+
+    let mut checked_loads = 0usize;
+    let mut checked_cps = 0usize;
+    let mut needed_folding = 0usize;
+    let mut examined = Vec::new();
+
+    let mut load_failures = Vec::new();
+    let mut orbit_failures = Vec::new();
+    let mut texture_failures = Vec::new();
+    let mut terrain_unresolved = Vec::new();
+    let mut clear_failures = Vec::new();
+    let mut cp_failures = Vec::new();
+
     for (key, game_name, path) in &maps {
-        let scene = game::assets::load_scene(path)
-            .unwrap_or_else(|e| panic!("{key} ({game_name}) failed to load: {e:#}"));
-        assert!(!scene.meshes.is_empty(), "{key}: no models");
-        assert!(
-            !scene.manifest.instances.is_empty(),
-            "{key}: no world instances"
-        );
+        let mut scene = match game::assets::load_scene(path) {
+            Ok(scene) => scene,
+            Err(e) => {
+                load_failures.push(format!("{key} ({game_name}) failed to load: {e:#}"));
+                continue;
+            }
+        };
+
+        // 1. Basic load check.
+        if scene.meshes.is_empty() {
+            load_failures.push(format!("{key}: no models"));
+        }
+        if scene.manifest.instances.is_empty() {
+            load_failures.push(format!("{key}: no world instances"));
+        }
         let drawable = scene
             .manifest
             .instances
             .iter()
             .filter(|i| scene.resolve_model(&i.class).is_some())
             .count();
-        assert!(
-            drawable > 0,
-            "{key}: {} instances, none resolve to a model",
-            scene.manifest.instances.len()
-        );
-        checked += 1;
-    }
-    println!("{checked} baked maps loaded");
-}
+        if drawable == 0 {
+            load_failures.push(format!(
+                "{key}: {} instances, none resolve to a model",
+                scene.manifest.instances.len()
+            ));
+        }
+        checked_loads += 1;
 
-/// Every baked map yields command posts for conquest. BF2 maps keep theirs in
-/// a `lvl_` sublevel, and the layer that holds them is not reliably named for
-/// the mode — Mygeeto's conquest world is the SECOND world of a layer the bake
-/// names "myg1_turrets", and Felucia/Mustafar have no conquest sublevel at all
-/// (their posts sit in the map's `_design` pass). This test is what keeps
-/// `Scene::apply_mode_layer`'s matching honest.
-#[test]
-fn every_baked_map_has_command_posts_for_conquest() {
-    let dir = game::assets::baked_root();
-    // BF2's Coruscant space battle is a campaign map only (scripts/rebake.sh)
-    // and its world has no posts: no Instant Action mode asks it for any.
-    // Mustafar space, campaign-only too, does carry them.
-    let campaign_only = ["bf2_spa2"];
-    let maps: Vec<_> = battle_maps(&dir)
-        .into_iter()
-        .filter(|(key, _, _)| !campaign_only.contains(&key.as_str()))
-        .collect();
-    if maps.is_empty() {
-        eprintln!("SKIP: no baked maps");
-        return;
+        // 2. Flythrough orbits the map's own centre, not the world origin:
+        //    BF2 TAN1's bounds sit 330 m off the origin, and an orbit rebuilt
+        //    from the origin swung a wide circle around empty space.
+        match game::viewer::overview_bounds(&scene) {
+            None => orbit_failures.push(format!("{key}: no framing")),
+            Some(o) => {
+                let mut inside = 0;
+                for i in &scene.manifest.instances {
+                    let p = glam::Vec3::from(i.translation);
+                    if (p - o.center).length() <= o.radius {
+                        inside += 1;
+                    }
+                }
+                if inside * 2 < scene.manifest.instances.len() {
+                    orbit_failures.push(format!(
+                        "{key}: only {inside} of {} instances within the framing radius {:.0}",
+                        scene.manifest.instances.len(),
+                        o.radius
+                    ));
+                }
+                for k in 0..8 {
+                    let a = std::f32::consts::TAU * k as f32 / 8.0;
+                    let eye = game::viewer::orbit_eye(o, a, 0.34);
+                    let cam = game::viewer::look_at(eye, o.center);
+                    let hit = eye + cam.forward() * (o.center - eye).length();
+                    // Test for "close", not "far", so a NaN fails.
+                    let close = (hit - o.center).length() < 1e-2 * o.radius.max(1.0);
+                    if !close {
+                        orbit_failures.push(format!(
+                            "{key}: orbit pose {k} aims at {hit}, centre is {}",
+                            o.center
+                        ));
+                    }
+                }
+            }
+        }
+
+        // 3. Every baked texture a model asks for resolves case-insensitively.
+        //    Models and texture chunks spell names in different case (BF1
+        //    RhenVar 2 bakes rhn_bldg_interior_02, its walls ask for
+        //    Rhn_bldg_interior_02). This pins the data half only: keys are
+        //    lowercase and the canary below finds names that need folding.
+        //    The viewer's get_texture fold needs a GPU and is not exercised
+        //    here; the goldens cover it.
+        for k in scene.textures.keys() {
+            if *k != k.to_ascii_lowercase() {
+                texture_failures.push(format!("{key}: mixed-case texture key: {k}"));
+            }
+        }
+        let baked: Vec<String> = scene
+            .manifest
+            .textures
+            .iter()
+            .map(|n| n.to_ascii_lowercase())
+            .collect();
+        let mut unresolved = Vec::new();
+        for inst in &scene.manifest.instances {
+            let Some(model) = scene.resolve_model(&inst.class) else {
+                continue;
+            };
+            for (_, _, mat, _, _) in &scene.meshes[model].submeshes {
+                if mat.is_empty() {
+                    continue;
+                }
+                let lower = mat.to_ascii_lowercase();
+                if !baked.contains(&lower) {
+                    // Never baked for this map: a gap, not this bug.
+                    continue;
+                }
+                if *mat != lower {
+                    needed_folding += 1;
+                }
+                if !scene.textures.contains_key(&lower) {
+                    unresolved.push(format!("{model} -> {mat}"));
+                }
+            }
+        }
+        unresolved.sort();
+        unresolved.dedup();
+        if !unresolved.is_empty() {
+            texture_failures.push(format!(
+                "{key}: {} baked textures a model asks for do not resolve: {:?}",
+                unresolved.len(),
+                &unresolved[..unresolved.len().min(5)]
+            ));
+        }
+
+        // 4. Unresolvable terrain textures (only bf1_bes1: kam1_water).
+        //    A terrain chunk whose texture does not resolve is not drawn.
+        //    BES1 names kam1_water and yav_decal, which only other maps ship,
+        //    so its own data cannot paint them. If another map joins this
+        //    list, find out why rather than let its terrain stop drawing.
+        if let Some(t) = &scene.terrain {
+            for (_, _, mat, _, _) in &t.submeshes {
+                if !scene.textures.contains_key(&mat.to_ascii_lowercase()) {
+                    terrain_unresolved.push(format!("{key}: {mat}"));
+                }
+            }
+        }
+
+        // 5. Every map clears to black, as the original game does at every
+        //    clear site, never to its fog colour. BF1 Kashyyyk Docks has a
+        //    live red fog the game never shows; clearing to it drew a red
+        //    band below the horizon.
+        let clear = game::viewer::clear_color(&scene);
+        if clear != game::viewer::MAP_CLEAR {
+            clear_failures.push(format!(
+                "{key}: clear color {clear:?} != {:?}",
+                game::viewer::MAP_CLEAR
+            ));
+        }
+        examined.push(key.clone());
+
+        // 6. Conquest command posts (mutates scene, so this runs last).
+        //    BF2 posts sit in a sublevel not reliably named for the mode:
+        //    Mygeeto's are in the second world of a myg1_turrets layer, and
+        //    Felucia and Mustafar have no conquest sublevel at all (posts in
+        //    the design pass). This keeps apply_mode_layer's matching honest.
+        if !NOT_BATTLE_MAPS.contains(&key.as_str()) && !campaign_only.contains(&key.as_str()) {
+            scene.apply_mode_layer("con");
+            let layout = game::layout::MapLayout::from_manifest(&scene.manifest);
+            if layout.cps.is_empty() {
+                cp_failures.push(format!("{key}: conquest found no command posts"));
+            }
+            checked_cps += 1;
+        }
     }
-    let mut checked = 0;
-    for (key, _game, path) in &maps {
-        let mut scene = game::assets::load_scene(path).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        scene.apply_mode_layer("con");
-        let layout = game::layout::MapLayout::from_manifest(&scene.manifest);
+
+    assert!(load_failures.is_empty(), "{}", load_failures.join("\n"));
+    assert!(orbit_failures.is_empty(), "{}", orbit_failures.join("\n"));
+    assert!(
+        texture_failures.is_empty(),
+        "{}",
+        texture_failures.join("\n")
+    );
+    assert!(
+        needed_folding > 0,
+        "no material needed case folding — this test can no longer catch the bug"
+    );
+    terrain_unresolved.sort();
+    terrain_unresolved.dedup();
+    assert_eq!(terrain_unresolved, vec!["bf1_bes1: kam1_water".to_string()]);
+    assert!(clear_failures.is_empty(), "{}", clear_failures.join("\n"));
+    for key in ["bf1_kas2", "bf2_uta1"] {
         assert!(
-            !layout.cps.is_empty(),
-            "{key}: conquest found no command posts"
+            examined.iter().any(|k| k == key),
+            "{key} not examined: {examined:?}"
         );
-        checked += 1;
     }
-    println!("{checked} maps have conquest command posts");
+    assert_eq!(game::viewer::MAP_CLEAR, [0.0, 0.0, 0.0, 1.0]);
+    assert!(cp_failures.is_empty(), "{}", cp_failures.join("\n"));
+
+    println!("{checked_loads} baked maps loaded");
+    println!("{needed_folding} model materials resolve only by case folding");
+    println!("{checked_cps} maps have conquest command posts");
 }
 
 /// The bake infers each map's game from its models (`bake::map`), and the
@@ -217,197 +368,6 @@ fn zero_ticket_mission_is_rejected() {
         "unexpected error: {err:#}"
     );
     let _ = std::fs::remove_dir_all(&dir);
-}
-
-/// The flythrough orbits the map's OWN centre.
-///
-/// `capture_orbit` used to recover the centre and radius by inverting
-/// `overview_camera`'s eye placement, which silently assumed a map's bounds
-/// were centred on the world origin. They are not: BF2 TAN1's bounds sit
-/// 330 m off it, and the reconstruction gave a centre 233 m away with a
-/// radius 3.2x too large, so the camera swung a wide circle around empty
-/// space. This pins the property the reconstruction broke — the point the
-/// orbit looks at is the framing's own centre, on every map.
-#[test]
-fn every_map_orbits_its_own_centre() {
-    let dir = game::assets::baked_root();
-    let maps = game::assets::discover_maps(&dir);
-    if maps.is_empty() {
-        eprintln!("SKIP: no baked maps");
-        return;
-    }
-    for (key, _game, path) in &maps {
-        let scene = game::assets::load_scene(path).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        let o =
-            game::viewer::overview_bounds(&scene).unwrap_or_else(|| panic!("{key}: no framing"));
-        // The framing's centre is inside the map's own instance spread.
-        let mut inside = 0;
-        for i in &scene.manifest.instances {
-            let p = glam::Vec3::from(i.translation);
-            if (p - o.center).length() <= o.radius {
-                inside += 1;
-            }
-        }
-        assert!(
-            inside * 2 >= scene.manifest.instances.len(),
-            "{key}: only {inside} of {} instances within the framing radius {:.0}",
-            scene.manifest.instances.len(),
-            o.radius
-        );
-        // Every orbit pose aims at that centre and stands off by the orbit
-        // radius, not by a distance recovered from the world origin.
-        for k in 0..8 {
-            let a = std::f32::consts::TAU * k as f32 / 8.0;
-            let eye = game::viewer::orbit_eye(o, a, 0.34);
-            let cam = game::viewer::look_at(eye, o.center);
-            let hit = eye + cam.forward() * (o.center - eye).length();
-            assert!(
-                (hit - o.center).length() < 1e-2 * o.radius.max(1.0),
-                "{key}: orbit pose {k} aims at {hit}, centre is {}",
-                o.center
-            );
-        }
-    }
-}
-
-/// Every texture a drawn model asks for and the map actually baked must
-/// RESOLVE, and it only does because the lookup is case-insensitive.
-///
-/// A `modl` segment spells its texture with whatever case the artist typed
-/// and the `tex_` chunk that carries the pixels spells it another way — BF1
-/// RhenVar 2 bakes `rhn_bldg_interior_02` and its walls ask for
-/// `Rhn_bldg_interior_02`. The model draw path looked the name up EXACTLY
-/// (the terrain and sky paths already lowercased), so those draws fell back
-/// to flat grey: 1,306 of RhenVar 2's 1,462 draws, 3,752 across all 32 maps.
-///
-/// What this pins is the DATA half of that contract: `Scene::textures` is keyed
-/// lowercase, every material resolves once lowercased, and there really are
-/// materials whose spelling is not a key (the canary at the end). It does NOT
-/// exercise the fold itself — that is `viewer::scene::get_texture`'s first line, which
-/// needs a GPU — so a "simplification" there back to an exact-match lookup is
-/// caught by the goldens, not here.
-#[test]
-fn every_baked_texture_a_model_asks_for_resolves() {
-    let dir = game::assets::baked_root();
-    let maps = game::assets::discover_maps(&dir);
-    if maps.is_empty() {
-        eprintln!("SKIP: no baked maps");
-        return;
-    }
-    let mut needed_folding = 0;
-    for (key, _game, path) in &maps {
-        let scene = game::assets::load_scene(path).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        for k in scene.textures.keys() {
-            assert_eq!(*k, k.to_ascii_lowercase(), "{key}: mixed-case texture key");
-        }
-        let baked: Vec<String> = scene
-            .manifest
-            .textures
-            .iter()
-            .map(|n| n.to_ascii_lowercase())
-            .collect();
-        let mut unresolved = Vec::new();
-        for inst in &scene.manifest.instances {
-            let Some(model) = scene.resolve_model(&inst.class) else {
-                continue;
-            };
-            for (_, _, mat, _, _) in &scene.meshes[model].submeshes {
-                if mat.is_empty() {
-                    continue;
-                }
-                let lower = mat.to_ascii_lowercase();
-                if !baked.contains(&lower) {
-                    continue; // the map never baked it — a gap, not this bug
-                }
-                if *mat != lower {
-                    needed_folding += 1;
-                }
-                if !scene.textures.contains_key(&lower) {
-                    unresolved.push(format!("{model} -> {mat}"));
-                }
-            }
-        }
-        unresolved.sort();
-        unresolved.dedup();
-        assert!(
-            unresolved.is_empty(),
-            "{key}: {} baked textures a model asks for do not resolve: {:?}",
-            unresolved.len(),
-            &unresolved[..unresolved.len().min(5)]
-        );
-    }
-    assert!(
-        needed_folding > 0,
-        "no material needed case folding — this test can no longer catch the bug"
-    );
-    println!("{needed_folding} model materials resolve only by case folding");
-}
-
-/// Exactly one map's terrain names a texture nothing bakes, and it is BF1
-/// Bespin Platforms.
-///
-/// `upload_scene` DOES NOT DRAW a terrain chunk whose layer texture does not
-/// resolve, rather than painting it a colour we invented. That is only a safe
-/// rule while the set it applies to is this small and this well understood:
-/// BES1's `tern` names `LTEX("kam1_water")` and `DTEX("yav_decal")`, textures
-/// from other maps' LVLs that BES1.LVL does not ship, so nothing — not even
-/// the PS2 — can paint that sheet from this map's own data. If another map
-/// joins the list, the right response is to find out why, not to let a whole
-/// terrain quietly stop drawing.
-#[test]
-fn only_bespin_platforms_has_an_unresolvable_terrain_texture() {
-    let dir = game::assets::baked_root();
-    let maps = game::assets::discover_maps(&dir);
-    if maps.is_empty() {
-        eprintln!("SKIP: no baked maps");
-        return;
-    }
-    let mut unresolved = Vec::new();
-    for (key, _game, path) in &maps {
-        let scene = game::assets::load_scene(path).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        let Some(t) = &scene.terrain else { continue };
-        for (_, _, mat, _, _) in &t.submeshes {
-            if !scene.textures.contains_key(&mat.to_ascii_lowercase()) {
-                unresolved.push(format!("{key}: {mat}"));
-            }
-        }
-    }
-    unresolved.sort();
-    unresolved.dedup();
-    assert_eq!(unresolved, vec!["bf1_bes1: kam1_water".to_string()]);
-}
-
-/// Every map clears to black, as the PS2 does (`analysis/re-fog.md` §9.2:
-/// RGBAQ 0 at every BF1 clear site, the same packet in BF2) — never to its
-/// fog colour. BF1 Kashyyyk Docks' fog is a live (255,0,0) the PS2 never
-/// shows; clearing to it drew a pure red band below the horizon (card CLRB).
-/// The fogged KAS2 and the unfogged UTA1 — two of the three maps whose dome
-/// stops at the horizon — must both be examined.
-#[test]
-fn every_map_clears_to_black() {
-    let dir = game::assets::baked_root();
-    let maps = game::assets::discover_maps(&dir);
-    if maps.is_empty() {
-        eprintln!("SKIP: no baked maps");
-        return;
-    }
-    let mut examined = Vec::new();
-    for (key, _game, path) in &maps {
-        let scene = game::assets::load_scene(path).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        assert_eq!(
-            game::viewer::clear_color(&scene),
-            game::viewer::MAP_CLEAR,
-            "{key}"
-        );
-        examined.push(key.clone());
-    }
-    for key in ["bf1_kas2", "bf2_uta1"] {
-        assert!(
-            examined.iter().any(|k| k == key),
-            "{key} not examined: {examined:?}"
-        );
-    }
-    assert_eq!(game::viewer::MAP_CLEAR, [0.0, 0.0, 0.0, 1.0]);
 }
 
 /// Every ground map's `Hint` and `BARR` totals, measured on the raw discs by

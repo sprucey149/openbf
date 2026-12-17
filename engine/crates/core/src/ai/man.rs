@@ -121,6 +121,7 @@ pub fn arc_holds(g: &GunSetup, local: Vec3) -> bool {
 /// memory (`perception::scan`), at its freshest last known point.
 pub fn known(sim: &Sim, team: u8) -> Vec<(UnitHandle, Vec3)> {
     let mut out: Vec<(UnitHandle, Vec3, u64)> = Vec::new();
+    let mut slot: Vec<u32> = vec![u32::MAX; sim.units.len()];
     for (_, u) in sim.alive_units() {
         if u.team != team {
             continue;
@@ -129,10 +130,30 @@ pub fn known(sim: &Sim, team: u8) -> Vec<(UnitHandle, Vec3)> {
             let Some(h) = c.handle.unit() else {
                 continue;
             };
-            match out.iter_mut().find(|k| k.0 == h) {
+            let idx = h.index as usize;
+            let found = match slot.get(idx).copied() {
+                Some(pos) if pos != u32::MAX => {
+                    if out[pos as usize].0 == h {
+                        Some(&mut out[pos as usize])
+                    } else {
+                        out.iter_mut().find(|k| k.0 == h)
+                    }
+                }
+                Some(_) => None,
+                None => out.iter_mut().find(|k| k.0 == h),
+            };
+            match found {
                 Some(k) if c.last_seen > k.2 => (k.1, k.2) = (c.last_pos, c.last_seen),
                 Some(_) => {}
-                None => out.push((h, c.last_pos, c.last_seen)),
+                None => {
+                    let pos = out.len() as u32;
+                    out.push((h, c.last_pos, c.last_seen));
+                    if let Some(entry) = slot.get_mut(idx) {
+                        if *entry == u32::MAX {
+                            *entry = pos;
+                        }
+                    }
+                }
             }
         }
     }

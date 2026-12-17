@@ -99,178 +99,169 @@ fn disc_sublevel(game: &str, lvl: &str, sub: &str) -> Option<HashMap<u32, Audio>
     Some(kept.iter().map(|(n, p)| (*n, audio(p))).collect())
 }
 
-/// The census against the game's loader (acceptance 4 and 5): per mission,
-/// the names of its sub-level whose audio the library takes from elsewhere
-/// (0), and the names it has only by falling through to another sub-level.
+// Merged sound sub-level checks so each mission builds SoundLib once:
+// 1. disc sub-level parity (read-only on lib)
+// 2. mission commander lines come from the mission's own sub-level (read-only)
+// 3. BF1 era-mix guest armies keep their own commander (mutates lib via
+//    for_battle, so this runs last)
 #[test]
 fn a_battle_plays_its_missions_own_sub_level() {
-    let (mut checked, mut names, mut off) = (0, 0, Vec::new());
+    let (mut checked_sublevel, mut names, mut off_sublevel) = (0, 0, Vec::new());
+    let (mut checked_cmd, mut cmd_lines, mut off_cmd) = (0, 0, Vec::new());
+    let (mut checked_guest, mut guest_lines, mut off_guest) = (0, 0, Vec::new());
+
     println!("mission            sub-level  names  other audio  fall-through names");
     for (file, mission) in missions() {
-        let Some(lib) = library(&mission) else {
+        let Some(mut lib) = library(&mission) else {
             continue;
         };
         assert_eq!(mission.sound.len(), 1, "{file}: one sound sub-level");
-        let (lvl, sub) = &mission.sound[0];
-        let Some(own) = disc_sublevel(&mission.source_game, lvl, sub) else {
-            continue;
-        };
-        let mut wrong = 0;
-        for (name, audio) in &own {
-            if lib.audio_of(*name).as_ref() != Some(audio) {
-                wrong += 1;
-                off.push(format!("{file}: {name:08x}"));
-            }
-        }
-        let fall = lib.map_names().filter(|n| !own.contains_key(n)).count();
-        println!(
-            "{file:<18} {sub:<10} {:>5}  {wrong:>11}  {fall:>18}",
-            own.len()
-        );
-        checked += 1;
-        names += own.len();
-    }
-    if checked == 0 {
-        eprintln!(
-            "SKIP: no map baked with sub-levels under {}",
-            root().display()
-        );
-        return;
-    }
-    println!(
-        "{checked} missions, {names} names, {} of other audio",
-        off.len()
-    );
-    assert!(
-        off.is_empty(),
-        "{} names: {:?}",
-        off.len(),
-        &off[..off.len().min(20)]
-    );
-}
 
-/// Acceptance 3: each commander line a battle of the mission's own two
-/// armies can ask for - the script's bleeding and low-reinforcement lines
-/// and its posts' capture and loss lines - is the mission's own sub-level's
-/// definition; on BF1, where the two eras' post lines share their names, it
-/// never plays the other era's voice stream.
-#[test]
-fn the_commander_speaks_from_the_missions_sub_level() {
-    let (mut checked, mut lines, mut off) = (0, 0, Vec::new());
-    for (file, mission) in missions() {
-        let dir = root().join(&mission.map);
-        let (Some(lib), Ok(txt)) = (
-            library(&mission),
-            std::fs::read_to_string(dir.join("manifest.ron")),
-        ) else {
-            continue;
-        };
-        let manifest: game::assets::Manifest = ron::from_str(&txt).expect("manifest");
-        let mut layout = MapLayout::from_manifest(&manifest);
-        layout.apply_mission(&mission);
-        let factions: Vec<usize> = mission
-            .teams
-            .iter()
-            .filter_map(|t| core::announcer::faction_index(&t.faction))
-            .collect();
-        let mut asked = std::collections::BTreeSet::new();
-        asked.extend(mission.voice.bleeding.iter().map(|b| b.2.clone()));
-        asked.extend(mission.voice.low_reinforcements.iter().map(|b| b.2.clone()));
-        for c in &layout.cps {
-            for (l, s, e, line) in c.vo.iter() {
-                let heard = matches!(
-                    e,
-                    core::announcer::PostEvent::Capture | core::announcer::PostEvent::Lost
-                );
-                if heard && factions.contains(&l) && factions.contains(&s) {
-                    asked.insert(line.to_owned());
+        // 1. Census against the disc's own sub-level (read-only). Every name
+        //    the sub-level defines must resolve to its own audio; names the
+        //    library has only by falling through to another sub-level are
+        //    counted, not failed.
+        let (lvl, sub_name) = &mission.sound[0];
+        if let Some(own) = disc_sublevel(&mission.source_game, lvl, sub_name) {
+            let mut wrong = 0;
+            for (name, audio) in &own {
+                if lib.audio_of(*name).as_ref() != Some(audio) {
+                    wrong += 1;
+                    off_sublevel.push(format!("{file}: {name:08x}"));
                 }
             }
+            let fall = lib.map_names().filter(|n| !own.contains_key(n)).count();
+            println!(
+                "{file:<18} {sub_name:<10} {:>5}  {wrong:>11}  {fall:>18}",
+                own.len()
+            );
+            checked_sublevel += 1;
+            names += own.len();
         }
-        let sub = fnv1a_lowercase(&mission.sound[0].1);
-        let other = match mission.era.as_deref() {
-            Some("gcw") => "cw_vo",
-            _ => "gcw_vo",
-        };
-        checked += 1;
-        for line in asked {
-            // A name that is no sound at all (BF1 Yavin's `jungle2`) is
-            // `every_mission_line_has_a_take`'s.
-            let Some(level) = lib.level_of(&line) else {
-                continue;
+
+        // 2. Commander lines for the mission's own two armies (read-only):
+        //    the bleeding, low-reinforcement, capture and loss lines a battle
+        //    can ask for come from the mission's own sub-level. On BF1, where
+        //    both eras share the post line names, never the other era's stream.
+        let dir = root().join(&mission.map);
+        if let Ok(txt) = std::fs::read_to_string(dir.join("manifest.ron")) {
+            let manifest: game::assets::Manifest = ron::from_str(&txt).expect("manifest");
+            let mut layout = MapLayout::from_manifest(&manifest);
+            layout.apply_mission(&mission);
+            let factions: Vec<usize> = mission
+                .teams
+                .iter()
+                .filter_map(|t| core::announcer::faction_index(&t.faction))
+                .collect();
+            let mut asked = std::collections::BTreeSet::new();
+            asked.extend(mission.voice.bleeding.iter().map(|b| b.2.clone()));
+            asked.extend(mission.voice.low_reinforcements.iter().map(|b| b.2.clone()));
+            for c in &layout.cps {
+                for (l, s, e, line) in c.vo.iter() {
+                    let heard = matches!(
+                        e,
+                        core::announcer::PostEvent::Capture | core::announcer::PostEvent::Lost
+                    );
+                    if heard && factions.contains(&l) && factions.contains(&s) {
+                        asked.insert(line.to_owned());
+                    }
+                }
+            }
+            let sub = fnv1a_lowercase(&mission.sound[0].1);
+            let other = match mission.era.as_deref() {
+                Some("gcw") => "cw_vo",
+                _ => "gcw_vo",
             };
-            lines += 1;
-            let stream = lib.audio_of(fnv1a_lowercase(&line)).and_then(|a| a.0);
-            let foreign = mission.source_game == "bf1" && stream == Some(fnv1a_lowercase(other));
-            if level != sub || foreign {
-                off.push(format!("{file}: {line} (sub-level {level:08x})"));
-            }
-        }
-    }
-    if checked == 0 {
-        eprintln!(
-            "SKIP: no map baked with sub-levels under {}",
-            root().display()
-        );
-        return;
-    }
-    println!(
-        "{checked} missions, {lines} commander lines, {} off",
-        off.len()
-    );
-    assert!(off.is_empty(), "{off:#?}");
-}
-
-/// The port's era mix (card ERAM) on BF1: an army the mission does not
-/// field hears ITS commander at the posts - its own era's voice stream -
-/// on every map whose LVL has a sub-level of that era. (The mission's own
-/// sub-level names those lines too, as aliases of its own era's takes.)
-#[test]
-fn an_army_of_the_other_era_keeps_its_own_commander() {
-    let (mut checked, mut lines, mut off) = (0, 0, Vec::new());
-    for (file, mission) in missions() {
-        let Some(mut lib) = library(&mission).filter(|_| mission.source_game == "bf1") else {
-            continue;
-        };
-        let (guests, stream) = match mission.era.as_deref() {
-            Some("gcw") => (["rep", "cis"], "cw_vo"),
-            _ => (["all", "imp"], "gcw_vo"),
-        };
-        let home = mission.factions();
-        let dir = root().join(&mission.map);
-        checked += 1;
-        for guest in guests {
-            lib.for_battle(&dir, [guest, home[1].as_str()], &mission.sound_levels());
-            for role in ["captured", "lost"] {
-                let line = format!("{guest}_off_com_report_{role}_commandpost");
-                let other = mission.sound[0].1.replace("gcw", "cw");
-                let other = if mission.era.as_deref() == Some("gcw") {
-                    other
-                } else {
-                    mission.sound[0].1.replace("cw", "gcw")
-                };
-                // A single-era planet has no sub-level to take them from.
-                if !lib.defines(&other, &line) {
+            checked_cmd += 1;
+            for line in asked {
+                // A name that is no sound at all (BF1 Yavin's jungle2) belongs
+                // to every_mission_line_has_a_take.
+                let Some(level) = lib.level_of(&line) else {
                     continue;
+                };
+                cmd_lines += 1;
+                let stream = lib.audio_of(fnv1a_lowercase(&line)).and_then(|a| a.0);
+                let foreign =
+                    mission.source_game == "bf1" && stream == Some(fnv1a_lowercase(other));
+                if level != sub || foreign {
+                    off_cmd.push(format!("{file}: {line} (sub-level {level:08x})"));
                 }
-                lines += 1;
-                let got = lib.audio_of_name(&line).and_then(|a| a.0);
-                if got != Some(fnv1a_lowercase(stream)) {
-                    off.push(format!("{file}: {line} stream {got:08x?}"));
+            }
+        }
+
+        // 3. BF1 era-mix guest commander lines (mutates lib via for_battle,
+        //    so this runs last). An army the mission does not field hears its
+        //    own era's commander at the posts, on every map with a sub-level
+        //    of that era.
+        if mission.source_game == "bf1" {
+            let (guests, stream) = match mission.era.as_deref() {
+                Some("gcw") => (["rep", "cis"], "cw_vo"),
+                _ => (["all", "imp"], "gcw_vo"),
+            };
+            let home = mission.factions();
+            checked_guest += 1;
+            for guest in guests {
+                lib.for_battle(&dir, [guest, home[1].as_str()], &mission.sound_levels());
+                for role in ["captured", "lost"] {
+                    let line = format!("{guest}_off_com_report_{role}_commandpost");
+                    let other = mission.sound[0].1.replace("gcw", "cw");
+                    let other = if mission.era.as_deref() == Some("gcw") {
+                        other
+                    } else {
+                        mission.sound[0].1.replace("cw", "gcw")
+                    };
+                    // A single-era planet has no sub-level to take them from.
+                    if !lib.defines(&other, &line) {
+                        continue;
+                    }
+                    guest_lines += 1;
+                    let got = lib.audio_of_name(&line).and_then(|a| a.0);
+                    if got != Some(fnv1a_lowercase(stream)) {
+                        off_guest.push(format!("{file}: {line} stream {got:08x?}"));
+                    }
                 }
             }
         }
     }
-    if checked == 0 {
+
+    let skip = || {
         eprintln!(
             "SKIP: no map baked with sub-levels under {}",
             root().display()
+        )
+    };
+    if checked_sublevel == 0 {
+        skip();
+    } else {
+        println!(
+            "{checked_sublevel} missions, {names} names, {} of other audio",
+            off_sublevel.len()
         );
-        return;
+        assert!(
+            off_sublevel.is_empty(),
+            "{} names: {:?}",
+            off_sublevel.len(),
+            &off_sublevel[..off_sublevel.len().min(20)]
+        );
     }
-    println!(
-        "{checked} BF1 missions, {lines} guest lines, {} off",
-        off.len()
-    );
-    assert!(lines > 0 && off.is_empty(), "{off:#?}");
+
+    if checked_cmd == 0 {
+        skip();
+    } else {
+        println!(
+            "{checked_cmd} missions, {cmd_lines} commander lines, {} off",
+            off_cmd.len()
+        );
+        assert!(off_cmd.is_empty(), "{off_cmd:#?}");
+    }
+
+    if checked_guest == 0 {
+        skip();
+    } else {
+        println!(
+            "{checked_guest} BF1 missions, {guest_lines} guest lines, {} off",
+            off_guest.len()
+        );
+        assert!(guest_lines > 0 && off_guest.is_empty(), "{off_guest:#?}");
+    }
 }

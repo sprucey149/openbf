@@ -1,3 +1,4 @@
+use super::plan::pursuit_curve;
 use super::*;
 use crate::cp::CpDef;
 use crate::region::Region;

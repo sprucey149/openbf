@@ -260,14 +260,14 @@ fn source_contact_policy_allows_a_small_exact_contact_model() {
 fn complete_rotated_cylinder_proxy_can_certify_opaque_donor_art() {
     let mut t = Ct::new();
     let prim = val(
-        r#"{"name":"pipe","kind":"cylinder","mask":17,"dims":[1.0,6.0,0.0],
+        r#"{"name":"pipe","kind":"cylinder","mask":17,"dims":[0.25,1.5,0.0],
         "rotation":[[0.8,0,-0.6],[0,1,0],[0.6,0,0.8]],"translation":[0,0,0]}"#,
     );
     let frame = parse_transform_val(&prim).unwrap();
     for scene in [&mut t.a, &mut t.b] {
         Ct::set_prims(scene, None, Value::Arr(vec![prim.clone()]));
     }
-    let (triangles, _error) = analytic_proxy("cylinder", [1.0, 6.0, 0.0], 0.00144).unwrap();
+    let (triangles, _error) = analytic_proxy("cylinder", [0.25, 1.5, 0.0], 0.00144).unwrap();
     let vertices: Vec<V3> = triangles
         .iter()
         .flatten()

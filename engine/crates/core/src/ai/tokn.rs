@@ -233,6 +233,17 @@ fn dealt(sim: &Sim, mut tokens: Vec<Token>) -> Vec<Token> {
         let Some(n) = b.tokens else {
             continue;
         };
+        // Expired tokens go round, oldest first. Compute mine first so we only
+        // build the waiting shooter list (and trace its LOS rays in placed)
+        // when a token has expired or there are free slots to fill.
+        let mut mine: Vec<usize> = (0..tokens.len())
+            .filter(|&k| tokens[k].human == human)
+            .collect();
+        let has_expired = mine.iter().any(|&k| sim.tick >= tokens[k].since + b.hold);
+        let need_fill = mine.len() < usize::from(n);
+        if !has_expired && !need_fill {
+            continue;
+        }
         // The shooters at him without a token, best placed first.
         let mut wait: Vec<(f32, UnitHandle)> = sim
             .alive_units()
@@ -245,10 +256,6 @@ fn dealt(sim: &Sim, mut tokens: Vec<Token>) -> Vec<Token> {
             .collect();
         wait.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.index.cmp(&b.1.index)));
         let mut wait = wait.into_iter().map(|(_, h)| h);
-        // Expired tokens go round, oldest first.
-        let mut mine: Vec<usize> = (0..tokens.len())
-            .filter(|&k| tokens[k].human == human)
-            .collect();
         mine.sort_by_key(|&k| (tokens[k].since, tokens[k].bot.index));
         for k in mine {
             if sim.tick >= tokens[k].since + b.hold {

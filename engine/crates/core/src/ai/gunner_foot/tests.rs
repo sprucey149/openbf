@@ -1,5 +1,8 @@
+use super::error::{bf1_error_dir, error_dir, stance_factor, swept_lead};
 use super::*;
+use crate::ai::draw::{unit_dir, SALT_ERR_DIR};
 use crate::ai::think;
+use crate::soldier::Stance;
 
 mod droideka;
 mod radius_rows;
