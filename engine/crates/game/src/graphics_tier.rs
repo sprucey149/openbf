@@ -9,7 +9,7 @@
 //!   anisotropic filtering (8x, 16x), 4x MSAA under the FXAA, soft
 //!   particles, point lights per pixel and far sun shadow cascades (one at
 //!   High, two at Ultra) with a wider shadow filter. They draw the world in HDR,
-//!   tone mapped with AgX (`render::tonemap`), with physical bloom (six levels
+//!   tone mapped (`render::tonemap`), with physical bloom (six levels
 //!   at High, seven at Ultra). Their modern effects land one by one; the menu
 //!   says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
@@ -234,8 +234,8 @@ pub const SHIPPED: &str = r#"
                 // absorption. OURS, PROVISIONAL, measure: tier:high against
                 // tier:high~water:classic on the couch PC, bf2_nab2 Xbox bake.
                 water: Enhanced,
-                // The world in HDR, tone mapped with AgX (the Original colours until
-                // the Sci-fi grade is made). OURS, PROVISIONAL, measure: tier:high
+                // The world in HDR, tone mapped (the Original colours until the
+                // Sci-fi grade is made). OURS, PROVISIONAL, measure: tier:high
                 // against tier:high~hdr:off on the couch PC.
                 hdr: true,
                 // Physical bloom in place of the authored chain: everything above 1.0

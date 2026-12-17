@@ -91,8 +91,9 @@ pub struct Look {
     /// How the map's water draws (`water_enhanced.rs`).
     pub water: Water,
     /// The world in HDR (`hdr.rs`): an Rgba16Float world target without the
-    /// display clamps at white, tone mapped with AgX (`tonemap.rs`). Off
-    /// where the adapter cannot render, blend or filter Rgba16Float.
+    /// display clamps at white, tone mapped with a shoulder above Medium's
+    /// white (`tonemap.rs`). Off where the adapter cannot render, blend or
+    /// filter Rgba16Float.
     pub hdr: bool,
     /// How the world blooms (`bloom.rs`, `bloom_physical.rs`). Physical
     /// needs the HDR world; without it the authored bloom draws.

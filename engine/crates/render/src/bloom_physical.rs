@@ -4,7 +4,7 @@
 //! pass halves the world and keeps the light above 1.0 (a soft knee), the
 //! next ones halve again down to the look's level count, and the up passes
 //! add each level's tent onto the next larger one. The tone map adds the
-//! half-size level to the world before AgX (`tonemap.wgsl`).
+//! half-size level to the world before the tone curve (`tonemap.wgsl`).
 //!
 //! The strength is the map's authored bloom weight (its `max_total_weight`),
 //! so a map that bloomed little still blooms little; a map that authors no

@@ -2,7 +2,7 @@
 // HDR world. Each down pass halves the image with five taps; the first also
 // keeps only the light above 1.0. Each up pass adds an eight-tap tent of the
 // smaller level onto the next larger one (additive blend). The tone map adds
-// the half-size level to the world before AgX.
+// the half-size level to the world before the tone curve.
 
 @group(0) @binding(0) var src: texture_2d<f32>;
 @group(0) @binding(1) var smp: sampler;

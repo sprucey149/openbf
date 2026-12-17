@@ -134,11 +134,77 @@ fn medium_after_high_is_exact() {
     if crate::common::skipped(&r, r.hdr(), "HDR") {
         return;
     }
-    let high = frame(&mut r);
+    // Below the tone map's knee High draws as Medium, and this lit texel
+    // is past white in both, so the frames may match: check the HDR world.
+    frame(&mut r);
+    assert!(r.read_hdr_world().is_some(), "High drew no HDR world");
     set_hdr(&mut r, false);
     let after = frame(&mut r);
-    assert_ne!(before, high, "HDR changed nothing");
     assert_eq!(before, after, "Medium after High");
+}
+
+/// The look-calls bug of 2026-12-17: High crushed Medium's darks to black
+/// and pressed white to grey. A sunlit quad of dark to light texels, grey
+/// and coloured: wherever Medium draws a channel below the tone map's knee,
+/// High draws it within one step.
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn high_shows_medium_below_the_knee() {
+    let mut r = headless();
+    r.lighting = Lighting {
+        sun_dir: Vec3::new(0.0, 0.0, -1.0),
+        sun_color: [0.9, 0.85, 0.8],
+        ..Lighting::default()
+    };
+    let mut texels = Vec::new();
+    for i in 0..64u32 {
+        let v = (4 + i * 4) as u8;
+        let px = match i % 3 {
+            0 => [v, v, v],
+            1 => [v, v / 2, v / 5],
+            _ => [v / 7, v / 3, v],
+        };
+        texels.extend_from_slice(&[px[0], px[1], px[2], 255]);
+    }
+    let tex = upload_tex(&mut r, 8, 8, &texels, "ramp");
+    let quad = view_quad(&mut r, -3.0);
+    let d = DrawCmd::textured(quad, tex, Mat4::IDENTITY);
+    // FXAA judges edges on another luma in the tone map: leave it out.
+    r.set_look(&Look {
+        aa: render::Aa::Off,
+        ..r.current_look()
+    });
+    let frame = |r: &mut Renderer| {
+        r.render(&Camera::default(), &[d], BACK).expect("frame");
+        r.capture_rgba().expect("capture").0
+    };
+    let medium = frame(&mut r);
+    set_hdr(&mut r, true);
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
+    let high = frame(&mut r);
+    // render::tonemap::KNEE in bytes, written out so the test also runs on
+    // a tone map without it.
+    let knee = 229;
+    let (mut checked, mut worst) = (0, 0);
+    for (m, h) in medium
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(high.as_chunks::<4>().0)
+    {
+        for k in 0..3 {
+            if m[k] < knee {
+                let d = (i32::from(m[k]) - i32::from(h[k])).abs();
+                worst = worst.max(d);
+                checked += 1;
+                assert!(d <= 1, "medium {m:?} high {h:?}");
+            }
+        }
+    }
+    assert!(checked > 1000, "only {checked} channels below the knee");
+    println!("high_shows_medium_below_the_knee: {checked} channels, worst step {worst}");
 }
 
 /// A horizontal quad at height `y` from z = -20 to `z_near`, or an upright

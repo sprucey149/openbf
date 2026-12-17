@@ -1,27 +1,29 @@
 //! The High tiers' tone map (#198 step 2, `analysis/plan/GRAPHICS_TIERS.md`
 //! section 5): one full-screen pass from the HDR world target to the frame.
-//! Exposure, AgX, the colour grade LUT, then FXAA and the upscale, folded
-//! into the pass the other tiers use for FXAA and the upscale
+//! Exposure, the shoulder, the colour grade LUT, then FXAA and the upscale,
+//! folded into the pass the other tiers use for FXAA and the upscale
 //! (`world_scale.rs`). The HUD draws after it.
 //!
-//! AgX is written from its published description (inset matrix, log2 over
-//! a fixed range of stops, a polynomial sigmoid, outset matrix). The same
-//! maths runs on the CPU here ([`agx`]): the GPU test holds the pass to it,
-//! and [`exposure_for`] solves the map's exposure with it.
+//! The world's textures, lights and blends are authored for the original's
+//! display, and Medium shows them as they are, clipped at white. So the curve
+//! ([`curve`]) works in display units: each channel shows as Medium shows it
+//! up to [`KNEE`], then rolls off to white by 2 - KNEE instead of clipping at
+//! white. Light above white keeps its colour into the roll-off and the
+//! physical bloom. A filmic curve (AgX until 2026-12-17) pressed the dark half
+//! toward black and white toward grey on every map: display-referred content
+//! has no headroom for its toe and shoulder. The GPU test holds the pass to
+//! this CPU twin.
 //!
-//! Exposure is fixed per map from its key light (the sun plus the sky
-//! ambient): the exposure that shows a mid grey surface under that light as
-//! Medium shows it. No eye adaptation in this step.
+//! Exposure is 1: the content is already exposed for the display. No eye
+//! adaptation in this step.
 //!
 //! The grade is a 32^3 LUT of linear residuals over the display cube, so
 //! the identity grade (all there is until the Sci-fi grade is made) adds
 //! exactly zero and costs one fetch.
 //!
 //! At Physical bloom (`bloom_physical.rs`) the pass adds the chain's half-size
-//! level to the world before AgX, scaled by the params' second word; at 0
-//! it reads nothing and the output is as without bloom.
-
-use glam::{Mat3, Vec3};
+//! level to the world before the curve, scaled by the params' second word; at
+//! 0 it reads nothing and the output is as without bloom.
 
 /// The HDR world target's format.
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
@@ -29,48 +31,27 @@ pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// The grade LUT's side.
 pub const LUT_SIZE: u32 = 32;
 
-const MIN_EV: f32 = -12.47393;
-const MAX_EV: f32 = 4.026069;
+/// Where the curve leaves the identity, in display units (sRGB encoded).
+/// Medium clips at 1; from here the curve bends to meet white with slope 0
+/// at 2 - KNEE. OURS, PROVISIONAL, measure: share of unsaturated pixels that
+/// move against Medium, and highlights by eye, at the look-calls tiers
+/// vantages (0.9 moves only the top tenth, 2026-12-17).
+pub const KNEE: f32 = 0.9;
 
-/// AgX's inset matrix (column major), as published.
-fn inset() -> Mat3 {
-    Mat3::from_cols_array(&[
-        0.842_479_06,
-        0.042_328_242,
-        0.042_375_655,
-        0.078_433_6,
-        0.878_468_6,
-        0.078_433_6,
-        0.079_223_745,
-        0.079_166_13,
-        0.879_143,
-    ])
+/// One display value through the shoulder: itself up to [`KNEE`], then a
+/// parabola with slope 1 there that reaches 1 with slope 0 at 2 - KNEE.
+fn shoulder(d: f32) -> f32 {
+    if d >= 2.0 - KNEE {
+        return 1.0;
+    }
+    let over = (d - KNEE).max(0.0);
+    d - over * over / (4.0 * (1.0 - KNEE))
 }
 
-/// The outset: the inset's inverse.
-fn outset() -> Mat3 {
-    inset().inverse()
-}
-
-fn sigmoid(x: f32) -> f32 {
-    let x2 = x * x;
-    let x4 = x2 * x2;
-    15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2 + 0.1191 * x
-        - 0.00232
-}
-
-/// The CPU twin of the shader's `agx`: scene light `rgb` at `exposure` to
+/// The CPU twin of the shader's `curve`: scene light `rgb` at `exposure` to
 /// linear display light, each channel in 0..=1.
-pub fn agx(rgb: [f32; 3], exposure: f32) -> [f32; 3] {
-    let v = inset() * (Vec3::from(rgb) * exposure).max(Vec3::ZERO);
-    let curve = |c: f32| {
-        let l = c.max(1e-10).log2().clamp(MIN_EV, MAX_EV);
-        sigmoid((l - MIN_EV) / (MAX_EV - MIN_EV))
-            .clamp(0.0, 1.0)
-            .powf(2.2)
-    };
-    let s = Vec3::new(curve(v.x), curve(v.y), curve(v.z));
-    (outset() * s).clamp(Vec3::ZERO, Vec3::ONE).into()
+pub fn curve(rgb: [f32; 3], exposure: f32) -> [f32; 3] {
+    rgb.map(|c| decode(shoulder(encode(c * exposure))))
 }
 
 /// sRGB encoding of linear `c` (clamped at 0).
@@ -96,57 +77,19 @@ pub fn decode(c: f32) -> f32 {
 /// The 8-bit sRGB frame byte the pass writes for scene light `rgb` with the
 /// identity grade.
 pub fn frame_byte(rgb: [f32; 3], exposure: f32) -> [u8; 3] {
-    agx(rgb, exposure).map(|c| (encode(c).clamp(0.0, 1.0) * 255.0).round() as u8)
+    curve(rgb, exposure).map(|c| (encode(c).clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
-/// The reflectance of the grey the exposure anchors: brighter than a grey
-/// card, so a bright map (snow) is not pressed into the AgX shoulder.
-/// OURS, PROVISIONAL, measure: mean luma of the central half at High against
-/// Medium at the tiers vantages, `golden_tiers high_hdr_grey_matches_medium`
-/// (0.42 put all three within 4%, 2026-12-16).
-pub const ANCHOR_GREY: f32 = 0.42;
-
-/// Rec. 709 luma of linear light.
-fn luma(c: [f32; 3]) -> f32 {
-    0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+/// The exposure for a map lit by `sun` and `ambient_sky`: 1, since the
+/// world is authored for the display as Medium shows it. The light stays an
+/// argument for eye adaptation, replace: a measured adaptation step.
+pub fn exposure_for(_sun: [f32; 3], _ambient_sky: [f32; 3]) -> f32 {
+    1.0
 }
 
-/// The exposure for a map lit by `sun` and `ambient_sky` (linear): a grey of
-/// [`ANCHOR_GREY`] under that key light shows at High as Medium shows it.
-pub fn exposure_for(sun: [f32; 3], ambient_sky: [f32; 3]) -> f32 {
-    let key = (luma(sun) + luma(ambient_sky)).clamp(0.25, 4.0);
-    let grey = ANCHOR_GREY * key;
-    // Medium shows it as itself, clamped at white.
-    let want = grey.min(1.0);
-    let shown = |e: f32| luma(agx([grey; 3], e));
-    // agx is monotonic in the exposure: bisect its log, within 1/4..4 so a
-    // very bright key (whose grey AgX cannot reach) stays sane.
-    let (mut lo, mut hi) = (-2.0f32, 2.0f32);
-    for _ in 0..48 {
-        let mid = 0.5 * (lo + hi);
-        if shown(mid.exp2()) < want {
-            lo = mid;
-        } else {
-            hi = mid;
-        }
-    }
-    (0.5 * (lo + hi)).exp2()
-}
-
-/// The shader's `ToneParams`: exposure and the physical bloom's scale, then the two matrices as padded
-/// columns.
-fn params_words(exposure: f32, bloom: f32) -> [f32; 28] {
-    let mut w = [0.0; 28];
-    w[0] = exposure;
-    w[1] = bloom;
-    for (n, m) in [inset(), outset()].iter().enumerate() {
-        for c in 0..3 {
-            let col = m.col(c);
-            let at = 4 + n * 12 + c * 4;
-            w[at..at + 3].copy_from_slice(&col.to_array());
-        }
-    }
-    w
+/// The shader's `ToneParams`: exposure and the physical bloom's scale.
+fn params_words(exposure: f32, bloom: f32) -> [f32; 4] {
+    [exposure, bloom, 0.0, 0.0]
 }
 
 /// IEEE half of `v` (round to nearest even; no NaN in a grade).
@@ -274,7 +217,7 @@ impl TonemapState {
         let params = crate::resources::buffer(
             device,
             "tone map params",
-            (28 * 4) as u64,
+            (4 * 4) as u64,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
         let side = LUT_SIZE;
@@ -450,55 +393,47 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_matrices_keep_grey_grey_and_invert() {
-        let m = inset();
-        let g = m * Vec3::splat(0.5);
-        assert!((g - Vec3::splat(0.5)).abs().max_element() < 1e-3, "{g}");
-        let id = outset() * m;
-        assert!((id.col(0) - Vec3::X).abs().max_element() < 1e-5);
-    }
-
-    #[test]
-    fn agx_is_monotonic_and_bounded() {
+    fn curve_is_monotonic_and_bounded() {
         let mut last = -1.0;
         for i in 0..=400 {
             let v = i as f32 * 0.05;
-            let c = agx([v; 3], 1.0);
+            let c = curve([v; 3], 1.0);
             assert!(c.iter().all(|x| (0.0..=1.0).contains(x)));
-            assert!(c[1] >= last - 1e-6, "{v}: {} < {last}", c[1]);
+            assert!(c[1] >= last, "{v}: {} < {last}", c[1]);
             last = c[1];
         }
         assert_eq!(frame_byte([0.0; 3], 1.0), [0, 0, 0]);
-        assert!(frame_byte([16.0; 3], 1.0)[0] > 240);
+        assert_eq!(frame_byte([16.0; 3], 1.0), [255; 3]);
+        // Smooth at the knee and at white.
+        let k = decode(KNEE);
+        let step = |a: f32, b: f32| encode(curve([b; 3], 1.0)[0]) - encode(curve([a; 3], 1.0)[0]);
+        assert!((step(k, k * 1.001) / (encode(k * 1.001) - KNEE) - 1.0).abs() < 1e-2);
+        assert!(encode(curve([decode(2.0 - KNEE - 1e-3); 3], 1.0)[0]) > 0.999_99);
     }
 
+    /// The bug of 2026-12-17: High pressed Medium's dark half toward black
+    /// and white toward grey. Below the knee every byte, grey or coloured,
+    /// shows at the map's exposure exactly as Medium writes it.
     #[test]
-    fn mid_grey_shows_near_its_srgb_value() {
-        // At exposure 1 AgX shows 0.18 at about display 0.5.
-        let d = encode(agx([0.18; 3], 1.0)[1]);
-        assert!((0.45..0.55).contains(&d), "{d}");
-    }
-
-    #[test]
-    fn exposure_shows_the_anchor_as_medium_does() {
-        for (sun, sky) in [
+    fn below_the_knee_high_shows_what_medium_shows() {
+        let top = (KNEE * 255.0).floor() as u8;
+        let lights = [
             ([0.8, 0.75, 0.7], [0.2, 0.22, 0.3]),
             ([1.5, 1.4, 1.2], [0.5, 0.5, 0.6]),
-            ([0.0; 3], [0.05; 3]),
-        ] {
+            ([0.3, 0.3, 0.35], [0.1, 0.1, 0.15]),
+        ];
+        for (sun, sky) in lights {
             let e = exposure_for(sun, sky);
-            let key = (luma(sun) + luma(sky)).clamp(0.25, 4.0);
-            let grey = ANCHOR_GREY * key;
-            let shown = luma(agx([grey; 3], e));
-            if e >= 3.99 {
-                assert!(shown < grey.min(1.0), "{e}: capped but reached");
-                continue;
+            for b in 0..=top {
+                for px in [[b, b, b], [b, b / 2, b / 5], [b / 7, b / 3, b]] {
+                    let lin = px.map(|v| decode(f32::from(v) / 255.0));
+                    assert_eq!(frame_byte(lin, e), px, "{px:?} at exposure {e}");
+                }
             }
-            assert!(
-                (shown - grey.min(1.0)).abs() < 1e-3,
-                "{e}: {shown} vs {grey}"
-            );
         }
+        // Above it white rolls off instead of clipping, and stays near Medium.
+        let white = frame_byte([1.0; 3], 1.0)[0];
+        assert!((245..255).contains(&white), "{white}");
     }
 
     #[test]
