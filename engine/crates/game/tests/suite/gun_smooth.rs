@@ -346,3 +346,203 @@ fn bot_guns_keep_their_hit_rate() {
     assert!(shots >= 200, "the guns fire: {shots}");
     assert!(rate > 0.45, "hits per shot {rate}");
 }
+
+/// Ticks watched after the barrel first comes round to a man.
+const SETTLE: usize = 60;
+
+/// One acquisition: the ticks until the barrel is within
+/// [core::ai::AIM_TOLERANCE] of the man's body aim point and until the
+/// gunner's first hit on him (None: not in 300 ticks), and the barrel's
+/// signed yaw error to that point each tick (deg).
+struct Acq {
+    on: Option<u32>,
+    hit: Option<u32>,
+    err: Vec<f32>,
+}
+
+/// The barrel's yaw error to to (deg, signed, round the vertical).
+fn yaw_err(to: Vec3, barrel: Vec3) -> f32 {
+    let d = to.x.atan2(to.z) - barrel.x.atan2(barrel.z);
+    let d = (d + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+    d.to_degrees()
+}
+
+/// Acquisition: from the tick a man stands `off` deg round the gun from its
+/// barrel (`step` after 120 ticks in front of it: a target switch; else from
+/// the first tick: a man appearing off-axis). Runs until he is on and hit
+/// and [SETTLE] ticks past the barrel's first coming round, or 300 ticks.
+fn acquire(
+    w: &mut World,
+    vh: VehicleHandle,
+    gunner: UnitHandle,
+    (human, team): (&str, u8),
+    r: f32,
+    off: f32,
+    step: bool,
+) -> Acq {
+    let s = w.sim.seat_look(gunner).expect("a gun seat");
+    let centre = w.sim.vehicle(vh).unwrap().pos;
+    let fwd = Vec3::new(s.barrel.x, 0.0, s.barrel.z).normalize();
+    let at = |a: f32, w: &World| {
+        let mut p = centre + glam::Quat::from_rotation_y(a.to_radians()) * fwd * r;
+        p.y = w.sim.spawn_ground(p);
+        p
+    };
+    let t0 = if step { 120 } else { 0 };
+    let me = spawn(
+        w,
+        human,
+        team,
+        at(if step { 0.0 } else { off }, w),
+        Controller::Player { slot: 0 },
+    );
+    w.sim.cheats.invincible = true;
+    let mut a = Acq {
+        on: None,
+        hit: None,
+        err: Vec::new(),
+    };
+    for k in 0..t0 + 300 {
+        let p = at(if k < t0 { 0.0 } else { off }, w);
+        if let Some(u) = w.sim.unit_mut(me) {
+            u.soldier.pos = p;
+            u.soldier.vel = Vec3::ZERO;
+        }
+        w.sim.step(&[PadState::default()]);
+        if k < t0 {
+            continue;
+        }
+        let n = k + 1 - t0;
+        if a.hit.is_none()
+            && w.sim.events.iter().any(
+                |e| matches!(e, Event::Hit { shooter, victim, .. } if *shooter == gunner && *victim == me),
+            )
+        {
+            a.hit = Some(n);
+        }
+        let Some(s) = w.sim.seat_look(gunner) else {
+            break;
+        };
+        let body = w.sim.aim_points(w.sim.unit(me).unwrap()).0;
+        let to = (body - s.muzzle).normalize_or_zero();
+        a.err.push(yaw_err(to, s.barrel));
+        if a.on.is_none() && to.angle_between(s.barrel) < core::ai::AIM_TOLERANCE {
+            a.on = Some(n);
+        }
+        let settled = come_round(&a.err).is_some_and(|i| a.err.len() >= i + SETTLE);
+        if a.on.is_some() && a.hit.is_some() && settled {
+            break;
+        }
+        if k + 1 == t0 + 300 {
+            eprintln!(
+                "  not on: barrel {:.1} deg off him at the end",
+                to.angle_between(s.barrel).to_degrees()
+            );
+        }
+    }
+    a
+}
+
+/// The tick the barrel first comes round to the man: its yaw error first
+/// under 2 deg or past zero.
+fn come_round(err: &[f32]) -> Option<usize> {
+    let s0 = err.first()?.signum();
+    err.iter().position(|e| e.abs() < 2.0 || e.signum() != s0)
+}
+
+/// After the barrel comes round, over [SETTLE] ticks: its worst swing past
+/// the man (deg, against the way it came) and how often its error changes
+/// sign outside a 1.5 deg band (a barrel that rings swings both ways; the
+/// bot's own aim error drifts slowly through zero, on main too).
+fn settle(err: &[f32]) -> Option<(f32, u32)> {
+    let i = come_round(err)?;
+    let s0 = err[0].signum();
+    let after = &err[i..err.len().min(i + SETTLE)];
+    let past = after.iter().map(|e| -e * s0).fold(0.0f32, f32::max);
+    let (mut side, mut flips) = (0.0f32, 0);
+    for &e in after.iter().filter(|e| e.abs() > 1.5) {
+        if side != 0.0 && e.signum() != side {
+            flips += 1;
+        }
+        side = e.signum();
+    }
+    Some((past, flips))
+}
+
+/// The ticks to acquire a man 60 to 90 deg off the barrel, appearing there
+/// or switched to, for the Hoth dish and the Geonosis cannon (12 m), and
+/// how the barrel settles on him: it does not swing past him by over
+/// 3 deg nor swing back and forth (more than one sign change).
+/// 2026-12-16, with the aim tracker (ai::gunner::turret_track), ticks to
+/// on / to first hit as main's but the cannon's first hit on a man
+/// appearing 60 deg off, 42 (40). Its worst swing past him 1.6 deg (main
+/// 1.6; with the tracker sped up past 1 deg, 7.1 and up to 4 sign changes).
+/// A man appearing 75 deg or more off is not acquired before or after (not
+/// seen).
+#[test]
+fn bot_guns_acquire_a_man_off_axis() {
+    let t = |n: Option<u32>| {
+        n.map_or("none".to_owned(), |n| {
+            format!("{n} ({:.2} s)", n as f32 * core::TICK_DT)
+        })
+    };
+    let mut ran = 0;
+    let mut bad = Vec::new();
+    for off in [60.0, -60.0, 75.0, -75.0, 90.0, -90.0] {
+        for step in [false, true] {
+            for case in [hoth_turret(), geo_cannon(12.0, false)] {
+                let Some((mut w, vh, g, human, r, _, name)) = case else {
+                    return;
+                };
+                let a = acquire(&mut w, vh, g, human, r, off, step);
+                let how = if step { "switch" } else { "appear" };
+                let set = settle(&a.err);
+                eprintln!(
+                    "{name} {how} {off} deg: on {} first hit {}; past {}",
+                    t(a.on),
+                    t(a.hit),
+                    set.map_or("-".to_owned(), |(p, f)| format!("{p:.2} deg, {f} flips"))
+                );
+                if let Some(i) = come_round(&a.err) {
+                    let row: Vec<String> = a.err[i..a.err.len().min(i + 40)]
+                        .iter()
+                        .map(|e| format!("{e:.1}"))
+                        .collect();
+                    eprintln!("  yaw error from tick {}: {}", i + 1, row.join(" "));
+                }
+                ran += 1;
+                if let Some((past, flips)) = set {
+                    if past > 3.0 || flips > 1 {
+                        bad.push(format!(
+                            "{name} {how} {off}: past {past:.2} deg, {flips} flips"
+                        ));
+                    }
+                }
+                let cannon = !name.starts_with("hot1");
+                // Main's worst plus 9 ticks (0.3 s): +-60 deg, and the
+                // cannon's switch at +-75 deg (first hit; its on is slow on
+                // main too, as its rounds hit before the barrel is within
+                // the tolerance of the body point).
+                let most = match (cannon, step, off.abs() as u32) {
+                    (false, false, 60) => Some((Some(52), 134)),
+                    (false, true, 60) => Some((Some(42), 118)),
+                    (true, false, 60) => Some((Some(26), 49)),
+                    (true, true, 60) => Some((None, 21)),
+                    (true, true, 75) => Some((None, 25)),
+                    _ => None,
+                };
+                if let Some((on_most, hit_most)) = most {
+                    let hit = a.hit.expect("a hit");
+                    let on_ok = on_most.is_none_or(|m| a.on.is_some_and(|on| on <= m));
+                    assert!(
+                        on_ok && hit <= hit_most,
+                        "{name} {how} {off}: on {:?}, hit {hit}, most {on_most:?} / {hit_most}",
+                        a.on
+                    );
+                }
+            }
+        }
+    }
+    eprintln!("acquisition: {ran} cases");
+    assert!(bad.is_empty(), "the barrel swings round the man: {bad:#?}");
+}

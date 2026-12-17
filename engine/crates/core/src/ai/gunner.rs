@@ -13,11 +13,15 @@
 //! OURS, PROVISIONAL (the PS2's AI gunner, B1 FUN_00223850's MountedTurret
 //! acquisition, re-vehicles §9, is located, not transcribed): the look goes
 //! straight at the aim point at the aimer's full stick rates — the seat's
-//! rates stand in for on foot's D9 tracker; the tolerance is a cone about the
-//! BARREL (on foot's is per axis about the look); with nothing seen the look
-//! returns to the aimer's rest (card TURR: a turret gunner's to the last
-//! known point of what it can hit). Card STCHG shares on foot's charge
-//! release policy (re-turret-ai §7; re-ai-difficulty §4.4), before tap dispatch.
+//! rates stand in for on foot's D9 tracker (for a building turret the aim
+//! point first goes through [turret_track], OURS, PROVISIONAL: within
+//! [TURRET_AIM_FREE] of the point its turn changes by at most
+//! [TURRET_AIM_ACCEL]); the tolerance
+//! is a cone about the BARREL (on foot's is per axis about the look); with
+//! nothing seen the look returns to the aimer's rest (card TURR: a turret
+//! gunner's to the last known point of what it can hit). Card STCHG shares
+//! on foot's charge release policy (re-turret-ai §7; re-ai-difficulty
+//! §4.4), before tap dispatch.
 //! A building turret's look turns by the PS2's rate law (card VTURL,
 //! `gun::Turn`): the bot asks for the rate that would stop on its aim -
 //! at most what the filter can brake from (BF1 `gap x filter`, BF2
@@ -155,6 +159,10 @@ pub(super) fn aim(
         (point, centre)
     };
     let at = point.or(idle);
+    let at = match (look, s.gun.turn) {
+        (Look::Seat, Some(_)) => turret_track(st, &s, at),
+        _ => at,
+    };
 
     if let (Look::Seat, Some(t)) = (look, s.gun.turn) {
         let want = at.map(|p| gun::angles(s.rot.inverse() * (p - s.eye)));
@@ -283,6 +291,99 @@ pub(super) fn aim(
         pad.buttons = (pad.buttons & !buttons::FIRE) | buttons::SECONDARY_FIRE;
     }
     at
+}
+
+/// OURS, PROVISIONAL: the most a building turret bot's aim direction
+/// speeds up or slows down, rad/s^2: 0.0035 rad (0.2 deg) of change in its
+/// turn a tick (the `gun_smooth` bound is 0.3 deg). measure: the PS2's
+/// seat aim tracker (card VAIM), and bot turret hits per shot.
+const TURRET_AIM_ACCEL: f32 = 0.0035 * (crate::TICK_HZ * crate::TICK_HZ) as f32;
+
+/// OURS, PROVISIONAL: the gap (rad, 1 deg) between the look and the
+/// wanted point within which [turret_track] takes the aim over. Farther
+/// off, the point goes to the look as it is and the gun's own rate law
+/// (gun::Turn) makes the large turn, as before the tracker: that settles
+/// at once, where a tracker sped up past this gap rang (the Geonosis
+/// cannon swung +-4 to 7 deg after coming round). measure: acquisition
+/// against the PS2's seat aim tracker (card VAIM).
+const TURRET_AIM_FREE: f32 = 0.0175;
+
+/// OURS, PROVISIONAL: the gap (rad, 5 deg) between the tracked direction and
+/// the wanted point past which the tracker lets go (a new target): over the
+/// step of a man knocked down near the gun (0.15 m at 5 m, 1.7 deg), under
+/// a target switch.
+const TURRET_AIM_DROP: f32 = 0.087;
+
+/// A building turret bot's aim point. Once the look is within
+/// [TURRET_AIM_FREE] of the wanted point, a tracker from the eye whose
+/// turn changes by at most [TURRET_AIM_ACCEL] a tick, at the wanted
+/// point's range: it turns as the wanted point did last tick and closes the
+/// gap no faster than it can still stop from. The look's stick and the
+/// aimer then follow it. Farther off (or once the tracker is
+/// [TURRET_AIM_DROP] behind), the wanted point as it is. For a bot in the
+/// seat the PS2 hands the aimer's wanted direction to the AI's aim function
+/// first (re-turret-draw 2.3, B2 FUN_002a83e0, not read for a seat);
+/// OURS: this law in its place. Before, both went straight at the point,
+/// so a step in it (a man knocked down by the shot, his aim point 0.15 m
+/// lower) turned the Hoth dish 0.4 deg in one tick after a still one. The
+/// state is in [super::state::ManState]; with no point it stops.
+fn turret_track(
+    st: &mut AiState,
+    s: &crate::sim::SeatLook,
+    at: Option<glam::Vec3>,
+) -> Option<glam::Vec3> {
+    use glam::Vec3;
+    // Only a building turret's bot (`man`) hands its aimer a point.
+    let Some(m) = st.ride.as_mut().and_then(|r| r.man.as_mut()) else {
+        return at;
+    };
+    let Some(p) = at else {
+        (m.want, m.track, m.track_rate) = (None, Vec3::ZERO, Vec3::ZERO);
+        return None;
+    };
+    let last = m.want.replace(p);
+    let to = p - s.eye;
+    let d = to.length();
+    if d < 1e-3 {
+        return at;
+    }
+    let want = to / d;
+    let dt = crate::TICK_DT;
+    // The wanted direction's own turn since last tick.
+    let turn = last
+        .and_then(|q| (q - s.eye).try_normalize())
+        .map_or(Vec3::ZERO, |w| (want - w) / dt);
+    let (ad, av) = if m.track == Vec3::ZERO {
+        // Not tracking: the gun's own law makes a large turn. By the cosine,
+        // not the chord, so a point behind the look is far off too.
+        if s.view.dot(want) < fmath::sin_cos(TURRET_AIM_FREE).1 {
+            return at;
+        }
+        (s.view, turn - s.view * s.view.dot(turn))
+    } else if m.track.dot(want) < fmath::sin_cos(TURRET_AIM_DROP).1 {
+        (m.track, m.track_rate) = (Vec3::ZERO, Vec3::ZERO);
+        return at;
+    } else {
+        (m.track, m.track_rate)
+    };
+    // The rate that lands on it this tick, its part beyond that turn no more
+    // than it can still stop from over the gap (at most 5 deg here).
+    let gap = want - ad * ad.dot(want);
+    let close = gap / dt - turn;
+    let most = (2.0 * TURRET_AIM_ACCEL * gap.length()).sqrt();
+    let goal = turn + close.clamp_length_max(most);
+    let dv = goal - av;
+    let max = TURRET_AIM_ACCEL * dt;
+    let av = if dv.length() > max {
+        av + dv * (max / dv.length())
+    } else {
+        goal
+    };
+    let ad = (ad + av * dt).try_normalize().unwrap_or(want);
+    // The rate stays across the direction.
+    m.track_rate = av - ad * ad.dot(av);
+    m.track = ad;
+    Some(s.eye + ad * d)
 }
 
 /// OURS (card TKFIX's rule carried to a ground seat): a seat's missile or

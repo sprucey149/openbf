@@ -590,6 +590,7 @@ fn exit_5_the_purpose_lost_for_ten_seconds() {
             purpose: 1000 - ago,
             look: None,
             aim: None,
+            ..Default::default()
         };
         assert_eq!(exit_rule(&sc.s, sc.v, &g, 0, &man, 990), rule, "{ago}");
     }

@@ -531,6 +531,7 @@ pub(super) fn seated(
         purpose: sim.tick,
         look: None,
         aim: None,
+        ..Default::default()
     });
     let g = seat_gun(sim, m.vehicle, m.seat);
     if thinking {

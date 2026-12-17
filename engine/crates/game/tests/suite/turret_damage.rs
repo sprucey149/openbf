@@ -193,12 +193,20 @@ struct Shot {
 }
 
 /// Fire one round of the weapon in `me`'s hand at `at` and follow it for 3 s.
-fn fire(w: &mut World, me: UnitHandle, vh: VehicleHandle, at: Vec3) -> Shot {
+fn fire(w: &mut World, me: UnitHandle, vh: VehicleHandle, from: Vec3, at: Vec3) -> Shot {
     // Settle the reload; a gunner's blast can knock the shooter down, and he
-    // fires standing.
+    // fires standing, from his spot (a blast may throw him off its line).
     for k in 0..600 {
         w.sim.step(&[PadState::default()]);
-        if k >= 90 && !w.sim.unit(me).unwrap().soldier.no_fire() {
+        let s = &mut w.sim.unit_mut(me).unwrap().soldier;
+        if s.pos.distance(from) > 0.5 {
+            eprintln!(
+                "  shooter put back on his spot: {:.1} m off at tick {k}",
+                s.pos.distance(from)
+            );
+            (s.pos, s.vel) = (from, Vec3::ZERO);
+        }
+        if k >= 90 && !s.no_fire() {
             break;
         }
     }
@@ -362,6 +370,7 @@ fn run(c: &Case) {
         spot,
         Controller::Player { slot: 0 },
     );
+    let home = w.sim.unit(me).unwrap().soldier.pos;
     w.sim.cheats.invincible = true;
     w.sim.cheats.infinite_ammo = true;
     w.sim.cheats.no_reload = true;
@@ -369,7 +378,7 @@ fn run(c: &Case) {
 
     // 1. At full health: the drop is the ordnance's, by the building scales.
     let seat = w.sim.unit(gunner).unwrap().soldier.pos - v.pos;
-    let s = fire(&mut w, me, vh, wall);
+    let s = fire(&mut w, me, vh, home, wall);
     // A drawn gunner stands at his seat, out of his building's bodies: a
     // blast at the wall may kill him first (re-turret-collision 3.4).
     let blasted = s.kills.contains(&(me, gunner));
@@ -413,7 +422,7 @@ fn run(c: &Case) {
         // so the pool is shrunk whole, not emptied.
         let h = &mut w.sim.vehicle_mut(vh).unwrap().health;
         (h.cur, h.max) = (1.0, 1.0);
-        let s = fire(&mut w, me, vh, wall);
+        let s = fire(&mut w, me, vh, home, wall);
         assert!(s.destroyed, "{}: destroyed at 0", c.map);
         assert!(
             blasted || s.kills.contains(&(me, gunner)),
@@ -636,13 +645,14 @@ fn geonosis_cannon_stops_a_round_at_its_gun() {
         spot,
         Controller::Player { slot: 0 },
     );
+    let home = w.sim.unit(me).unwrap().soldier.pos;
     w.sim.cheats.invincible = true;
     w.sim.cheats.infinite_ammo = true;
     w.sim.cheats.no_reload = true;
     select(&mut w, me, "rep_weap_inf_emp_launcher");
     let gun = v.pos + Vec3::Y * 2.2;
     let before = w.sim.vehicle(vh).unwrap().health.cur;
-    let s = fire(&mut w, me, vh, gun);
+    let s = fire(&mut w, me, vh, home, gun);
     let look = w.sim.vehicle(vh).unwrap().guns[0].as_ref().map(|g| g.look);
     eprintln!(
         "geo1 cannon <- EMP from the playtest spot: hit {} drop {} (age {:.4} s, direct {}, damage {}, expected {}), gun look {look:?}",
@@ -685,6 +695,7 @@ fn geonosis_cannon_stops_a_round_at_its_turned_gun() {
         Controller::Player { slot: 1 },
     );
     assert!(w.sim.seat_unit(gunner, vh, 0));
+    let home = w.sim.unit(me).unwrap().soldier.pos;
     w.sim.cheats.invincible = true;
     w.sim.cheats.infinite_ammo = true;
     w.sim.cheats.no_reload = true;
@@ -705,7 +716,7 @@ fn geonosis_cannon_stops_a_round_at_its_turned_gun() {
     let turn = glam::Quat::from_rotation_y(yaw);
     let barrel = Vec3::new(0.0, 1.6 + 0.58, 0.0) + turn * Vec3::new(0.0, 0.0, -0.576 + 2.5);
     let at = v.pos + v.rot * barrel;
-    let s = fire(&mut w, me, vh, at);
+    let s = fire(&mut w, me, vh, home, at);
     let g = w.sim.vehicle(vh).unwrap().guns[0].clone().unwrap();
     eprintln!(
         "geo1 cannon turned {:.0} deg <- EMP: hit {} drop {} (age {:.4} s, direct {}, damage {}), look {:?} aim {:?}",
