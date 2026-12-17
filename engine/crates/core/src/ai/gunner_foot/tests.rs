@@ -1941,17 +1941,17 @@ fn a_bot_hits_prone_and_getting_up_targets_on_their_hit_area() {
     use crate::sim::{Event, Sim};
     use crate::soldier::Stance;
     use crate::unit::{Controller, StanceBody, UnitSpec};
-    let jawa = StanceBody {
-        head: [
+    let jawa = StanceBody::new(
+        [
             Vec3::new(-0.005, 0.972, 0.064),
             Vec3::new(-0.026, 0.730, 0.102),
             Vec3::new(-0.050, 0.185, 0.382),
         ],
-        torso: [
+        [
             Vec3::new(0.092, 0.724, -0.123),
             Vec3::new(0.081, 0.530, -0.133),
         ],
-    };
+    );
     #[derive(Clone, Copy, Debug)]
     enum Pose {
         Prone,

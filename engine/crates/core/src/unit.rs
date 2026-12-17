@@ -901,8 +901,10 @@ pub struct BoltPrims {
     /// y up, z his facing; `crate::sim::SeatedBody`): they stand in for the
     /// posture's, as BF2 moves the head and torso onto the animation's
     /// points each frame (FUN_0024f350 B2:168821-169060,
-    /// `analysis/re-hitzones.md` 1). `None` = the posture's.
-    pub posed: Option<[Vec3; 2]>,
+    /// analysis/re-hitzones.md 1). The third is the plain rig's head
+    /// point (BF2's, not a moved droid head), which sizes the torso
+    /// ([BoltPrims::posed_sizes]). None = the posture's.
+    pub posed: Option<[Vec3; 3]>,
 }
 
 /// Skip interpolation across larger moves in one tick, such as a rescue.
@@ -955,35 +957,6 @@ impl BoltPrims {
             pos: self.pos + by,
             ..self
         }
-    }
-
-    /// The prims' reach around `pos`: (lower corner, upper corner).
-    pub fn bounds(&self) -> (Vec3, Vec3) {
-        let r = 1.2 * self.scale.fmax(1.0);
-        let mut top = 2.1 * self.scale.fmax(1.0);
-        for c in self.posed.unwrap_or([self.head, self.torso]) {
-            top = top.fmax(c.y + 0.4 * self.scale.fmax(1.0));
-        }
-        (
-            self.pos - Vec3::new(r, 0.0, r),
-            self.pos + Vec3::new(r, top, r),
-        )
-    }
-
-    /// A seated rider's ([`BoltPrims::posed`]) torso radius and body
-    /// half height. OURS (issue #182): the torso sphere stops short of the
-    /// drawn head - 0.4 s, or less where his head sits closer over his
-    /// chest than a trooper's (the MagnaGuard's 0.40 m, Yoda's 0.2 m), so a
-    /// shot at the drawn head is a head hit from every side - and the body
-    /// reaches from his feet to the torso's centre as the standing
-    /// posture's does (1.1 s under 1.15 s), not over a small rider's head.
-    /// measure: a PS2 MagnaGuard gunner's head and torso prims in RAM.
-    pub fn posed_sizes(&self, head: Vec3, torso: Vec3) -> (f32, f32) {
-        let head_r = 0.17 * self.scale.fmax(1.0);
-        let torso_r = (0.4 * self.scale)
-            .fmin(head.distance(torso) - head_r)
-            .fmax(0.05);
-        (torso_r, (0.5 * torso.y).fmax(0.05))
     }
 
     /// See [`Unit::bolt_hit`]: the nearest of [`BoltPrims::prims`] along

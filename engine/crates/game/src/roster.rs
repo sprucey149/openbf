@@ -507,7 +507,8 @@ pub const AIM_SIZE: &[(&str, f32)] = &[
 /// ([`core::unit::StanceBody`]; OURS, `core::unit` body.rs): (game, model,
 /// [stand head, crouch head, prone head, stand torso, crouch torso]) in
 /// metres, x right, y up from the feet, z his facing, to the millimetre.
-/// BF2's head and torso points on the baked rig in the rifle idles
+/// BF2's head and torso points on the baked rig in the rifle idles (the
+/// head on [crate::head_point::head_point], fitted for the droids)
 /// (`human_rifle_{stand,crouch,prone}_idle_emote`, BF2's `_full`) at frame 4
 /// (0.1333 s, BF2's sample time), `tests/roster.rs` holding it to the
 /// models. Not listed: `geo_inf_acklay` (BF2 gives it prims of its own,
@@ -534,13 +535,13 @@ pub const STANCE_BODY: &[(&str, &str, [[f32; 3]; 5])] = &[
     ("bf2", "all_inf_tatooinehansolo", [[-0.024, 1.673, 0.131], [-0.066, 1.261, 0.207], [-0.086, 0.313, 0.699], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "all_inf_vanguard", [[-0.024, 1.673, 0.131], [-0.066, 1.261, 0.207], [-0.086, 0.313, 0.699], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "all_inf_wookie", [[-0.033, 1.922, 0.134], [-0.078, 1.450, 0.223], [-0.094, 0.349, 0.799], [0.118, 1.461, -0.164], [0.094, 1.068, -0.169]]),
-    ("bf2", "cis_inf_bdroid", [[0.010, 1.788, 0.088], [-0.061, 1.386, 0.177], [-0.117, 0.447, 0.702], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
+    ("bf2", "cis_inf_bdroid", [[0.010, 1.732, 0.157], [-0.060, 1.323, 0.240], [-0.111, 0.396, 0.775], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "cis_inf_countdooku", [[-0.024, 1.673, 0.131], [-0.066, 1.261, 0.207], [-0.086, 0.313, 0.699], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "cis_inf_darthmaul", [[-0.024, 1.673, 0.131], [-0.066, 1.261, 0.207], [-0.085, 0.312, 0.699], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "cis_inf_generalgrevious", [[0.066, 1.398, -0.117], [0.074, 1.054, -0.151], [-0.070, 1.070, 0.089], [0.059, 1.123, -0.241], [0.047, 0.772, -0.254]]),
     ("bf2", "cis_inf_jangofett", [[-0.024, 1.673, 0.131], [-0.066, 1.261, 0.207], [-0.086, 0.313, 0.699], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "cis_inf_magnaguard", [[0.003, 1.895, 0.073], [-0.039, 1.408, 0.135], [-0.074, 0.339, 0.668], [0.124, 1.543, -0.173], [0.099, 1.119, -0.181]]),
-    ("bf2", "cis_inf_sbdroid", [[0.010, 1.788, 0.088], [-0.061, 1.386, 0.177], [-0.117, 0.447, 0.702], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
+    ("bf2", "cis_inf_sbdroid", [[0.010, 1.731, 0.111], [-0.061, 1.327, 0.194], [-0.099, 0.395, 0.730], [0.112, 1.252, -0.154], [0.092, 0.914, -0.161]]),
     ("bf2", "ewk_inf", [[-0.028, 1.053, 0.143], [-0.062, 0.827, 0.208], [-0.071, 0.221, 0.579], [0.083, 0.712, -0.108], [0.069, 0.547, -0.107]]),
     ("bf2", "ewk_inf2", [[-0.028, 1.053, 0.143], [-0.062, 0.827, 0.208], [-0.071, 0.221, 0.579], [0.083, 0.712, -0.108], [0.069, 0.547, -0.107]]),
     ("bf2", "gam_inf_gamorreanguard", [[-0.024, 1.631, 0.128], [-0.063, 1.221, 0.201], [-0.085, 0.305, 0.657], [0.113, 1.210, -0.156], [0.094, 0.874, -0.167]]),
@@ -593,8 +594,8 @@ pub const STANCE_BODY: &[(&str, &str, [[f32; 3]; 5])] = &[
     ("bf1", "all_inf_soldier", [[-0.071, 1.634, 0.120], [-0.145, 1.184, 0.185], [-0.086, 0.313, 0.699], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
     ("bf1", "all_inf_trooperfleet", [[-0.071, 1.634, 0.120], [-0.145, 1.184, 0.185], [-0.086, 0.313, 0.699], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
     ("bf1", "all_inf_wookie", [[-0.073, 1.880, 0.124], [-0.158, 1.368, 0.199], [-0.094, 0.349, 0.799], [0.144, 1.471, -0.216], [0.138, 1.104, -0.214]]),
-    ("bf1", "cis_inf_bdroid", [[-0.038, 1.754, 0.121], [-0.139, 1.305, 0.217], [-0.117, 0.447, 0.702], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
-    ("bf1", "cis_inf_sbdroid", [[-0.038, 1.754, 0.121], [-0.139, 1.305, 0.217], [-0.117, 0.447, 0.702], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
+    ("bf1", "cis_inf_bdroid", [[-0.040, 1.698, 0.190], [-0.136, 1.241, 0.279], [-0.111, 0.396, 0.775], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
+    ("bf1", "cis_inf_sbdroid", [[-0.038, 1.697, 0.144], [-0.134, 1.246, 0.233], [-0.099, 0.395, 0.730], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
     ("bf1", "ewk_inf", [[-0.070, 1.021, 0.131], [-0.128, 0.765, 0.184], [-0.071, 0.221, 0.579], [0.108, 0.723, -0.144], [0.107, 0.581, -0.142]]),
     ("bf1", "ewk_inf2", [[-0.070, 1.021, 0.131], [-0.128, 0.765, 0.184], [-0.071, 0.221, 0.579], [0.108, 0.723, -0.144], [0.107, 0.581, -0.142]]),
     ("bf1", "gar_inf_nabooguard", [[-0.071, 1.634, 0.120], [-0.145, 1.184, 0.185], [-0.086, 0.313, 0.699], [0.134, 1.262, -0.200], [0.132, 0.948, -0.200]]),
@@ -617,6 +618,20 @@ pub const STANCE_BODY: &[(&str, &str, [[f32; 3]; 5])] = &[
     ("bf1", "wok_inf_wookie", [[-0.073, 1.880, 0.124], [-0.158, 1.368, 0.199], [-0.094, 0.349, 0.799], [0.144, 1.471, -0.216], [0.138, 1.104, -0.214]]),
 ];
 
+/// The plain standing head height (BF2's head point on bone_head, the
+/// stand idle at frame 4) of the models whose head point is fitted
+/// ([crate::head_point::HEAD_AT]): (game, model, metres). It sizes the
+/// body ([core::unit::StanceBody::scale]), so moving the head sphere
+/// onto the drawn head moves nothing else: the droids keep the body prims,
+/// head radius and bot aim height they had before. OURS (the size rule is
+/// core::unit body.rs's); tests/roster.rs holds it to the rigs.
+pub const PLAIN_HEAD_Y: &[(&str, &str, f32)] = &[
+    ("bf2", "cis_inf_bdroid", 1.788),
+    ("bf2", "cis_inf_sbdroid", 1.788),
+    ("bf1", "cis_inf_bdroid", 1.754),
+    ("bf1", "cis_inf_sbdroid", 1.754),
+];
+
 /// The [`STANCE_BODY`] row of `model` drawn from `game` ("bf1" / "bf2"),
 /// else the other game's.
 pub fn stance_body(game: &str, model: &str) -> Option<core::unit::StanceBody> {
@@ -626,12 +641,17 @@ pub fn stance_body(game: &str, model: &str) -> Option<core::unit::StanceBody> {
             .find(|(rg, m, _)| *rg == g && m.eq_ignore_ascii_case(model))
     };
     let other = if game == "bf2" { "bf1" } else { "bf2" };
-    let (_, _, p) = row(game).or_else(|| row(other))?;
+    let (g, _, p) = row(game).or_else(|| row(other))?;
     let v = |i: usize| glam::Vec3::from_array(p[i]);
-    Some(core::unit::StanceBody {
-        head: [v(0), v(1), v(2)],
-        torso: [v(3), v(4)],
-    })
+    let head_y = PLAIN_HEAD_Y
+        .iter()
+        .find(|(pg, m, _)| pg == g && m.eq_ignore_ascii_case(model))
+        .map_or(p[0][1], |r| r.2);
+    Some(core::unit::StanceBody::sized(
+        [v(0), v(1), v(2)],
+        [v(3), v(4)],
+        head_y,
+    ))
 }
 
 /// A class's sound key (`HurtSound`, `DeathSound`: card UCRY) through its

@@ -56,7 +56,7 @@ fn a_seated_riders_prims_sit_on_his_drawn_head_and_torso() {
     let head = Vec3::new(0.0, 1.825, 0.1);
     let torso = Vec3::new(0.0, 1.3, 0.0);
     let p = BoltPrims {
-        posed: Some([head, torso]),
+        posed: Some([head, torso, head]),
         ..BoltPrims::new(Vec3::ZERO, 0.0, Posture::Stand, 1.0, None)
     };
     // His facing (+z in his frame) is world -Z at yaw 0.
@@ -86,7 +86,7 @@ fn a_seated_riders_prims_sit_on_his_drawn_head_and_torso() {
     let (r, _) = p.posed_sizes(close, torso);
     assert!((r - (0.3 - 0.17)).abs() < 1e-5, "{r}");
     let q = BoltPrims {
-        posed: Some([close, torso]),
+        posed: Some([close, torso, close]),
         ..p
     };
     assert_eq!(shot(&q, 1.6, 0.0), Some(HitZone::Head));
@@ -98,10 +98,7 @@ fn a_seated_riders_prims_sit_on_his_drawn_head_and_torso() {
 /// BF1's Ewok.
 fn row(p: [[f32; 3]; 5]) -> StanceBody {
     let v = |i: usize| Vec3::from_array(p[i]);
-    StanceBody {
-        head: [v(0), v(1), v(2)],
-        torso: [v(3), v(4)],
-    }
+    StanceBody::new([v(0), v(1), v(2)], [v(3), v(4)])
 }
 const TROOPER: [[f32; 3]; 5] = [
     [-0.024, 1.673, 0.131],
@@ -397,7 +394,9 @@ fn the_aim_block_is_hashed_field_by_field() {
 }
 /// Issue #193: rows of `game::roster::STANCE_BODY` past [`TROOPER`],
 /// [`VADER`] and [`EWOK_BF1`]: the small (BF2's Jawa, Yoda) and the tall
-/// (BF2's Wookiee, the MagnaGuard), and BF2's battle droid.
+/// (BF2's Wookiee, the MagnaGuard), and BF2's two droids, whose head
+/// points are fitted to their drawn heads (game::head_point): sized by
+/// their plain rig's head ([DROID_HEAD_Y], game::roster::PLAIN_HEAD_Y).
 const JAWA: [[f32; 3]; 5] = [
     [-0.005, 0.972, 0.064],
     [-0.026, 0.730, 0.102],
@@ -427,12 +426,25 @@ const MAGNAGUARD: [[f32; 3]; 5] = [
     [0.099, 1.119, -0.181],
 ];
 const BDROID: [[f32; 3]; 5] = [
-    [0.010, 1.788, 0.088],
-    [-0.061, 1.386, 0.177],
-    [-0.117, 0.447, 0.702],
+    [0.010, 1.732, 0.157],
+    [-0.060, 1.323, 0.240],
+    [-0.111, 0.396, 0.775],
     [0.112, 1.252, -0.154],
     [0.092, 0.914, -0.161],
 ];
+const SBDROID: [[f32; 3]; 5] = [
+    [0.010, 1.731, 0.111],
+    [-0.061, 1.327, 0.194],
+    [-0.099, 0.395, 0.730],
+    [0.112, 1.252, -0.154],
+    [0.092, 0.914, -0.161],
+];
+/// BF2's droid rig's plain standing head height.
+const DROID_HEAD_Y: f32 = 1.788;
+fn droid(p: [[f32; 3]; 5]) -> StanceBody {
+    let b = row(p);
+    StanceBody::sized(b.head, b.torso, DROID_HEAD_Y)
+}
 
 /// Every size class the aim tests take: a model's row, or none at a
 /// `CollisionRootScale` (BF2's Jawa 0.6, Wookiee 1.15, a trooper 1).
@@ -445,11 +457,12 @@ fn aim_bodies() -> Vec<(&'static str, Option<StanceBody>, f32)> {
         ("yoda", YODA),
         ("wookiee", WOOKIEE),
         ("magnaguard", MAGNAGUARD),
-        ("battle droid", BDROID),
     ]
     .into_iter()
     .map(|(n, r)| (n, Some(row(r)), 1.0))
     .collect();
+    v.push(("battle droid", Some(droid(BDROID)), 1.0));
+    v.push(("super battle droid", Some(droid(SBDROID)), 1.0));
     for (n, s) in [("list 1.0", 1.0), ("list 0.6", 0.6), ("list 1.15", 1.15)] {
         v.push((n, None, s));
     }

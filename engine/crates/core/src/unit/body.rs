@@ -19,7 +19,8 @@
 //!   per-frame head reads a table per animation bank, not per model, and
 //!   is not measured for them). Here a class's model sets it ([`StanceBody`]): its
 //!   drawn head and ribcage points in each posture, and its size, the drawn
-//!   standing head's height over the trooper's. Where the class authors a
+//!   standing head's height over the trooper's (the plain rig's head where
+//!   the head point is moved, the droids: [StanceBody::sized]). Where the class authors a
 //!   `CollisionRootScale` the two agree within 0.04 (Wookiee 1.149 / 1.15,
 //!   Jawa 0.581 / 0.6, Yoda 0.382 / 0.42). A model with no row keeps the
 //!   posture lists' own points scaled by `CollisionRootScale`.
@@ -104,12 +105,33 @@ pub struct StanceBody {
     pub head: [Vec3; 3],
     /// Stand, crouch.
     pub torso: [Vec3; 2],
+    /// The body's size ([StanceBody::scale]). Kept apart from the head
+    /// so a model whose head point moves (the droids, game::head_point)
+    /// keeps the size of its plain rig.
+    pub scale: f32,
 }
 
 impl StanceBody {
-    /// The body's size: its standing head's height over the trooper's.
+    /// A body sized by its own standing head: head[0].y over the
+    /// trooper's.
+    pub fn new(head: [Vec3; 3], torso: [Vec3; 2]) -> Self {
+        Self::sized(head, torso, head[0].y)
+    }
+
+    /// A body sized by head_y, the plain rig's standing head height
+    /// (BF2's head point on bone_head) over the trooper's.
+    pub fn sized(head: [Vec3; 3], torso: [Vec3; 2], head_y: f32) -> Self {
+        Self {
+            head,
+            torso,
+            scale: head_y / TROOPER_HEAD_Y,
+        }
+    }
+
+    /// The body's size: the plain rig's standing head height over the
+    /// trooper's. It sizes every prim and the bot's aim height.
     pub fn scale(&self) -> f32 {
-        self.head[0].y / TROOPER_HEAD_Y
+        self.scale
     }
 
     /// The head and torso centres in `posture` (prone: no torso, zero).
@@ -231,6 +253,39 @@ impl BoltPrims {
         }
     }
 
+    /// The prims' reach around pos: (lower corner, upper corner).
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        let r = 1.2 * self.scale.fmax(1.0);
+        let mut top = 2.1 * self.scale.fmax(1.0);
+        let [head, torso, _] = self.posed.unwrap_or([self.head, self.torso, self.head]);
+        for c in [head, torso] {
+            top = top.fmax(c.y + 0.4 * self.scale.fmax(1.0));
+        }
+        (
+            self.pos - Vec3::new(r, 0.0, r),
+            self.pos + Vec3::new(r, top, r),
+        )
+    }
+
+    /// A seated rider's ([BoltPrims::posed]) torso radius and body
+    /// half height. OURS (issue #182): the torso sphere stops short of the
+    /// drawn head - 0.4 s, or less where his head sits closer over his
+    /// chest than a trooper's (the MagnaGuard's 0.40 m, Yoda's 0.2 m), so a
+    /// shot at the drawn head is a head hit from every side - and the body
+    /// reaches from his feet to the torso's centre as the standing
+    /// posture's does (1.1 s under 1.15 s), not over a small rider's head.
+    /// head is the plain rig's head point (the third posed point), so a
+    /// moved droid head moves only the head sphere, as with
+    /// [StanceBody::scale]. measure: a PS2 MagnaGuard gunner's head and
+    /// torso prims in RAM.
+    pub fn posed_sizes(&self, head: Vec3, torso: Vec3) -> (f32, f32) {
+        let head_r = 0.17 * self.scale.fmax(1.0);
+        let torso_r = (0.4 * self.scale)
+            .fmin(head.distance(torso) - head_r)
+            .fmax(0.05);
+        (torso_r, (0.5 * torso.y).fmax(0.05))
+    }
+
     /// The three prims in his frame, head first. Sizes are BF2's at the
     /// body's scale `s`: the head 0.17 x max(s, 1), the torso 0.4 s, the
     /// body cylinder 0.35 s wide to 1.1 s standing and 0.7 s crouched, the
@@ -242,8 +297,8 @@ impl BoltPrims {
     pub fn prims(&self) -> [(Prim, HitZone); 3] {
         let s = self.scale;
         let head_r = 0.17 * s.fmax(1.0);
-        if let Some([head, torso]) = self.posed {
-            let (torso_r, hh) = self.posed_sizes(head, torso);
+        if let Some([head, torso, plain]) = self.posed {
+            let (torso_r, hh) = self.posed_sizes(plain, torso);
             return [
                 (Prim::Sphere { c: head, r: head_r }, HitZone::Head),
                 (

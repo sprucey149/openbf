@@ -2468,7 +2468,7 @@ fn aim_sizes_are_the_baked_models_boxes() {
 #[test]
 fn stance_bodies_are_the_baked_models_poses() {
     let root = game::assets::baked_root();
-    let mut rows = 0;
+    let (mut rows, mut plains) = (0, 0);
     for game in ["bf1", "bf2"] {
         let side = root.join(format!("side_{game}"));
         if !side.join("soldiers").is_dir() {
@@ -2488,7 +2488,19 @@ fn stance_bodies_are_the_baked_models_poses() {
                     .iter()
                     .find(|(g, m, _)| *g == game && *m == model);
                 let asset = game::assets::load_skinned_glb(&dir.join(&name)).expect(model);
-                let points = stance_points(&asset);
+                let points = stance_points(&asset, game::head_point::head_point(model));
+                if let Some((_, _, y)) = game::roster::PLAIN_HEAD_Y
+                    .iter()
+                    .find(|(g, m, _)| *g == game && *m == model)
+                {
+                    let plain = stance_points(&asset, game::head_point::HEAD_POINT).expect(model);
+                    assert!(
+                        (plain[0].y - y).abs() < 1.5e-3,
+                        "{game} {model}: PLAIN_HEAD_Y {y}, the rig's {}",
+                        plain[0].y
+                    );
+                    plains += 1;
+                }
                 match (row, points) {
                     (Some((_, _, want)), Some(got)) => {
                         rows += 1;
@@ -2514,6 +2526,7 @@ fn stance_bodies_are_the_baked_models_poses() {
         }
     }
     assert_eq!(rows, game::roster::STANCE_BODY.len());
+    assert_eq!(plains, game::roster::PLAIN_HEAD_Y.len());
     let Some(dir) = classes_dir() else { return };
     let height = |game: &str, class: &str| {
         let db = load_classdb_all(&dir, game);
@@ -2524,12 +2537,20 @@ fn stance_bodies_are_the_baked_models_poses() {
     assert_eq!(height("bf2", "rep_inf_ep3_rifleman"), 1.673);
     assert_eq!(height("bf2", "all_hero_chewbacca"), 1.922);
     assert_eq!(height("bf1", "all_inf_soldier"), 1.634);
+    // A droid class is sized by its plain rig's head, not the moved one.
+    let db = load_classdb_all(&dir, "bf2");
+    let c = ClassRoster::build(&db, "cis_inf_rifleman", 0, None).expect("rifleman");
+    let scale = c.consts.stance_body.expect("rifleman").scale();
+    assert_eq!(scale, 1.788 / core::unit::TROOPER_HEAD_Y);
 }
 
-/// BF2's head and torso points (bone_head x (0.035, 0.03, 0), bone_ribcage
-/// x (-0.12, -0.05, 0)) in the stand, crouch and prone rifle idles at frame
+/// BF2's head and torso points (bone_head x head_at, BF2's (0.035, 0.03,
+/// 0) or a droid's moved point, bone_ribcage x (-0.12, -0.05, 0)) in the stand, crouch and prone rifle idles at frame
 /// 4: [stand head, crouch head, prone head, stand torso, crouch torso].
-fn stance_points(asset: &game::assets::SkinnedAsset) -> Option<[glam::Vec3; 5]> {
+fn stance_points(
+    asset: &game::assets::SkinnedAsset,
+    head_at: glam::Vec3,
+) -> Option<[glam::Vec3; 5]> {
     let sk = &asset.skeleton;
     let (head, rib) = (sk.index_of("bone_head")?, sk.index_of("bone_ribcage")?);
     let pose = |stance: &str| {
@@ -2539,7 +2560,7 @@ fn stance_points(asset: &game::assets::SkinnedAsset) -> Option<[glam::Vec3; 5]> 
         let palette = sk.palette(&pose.locals());
         let at = |b: usize, off: glam::Vec3| (palette[b] * sk.global_bind[b]).transform_point3(off);
         Some((
-            at(head, glam::Vec3::new(0.035, 0.03, 0.0)),
+            at(head, head_at),
             at(rib, glam::Vec3::new(-0.12, -0.05, 0.0)),
         ))
     };

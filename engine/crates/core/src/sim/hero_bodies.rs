@@ -35,10 +35,11 @@ pub struct SeatedBody {
     /// by the nine-pose numbers ([`nine_numbers`]).
     pub pitch_limits: Option<[f32; 2]>,
     pub yaw_limits: Option<[f32; 2]>,
-    /// [head, torso]: one pair for a seat posed by one frame, else
-    /// [`NINE_GRID`]² pairs of a nine-pose seat, row-major by the yaw number
-    /// then the pitch number, each over -1 ..= 1.
-    pub points: Vec<[Vec3; 2]>,
+    /// [head, torso, plain head] ([crate::unit::BoltPrims::posed]): one
+    /// set for a seat posed by one frame, else NINE_GRID x NINE_GRID sets of a
+    /// nine-pose seat, row-major by the yaw number then the pitch number,
+    /// each over -1 ..= 1.
+    pub points: Vec<[Vec3; 3]>,
 }
 
 /// Samples per nine-pose number in [`SeatedBody::points`].
@@ -77,9 +78,10 @@ pub fn nine_yaw_limited(yaw: Option<[f32; 2]>) -> bool {
 }
 
 impl SeatedBody {
-    /// [head, torso] in his model frame at the nine-pose numbers (yaw,
-    /// pitch), between the grid's samples by their bilinear blend.
-    pub fn at(&self, (yf, pf): (f32, f32)) -> Option<[Vec3; 2]> {
+    /// [head, torso, plain head] in his model frame at the nine-pose
+    /// numbers (yaw, pitch), between the grid's samples by their bilinear
+    /// blend.
+    pub fn at(&self, (yf, pf): (f32, f32)) -> Option<[Vec3; 3]> {
         let n = NINE_GRID;
         if self.points.len() != n * n {
             return self.points.first().copied();
@@ -91,7 +93,7 @@ impl SeatedBody {
         };
         let ((r, ry), (c, cx)) = (cell(yf), cell(pf));
         let p = |r: usize, c: usize| self.points[r * n + c];
-        let lerp = |a: [Vec3; 2], b: [Vec3; 2], t: f32| [a[0].lerp(b[0], t), a[1].lerp(b[1], t)];
+        let lerp = |a: [Vec3; 3], b: [Vec3; 3], t: f32| std::array::from_fn(|k| a[k].lerp(b[k], t));
         Some(lerp(
             lerp(p(r, c), p(r, c + 1), cx),
             lerp(p(r + 1, c), p(r + 1, c + 1), cx),
@@ -192,7 +194,7 @@ impl Sim {
     }
 
     /// Issue #182: a seated rider's drawn head and torso ([`SeatedBodies`])
-    /// in the frame of `prims` (x right, y up, z his facing).
+    /// and plain head in the frame of prims (x right, y up, z his facing).
     fn seated_points(
         &self,
         unit: &crate::unit::Unit,
@@ -200,7 +202,7 @@ impl Sim {
         seat: u8,
         frame: glam::Mat4,
         prims: &crate::unit::BoltPrims,
-    ) -> Option<[Vec3; 2]> {
+    ) -> Option<[Vec3; 3]> {
         let body = self.seated_bodies.as_ref()?.by.get(&(
             unit.team,
             unit.spec.class,
@@ -227,8 +229,7 @@ impl Sim {
             let d = frame.transform_point3(m) - prims.pos;
             Vec3::new(d.dot(right), d.y, d.dot(fwd))
         };
-        let [head, torso] = body.at(numbers)?;
-        let out = [local(head), local(torso)];
+        let out = body.at(numbers)?.map(local);
         out.iter().all(|p| p.is_finite()).then_some(out)
     }
 
@@ -330,7 +331,7 @@ mod tests {
         let n = NINE_GRID;
         let sample = |r: usize, c: usize| {
             let v = Vec3::new(c as f32, r as f32, 0.0);
-            [v, v + Vec3::Y]
+            [v, v + Vec3::Y, v]
         };
         let body = SeatedBody {
             pitch_limits: None,

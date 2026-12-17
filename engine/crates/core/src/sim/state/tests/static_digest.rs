@@ -129,6 +129,7 @@ fn the_static_digest_is_stable_and_names_the_group_that_differs() {
                 points: vec![[
                     glam::Vec3::new(0.0, head_y, 0.1),
                     glam::Vec3::new(0.0, 1.3, 0.0),
+                    glam::Vec3::new(0.0, head_y, 0.1),
                 ]],
             },
         );

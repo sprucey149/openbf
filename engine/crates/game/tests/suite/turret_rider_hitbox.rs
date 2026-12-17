@@ -256,6 +256,29 @@ fn drawn(s: &Scene) -> (Vec3, Vec3, Vec3) {
     )
 }
 
+/// The drawn head's point: his drawn bone_head carrying his model's head
+/// point (game::head_point; on a droid it is under the bone).
+fn head_at(
+    vis: &game::soldier_vis::SoldierVisuals,
+    walk: &game::walk::WalkSim,
+    g: core::unit::UnitHandle,
+    model: Option<&str>,
+) -> Option<Vec3> {
+    let i = g.index as usize;
+    let m = vis.drawn(walk).into_iter().find(|d| d.0 == i)?.1;
+    let node = vis
+        .chunk_nodes(walk, g)
+        .into_iter()
+        .find(|n| n.0 == "bone_head")?
+        .1;
+    let at = game::head_point::head_point(model.unwrap_or(""));
+    // The bone's frame is the drawn one.
+    let (_, bones) = vis.drawn_body(walk, i)?;
+    let bone = bones.iter().find(|b| b.0 == "bone_head")?.1;
+    assert!((m * node).w_axis.truncate().distance(bone) < 1e-3);
+    Some((m * node).transform_point3(at))
+}
+
 /// The sim's head prim centre: the seat pose's (`BoltPrims::posed`), else
 /// the standing posture's (1.65 m up, 0.16 m forward).
 fn head_prim(s: &Scene) -> Vec3 {
@@ -413,7 +436,8 @@ fn a_sniper_body_shot_does_not_kill_a_full_health_soldier() {
 /// of a game, of every size, in every building turret seat that draws its
 /// gunner, is hit where he is drawn. Each map's turrets are built and every
 /// class is seated in each at gun looks across its yaw and pitch; a level
-/// ray from either side at the drawn bone_head, and one down his spine,
+/// ray from either side at the drawn head point (bone_head carrying the
+/// model's head point, game::head_point), and one down his spine,
 /// meets the head prim, and at his drawn chest (between bone_ribcage and
 /// bone_pelvis) the torso or body, never the head. Every vehicle seat that
 /// shows its rider is held to the same head. Without the seat poses
@@ -581,9 +605,7 @@ fn every_class_on(
                             walk.step_tick(&[PadState::default()]);
                             vis.update(&walk, core::TICK_DT);
                         }
-                        let drawn = vis
-                            .drawn_body(&walk, g.index as usize)
-                            .and_then(|(_, b)| b.iter().find(|x| x.0 == "bone_head").map(|x| x.1));
+                        let drawn = head_at(&vis, &walk, g, class.geometry.as_deref());
                         if let (Some(head), Some(p)) = (drawn, walk.sim.body_prims(g)) {
                             let case = format!(
                                 "{map} {} seat {si} {}",
@@ -665,9 +687,11 @@ fn every_class_on(
                         break;
                     };
                     let bone = |n: &str| bones.iter().find(|b| b.0 == n).map(|b| b.1);
-                    let (Some(head), Some(rib), Some(pelvis)) =
-                        (bone("bone_head"), bone("bone_ribcage"), bone("bone_pelvis"))
-                    else {
+                    let (Some(head), Some(rib), Some(pelvis)) = (
+                        head_at(&vis, &walk, g, class.geometry.as_deref()),
+                        bone("bone_ribcage"),
+                        bone("bone_pelvis"),
+                    ) else {
                         break;
                     };
                     // His chest: between the ribcage and pelvis bones (on

@@ -78,6 +78,8 @@ fn scene(at: Vec3, class: &str, start: Vec3, crouched: Option<f32>) -> Option<Sc
     let hf = scene.heightfield();
     let mut walk = game::walk::WalkSim::with_teams_seat(sim, hf, start, [t0.clone(), t1], None, 1);
     walk.vehicle_seats = build.seats.clone();
+    // Seated riders are hit where they are drawn, as a battle sets up.
+    game::seated_bodies::install(&mut walk, &root, "bf2");
     // Aimed by hand, as logged: no magnet.
     walk.sim.assist_intensity = 0.0;
     let turret = walk
@@ -191,6 +193,11 @@ fn a_scoped_shot_at_a_turret_gunners_drawn_head_hits_it() {
         let head = bones.iter().find(|b| b.0 == "bone_head").unwrap().1;
         let v = head - eye;
         let off = (v - dir * v.dot(dir)).length();
+        assert_eq!(
+            drawn_head_first(&s, eye, dir),
+            Some(true),
+            "tick {t}: on the drawn head"
+        );
         let drawn = s
             .vis
             .drawn(&s.walk)
@@ -282,6 +289,11 @@ fn a_scoped_shot_at_a_gunner_who_boarded_crouched_hits_his_drawn_head() {
         let head = bones.iter().find(|b| b.0 == "bone_head").unwrap().1;
         let v = head - eye;
         let off = (v - dir * v.dot(dir)).length();
+        assert_eq!(
+            drawn_head_first(&s, eye, dir),
+            Some(true),
+            "tick {t}: on the drawn head"
+        );
         println!(
             "tick {t}: ray {off:.3} m off the drawn head ({head:.3}, {:.2} over his feet {:.3}); stance {:?}",
             head.y - g.soldier.pos.y,
@@ -366,9 +378,54 @@ fn a_drawn_gunners_body_turns_with_his_gun() {
     }
 }
 
+/// Does a ray first meet the gunner's drawn head (`head_point::
+/// head_vertices`) rather than the rest of him? `None`: it misses him.
+fn drawn_head_first(s: &Scene, eye: Vec3, dir: Vec3) -> Option<bool> {
+    let g = s.walk.sim.unit(s.gunner).unwrap();
+    let model = s.walk.teams[usize::from(g.team)].classes[usize::from(g.spec.class)]
+        .geometry
+        .clone()?;
+    let path = game::assets::baked_root().join(format!("side_bf2/soldiers/{model}.glb"));
+    let asset = game::assets::load_skinned_glb(&path).ok()?;
+    let m = &asset.mesh;
+    let head: std::collections::HashSet<u32> = game::head_point::head_vertices(&asset)
+        .into_iter()
+        .map(|i| i as u32)
+        .collect();
+    // The drawn triangles run the submeshes' indices in order.
+    let corners: Vec<u32> = m
+        .submeshes
+        .iter()
+        .flat_map(|&(start, count, _, _)| &m.indices[start as usize..(start + count) as usize])
+        .copied()
+        .collect();
+    let (tris, _) = s.vis.drawn_body(&s.walk, s.gunner.index as usize)?;
+    let mut first: Option<(f32, bool)> = None;
+    for (k, [a, b, c]) in tris.iter().enumerate() {
+        let (e1, e2) = (*b - *a, *c - *a);
+        let p = dir.cross(e2);
+        let det = e1.dot(p);
+        if det.abs() < 1e-9 {
+            continue;
+        }
+        let o = eye - *a;
+        let (u, q) = (o.dot(p) / det, o.cross(e1));
+        let (v, t) = (dir.dot(q) / det, e2.dot(q) / det);
+        if u < 0.0 || v < 0.0 || u + v > 1.0 || t < 0.0 || first.is_some_and(|f| f.0 <= t) {
+            continue;
+        }
+        let on = corners[3 * k..3 * k + 3].iter().any(|i| head.contains(i));
+        first = Some((t, on));
+    }
+    first.map(|f| f.1)
+}
+
 /// The last three logged misses (3141, 3174, 3208) with the gun at unit 27
-/// as logged: each strikes the gunner's head (the seat-entry stance alone
-/// already lets them; his head prim now also stands under the drawn head).
+/// as logged: each now strikes the gunner (the seat-entry stance alone
+/// already lets them; his head prim also stands on the drawn head), in the
+/// head where the ray first meets his drawn head, else in the body. All
+/// three first meet his drawn shoulder beside the head (3141: 9 cm): torso
+/// hits since his head sphere follows the drawn head.
 #[test]
 fn the_shots_with_the_gun_at_unit_27_hit_the_gunners_head() {
     let Some(mut s) = scene(TURRET2, "cis_inf_rifleman", SHOTS2[0].1, Some(2.61)) else {
@@ -397,6 +454,9 @@ fn the_shots_with_the_gun_at_unit_27_hit_the_gunners_head() {
             tick(&mut s, 0);
         }
         let (gap, g) = head_gap(&s);
+        let u = s.walk.sim.unit(me).unwrap();
+        let (eye, dir) = u.aim_ray(s.walk.sim.ground_rules, s.walk.sim.views());
+        let on_head = drawn_head_first(&s, eye, dir).expect("the ray meets the drawn gunner");
         let (mut hit, mut fired) = (None, false);
         for k in 0..20 {
             aim(&mut s);
@@ -413,7 +473,138 @@ fn the_shots_with_the_gun_at_unit_27_hit_the_gunners_head() {
             }
         }
         assert!(fired, "tick {t}: the rifle fired");
-        println!("tick {t}: gunner feet {g:.3} (logged -17.15, 60.49, 13.0), head gap {gap:.3}, hit {hit:?}");
-        assert_eq!(hit, Some(840.0), "tick {t}: a head hit on the gunner");
+        println!("tick {t}: gunner feet {g:.3} (logged -17.15, 60.49, 13.0), head gap {gap:.3}, drawn head first {on_head}, hit {hit:?}");
+        let want = if on_head { 840.0 } else { 280.0 };
+        assert_eq!(hit, Some(want), "tick {t}: drawn head first {on_head}");
+    }
+}
+
+/// A seated droid's head sphere is on his drawn head: the sniper (battle
+/// droid) at the first turret and the rifleman (super battle droid) at the
+/// second, with the gun at the player. The drawn head is his model's head
+/// vertices under the drawn pose (head_volumes::on_head). A level shot
+/// at its middle from his front and both sides is a head shot, and one
+/// 3 cm under it a torso or body shot (follow the drawn head).
+#[test]
+fn a_seated_droids_head_sphere_is_on_his_drawn_head() {
+    for (at, class, start, crouched) in [
+        (TURRET, "cis_inf_sniper", SHOTS[0].1, None),
+        (TURRET2, "cis_inf_rifleman", SHOTS2[0].1, Some(2.61)),
+    ] {
+        let Some(mut s) = scene(at, class, start, crouched) else {
+            return;
+        };
+        for _ in 0..10 {
+            tick(&mut s, 0);
+        }
+        let g = s.walk.sim.unit(s.gunner).unwrap();
+        let model = s.walk.teams[usize::from(g.team)].classes[usize::from(g.spec.class)]
+            .geometry
+            .clone()
+            .expect("a model");
+        let head = s.walk.sim.body_prims(s.gunner).unwrap().aim_points().1;
+        let path = game::assets::baked_root().join(format!("side_bf2/soldiers/{model}.glb"));
+        let asset = game::assets::load_skinned_glb(&path).expect("the model");
+        // The drawn triangles run the submeshes' indices in order.
+        let (tris, _) = s
+            .vis
+            .drawn_body(&s.walk, s.gunner.index as usize)
+            .expect("the gunner is drawn");
+        let m = &asset.mesh;
+        let mut world = vec![glam::Vec3::NAN; m.positions.len()];
+        let corners = m
+            .submeshes
+            .iter()
+            .flat_map(|&(start, count, _, _)| &m.indices[start as usize..(start + count) as usize]);
+        for (i, p) in corners.zip(tris.iter().flatten()) {
+            world[*i as usize] = *p;
+        }
+        let bounds = crate::head_volumes::head_bounds(&asset, |i| world[i]).expect("a head");
+        println!(
+            "{class} ({model}) seated: head sphere {head:.3}, drawn head {:.3} .. {:.3}",
+            bounds.0, bounds.1
+        );
+        assert!(
+            crate::head_volumes::on_head(head, bounds),
+            "{class}: head sphere {head:.3} off the drawn head {bounds:.3?}"
+        );
+        let p = s.walk.sim.body_prims(s.gunner).unwrap();
+        // The drawn head's middle and foot in his frame (y is the world's).
+        let mid = p.to_local((bounds.0 + bounds.1) * 0.5, Vec3::ZERO).0;
+        let foot = bounds.0.y - p.pos.y;
+        for side in 0..3 {
+            let zone = crate::head_volumes::level_shot(&p, mid, side);
+            assert_eq!(zone, Some(core::unit::HitZone::Head), "{class} side {side}");
+            let chest = Vec3::new(mid.x, foot - 0.03, mid.z);
+            let zone = crate::head_volumes::level_shot(&p, chest, side);
+            assert!(
+                matches!(
+                    zone,
+                    Some(core::unit::HitZone::Torso | core::unit::HitZone::Body)
+                ),
+                "{class} side {side}: 3 cm under the drawn head scores {zone:?}"
+            );
+        }
+    }
+}
+
+/// Fitting a droid's head point moves only his head sphere when he is
+/// seated too: with the seat sampled at BF2's plain head point instead,
+/// his torso sphere, body cylinder and bot body aim point are bit for bit
+/// the same, as the torso is sized off the plain head each sample keeps
+/// (BoltPrims::posed_sizes). Before, the seated torso was sized off the
+/// moved head (super droid r 0.42 to 0.23).
+#[test]
+fn a_seated_droids_fitted_head_moves_only_his_head_sphere() {
+    for (at, class, start, crouched) in [
+        (TURRET, "cis_inf_sniper", SHOTS[0].1, None),
+        (TURRET2, "cis_inf_rifleman", SHOTS2[0].1, Some(2.61)),
+    ] {
+        let Some(mut s) = scene(at, class, start, crouched) else {
+            return;
+        };
+        for _ in 0..10 {
+            tick(&mut s, 0);
+        }
+        let g = s.walk.sim.unit(s.gunner).unwrap();
+        let model = s.walk.teams[usize::from(g.team)].classes[usize::from(g.spec.class)]
+            .geometry
+            .clone()
+            .expect("a model");
+        let vclass = s.walk.sim.vehicle(s.turret).unwrap().class;
+        let key = (g.team, g.spec.class, vclass, g.mount.unwrap().seat);
+        let table = s.walk.sim.seated_bodies.clone().expect("seated bodies");
+        let fitted = table.by[&key].clone();
+        let path = game::assets::baked_root().join(format!("side_bf2/soldiers/{model}.glb"));
+        let asset = game::assets::load_skinned_glb(&path).expect("the model");
+        let seat = &s.walk.vehicle_seats[vclass as usize][usize::from(key.3)];
+        // No fitted point for a nameless model: BF2's.
+        let plain = game::seated_bodies::seated_body(&asset, "", seat).expect("a seat pose");
+        assert_eq!(fitted.points.len(), plain.points.len());
+        for (f, p) in fitted.points.iter().zip(&plain.points) {
+            assert_eq!(f[1], p[1], "{class}: the torso point");
+            assert_eq!(f[2], p[0], "{class}: the kept plain head");
+            assert_ne!(f[0], p[0], "{class}: the head moved");
+        }
+        let a = s.walk.sim.body_prims(s.gunner).unwrap();
+        let mut t = (*table).clone();
+        t.by.insert(key, plain);
+        s.walk.sim.seated_bodies = Some(std::sync::Arc::new(t));
+        let b = s.walk.sim.body_prims(s.gunner).unwrap();
+        let (pa, pb) = (a.prims(), b.prims());
+        println!("{class} seated: fitted {pa:?}\n plain {pb:?}");
+        // Debug prints each f32's shortest exact form.
+        assert_eq!(
+            format!("{:?}", &pa[1..]),
+            format!("{:?}", &pb[1..]),
+            "{class}"
+        );
+        let bits = |v: Vec3| v.to_array().map(f32::to_bits);
+        assert_eq!(
+            bits(a.aim_points().0),
+            bits(b.aim_points().0),
+            "{class}: aim"
+        );
+        assert_ne!(format!("{:?}", pa[0]), format!("{:?}", pb[0]), "{class}");
     }
 }

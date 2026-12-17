@@ -13,16 +13,19 @@
 //! clip the draw uses (`assets::load_skinned_glb`, as `hero_blades` does)
 //! and handed to the sim as [`core::sim::SeatedBodies`].
 //!
-//! The points are BF2's: bone_head x (0.035, 0.03, 0) and bone_ribcage x
-//! (-0.12, -0.05, 0) in the bone's frame (FUN_00282f78 B2:216195-216340;
+//! The points are BF2's: bone_head x (0.035, 0.03, 0) (fitted to the drawn
+//! head for the two droid models, head_point) and bone_ribcage x (-0.12,
+//! -0.05, 0) in the bone's frame (FUN_00282f78 B2:216195-216340;
 //! the bake's bones run +X up the spine and +Y to the front, so the head's
 //! centre is 3.5 cm over the bone and the torso's 12 cm down the spine,
 //! 1.19 m on a seated trooper against the standing posture's 1.15). Not
-//! taken (PROVISIONAL): the class's `CollisionHeadOffset` /
+//! taken (PROVISIONAL): the other classes' CollisionHeadOffset, the
 //! `CollisionTorsoOffset` and the `CollisionRootScale` the PS2 multiplies
 //! the point by, which would lift a 1.15 Wookiee's head off his drawn one;
 //! measure: a BF2 PS2 Wookiee gunner's head prim in RAM against his drawn
-//! head.
+//! head. Each sample also keeps BF2's plain head point, which sizes the
+//! torso (BoltPrims::posed_sizes), so a fitted droid head moves only the
+//! head sphere.
 
 use crate::assets::SkinnedAsset;
 use crate::vehicle_class::{GunnerDraw, SeatSpec};
@@ -68,7 +71,7 @@ pub fn install(walk: &mut WalkSim, assets_dir: &Path, map_game: &str) {
                     if seat.gunner_draw(bf2) != GunnerDraw::Drawn {
                         continue;
                     }
-                    if let Some(body) = seated_body(asset, seat) {
+                    if let Some(body) = seated_body(asset, geometry, seat) {
                         out.by.insert((team, k as u8, vclass as u32, s as u8), body);
                     }
                 }
@@ -90,8 +93,9 @@ fn load(assets_dir: &Path, game: &str, geometry: &str) -> Option<SkinnedAsset> {
 
 /// One class in one seat: its drawn head and torso at the seat's pose -
 /// the clip's first frame for a played clip, the nine-pose grid for a
-/// `Pilot9Pose` seat. `None` without the pose clip or the two bones.
-pub fn seated_body(asset: &SkinnedAsset, seat: &SeatSpec) -> Option<SeatedBody> {
+/// Pilot9Pose seat. model is the soldier model's name, for its head
+/// point (head_point). None without the pose clip or the two bones.
+pub fn seated_body(asset: &SkinnedAsset, model: &str, seat: &SeatSpec) -> Option<SeatedBody> {
     let pose = seat.pilot_pose.as_ref()?;
     let clip = &asset.clips[crate::animator::find_clip(&asset.clips, &pose.clip())?];
     let skel = &asset.skeleton;
@@ -103,8 +107,9 @@ pub fn seated_body(asset: &SkinnedAsset, seat: &SeatSpec) -> Option<SeatedBody> 
             quantize((palette[b] * skel.global_bind[b]).transform_point3(off))
         };
         [
-            at(head, Vec3::new(0.035, 0.03, 0.0)),
+            at(head, crate::head_point::head_point(model)),
             at(rib, Vec3::new(-0.12, -0.05, 0.0)),
+            at(head, crate::head_point::HEAD_POINT),
         ]
     };
     let points = if pose.nine {

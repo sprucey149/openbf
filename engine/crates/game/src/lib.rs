@@ -44,6 +44,7 @@ pub mod gallery;
 pub mod gc_battle;
 pub mod graphics_left_out;
 pub mod graphics_tier;
+pub mod head_point;
 pub mod hero_blades;
 mod hero_riders;
 pub mod heroes;

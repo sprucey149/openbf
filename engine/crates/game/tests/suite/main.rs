@@ -50,6 +50,7 @@ mod gun_smooth;
 mod gunner_mouse_camera;
 mod gunner_snipe;
 mod hailfire_feedback;
+mod head_volumes;
 mod hero_ai;
 mod hero_assault;
 mod hero_audio;
