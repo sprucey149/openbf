@@ -129,7 +129,8 @@
 //! the ground, terrain, cut, oracle class and the faces over and under a
 //! point (several: `;` between them); `LEAK_MODE=<mode>` builds that
 //! mode's world layer and mission instead of Conquest's; `LEAK_HMAP=<x0>,<z0>,<x1>,<z1>,<step>`
-//! prints the terrain and stacked floors over a grid; `LEAK_THREADS=<n>`.
+//! prints the terrain and stacked floors over a grid; `LEAK_THREADS=<n>`;
+//! `LEAK_RUN_TICK=<n>` starts every run at sim tick n ([`run_tick`]).
 //!
 //! All of this is OURS (engineering, no RE): the thresholds are the
 //! census's, and a verdict about what the PS2 does with the same wall goes
@@ -1468,8 +1469,27 @@ fn no_rescue() -> bool {
 /// body index (the oracle's).
 const INSTANCE_TAG: usize = 1 << 40;
 
+/// `LEAK_RUN_TICK=<n>`: every run starts at sim tick n. Without it a run
+/// starts at the tick the run before it in its task left, so the rescue's
+/// check phase (and with it a run's class) depends on every earlier run
+/// in the task: one start added or dropped upstream moves the result of
+/// the runs after it. Use it to compare two builds run for run, and sweep
+/// all 8 rescue phases (n to n+7, RESCUE_EVERY): one tick hides a
+/// change that shows only in other phases.
+fn run_tick() -> Option<u64> {
+    static T: OnceLock<Option<u64>> = OnceLock::new();
+    *T.get_or_init(|| {
+        std::env::var("LEAK_RUN_TICK")
+            .ok()
+            .and_then(|v| v.parse().ok())
+    })
+}
+
 /// Place the template soldier, in speed group `g`'s constants, at `start`.
 fn place(sim: &mut Sim, pi: usize, template: &core::unit::Unit, g: &Group, start: Vec3, yaw: f32) {
+    if let Some(t) = run_tick() {
+        sim.tick = t;
+    }
     let mut u = template.clone();
     u.consts = g.consts;
     u.soldier = Soldier::new(start);

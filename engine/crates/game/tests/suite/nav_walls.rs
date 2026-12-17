@@ -106,7 +106,9 @@ const TABLE: &[(&str, usize, usize)] = &[
     ("bf1_kas2", 4, 0),
     ("bf1_nab1", 0, 0),
     ("bf1_nab2", 0, 0),
-    ("bf1_rhn1", 2, 0),
+    // 2 of these: arc 20-102, a tunnel 60 m under the snow whose ceiling
+    // has a 6 m gap with no soldier collision; the terrain lifts him there.
+    ("bf1_rhn1", 4, 0),
     ("bf1_rhn2", 0, 0),
     ("bf1_yav1", 0, 0),
     ("bf1_yav2", 0, 0),

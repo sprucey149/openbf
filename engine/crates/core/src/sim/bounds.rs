@@ -87,7 +87,7 @@
 //! and the level test itself.
 
 use super::state::Sim;
-use crate::collision::{Layers, STEP_HEIGHT};
+use crate::collision::{Layers, STEP_HEIGHT, TERRAIN_BURY};
 use crate::fmath::FloatExt;
 use crate::nav::{Mover, SOLDIER};
 use glam::{Vec2, Vec3};
@@ -597,12 +597,17 @@ impl Sim {
         for i in 1..=steps {
             let p = start + (to - start) * (i as f32 / steps as f32);
             let at = Vec3::new(p.x, y + TRACE_UP, p.y);
-            let mut f = self.ground_point_hit_under(at, true);
+            // OURS: the terrain's lift (issue #182 B3) may name a sheet far
+            // over the probe (a tunnel's end under the snow, BF2 Hoth): the
+            // walk takes no floor more than a bank climb (TERRAIN_BURY) over
+            // its probe, as before B3. measure: the nav_walls pins.
+            let climb = |f: Option<f32>| f.filter(|&f| f <= at.y + TERRAIN_BURY);
+            let mut f = climb(self.ground_point_hit_under(at, true));
             // A crack narrower than a foot is not a drop (card STLVL): where
             // the one ray falls more than a step, the foot's ring is asked,
             // and a floor level with the walk under it is the floor.
             if f.is_none_or(|y_f| y_f < y - STEP_HEIGHT) {
-                if let Some(foot) = self.ground_hit_under(at, true) {
+                if let Some(foot) = climb(self.ground_hit_under(at, true)) {
                     if (foot - y).abs() <= CRACK_TOL {
                         f = Some(foot);
                     }
@@ -622,8 +627,10 @@ impl Sim {
             return Some(y);
         }
         // In the air at the end: only a jump comes down.
-        jump.then(|| self.ground_point_hit_under(Vec3::new(to.x, y + TRACE_UP, to.y), true))
+        let at = Vec3::new(to.x, y + TRACE_UP, to.y);
+        jump.then(|| self.ground_point_hit_under(at, true))
             .flatten()
+            .filter(|&f| f <= at.y + TERRAIN_BURY)
     }
 
     /// Can a soldier WALK arc `arc` from hub `from` to its other end — the
