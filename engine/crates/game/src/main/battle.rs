@@ -1870,6 +1870,22 @@ mod tests {
         let d = game::conquest_defaults::for_map("bf1_nab2", false).unwrap();
         let c = d.combatants;
         assert_eq!(walk.sim.team_combatants, Some(c));
+        // The opening bots wait off the field for their seeded entrance
+        // (321c19535, Sim::stagger_opening_ai); they count with the ones on it.
+        let fielded = [0u8, 1].map(|t| {
+            let on = |u: &&core::unit::Unit| u.alive || u.respawn_at.is_some();
+            walk.sim
+                .units
+                .iter()
+                .filter(on)
+                .filter(|u| u.team == t)
+                .count() as u32
+        });
+        assert_eq!(fielded, c);
+        // All of them are on the field once the 10 s entrance is over.
+        for _ in 0..=10 * core::TICK_HZ {
+            walk.step_tick(&[core::sim::PadState::default()]);
+        }
         assert_eq!(walk.sim.battle.teams.map(|t| t.alive()), c);
         // The human takes one of team 1's slots.
         assert_eq!(

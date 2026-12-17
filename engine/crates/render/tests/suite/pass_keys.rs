@@ -87,7 +87,10 @@ const BEFORE_KEYS: &[&str] = &[
     "world upscale",
 ];
 
-/// The labels of the pipelines made while `f` runs.
+/// The labels of the pipelines made while `f` runs. The list is process
+/// wide, so call it only while holding a renderer: a renderer holds the GPU
+/// turn (render::device::GpuTurn), and no other test thread makes or reads
+/// anything until it is dropped.
 fn pipelines_made<T>(f: impl FnOnce() -> T) -> (T, Vec<String>) {
     render::made::enable(true);
     render::made::take();
@@ -111,6 +114,9 @@ fn the_frames_key_builds_the_same_pipelines_as_before() {
     ) {
         return;
     }
+    // Take the GPU turn first: a parallel test's renderer would otherwise
+    // record into the list, or stop it, while headless waits for the turn.
+    let _turn = headless();
     let (mut r, made) = pipelines_made(headless);
     assert_eq!(made, BEFORE_KEYS, "start-up pipelines");
     let key = r.pass_key();

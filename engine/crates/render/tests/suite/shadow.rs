@@ -371,6 +371,10 @@ fn capped_box_shadows_match_projected_plane_inside_and_outside() {
 fn a_box_does_not_flicker_under_its_own_shadow() {
     let n = 256;
     let mut r = Renderer::new_headless(n, n).unwrap();
+    // The shadow's depth test alone: FXAA blends the top's edge pixels with
+    // the side, so a side going dark shifted an edge pixel counted as top
+    // (Intel iGPU, eye 5: base [229, 148, 122], shadowed [244, 123, 123]).
+    crate::common::no_fxaa(&mut r);
     let quad = |r: &mut Renderer, positions: &[[f32; 3]; 4], normal: [f32; 3]| {
         r.add_mesh(&MeshData {
             positions,

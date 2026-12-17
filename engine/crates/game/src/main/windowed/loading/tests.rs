@@ -1022,8 +1022,22 @@ fn a_lan_hosts_two_fresh_presses_skip_for_everyone_and_a_held_accept_never_does(
 /// Issue #168: a LAN guest's presses never prompt or skip its loading
 /// screen, whatever Accept did; the host's skip ends it, early, over UDP
 /// on this machine.
+///
+/// The app runs on the main thread (8 MiB). Its loading and battle frames
+/// go past the test thread's 2 MiB in a debug build, so the test runs on a
+/// stack of the main thread's size.
 #[test]
 fn a_lan_guests_presses_never_skip_but_the_hosts_skip_ends_its_loading() {
+    let run = std::thread::Builder::new()
+        .stack_size(super::WORKER_STACK)
+        .spawn(lan_guest_skip_body)
+        .unwrap();
+    if let Err(panic) = run.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn lan_guest_skip_body() {
     use winit::event::{ElementState, MouseButton};
     let f = one_still_fixture();
     let port = free_port();

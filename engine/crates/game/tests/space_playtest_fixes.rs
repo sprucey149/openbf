@@ -388,6 +388,14 @@ fn flyer_scrape_death_and_hurt_events_play_odf_sounds_and_listener_tracks_flyer_
         vel: Vec3::ZERO,
         killer: None,
     });
+    // The DeathSound plays with the first death blast, as the sim sends it
+    // beside VehicleDestroyed (Sim::destroy_vehicle).
+    walk.sim.events.push(Event::VehicleExplosion {
+        vehicle: vh,
+        class: 0,
+        pos: Vec3::new(600.0, 180.0, -950.0),
+        last: false,
+    });
 
     let mut played = Vec::new();
     game::event_sounds::each(&walk, ears.pos, |name, _| played.push(name.to_owned()));

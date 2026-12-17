@@ -1425,22 +1425,6 @@ fn a_death_on_foot_starts_the_death_view_and_respawn_clears_it() {
     assert_eq!(w.death_cam.expect("started").killer, Some(enemy));
 }
 
-/// Space maps keep their own death flow: a death there keeps the chase
-/// camera.
-#[test]
-fn a_space_map_death_keeps_the_chase_camera() {
-    let mut w = WalkSim::new(1, Vec3::ZERO, Some(flat_ground()));
-    // Only the space scripts add landing regions.
-    w.sim
-        .landing_regions
-        .push(core::region::Region::sphere(Vec3::ZERO, 10.0));
-    run_ticks(&mut w, PadState::default(), 10);
-    w.sim
-        .kill_environment(w.player, core::sim::DeathCause::Suicide);
-    run_ticks(&mut w, PadState::default(), 30);
-    assert!(w.death_cam.is_none());
-}
-
 /// Second review of issue #168: a LAN host's correction leaves its career
 /// as it would have been. Its class kills since the last flush are the live
 /// walk's; a replay counts its own from where it started (here the round's

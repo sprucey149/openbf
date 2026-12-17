@@ -174,6 +174,11 @@ impl<B: Eq + Hash + Copy> Edges<B> {
     }
 }
 
+/// The loading worker's stack: the main thread's usual 8 MiB, since the
+/// round's CPU side is built on either. A debug build needs more than the
+/// 2 MiB a spawned thread gets by default (its frames hold the round by value).
+pub(super) const WORKER_STACK: usize = 8 << 20;
+
 /// Completed CPU data remains owned by its round. Drop joins (an error, a new
 /// round), so a later playlist row cannot overlap an abandoned parse. The
 /// game's close alone [`Worker::abandon`]s it: the process ends next, and the
@@ -201,6 +206,7 @@ impl<T: Send + 'static> Worker<T> {
         let flag = DoneOnDrop(done.clone());
         let handle = std::thread::Builder::new()
             .name("loading-scene".into())
+            .stack_size(WORKER_STACK)
             .spawn(move || {
                 let _flag = flag;
                 task()

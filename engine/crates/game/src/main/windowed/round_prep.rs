@@ -341,10 +341,16 @@ mod tests {
                 println!("{map}: serial round build {:.1} ms", ms(t));
                 w
             };
+            // On a stack the size of the loading worker's, as the game runs it.
             let worker = std::thread::scope(|s| {
                 let j = j.clone();
                 let scene = &scene;
-                s.spawn(move || j.build(scene).unwrap()).join().unwrap()
+                std::thread::Builder::new()
+                    .stack_size(super::super::loading::WORKER_STACK)
+                    .spawn_scoped(s, move || j.build(scene).unwrap())
+                    .unwrap()
+                    .join()
+                    .unwrap()
             });
             println!("{map}: worker laps {}", worker.laps);
             assert_eq!(worker.walk.sim.tick, 0);
@@ -370,5 +376,36 @@ mod tests {
             assert_eq!(opening, serial_feed.round().opening_medals());
             assert_eq!(opening, Some(if lan { [0; 9] } else { medals }));
         }
+    }
+
+    /// The game's own loading worker (loading::Worker::spawn and its
+    /// stack) builds the round to the serial build's tick-0 hash. A debug
+    /// build's round frames overflow a spawned thread's default 2 MiB.
+    #[test]
+    fn the_loading_worker_builds_the_round_on_its_own_stack() {
+        let map = "bf2_kas2";
+        let dir = Path::new("../../assets_baked").join(map);
+        if !dir.is_dir() || !Path::new("../../missions").is_dir() {
+            eprintln!("skipped: {map} is not baked here");
+            return;
+        }
+        let mut worker =
+            super::super::loading::prepare_round(dir, "con".into(), Some(job(map, None))).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(600);
+        let prepared = loop {
+            if let Some(result) = worker.poll() {
+                break result.unwrap();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the loading worker never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let round = prepared.round.expect("a round job builds the round");
+        assert_eq!(round.walk.sim.tick, 0);
+        let (_, serial) = job(map, None).walk(&prepared.scene).unwrap();
+        assert_eq!(round.walk.sim.hash(), serial.sim.hash());
+        assert_eq!(round.walk.sim.static_digest(), serial.sim.static_digest());
     }
 }

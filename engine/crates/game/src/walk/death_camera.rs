@@ -634,6 +634,7 @@ mod tests {
             .kill_environment(w.player, core::sim::DeathCause::Suicide);
         ticks(&mut w, 1);
         let start = w.death_cam.expect("the death camera starts in space");
+        assert_eq!(start.body, w.player);
         ticks(&mut w, 40);
         let d = w.death_cam.unwrap();
         assert!((d.eye - start.eye).length() > 1.0, "it pulls back");
