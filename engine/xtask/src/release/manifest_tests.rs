@@ -85,11 +85,13 @@ fn stage(dist: &Path, plat: &str, ffmpeg: bool, seal: bool) {
         }
         tar.into_inner().unwrap().finish().unwrap();
     }
-    for (rel, asset) in p.assets {
-        if let Some((_, data, _)) = files.iter().find(|(r, _, _)| r == rel) {
-            std::fs::write(dist.join(asset), data).unwrap();
-        }
+    for (rel, data, _) in &files {
+        std::fs::write(dist.join(asset_name(p, rel)), zst(data)).unwrap();
     }
+}
+
+fn zst(data: &[u8]) -> Vec<u8> {
+    zstd::stream::encode_all(data, 3).unwrap()
 }
 
 fn opts(allow_no_ffmpeg: bool) -> Options<'static> {
@@ -142,15 +144,15 @@ fn build_manifest_from_staged_archives_with_and_without_ffmpeg() {
     assert_eq!(keys.len(), 3);
     for plat in ["windows-x64", "linux-x64", "macos-arm64"] {
         let entries = platform_entries(&m, plat);
-        let with_url: Vec<_> = entries.iter().filter(|e| e.get("url").is_some()).collect();
+        let with_url: Vec<_> = entries.iter().filter(|e| e.get("zurl").is_some()).collect();
         assert_eq!(
             with_url.len(),
-            4,
-            "{plat} expected 4 delta urls without ffmpeg"
+            entries.len(),
+            "{plat}: every file has a url"
         );
         assert!(with_url
             .iter()
-            .all(|e| e["url"].as_str().unwrap().starts_with(URL)));
+            .all(|e| e["zurl"].as_str().unwrap().starts_with(URL)));
         // Sorted by rel_path, executable bits kept.
         let rels: Vec<&str> = entries
             .iter()
@@ -191,11 +193,10 @@ fn build_manifest_from_staged_archives_with_and_without_ffmpeg() {
     }
     let m = build(dist, "v0.2.0", REPO, &opts(false)).unwrap();
     for plat in ["windows-x64", "linux-x64", "macos-arm64"] {
-        let n = platform_entries(&m, plat)
-            .iter()
-            .filter(|e| e.get("url").is_some())
-            .count();
-        assert_eq!(n, 5, "{plat}");
+        let entries = platform_entries(&m, plat);
+        let n = entries.iter().filter(|e| e.get("zurl").is_some()).count();
+        assert_eq!(n, entries.len(), "{plat}");
+        assert_eq!(n, install_files(plat, true, false).len(), "{plat}");
     }
 }
 
@@ -215,17 +216,76 @@ fn entries_carry_the_launcher_manifest_file_fields() {
             assert!(body.contains(&format!("pub {key}:")), "{key}");
         }
     }
+    // It reads the archive sizes that pick between files and archive.
+    let start = src.find("pub struct ReleaseManifest").unwrap();
+    let body = &src[start..start + src[start..].find("\n}").unwrap()];
+    assert!(body.contains("pub archive_sizes:"));
 }
 
 #[test]
 fn mismatched_delta_asset_fails() {
     let tmp = tempfile::tempdir().unwrap();
     stage(tmp.path(), "linux-x64", false, false);
-    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF"), b"tampered").unwrap();
+    std::fs::write(
+        tmp.path().join("openbf-linux-x64-OpenBF.zst"),
+        zst(b"tampered"),
+    )
+    .unwrap();
     let err = build(tmp.path(), "v0.2.0", REPO, &opts(true))
         .unwrap_err()
         .to_string();
     assert!(err.contains("differs from OpenBF"), "{err}");
+
+    // An asset that is not zstd is refused.
+    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF.zst"), b"launcher").unwrap();
+    let err = build(tmp.path(), "v0.2.0", REPO, &opts(true))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is not zstd"), "{err}");
+
+    // An uncompressed copy under a v0.2.0 name is a stray: it must not be
+    // uploaded, or a v0.2.0 launcher could use it.
+    std::fs::write(
+        tmp.path().join("openbf-linux-x64-OpenBF.zst"),
+        zst(b"launcher"),
+    )
+    .unwrap();
+    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF"), b"launcher").unwrap();
+    let err = build(tmp.path(), "v0.2.0", REPO, &opts(true))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("holds no file for ['openbf-linux-x64-OpenBF']"),
+        "{err}"
+    );
+}
+
+#[test]
+fn entries_carry_compressed_sizes_and_hashes_and_no_plain_url() {
+    let tmp = tempfile::tempdir().unwrap();
+    stage(tmp.path(), "linux-x64", true, false);
+    let m = build(tmp.path(), "v0.3.0", REPO, &opts(false)).unwrap();
+    let v: serde_json::Value = serde_json::from_str(&m.dumps()).unwrap();
+    let archive = std::fs::metadata(tmp.path().join("openbf-linux-x64.tar.gz")).unwrap();
+    assert_eq!(v["archive_sizes"]["linux-x64"], archive.len());
+    for (rel, data, _) in install_files("linux-x64", true, false) {
+        let e = platform_entries(&m, "linux-x64")
+            .into_iter()
+            .find(|e| e["rel_path"] == rel.as_str())
+            .unwrap();
+        // v0.2.0 launchers read a missing url as empty and take the archive.
+        assert!(e.get("url").is_none(), "{rel}");
+        let asset = asset_name(platform("linux-x64").unwrap(), &rel);
+        let z = std::fs::read(tmp.path().join(&asset)).unwrap();
+        assert_eq!(
+            e["zurl"],
+            format!("https://github.com/{REPO}/releases/download/v0.3.0/{asset}")
+        );
+        assert_eq!(e["zsize"], z.len() as u64);
+        assert_eq!(e["zsha256"], sha256_hex(&z));
+        assert_eq!(e["sha256"], sha256_hex(&data));
+        assert_eq!(e["size"], data.len() as u64);
+    }
 }
 
 #[test]
@@ -244,7 +304,7 @@ fn symlink_in_tar_fails() {
     tar.append_link(&mut link, "OpenBF/bin/python/bin/python", "python3")
         .unwrap();
     tar.into_inner().unwrap().finish().unwrap();
-    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF"), b"x").unwrap();
+    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF.zst"), b"x").unwrap();
     let err = build(tmp.path(), "v0.2.0", REPO, &opts(true))
         .unwrap_err()
         .to_string();
@@ -297,7 +357,7 @@ fn entry_outside_the_top_folder_or_twice_fails() {
 }
 
 #[test]
-fn signed_macos_bundle_seal_gets_its_own_url() {
+fn every_file_gets_its_own_url_and_old_asset_names_stay() {
     let tmp = tempfile::tempdir().unwrap();
     stage(tmp.path(), "macos-arm64", false, true);
     let m = build(tmp.path(), "v0.2.0", REPO, &opts(true)).unwrap();
@@ -306,27 +366,158 @@ fn signed_macos_bundle_seal_gets_its_own_url() {
         entries
             .iter()
             .find(|e| e["rel_path"] == rel)
-            .and_then(|e| e.get("url").and_then(|u| u.as_str()).map(String::from))
+            .and_then(|e| e.get("zurl").and_then(|u| u.as_str()).map(String::from))
     };
+    // The names v0.2.0 used are kept.
     assert_eq!(
         url_of("OpenBF.app/Contents/_CodeSignature/CodeResources").as_deref(),
+        Some(&format!("{URL}openbf-macos-arm64-CodeResources.zst")[..])
+    );
+    assert_eq!(
+        url_of("OpenBF.app/Contents/Resources/THIRD_PARTY_LICENSES.txt").as_deref(),
+        Some(&format!("{URL}openbf-macos-arm64-THIRD_PARTY_LICENSES.txt.zst")[..])
+    );
+    // A file no table names gets one from its path.
+    assert_eq!(
+        url_of("OpenBF.app/Contents/Resources/LICENSES/extra.txt").as_deref(),
         Some(
-            "https://github.com/sprucey149/openbf/releases/download/v0.2.0/openbf-macos-arm64-CodeResources"
+            &format!(
+                "{URL}openbf-macos-arm64--OpenBF.app--Contents--Resources--LICENSES--extra.txt.zst"
+            )[..]
         )
     );
-    // THIRD_PARTY_LICENSES.txt lists our crate versions, so it has its own
-    // url too; the other licence files stay url-less.
-    assert!(url_of("OpenBF.app/Contents/Resources/THIRD_PARTY_LICENSES.txt").is_some());
-    assert!(url_of("OpenBF.app/Contents/Resources/LICENSES/extra.txt").is_none());
 
-    // The seal is in the archive but its asset was not uploaded: refuse.
-    std::fs::remove_file(tmp.path().join("openbf-macos-arm64-CodeResources")).unwrap();
+    // A file in the archive whose asset was not uploaded: refuse.
+    std::fs::remove_file(tmp.path().join("openbf-macos-arm64-CodeResources.zst")).unwrap();
     let err = build(tmp.path(), "v0.2.0", REPO, &opts(true))
         .unwrap_err()
         .to_string();
     assert!(
-        err.contains("openbf-macos-arm64-CodeResources missing"),
+        err.contains("openbf-macos-arm64-CodeResources.zst missing"),
         "{err}"
+    );
+}
+
+#[test]
+fn a_new_file_needs_its_asset_and_a_stray_asset_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    stage(tmp.path(), "linux-x64", true, false);
+    // The FFmpeg notice: the file whose missing url made the v0.2.0 to
+    // v0.3.0 rehearsal take the full archive.
+    let notice = tmp
+        .path()
+        .join("openbf-linux-x64--licenses--FFMPEG_NOTICE.txt.zst");
+    std::fs::write(&notice, zst(b"notice\n")).unwrap();
+    let err = build(tmp.path(), "v0.3.0", REPO, &opts(false))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("holds no file for"), "{err}");
+    assert!(err.contains("FFMPEG_NOTICE"), "{err}");
+    std::fs::remove_file(&notice).unwrap();
+    assert!(build(tmp.path(), "v0.3.0", REPO, &opts(false)).is_ok());
+
+    // Add the notice to the archive without its asset: refuse.
+    let p = platform("linux-x64").unwrap();
+    let mut files = install_files("linux-x64", true, false);
+    files.push((
+        "licenses/FFMPEG_NOTICE.txt".into(),
+        b"notice\n".to_vec(),
+        false,
+    ));
+    let out = std::fs::File::create(tmp.path().join(p.archive)).unwrap();
+    let gz = flate2::write::GzEncoder::new(out, flate2::Compression::default());
+    let mut tar = tar::Builder::new(gz);
+    for (rel, data, exe) in &files {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(if *exe { 0o755 } else { 0o644 });
+        tar.append_data(&mut h, format!("OpenBF/{rel}"), &data[..])
+            .unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
+    let err = build(tmp.path(), "v0.3.0", REPO, &opts(false))
+        .unwrap_err()
+        .to_string();
+    assert_eq!(
+        err,
+        "openbf-linux-x64--licenses--FFMPEG_NOTICE.txt.zst missing for \
+         licenses/FFMPEG_NOTICE.txt: every file needs its own asset"
+    );
+    std::fs::write(&notice, zst(b"notice\n")).unwrap();
+    let m = build(tmp.path(), "v0.3.0", REPO, &opts(false)).unwrap();
+    assert!(platform_entries(&m, "linux-x64")
+        .iter()
+        .all(|e| e.get("zurl").is_some()));
+}
+
+#[test]
+fn asset_names_keep_the_old_ones_and_never_collide() {
+    let linux = platform("linux-x64").unwrap();
+    let win = platform("windows-x64").unwrap();
+    let mac = platform("macos-arm64").unwrap();
+    // The names releases up to v0.2.0 used.
+    assert_eq!(asset_name(linux, "OpenBF"), "openbf-linux-x64-OpenBF.zst");
+    assert_eq!(
+        asset_name(linux, "bin/openbf-engine"),
+        "openbf-linux-x64-openbf-engine.zst"
+    );
+    assert_eq!(
+        asset_name(linux, "bin/ffmpeg"),
+        "openbf-linux-x64-ffmpeg.zst"
+    );
+    assert_eq!(
+        asset_name(win, "bin/openbf-bake.exe"),
+        "openbf-windows-x64-openbf-bake.exe.zst"
+    );
+    assert_eq!(
+        asset_name(mac, "OpenBF.app/Contents/Resources/bin/openbf-engine"),
+        "openbf-macos-arm64-openbf-engine.zst"
+    );
+    assert_eq!(
+        asset_name(mac, "OpenBF.app/Contents/_CodeSignature/CodeResources"),
+        "openbf-macos-arm64-CodeResources.zst"
+    );
+    // A named suffix never starts with "-", so it never meets a path name.
+    for p in PLATFORMS {
+        for (rel, suffix) in p.named_assets {
+            assert!(!suffix.starts_with('-') && !suffix.is_empty(), "{suffix}");
+            assert!(p.required.contains(rel) || rel.ends_with("CodeResources"));
+        }
+    }
+    // Paths that differ only in the characters the code escapes.
+    let rels = [
+        "ffmpeg",
+        "bin/ffmpeg",
+        "bin-ffmpeg",
+        "bin--ffmpeg",
+        "bin/-ffmpeg",
+        "bin-/ffmpeg",
+        "bin//ffmpeg",
+        "bin/_ffmpeg",
+        "bin/ffmpeg x",
+        "bin/ffmpeg-x20",
+        "bin/ffmpeg-_",
+        "bin/ffmpeg\u{e9}",
+        "a/b.c",
+        "a.b/c",
+        "licenses/FFMPEG_NOTICE.txt",
+        "licenses/FFMPEG_LICENSE.LGPL",
+    ];
+    let mut names = HashSet::new();
+    for p in PLATFORMS {
+        let all: std::collections::BTreeSet<&str> =
+            p.named_assets.iter().map(|(r, _)| *r).chain(rels).collect();
+        for rel in all {
+            let name = asset_name(p, rel);
+            assert!(names.insert(name.clone()), "{name} twice");
+            assert!(name.starts_with(&format!("openbf-{}-", p.id)));
+            let ok = |c: char| c.is_ascii_alphanumeric() || "._-".contains(c);
+            assert!(name.chars().all(ok), "{name}");
+        }
+    }
+    assert_eq!(
+        asset_name(linux, "bin/ffmpeg x"),
+        "openbf-linux-x64--bin--ffmpeg-x20x.zst"
     );
 }
 
@@ -375,7 +566,7 @@ fn a_bundled_python_is_refused() {
         tar.append_data(&mut h, name, &b"x"[..]).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap();
-    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF"), b"x").unwrap();
+    std::fs::write(tmp.path().join("openbf-linux-x64-OpenBF.zst"), b"x").unwrap();
     let err = build(tmp.path(), "v0.3.0", REPO, &opts(true))
         .unwrap_err()
         .to_string();

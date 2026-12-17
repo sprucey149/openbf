@@ -49,6 +49,7 @@ fn plan_delta_update_reuses_unchanged_and_queues_changed_files() {
             size: 4_000_000,
             url: "https://github.com/sprucey149/openbf/releases/download/v0.2.0/OpenBF".into(),
             executable: true,
+            ..Default::default()
         },
         ManifestFile {
             rel_path: "bin/openbf-engine".to_owned(),
@@ -56,6 +57,7 @@ fn plan_delta_update_reuses_unchanged_and_queues_changed_files() {
             size: 8_000_000,
             url: "https://github.com/sprucey149/openbf/releases/download/v0.2.0/engine".into(),
             executable: true,
+            ..Default::default()
         },
         ManifestFile {
             rel_path: "bin/openbf-bake".to_owned(),
@@ -63,6 +65,7 @@ fn plan_delta_update_reuses_unchanged_and_queues_changed_files() {
             size: 2_000_000,
             url: "https://github.com/sprucey149/openbf/releases/download/v0.2.0/bake".into(),
             executable: true,
+            ..Default::default()
         },
         ManifestFile {
             rel_path: "bin/ffmpeg".to_owned(),
@@ -70,6 +73,7 @@ fn plan_delta_update_reuses_unchanged_and_queues_changed_files() {
             size: 40_000_000,
             url: "https://github.com/sprucey149/openbf/releases/download/v0.2.0/ffmpeg".into(),
             executable: true,
+            ..Default::default()
         },
         ManifestFile {
             rel_path: "bin/python/bin/python3".to_owned(),
@@ -77,6 +81,7 @@ fn plan_delta_update_reuses_unchanged_and_queues_changed_files() {
             size: 15_000_000,
             url: "https://github.com/sprucey149/openbf/releases/download/v0.2.0/python3".into(),
             executable: true,
+            ..Default::default()
         },
     ];
 
@@ -138,8 +143,8 @@ pub(super) fn manifest_files(
 
 pub(super) fn fake_fetch(
     table: Vec<(&'static str, &'static [u8])>,
-) -> impl Fn(&str, &Path, bool, &AtomicBool) -> Result<String> {
-    move |url, dst, _, _| {
+) -> impl Fn(&str, &Path, bool, u64, &AtomicBool) -> Result<String> {
+    move |url, dst, _, _, _| {
         let data = table
             .iter()
             .find(|(suffix, _)| url.ends_with(suffix))
@@ -249,6 +254,8 @@ fn run_delta(paths: &LauncherPaths, files: &[ManifestFile]) -> Result<Option<Upd
         paths,
         "v0.2.0",
         files,
+        None,
+        &std::env::temp_dir(),
         false,
         &cancel,
         &promoting,

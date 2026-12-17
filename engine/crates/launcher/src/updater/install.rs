@@ -10,8 +10,8 @@ use super::verify::{
     parse_and_verify_manifest, parse_sha256sums, sha256_file, verify_minisign_for_tag,
 };
 use super::{
-    platform_manifest_key, DeltaPlan, ManifestFile, ReleaseInfo, SemVer, UpdateOutcome,
-    CURRENT_VERSION,
+    platform_manifest_key, DeltaPlan, ManifestFile, ReleaseInfo, ReleaseManifest, SemVer,
+    UpdateOutcome, CURRENT_VERSION,
 };
 use crate::paths::{LauncherPaths, EXE_SUFFIX};
 use anyhow::{anyhow, bail, Context, Result};
@@ -554,7 +554,7 @@ pub fn plan_delta_update(install_root: &Path, files: &[ManifestFile]) -> DeltaPl
             plan.saved_bytes = plan.saved_bytes.saturating_add(entry.size);
             plan.reused.push(entry.clone());
         } else {
-            plan.download_bytes = plan.download_bytes.saturating_add(entry.size);
+            plan.download_bytes = plan.download_bytes.saturating_add(entry.fetch_bytes());
             plan.to_download.push(entry.clone());
         }
     }
@@ -623,64 +623,97 @@ pub(crate) fn download_and_apply(
             std::fs::read_to_string(&manifest_path).context("reading release-manifest.json")?;
         let manifest = parse_and_verify_manifest(&manifest_raw, &release.tag)?;
 
-        if manifest.full_tree {
-            if let Some(plat_key) = platform_manifest_key() {
-                if let Some(files) = manifest.files_for_platform(plat_key) {
-                    let delta = apply_delta_with_fetcher(
-                        paths,
-                        &release.tag,
-                        files,
-                        allow_custom,
-                        cancel,
-                        promoting,
-                        on_status,
-                        &|url, dst, allow, cancel_flag| {
-                            http_download(url, dst, allow, MAX_DOWNLOAD_BYTES, cancel_flag)
-                        },
-                    )?;
-                    if let Some(outcome) = delta {
-                        return Ok(outcome);
-                    }
-                }
-            }
-        }
-
-        // Fallback to full platform archive verified against signed SHA256SUMS.txt.
-        on_status(format!("Downloading {}...", release.tag));
-        let archive_path = tmp_dir.join(&release.asset_name);
-        let expected_sha = parse_sha256sums(&sums_text, &release.asset_name)
-            .ok_or_else(|| anyhow!("SHA256SUMS.txt does not list {}", release.asset_name))?;
-
-        let actual_sha = http_download(
-            &release.asset_url,
-            &archive_path,
+        install_release(
+            paths,
+            release,
+            &manifest,
+            &sums_text,
+            &tmp_dir,
             allow_custom,
-            MAX_DOWNLOAD_BYTES,
             cancel,
-        )?;
-        if actual_sha != expected_sha {
-            bail!(
-                "checksum mismatch for {} (expected {expected_sha}, got {actual_sha})",
-                release.asset_name
-            );
-        }
-
-        on_status(format!("Extracting {}...", release.tag));
-        let unpack_dir = tmp_dir.join("unpacked");
-        std::fs::create_dir_all(&unpack_dir)?;
-        extract_archive(&archive_path, &unpack_dir)?;
-
-        let payload_root = find_payload_root(&unpack_dir)?;
-        on_status(format!("Activating {}...", release.tag));
-        promoting.store(true, Ordering::SeqCst);
-        let res = install_version_from_payload_locked(paths, &release.tag, &payload_root);
-        promoting.store(false, Ordering::SeqCst);
-        res?;
-        Ok(UpdateOutcome::Updated(release.tag.clone()))
+            promoting,
+            on_status,
+            &|url, dst, allow, max, cancel_flag| http_download(url, dst, allow, max, cancel_flag),
+        )
     })();
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
     result
+}
+
+/// Fetch url to dst, at most max bytes; returns the sha256 of the bytes.
+pub(crate) type Fetch<'a> = &'a dyn Fn(&str, &Path, bool, u64, &AtomicBool) -> Result<String>;
+
+/// Install a release whose manifest and SHA256SUMS.txt are verified: the
+/// changed files on their own when that works and is smaller, else the
+/// archive, checked against SHA256SUMS.txt.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn install_release(
+    paths: &LauncherPaths,
+    release: &ReleaseInfo,
+    manifest: &ReleaseManifest,
+    sums_text: &str,
+    tmp_dir: &Path,
+    allow_custom: bool,
+    cancel: &AtomicBool,
+    promoting: &AtomicBool,
+    on_status: &dyn Fn(String),
+    fetch: Fetch,
+) -> Result<UpdateOutcome> {
+    if manifest.full_tree {
+        if let Some(plat_key) = platform_manifest_key() {
+            if let Some(files) = manifest.files_for_platform(plat_key) {
+                let delta = apply_delta_with_fetcher(
+                    paths,
+                    &release.tag,
+                    files,
+                    manifest.archive_sizes.get(plat_key).copied(),
+                    tmp_dir,
+                    allow_custom,
+                    cancel,
+                    promoting,
+                    on_status,
+                    fetch,
+                )?;
+                if let Some(outcome) = delta {
+                    return Ok(outcome);
+                }
+            }
+        }
+    }
+
+    // Fallback to full platform archive verified against signed SHA256SUMS.txt.
+    on_status(format!("Downloading {}...", release.tag));
+    let archive_path = tmp_dir.join(&release.asset_name);
+    let expected_sha = parse_sha256sums(sums_text, &release.asset_name)
+        .ok_or_else(|| anyhow!("SHA256SUMS.txt does not list {}", release.asset_name))?;
+
+    let actual_sha = fetch(
+        &release.asset_url,
+        &archive_path,
+        allow_custom,
+        MAX_DOWNLOAD_BYTES,
+        cancel,
+    )?;
+    if actual_sha != expected_sha {
+        bail!(
+            "checksum mismatch for {} (expected {expected_sha}, got {actual_sha})",
+            release.asset_name
+        );
+    }
+
+    on_status(format!("Extracting {}...", release.tag));
+    let unpack_dir = tmp_dir.join("unpacked");
+    std::fs::create_dir_all(&unpack_dir)?;
+    extract_archive(&archive_path, &unpack_dir)?;
+
+    let payload_root = find_payload_root(&unpack_dir)?;
+    on_status(format!("Activating {}...", release.tag));
+    promoting.store(true, Ordering::SeqCst);
+    let res = install_version_from_payload_locked(paths, &release.tag, &payload_root);
+    promoting.store(false, Ordering::SeqCst);
+    res?;
+    Ok(UpdateOutcome::Updated(release.tag.clone()))
 }
 
 fn active_version_source_root(paths: &LauncherPaths) -> (PathBuf, bool) {
@@ -728,11 +761,13 @@ fn apply_delta_with_fetcher(
     paths: &LauncherPaths,
     tag: &str,
     files: &[ManifestFile],
+    archive_size: Option<u64>,
+    scratch: &Path,
     allow_custom: bool,
     cancel: &AtomicBool,
     promoting: &AtomicBool,
     on_status: &dyn Fn(String),
-    fetch_file: &dyn Fn(&str, &Path, bool, &AtomicBool) -> Result<String>,
+    fetch_file: Fetch,
 ) -> Result<Option<UpdateOutcome>> {
     let install_root = paths.install_root();
     let (active_root, _is_versioned_dir) = active_version_source_root(paths);
@@ -772,8 +807,13 @@ fn apply_delta_with_fetcher(
     }
     // A changed file with no own download (e.g. part of bin/python) is only
     // in the full archive: let the caller use that instead.
-    if plan.to_download.iter().any(|e| e.url.is_empty()) {
+    if plan.to_download.iter().any(|e| !e.has_download()) {
         on_status("Some files are only in the full download; using it.".to_owned());
+        return Ok(None);
+    }
+    // When most files changed, the compressed archive is the smaller download.
+    if archive_size.is_some_and(|archive| plan.download_bytes >= archive) {
+        on_status("Most files changed; downloading the full release.".to_owned());
         return Ok(None);
     }
     on_status(plan.summary());
@@ -805,8 +845,9 @@ fn apply_delta_with_fetcher(
             }
         }
 
+        // Outside the staging tree, so no release file can meet it.
+        let packed = scratch.join(format!("download.{}.zst", std::process::id()));
         for entry in &plan.to_download {
-            validate_release_url(&entry.url, allow_custom)?;
             let rel = safe_rel_path(&entry.rel_path)?;
             let dst = staging_dir.join(&rel);
             if let Some(parent) = dst.parent() {
@@ -816,7 +857,33 @@ fn apply_delta_with_fetcher(
             // Never write through an existing file: it may be a hard link
             // into the active version.
             let _ = std::fs::remove_file(&dst);
-            let actual_sha = fetch_file(&entry.url, &dst, allow_custom, cancel)?;
+            let actual_sha = if entry.zurl.is_empty() {
+                validate_release_url(&entry.url, allow_custom)?;
+                fetch_file(&entry.url, &dst, allow_custom, MAX_DOWNLOAD_BYTES, cancel)?
+            } else {
+                validate_release_url(&entry.zurl, allow_custom)?;
+                let _ = std::fs::remove_file(&packed);
+                std::fs::create_dir_all(scratch)
+                    .with_context(|| format!("creating {}", scratch.display()))?;
+                let packed_sha =
+                    fetch_file(&entry.zurl, &packed, allow_custom, entry.zsize, cancel);
+                let packed_sha = packed_sha.inspect_err(|_| {
+                    let _ = std::fs::remove_file(&packed);
+                })?;
+                if !packed_sha.eq_ignore_ascii_case(&entry.zsha256) {
+                    let _ = std::fs::remove_file(&packed);
+                    bail!(
+                        "checksum mismatch for the download of {} (expected {}, got {packed_sha})",
+                        entry.rel_path,
+                        entry.zsha256
+                    );
+                }
+                let unpacked = unpack_zst(&packed, &dst, entry.size)
+                    .with_context(|| format!("unpacking {}", entry.rel_path));
+                let _ = std::fs::remove_file(&packed);
+                unpacked?;
+                sha256_file(&dst)?
+            };
             let expected_sha = entry.sha256.to_ascii_lowercase();
             if actual_sha != expected_sha {
                 bail!(
@@ -827,15 +894,24 @@ fn apply_delta_with_fetcher(
             let executable = entry.executable || active_file_is_executable(&active_root, &rel);
             set_file_mode(&dst, executable);
         }
-        if find_launcher_in_version(&staging_dir).is_none() {
-            bail!("release manifest for {tag} has no launcher");
-        }
         Ok(())
     })();
 
     if let Err(err) = stage_res {
         let _ = std::fs::remove_dir_all(&staging_dir);
-        return Err(err);
+        if cancel.load(Ordering::SeqCst) {
+            return Err(err);
+        }
+        // A missing or bad per-file download: the signed archive may still
+        // be fine, so use it.
+        on_status(format!(
+            "Per-file download failed ({err:#}); downloading the full release."
+        ));
+        return Ok(None);
+    }
+    if find_launcher_in_version(&staging_dir).is_none() {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        bail!("release manifest for {tag} has no launcher");
     }
 
     on_status(format!("Activating {tag}..."));
@@ -844,6 +920,22 @@ fn apply_delta_with_fetcher(
     promoting.store(false, Ordering::SeqCst);
     res?;
     Ok(Some(UpdateOutcome::Updated(tag.to_owned())))
+}
+
+/// Unpack a zstd download to dst, refusing more than size bytes.
+fn unpack_zst(packed: &Path, dst: &Path, size: u64) -> Result<()> {
+    let input = File::open(packed).with_context(|| format!("opening {}", packed.display()))?;
+    use std::io::Read;
+    let decoder = zstd::stream::read::Decoder::new(input)?;
+    let mut out = File::create(dst).with_context(|| format!("creating {}", dst.display()))?;
+    let written = std::io::copy(&mut decoder.take(size.saturating_add(1)), &mut out)?;
+    if written > size {
+        bail!("unpacking stopped at {written} bytes, past the {size} expected");
+    }
+    if written < size {
+        bail!("unpacked {written} bytes, expected {size}");
+    }
+    Ok(())
 }
 
 /// Keep the executable bit of the file this entry replaces, so a manifest
@@ -1147,6 +1239,10 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<()> {
 #[cfg(test)]
 #[path = "install_python_tests.rs"]
 mod python_tests;
+
+#[cfg(test)]
+#[path = "install_delta_tests.rs"]
+mod delta_tests;
 
 #[cfg(test)]
 mod tests;

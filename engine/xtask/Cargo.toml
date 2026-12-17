@@ -8,6 +8,7 @@ publish = false
 # Developer, CI and release tools: cargo xtask <cmd> from engine/.
 # Tool-only dependencies stay here, out of the crates that ship to players.
 [dependencies]
+zstd.workspace = true
 anyhow = { workspace = true }
 extensions = { path = "../crates/extensions" }
 flate2 = { workspace = true }

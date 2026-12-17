@@ -61,17 +61,28 @@ Every published GitHub Release on `sprucey149/openbf` must include:
    - `bake_versions`: map of asset-bake group names to integer format versions
      read from `engine/crates/bake/src/versions.rs`.
    - `platforms`: map of `"windows-x64"`, `"linux-x64"`, `"macos-arm64"` to
-     arrays of `{ rel_path, sha256, size, executable, url? }`. Only the
-     launcher, engine, baker, ffmpeg and, on macOS, the bundle
-     seal `OpenBF.app/Contents/_CodeSignature/CodeResources` (asset
-     `openbf-macos-arm64-CodeResources`) have a `url` (they are also uploaded
-     on their own); every other file is taken from the installed version when
-     its hash matches. The seal changes whenever any file in the bundle does,
-     so without its own download every macOS update would be a full download.
-   - `THIRD_PARTY_LICENSES.txt` and the files under `licenses/` have no `url`.
-     A release that changes them (for example a new crate licence) makes the
-     launcher fall back to the full archive. That is deliberate: it is rare
-     and keeps the asset list short.
+     arrays of `{ rel_path, sha256, size, executable, zurl, zsize, zsha256 }`.
+     `sha256` and `size` describe the installed file; `zurl`, `zsize` and
+     `zsha256` describe its own zstd compressed asset. Every file has one:
+     `cargo xtask release stage` writes each file of the packed archive to
+     the delta folder compressed (level 19), and `release manifest` fails if
+     any file lacks its asset or an asset matches no file. Asset names are
+     `openbf-<platform>-<name>.zst` for the launcher, engine, baker, ffmpeg,
+     `THIRD_PARTY_LICENSES.txt` and the macOS bundle seal (`CodeResources`),
+     and `openbf-<platform>--` plus the file's path with `/` written `--`,
+     then `.zst`, for every other file (for example
+     `openbf-linux-x64--licenses--FFMPEG_NOTICE.txt.zst`); see `asset_name`
+     in `engine/xtask/src/release/manifest.rs`.
+   - The old uncompressed `url` field is left out. A v0.2.0 launcher reads
+     it as empty and installs the full archive, which is smaller than its
+     files uncompressed. Releases since v0.3.0 upload no uncompressed
+     per-file copies; the manifest step refuses one as a stray asset.
+   - `archive_sizes`: map of platform to the size of its archive. The
+     launcher downloads the changed files' zst assets, unpacks each (never
+     past `size`) and checks `zsha256` and `sha256`; when the changed files'
+     `zsize` total is not smaller than the archive, it installs the archive
+     instead. The size is read from the manifest, which is checked against
+     the signed `SHA256SUMS.txt`, never from the unsigned GitHub API data.
    - Every platform archive includes `THIRD_PARTY_LICENSES.txt` (generated via
      `cargo-about generate --fail`, so a crate licence missing from
      `engine/about.toml` stops the release) and the bundled FFmpeg's notices: `licenses/FFMPEG_LICENSE.LGPL` and
@@ -196,8 +207,13 @@ Installed releases live in immutable per-version folders under `<install_root>`:
 
 - A delta update stages exactly the files the manifest lists into
   `versions/<tag>.staging.<pid>/`: files whose hash matches the active version
-  are linked or copied from it, files with a `url` are downloaded, and if any
-  other file differs the launcher installs the full archive instead. Nothing
+  are linked or copied from it, changed files are downloaded from their
+  `zurl` (or a plain `url` in older manifests) and unpacked, and the
+  launcher installs the full archive instead if a changed file has neither
+  or the changed files are not smaller than the archive. A failed or bad
+  per-file download removes the staging folder and installs the archive
+  instead (unless the player cancelled); the active version is untouched
+  until a new one is promoted. Nothing
   unlisted is carried over. The folder is then promoted to `versions/<tag>/`
   and `current.json` is replaced atomically.
 - If a newly installed version fails to spawn or crashes before presenting its

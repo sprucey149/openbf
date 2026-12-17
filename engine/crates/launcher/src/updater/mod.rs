@@ -67,7 +67,7 @@ impl SemVer {
 }
 
 /// One file entry in `release-manifest.json`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManifestFile {
     pub rel_path: String,
     pub sha256: String,
@@ -78,6 +78,31 @@ pub struct ManifestFile {
     pub url: String,
     #[serde(default)]
     pub executable: bool,
+    /// The file zstd compressed, its size and the sha256 of those bytes
+    /// (v0.3.0 on). Preferred over url; sha256 and size stay those of the
+    /// installed file.
+    #[serde(default)]
+    pub zurl: String,
+    #[serde(default)]
+    pub zsize: u64,
+    #[serde(default)]
+    pub zsha256: String,
+}
+
+impl ManifestFile {
+    /// Bytes fetched to get this file: the compressed asset when there is one.
+    pub fn fetch_bytes(&self) -> u64 {
+        if self.zurl.is_empty() {
+            self.size
+        } else {
+            self.zsize
+        }
+    }
+
+    /// True when the file can be downloaded on its own.
+    pub fn has_download(&self) -> bool {
+        !self.zurl.is_empty() || !self.url.is_empty()
+    }
 }
 
 /// Per-file SHA-256 release manifest (`release-manifest.json`) enabling delta updates.
@@ -92,6 +117,10 @@ pub struct ReleaseManifest {
     /// Per-platform file entries keyed by platform ID (e.g. `"linux-x64"`).
     #[serde(default)]
     pub platforms: BTreeMap<String, Vec<ManifestFile>>,
+    /// Size of each platform archive (v0.3.0 on). The manifest is checked
+    /// against the signed SHA256SUMS.txt, so this is signed too.
+    #[serde(default)]
+    pub archive_sizes: BTreeMap<String, u64>,
 }
 
 impl ReleaseManifest {
@@ -674,12 +703,14 @@ mod tests {
                 size: 1024,
                 url: "https://github.com/sprucey149/openbf/releases/download/v0.2.0/OpenBF".into(),
                 executable: true,
+                ..Default::default()
             }],
         );
         let manifest = ReleaseManifest {
             version: "v0.2.0".to_owned(),
             full_tree: true,
             platforms,
+            ..Default::default()
         };
         let raw = serde_json::to_string(&manifest).unwrap();
         let parsed: ReleaseManifest = serde_json::from_str(&raw).unwrap();

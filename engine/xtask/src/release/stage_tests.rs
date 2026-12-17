@@ -145,7 +145,7 @@ fn stage_and_smoke_all_three_platforms() {
         let sfx = if plat == "windows-x64" { ".exe" } else { "" };
         for name in ["OpenBF", "openbf-engine", "openbf-bake"] {
             assert!(tmp
-                .join(format!("delta/openbf-{plat}-{name}{sfx}"))
+                .join(format!("delta/openbf-{plat}-{name}{sfx}.zst"))
                 .is_file());
         }
         // Regular files only (list_members refuses anything else), no Python.
@@ -192,7 +192,7 @@ fn stage_with_ffmpeg_and_notices() {
             .unwrap()
             .has_ffmpeg
     );
-    assert!(tmp.join("delta/openbf-linux-x64-ffmpeg").is_file());
+    assert!(tmp.join("delta/openbf-linux-x64-ffmpeg.zst").is_file());
     let names = list_members(&arc).unwrap();
     assert!(names.contains_key("OpenBF/licenses/FFMPEG_LICENSE.LGPL"));
     assert!(names.contains_key("OpenBF/licenses/FFMPEG_NOTICE.txt"));
@@ -206,6 +206,50 @@ fn stage_with_ffmpeg_and_notices() {
         format!(
             "Third-Party Rust Crate Licenses\nMIT\n\n\n{FAKE_FFMPEG_NOTICE}\nThe GNU LGPL 2.1 text is in licenses/FFMPEG_LICENSE.LGPL.\n"
         )
+    );
+
+    // Every file of the archive is a delta asset, and the manifest built
+    // from them gives every file a url.
+    let mut delta: Vec<String> = std::fs::read_dir(tmp.join("delta"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    delta.sort();
+    assert_eq!(
+        delta,
+        [
+            "openbf-linux-x64--licenses--FFMPEG_LICENSE.LGPL.zst",
+            "openbf-linux-x64--licenses--FFMPEG_NOTICE.txt.zst",
+            "openbf-linux-x64-OpenBF.zst",
+            "openbf-linux-x64-THIRD_PARTY_LICENSES.txt.zst",
+            "openbf-linux-x64-ffmpeg.zst",
+            "openbf-linux-x64-openbf-bake.zst",
+            "openbf-linux-x64-openbf-engine.zst",
+        ]
+    );
+    assert_eq!(names.len(), delta.len());
+    let dist = tmp.join("dist");
+    std::fs::create_dir_all(&dist).unwrap();
+    std::fs::copy(&arc, dist.join("openbf-linux-x64.tar.gz")).unwrap();
+    for name in &delta {
+        std::fs::copy(tmp.join("delta").join(name), dist.join(name)).unwrap();
+    }
+    let m = super::manifest::build(
+        &dist,
+        "v0.3.0",
+        "sprucey149/openbf",
+        &super::manifest::Options::default(),
+    )
+    .unwrap();
+    let files = &m.platforms[0].1;
+    assert_eq!(files.len(), 7);
+    assert!(files.iter().all(|f| !f.zurl.is_empty() && f.zsize > 0));
+    // Each asset unpacks to the file in the archive.
+    let notice_asset =
+        std::fs::read(tmp.join("delta/openbf-linux-x64--licenses--FFMPEG_NOTICE.txt.zst")).unwrap();
+    assert_eq!(
+        zstd::stream::decode_all(&notice_asset[..]).unwrap(),
+        read_member(&arc, "OpenBF/licenses/FFMPEG_NOTICE.txt").unwrap()
     );
 }
 
@@ -480,9 +524,10 @@ fn macos_code_resources_exported_after_ad_hoc_sign() {
         },
     )
     .unwrap();
-    let asset = tmp.join("delta/openbf-macos-arm64-CodeResources");
+    let asset = tmp.join("delta/openbf-macos-arm64-CodeResources.zst");
     let seal = read_member(&arc, "OpenBF.app/Contents/_CodeSignature/CodeResources").unwrap();
-    assert_eq!(std::fs::read(asset).unwrap(), seal);
+    let packed = std::fs::read(asset).unwrap();
+    assert_eq!(zstd::stream::decode_all(&packed[..]).unwrap(), seal);
 
     // codesign that writes no seal must fail staging.
     let silent = fake_codesign(&seen, false);

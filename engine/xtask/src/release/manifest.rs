@@ -7,10 +7,14 @@
 //!
 //! Lists every regular file of each platform archive (full tree), with
 //! sha256, size and executable bit, plus min_launcher_version and
-//! bake_versions. Files also uploaded on their own get a download url; the
-//! launcher downloads only those and reuses the rest from the installed
-//! version by hash, or falls back to the full archive. Links and other
-//! special entries are refused.
+//! bake_versions and each archive's size. Every file is also uploaded on
+//! its own, zstd compressed (asset_name), and gets zurl, zsize and zsha256
+//! (the compressed asset) beside sha256 and size (the installed file). The
+//! launcher downloads only the files that changed, or the archive when that
+//! is smaller, and reuses the rest from the installed version by hash. The
+//! old url field is left out: a launcher from v0.2.0 reads it as empty and
+//! takes the archive. A file without its asset, or an asset with no file,
+//! is an error. Links and other special entries are refused.
 //!
 //! The JSON is written by the xtask JSON writer with a 2-space indent. Its
 //! field order is the order of the structs below, not the launcher's struct
@@ -29,16 +33,16 @@ use std::sync::LazyLock;
 pub const DEFAULT_MIN_LAUNCHER_VERSION: &str = "0.1.0";
 
 /// One platform archive: its file name, the top folder to strip (None keeps
-/// the path), the files uploaded on their own (rel path, asset), the files
-/// --allow-no-ffmpeg may leave out, and the files whose asset is needed only
-/// when the archive has them.
+/// the path), the files it must hold, the ones --allow-no-ffmpeg may leave
+/// out, and the asset names kept from before every file had its own asset.
 pub struct Platform {
     pub id: &'static str,
     pub archive: &'static str,
     pub top: Option<&'static str>,
-    pub assets: &'static [(&'static str, &'static str)],
+    pub required: &'static [&'static str],
     pub optional: &'static [&'static str],
-    pub if_present: &'static [&'static str],
+    /// (rel path, asset suffix): the asset is openbf-ID-SUFFIX.
+    pub named_assets: &'static [(&'static str, &'static str)],
 }
 
 pub const PLATFORMS: &[Platform] = &[
@@ -46,78 +50,118 @@ pub const PLATFORMS: &[Platform] = &[
         id: "windows-x64",
         archive: "openbf-windows-x64.zip",
         top: Some("OpenBF"),
-        assets: &[
-            ("OpenBF.exe", "openbf-windows-x64-OpenBF.exe"),
-            (
-                "bin/openbf-engine.exe",
-                "openbf-windows-x64-openbf-engine.exe",
-            ),
-            ("bin/openbf-bake.exe", "openbf-windows-x64-openbf-bake.exe"),
-            ("bin/ffmpeg.exe", "openbf-windows-x64-ffmpeg.exe"),
-            // Lists our crate versions, so it changes every release.
-            (
-                "THIRD_PARTY_LICENSES.txt",
-                "openbf-windows-x64-THIRD_PARTY_LICENSES.txt",
-            ),
+        required: &[
+            "OpenBF.exe",
+            "bin/openbf-engine.exe",
+            "bin/openbf-bake.exe",
+            "bin/ffmpeg.exe",
+            "THIRD_PARTY_LICENSES.txt",
         ],
         optional: &["bin/ffmpeg.exe"],
-        if_present: &[],
+        named_assets: &[
+            ("OpenBF.exe", "OpenBF.exe"),
+            ("bin/openbf-engine.exe", "openbf-engine.exe"),
+            ("bin/openbf-bake.exe", "openbf-bake.exe"),
+            ("bin/ffmpeg.exe", "ffmpeg.exe"),
+            ("THIRD_PARTY_LICENSES.txt", "THIRD_PARTY_LICENSES.txt"),
+        ],
     },
     Platform {
         id: "linux-x64",
         archive: "openbf-linux-x64.tar.gz",
         top: Some("OpenBF"),
-        assets: &[
-            ("OpenBF", "openbf-linux-x64-OpenBF"),
-            ("bin/openbf-engine", "openbf-linux-x64-openbf-engine"),
-            ("bin/openbf-bake", "openbf-linux-x64-openbf-bake"),
-            ("bin/ffmpeg", "openbf-linux-x64-ffmpeg"),
-            (
-                "THIRD_PARTY_LICENSES.txt",
-                "openbf-linux-x64-THIRD_PARTY_LICENSES.txt",
-            ),
+        required: &[
+            "OpenBF",
+            "bin/openbf-engine",
+            "bin/openbf-bake",
+            "bin/ffmpeg",
+            "THIRD_PARTY_LICENSES.txt",
         ],
         optional: &["bin/ffmpeg"],
-        if_present: &[],
+        named_assets: &[
+            ("OpenBF", "OpenBF"),
+            ("bin/openbf-engine", "openbf-engine"),
+            ("bin/openbf-bake", "openbf-bake"),
+            ("bin/ffmpeg", "ffmpeg"),
+            ("THIRD_PARTY_LICENSES.txt", "THIRD_PARTY_LICENSES.txt"),
+        ],
     },
     Platform {
         id: "macos-arm64",
         archive: "openbf-macos-arm64.tar.gz",
         top: None,
-        assets: &[
-            (
-                "OpenBF.app/Contents/MacOS/OpenBF",
-                "openbf-macos-arm64-OpenBF",
-            ),
+        required: &[
+            "OpenBF.app/Contents/MacOS/OpenBF",
+            "OpenBF.app/Contents/Resources/bin/openbf-engine",
+            "OpenBF.app/Contents/Resources/bin/openbf-bake",
+            "OpenBF.app/Contents/Resources/bin/ffmpeg",
+            "OpenBF.app/Contents/Resources/THIRD_PARTY_LICENSES.txt",
+        ],
+        optional: &["OpenBF.app/Contents/Resources/bin/ffmpeg"],
+        named_assets: &[
+            ("OpenBF.app/Contents/MacOS/OpenBF", "OpenBF"),
             (
                 "OpenBF.app/Contents/Resources/bin/openbf-engine",
-                "openbf-macos-arm64-openbf-engine",
+                "openbf-engine",
             ),
             (
                 "OpenBF.app/Contents/Resources/bin/openbf-bake",
-                "openbf-macos-arm64-openbf-bake",
+                "openbf-bake",
             ),
-            (
-                "OpenBF.app/Contents/Resources/bin/ffmpeg",
-                "openbf-macos-arm64-ffmpeg",
-            ),
+            ("OpenBF.app/Contents/Resources/bin/ffmpeg", "ffmpeg"),
             (
                 "OpenBF.app/Contents/Resources/THIRD_PARTY_LICENSES.txt",
-                "openbf-macos-arm64-THIRD_PARTY_LICENSES.txt",
+                "THIRD_PARTY_LICENSES.txt",
             ),
-            // The bundle seal changes with every release; without its own
-            // url every macOS update would fall back to the full archive.
             (
                 "OpenBF.app/Contents/_CodeSignature/CodeResources",
-                "openbf-macos-arm64-CodeResources",
+                "CodeResources",
             ),
         ],
-        optional: &["OpenBF.app/Contents/Resources/bin/ffmpeg"],
-        // An unsigned bundle has no seal. When the archive has it, its asset
-        // is required.
-        if_present: &["OpenBF.app/Contents/_CodeSignature/CodeResources"],
     },
 ];
+
+/// The platform with this id.
+pub fn platform(id: &str) -> Option<&'static Platform> {
+    PLATFORMS.iter().find(|p| p.id == id)
+}
+
+/// The zstd compressed release asset that carries one file of a platform's
+/// archive. Every regular file gets one, so an update downloads only what
+/// changed.
+///
+/// Files in named_assets are openbf-ID-SUFFIX.zst. Every other file is
+/// openbf-ID-- followed by its path and .zst, with "/" written "--", "-"
+/// written "-_" and any byte outside A-Z, a-z, 0-9, "." and "_" written
+/// "-x" and two hex digits. That code can be read back, so two paths never
+/// share a name, and no named suffix starts with "-", so the two kinds
+/// never meet. The .zst suffix keeps them apart from the uncompressed
+/// assets of v0.2.0. Only characters GitHub keeps in asset names are used.
+pub fn asset_name(plat: &Platform, rel: &str) -> String {
+    format!("{}{ZST}", plain_name(plat, rel))
+}
+
+/// Suffix of every per-file asset.
+pub const ZST: &str = ".zst";
+
+/// zstd level of the per-file assets: slow to pack, fast to unpack.
+pub const ZST_LEVEL: i32 = 19;
+
+fn plain_name(plat: &Platform, rel: &str) -> String {
+    if let Some((_, suffix)) = plat.named_assets.iter().find(|(r, _)| *r == rel) {
+        return format!("openbf-{}-{suffix}", plat.id);
+    }
+    let mut out = format!("openbf-{}--", plat.id);
+    for b in rel.bytes() {
+        match b {
+            b'/' => out.push_str("--"),
+            b'-' => out.push_str("-_"),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' => out.push(b as char),
+            _ => out.push_str(&format!("-x{b:02X}")),
+        }
+    }
+    out
+}
 
 static GROUP_TABLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)pub const GROUP_VERSIONS:\s*&\[\(&str,\s*u32\)\]\s*=\s*&\[(.*?)\];").unwrap()
@@ -151,10 +195,38 @@ pub fn parse_bake_versions(versions_rs: &Path) -> Result<BTreeMap<String, u64>> 
 }
 
 /// One regular file of an archive.
-struct Member {
-    name: String,
-    data: Vec<u8>,
-    executable: bool,
+pub(super) struct Member {
+    pub name: String,
+    pub data: Vec<u8>,
+    pub executable: bool,
+}
+
+/// Every regular file of a platform archive, as (path in the install,
+/// file). Links, special files, paths outside the top folder, duplicates
+/// and a bundled Python are errors.
+pub(super) fn install_members(plat: &Platform, path: &Path) -> Result<Vec<(String, Member)>> {
+    let members = if plat.archive.ends_with(".zip") {
+        zip_members(path, plat.archive)?
+    } else {
+        tar_members(path, plat.archive)?
+    };
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(members.len());
+    for m in members {
+        let rel = rel_in_install(&m.name, plat.top)?;
+        if rel.is_empty() || !seen.insert(rel.clone()) {
+            bail!("{}: bad or duplicate entry {}", plat.archive, m.name);
+        }
+        if bundles_python(&rel) {
+            bail!(
+                "{}: releases ship no Python, found {}",
+                plat.archive,
+                m.name
+            );
+        }
+        out.push((rel, m));
+    }
+    Ok(out)
 }
 
 /// Every regular file of a zip; any other entry is an error.
@@ -270,8 +342,10 @@ pub struct ManifestFile {
     pub sha256: String,
     pub size: u64,
     pub executable: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
+    /// The zstd compressed asset, its size and sha256.
+    pub zurl: String,
+    pub zsize: u64,
+    pub zsha256: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -281,6 +355,10 @@ pub struct ReleaseManifest {
     pub min_launcher_version: String,
     #[serde(with = "ordered_map")]
     pub platforms: Vec<(String, Vec<ManifestFile>)>,
+    /// Size of each platform archive, so the launcher can take it when the
+    /// changed files are not smaller.
+    #[serde(with = "ordered_map")]
+    pub archive_sizes: Vec<(String, u64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bake_versions: Option<BTreeMap<String, u64>>,
 }
@@ -296,42 +374,37 @@ impl ReleaseManifest {
 pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<ReleaseManifest> {
     let base_url = format!("https://github.com/{repo}/releases/download/{tag}");
     let mut platforms = Vec::new();
+    let mut archive_sizes = Vec::new();
     for plat in PLATFORMS {
         let path = dist.join(plat.archive);
         if !path.is_file() {
             eprintln!("note: {} missing, {} left out", plat.archive, plat.id);
             continue;
         }
-        let members = if plat.archive.ends_with(".zip") {
-            zip_members(&path, plat.archive)?
-        } else {
-            tar_members(&path, plat.archive)?
-        };
+        let members = install_members(plat, &path)?;
         let mut files: Vec<(String, ManifestFile)> = Vec::new();
         let mut seen = HashSet::new();
-        for m in members {
-            let rel = rel_in_install(&m.name, plat.top)?;
-            if rel.is_empty() || !seen.insert(rel.clone()) {
-                bail!("{}: bad or duplicate entry {}", plat.archive, m.name);
-            }
-            if bundles_python(&rel) {
-                bail!(
-                    "{}: releases ship no Python, found {}",
-                    plat.archive,
-                    m.name
-                );
-            }
+        let mut assets = HashSet::new();
+        for (rel, m) in members {
+            seen.insert(rel.clone());
             let sha = sha256_hex(&m.data);
-            let mut url = None;
-            if let Some((_, asset)) = plat.assets.iter().find(|(r, _)| *r == rel) {
-                let asset_path = dist.join(asset);
-                if !asset_path.is_file() {
-                    bail!("{asset} missing for {rel}");
-                }
-                if sha256_hex(&std::fs::read(&asset_path)?) != sha {
-                    bail!("{asset} differs from {rel} in {}", plat.archive);
-                }
-                url = Some(format!("{base_url}/{asset}"));
+            // Every file has its own asset, so an update never falls back
+            // to the full archive for want of a download. The old url field
+            // is left out: a v0.2.0 launcher reads it as empty and takes the
+            // archive, which is smaller than its uncompressed files.
+            let asset = asset_name(plat, &rel);
+            if !assets.insert(asset.clone()) {
+                bail!("{}: two files share the asset {asset}", plat.archive);
+            }
+            let asset_path = dist.join(&asset);
+            if !asset_path.is_file() {
+                bail!("{asset} missing for {rel}: every file needs its own asset");
+            }
+            let zdata = std::fs::read(&asset_path)?;
+            let unpacked = zstd::stream::decode_all(&zdata[..])
+                .with_context(|| format!("{asset} is not zstd"))?;
+            if sha256_hex(&unpacked) != sha {
+                bail!("{asset} differs from {rel} in {}", plat.archive);
             }
             files.push((
                 rel.clone(),
@@ -340,23 +413,42 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Relea
                     sha256: sha,
                     size: m.data.len() as u64,
                     executable: m.executable,
-                    url,
+                    zurl: format!("{base_url}/{asset}"),
+                    zsize: zdata.len() as u64,
+                    zsha256: sha256_hex(&zdata),
                 },
             ));
         }
         let mut missing: Vec<&str> = plat
-            .assets
+            .required
             .iter()
-            .map(|(r, _)| *r)
+            .copied()
             .filter(|r| !(opts.allow_no_ffmpeg && plat.optional.contains(r)))
-            .filter(|r| !plat.if_present.contains(r))
             .filter(|r| !seen.contains(*r))
             .collect();
         missing.sort();
         if !missing.is_empty() {
             bail!("{} lacks {}", plat.archive, format_quoted_list(&missing));
         }
+        // A per-file asset the archive does not hold would be uploaded for
+        // nothing, and is most likely left from another build.
+        let prefix = format!("openbf-{}-", plat.id);
+        let mut stray: Vec<String> = std::fs::read_dir(dist)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(&prefix) && !assets.contains(n))
+            .collect();
+        stray.sort();
+        if !stray.is_empty() {
+            let stray: Vec<&str> = stray.iter().map(|s| s.as_str()).collect();
+            bail!(
+                "{} holds no file for {}",
+                plat.archive,
+                format_quoted_list(&stray)
+            );
+        }
         files.sort_by(|a, b| a.0.cmp(&b.0));
+        archive_sizes.push((plat.id.to_string(), std::fs::metadata(&path)?.len()));
         platforms.push((
             plat.id.to_string(),
             files.into_iter().map(|(_, e)| e).collect(),
@@ -371,6 +463,7 @@ pub fn build(dist: &Path, tag: &str, repo: &str, opts: &Options) -> Result<Relea
         full_tree: true,
         min_launcher_version: opts.min_launcher_version.to_string(),
         platforms,
+        archive_sizes,
         bake_versions,
     })
 }
@@ -412,8 +505,12 @@ pub fn run(args: Vec<String>) -> Result<i32> {
     let out = dist.join("release-manifest.json");
     std::fs::write(&out, manifest.dumps() + "\n")?;
     for (plat, files) in &manifest.platforms {
-        let urls = files.iter().filter(|f| f.url.is_some()).count();
-        println!("{plat}: {} files, {urls} with url", files.len());
+        let zurls = files.iter().filter(|f| !f.zurl.is_empty()).count();
+        let zbytes: u64 = files.iter().map(|f| f.zsize).sum();
+        println!(
+            "{plat}: {} files, {zurls} with zurl, {zbytes} compressed bytes",
+            files.len()
+        );
     }
     Ok(0)
 }

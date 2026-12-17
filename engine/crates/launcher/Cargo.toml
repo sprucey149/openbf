@@ -16,6 +16,7 @@ default = ["gui"]
 gui = ["dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:pollster", "dep:rfd", "dep:wgpu", "dep:winit"]
 
 [dependencies]
+zstd.workspace = true
 anyhow = { workspace = true }
 base64 = "0.22"
 # CPU BC7 encoder for HD pack textures (pure Rust, MIT). No GPU, no C++.

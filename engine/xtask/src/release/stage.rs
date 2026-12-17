@@ -48,8 +48,7 @@ const MACOS_INFO_PLIST: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 pub const MACOS_ICNS_REL: &str = "Contents/Resources/OpenBF.icns";
 const MACOS_ICON_KEY: &str = "  <key>CFBundleIconFile</key><string>OpenBF.icns</string>\n";
 
-/// macOS bundle seal written by codesign; uploaded on its own so delta
-/// updates work.
+/// macOS bundle seal written by codesign.
 pub const MACOS_CODE_RESOURCES_REL: &str = "Contents/_CodeSignature/CodeResources";
 
 pub const HELP: &str = "\
@@ -494,32 +493,33 @@ pub fn stage_release(inp: &StageInputs) -> Result<PathBuf> {
         pack_tar_gz(&stage_parent, lay.top_dir, inp.out_archive)?;
     }
 
-    // Per-file delta assets, named as cargo xtask release manifest expects.
-    let delta = inp.delta_dir;
-    std::fs::create_dir_all(delta)?;
-    let asset = |name: &str| delta.join(format!("openbf-{plat}-{name}"));
-    copy_file(&launcher_dst, &asset(&format!("OpenBF{sfx}")), true)?;
-    copy_file(&engine_dst, &asset(&format!("openbf-engine{sfx}")), true)?;
-    copy_file(&bake_dst, &asset(&format!("openbf-bake{sfx}")), true)?;
-    if let Some(ff) = &ffmpeg_dst {
-        copy_file(ff, &asset(&format!("ffmpeg{sfx}")), true)?;
+    // Every file of the archive, as packed, is also an asset of its own,
+    // zstd compressed (manifest::asset_name), so updates download only what
+    // changed.
+    if plat == "macos-arm64" && inp.sign.is_some() && !top.join(MACOS_CODE_RESOURCES_REL).is_file()
+    {
+        bail!(
+            "codesign did not write {}/{MACOS_CODE_RESOURCES_REL}",
+            lay.top_dir
+        );
     }
-    // Lists our crate versions, so it changes every release; without its
-    // own asset every update would be a full download.
-    copy_file(&tpl, &asset("THIRD_PARTY_LICENSES.txt"), false)?;
-    if plat == "macos-arm64" {
-        // The seal changes with any file, so it is uploaded on its own too.
-        let code_res = top.join(MACOS_CODE_RESOURCES_REL);
-        if code_res.is_file() {
-            copy_file(&code_res, &asset("CodeResources"), false)?;
-        } else if inp.sign.is_some() {
-            bail!(
-                "codesign did not write {}/{MACOS_CODE_RESOURCES_REL}",
-                lay.top_dir
-            );
-        }
-    }
+    write_delta_assets(plat, inp.out_archive, inp.delta_dir)?;
     Ok(inp.out_archive.to_path_buf())
+}
+
+/// Write each regular file of a packed archive into delta_dir, zstd
+/// compressed, under its release asset name.
+pub fn write_delta_assets(plat: &str, archive: &Path, delta_dir: &Path) -> Result<()> {
+    let Some(p) = super::manifest::platform(plat) else {
+        bail!("unsupported platform: {plat}");
+    };
+    std::fs::create_dir_all(delta_dir)?;
+    for (rel, m) in super::manifest::install_members(p, archive)? {
+        let dst = delta_dir.join(super::manifest::asset_name(p, &rel));
+        let packed = zstd::stream::encode_all(&m.data[..], super::manifest::ZST_LEVEL)?;
+        std::fs::write(&dst, packed).with_context(|| format!("writing {}", dst.display()))?;
+    }
+    Ok(())
 }
 
 fn path_opt(a: &mut Args, name: &str) -> Result<Option<PathBuf>> {
