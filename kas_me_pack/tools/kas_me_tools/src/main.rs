@@ -480,6 +480,520 @@ fn rewrite_manifest_names(m: &mut Manifest, map: &HashMap<String, String>) {
         .collect();
 }
 
+// ---- nav merge (stage C) ----
+//
+// Formats (see C:\Dev\blender\openbf_research_nav.md):
+//   routes_<key>.bin: u16 hubCount; u8 typeCount(5);
+//                     per t, per hub: u8 rows; rows × hubCount bytes.
+//                     Entry byte = weight<<3 | slot (slot indexes the hub's
+//                     compacted arcs list); 0 = no route.
+//   plnp_<key>.bin:   u16 recordCount; per record u32 len + inflated bytes.
+//                     Record: per hub u8 has; if set, per t: u8 rows,
+//                     rows × hubCount XOR-run bytes. Record 0 = all-open.
+//                     Records must be REBUILT when hubCount changes.
+
+struct RoutesBin {
+    hub_count: usize,
+    types: usize,
+    /// [t][h][k] = alternative row k of hub h, each `hub_count` bytes (source width)
+    rows: Vec<Vec<Vec<Vec<u8>>>>,
+}
+
+fn parse_routes_bin(bytes: &[u8]) -> Result<RoutesBin, String> {
+    if bytes.len() < 3 {
+        return Err("routes: too short".into());
+    }
+    let hub_count = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+    let types = bytes[2] as usize;
+    let mut at = 3usize;
+    let mut rows: Vec<Vec<Vec<Vec<u8>>>> = Vec::with_capacity(types);
+    for _t in 0..types {
+        let mut per_hub = Vec::with_capacity(hub_count);
+        for _h in 0..hub_count {
+            let n = *bytes.get(at).ok_or("routes: truncated row count")? as usize;
+            at += 1;
+            let mut blobs = Vec::with_capacity(n);
+            for _k in 0..n {
+                if at + hub_count > bytes.len() {
+                    return Err("routes: truncated row".into());
+                }
+                blobs.push(bytes[at..at + hub_count].to_vec());
+                at += hub_count;
+            }
+            per_hub.push(blobs);
+        }
+        rows.push(per_hub);
+    }
+    if at != bytes.len() {
+        return Err(format!("routes: {} trailing bytes", bytes.len() - at));
+    }
+    Ok(RoutesBin { hub_count, types, rows })
+}
+
+fn serialize_routes(rt: &RoutesBin) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend((rt.hub_count as u16).to_le_bytes());
+    out.push(rt.types as u8);
+    for t in 0..rt.types {
+        for h in 0..rt.hub_count {
+            out.push(rt.rows[t][h].len() as u8);
+            for row in &rt.rows[t][h] {
+                out.extend_from_slice(row);
+            }
+        }
+    }
+    out
+}
+
+fn parse_plnp_bin(bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
+    if bytes.len() < 2 {
+        return Err("plnp: too short".into());
+    }
+    let count = u16::from_le_bytes([bytes[0], bytes[1]]) as usize;
+    let mut at = 2usize;
+    let mut records = Vec::with_capacity(count);
+    for _ in 0..count {
+        if at + 4 > bytes.len() {
+            return Err("plnp: truncated len".into());
+        }
+        let len = u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
+        at += 4;
+        if at + len > bytes.len() {
+            return Err("plnp: truncated record".into());
+        }
+        records.push(bytes[at..at + len].to_vec());
+        at += len;
+    }
+    if at != bytes.len() {
+        return Err("plnp: trailing bytes".into());
+    }
+    Ok(records)
+}
+
+fn serialize_plnp(records: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend((records.len() as u16).to_le_bytes());
+    for r in records {
+        out.extend((r.len() as u32).to_le_bytes());
+        out.extend_from_slice(r);
+    }
+    out
+}
+
+/// Rebuild one inflated plnp record for a wider table: interleaved layout
+/// (per hub: u8 has, then per t: u8 rows + rows×width XOR runs). Runs are
+/// zero-padded from old width to new width (new columns = no patch = no
+/// change). Row COUNTS per (hub, t) must not change (plnp validation).
+fn rebuild_plnp_record(rec: &[u8], old_n: usize, new_n: usize) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut at = 0usize;
+    for _hub in 0..old_n {
+        let has = *rec.get(at).ok_or("plnp record: truncated has")?;
+        at += 1;
+        out.push(has);
+        if has == 0 {
+            continue;
+        }
+        for _t in 0..5 {
+            let rows = *rec.get(at).ok_or("plnp record: truncated rows")? as usize;
+            at += 1;
+            out.push(rows as u8);
+            for _k in 0..rows {
+                if at + old_n > rec.len() {
+                    return Err("plnp record: truncated run".into());
+                }
+                out.extend_from_slice(&rec[at..at + old_n]);
+                out.extend(std::iter::repeat(0u8).take(new_n - old_n));
+                at += old_n;
+            }
+        }
+    }
+    if at != rec.len() {
+        return Err(format!("plnp record: {} trailing bytes", rec.len() - at));
+    }
+    // new hubs (BF1 side): has = 0, unpatched
+    out.extend(std::iter::repeat(0u8).take(new_n - old_n));
+    Ok(out)
+}
+
+/// One cross-seam connection: bf2 hub index, bf1 hub index (MERGED space),
+/// and the arc's slot in each hub's compacted arcs list.
+#[derive(Debug, Clone)]
+struct SeamLink {
+    bf2: usize,
+    bf1: usize,
+    slot1: usize,
+    slot2: usize,
+}
+
+const SEAM_MAX: usize = 3;
+const SEAM_MAX_DIST: f32 = 160.0;
+const SEAM_WEIGHT: u8 = 16;
+const SEAM_TYPE_MASK: u32 = 63;
+
+fn merge_nav(
+    nav1: &ManifestNav,
+    nav2: &ManifestNav,
+    x1: &Xform,
+    x2: &Xform,
+    baked1: &Path,
+    baked2: &Path,
+) -> Result<(ManifestNav, Vec<u8>, Option<Vec<u8>>, Vec<SeamLink>), String> {
+    let plan1 = nav1.plan.as_ref().ok_or("bf1 nav has no plan")?;
+    let plan2 = nav2.plan.as_ref().ok_or("bf2 nav has no plan")?;
+
+    let rpath1 = baked1.join(&plan1.routes);
+    let r1 = parse_routes_bin(&fs::read(&rpath1).map_err(|e| format!("read {}: {}", rpath1.display(), e))?)?;
+    let rpath2 = baked2.join(&plan2.routes);
+    let r2 = parse_routes_bin(&fs::read(&rpath2).map_err(|e| format!("read {}: {}", rpath2.display(), e))?)?;
+    if r1.hub_count != plan1.hubs.len() {
+        return Err(format!("bf1 routes hub_count {} != manifest hubs {}", r1.hub_count, plan1.hubs.len()));
+    }
+    if r2.hub_count != plan2.hubs.len() {
+        return Err(format!("bf2 routes hub_count {} != manifest hubs {}", r2.hub_count, plan2.hubs.len()));
+    }
+    if r1.types != 5 || r2.types != 5 {
+        return Err("routes typeCount != 5".into());
+    }
+
+    let n2 = plan2.hubs.len();
+    let n1 = plan1.hubs.len();
+    let a2 = plan2.arcs.len();
+    let new_hubs = n2 + n1;
+
+    // BF2 name sets — colliding BF1 names get _b1 (BF2 keeps canonical names;
+    // BF2's blocked-arc names are what plnp groups hash, and they don't collide)
+    let bf2_arcs: HashSet<&str> = plan2.arcs.iter().map(|a| a.name.as_str()).collect();
+    let bf2_hubs: HashSet<&str> = plan2.hubs.iter().map(|h| h.name.as_str()).collect();
+    let bf2_hints: HashSet<&str> = nav2.hints.iter().map(|h| h.name.as_str()).collect();
+    let bf2_barriers: HashSet<&str> = nav2.barriers.iter().map(|b| b.name.as_str()).collect();
+
+    // ---- merged hubs: BF2 first (indices unchanged), then BF1 ----
+    let mut hubs: Vec<ManifestNavHub> = Vec::with_capacity(new_hubs);
+    for h in &plan2.hubs {
+        hubs.push(ManifestNavHub {
+            name: h.name.clone(),
+            pos: x2.apply_t(h.pos),
+            radius: h.radius,
+            arcs: h.arcs.clone(),
+        });
+    }
+    for h in &plan1.hubs {
+        hubs.push(ManifestNavHub {
+            name: if bf2_hubs.contains(h.name.as_str()) { format!("{}_b1", h.name) } else { h.name.clone() },
+            pos: x1.apply_t(h.pos),
+            radius: h.radius,
+            arcs: h.arcs.iter().map(|&v| v + a2 as u16).collect(),
+        });
+    }
+
+    // ---- merged arcs: BF2 as-is, BF1 remapped (+n2 hubs), then seams ----
+    let mut arcs: Vec<ManifestNavArc> = plan2.arcs.clone();
+    for a in &plan1.arcs {
+        arcs.push(ManifestNavArc {
+            name: if bf2_arcs.contains(a.name.as_str()) { format!("{}_b1", a.name) } else { a.name.clone() },
+            a: a.a + n2 as u16,
+            b: a.b + n2 as u16,
+            type_mask: a.type_mask,
+            flags: a.flags,
+        });
+    }
+
+    // ---- seam links: greedy nearest BF1↔BF2 pairs in world space ----
+    let m_conv: M3 = [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]];
+    let w1: Vec<V3> = plan1.hubs.iter().map(|h| mat3_xv(&m_conv, x1.apply_t(h.pos))).collect();
+    let w2: Vec<V3> = plan2.hubs.iter().map(|h| mat3_xv(&m_conv, x2.apply_t(h.pos))).collect();
+    let mut pairs: Vec<(f32, usize, usize)> = Vec::new();
+    for (i, p1) in w1.iter().enumerate() {
+        let mut best = (f32::MAX, 0usize);
+        for (j, p2) in w2.iter().enumerate() {
+            let d = ((p1[0] - p2[0]).powi(2) + (p1[1] - p2[1]).powi(2) + (p1[2] - p2[2]).powi(2)).sqrt();
+            if d < best.0 {
+                best = (d, j);
+            }
+        }
+        pairs.push((best.0, i, best.1));
+    }
+    pairs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap());
+    let mut seams: Vec<SeamLink> = Vec::new();
+    let mut seam_arcs: Vec<ManifestNavArc> = Vec::new();
+    for (d, i1, j2) in &pairs {
+        if seams.len() >= SEAM_MAX {
+            break;
+        }
+        if *d > SEAM_MAX_DIST {
+            break;
+        }
+        if hubs[n2 + *i1].arcs.len() >= 8 || hubs[*j2].arcs.len() >= 8 {
+            continue; // no slot room (merged counts — multiple seams accumulate)
+        }
+        let arc_idx = (a2 + n1 + seam_arcs.len()) as u16;
+        // slots = position in the MERGED hubs' arcs lists (multiple seams can
+        // hit the same hub; plan2/plan1 lengths would collide)
+        let slot1 = hubs[n2 + *i1].arcs.len();
+        let slot2 = hubs[*j2].arcs.len();
+        hubs[n2 + *i1].arcs.push(arc_idx);
+        hubs[*j2].arcs.push(arc_idx);
+        seam_arcs.push(ManifestNavArc {
+            name: format!("seamArc{}", seams.len()),
+            a: *j2 as u16,
+            b: (n2 + *i1) as u16,
+            type_mask: SEAM_TYPE_MASK,
+            flags: 0,
+        });
+        seams.push(SeamLink { bf2: *j2, bf1: n2 + *i1, slot1, slot2 });
+    }
+    arcs.extend(seam_arcs);
+
+    // ---- merged route table (new_hubs wide; row counts unchanged) ----
+    let mut rows: Vec<Vec<Vec<Vec<u8>>>> = Vec::with_capacity(5);
+    for t in 0..5 {
+        let mut per_hub = Vec::with_capacity(new_hubs);
+        for h in 0..n2 {
+            per_hub.push(
+                r2.rows[t][h]
+                    .iter()
+                    .map(|row| {
+                        let mut wide = vec![0u8; new_hubs];
+                        wide[..n2].copy_from_slice(row);
+                        wide
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        for h in 0..n1 {
+            per_hub.push(
+                r1.rows[t][h]
+                    .iter()
+                    .map(|row| {
+                        let mut wide = vec![0u8; new_hubs];
+                        wide[n2..].copy_from_slice(row);
+                        wide
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        rows.push(per_hub);
+    }
+    for sm in &seams {
+        let w = SEAM_WEIGHT << 3;
+        for t in 0..5 {
+            for row in rows[t][sm.bf2].iter_mut() {
+                row[sm.bf1] = w | sm.slot2 as u8;
+            }
+            for row in rows[t][sm.bf1].iter_mut() {
+                row[sm.bf2] = w | sm.slot1 as u8;
+            }
+        }
+    }
+    let routes_bin = serialize_routes(&RoutesBin { hub_count: new_hubs, types: 5, rows });
+
+    // ---- plnp: groups unchanged; records rebuilt to the new width ----
+    let mut plnp_bin = None;
+    let mut plnp_groups = Vec::new();
+    if let Some(pp) = &plan2.plnp {
+        let recs = parse_plnp_bin(
+            &fs::read(baked2.join(&pp.records)).map_err(|e| format!("read bf2 plnp: {}", e))?,
+        )?;
+        if recs.len() != (1usize << pp.groups.len()) {
+            return Err(format!("plnp: {} records for {} groups", recs.len(), pp.groups.len()));
+        }
+        let rebuilt = recs
+            .iter()
+            .map(|r| rebuild_plnp_record(r, n2, new_hubs))
+            .collect::<Result<Vec<_>, _>>()?;
+        plnp_groups = pp.groups.clone();
+        plnp_bin = Some(serialize_plnp(&rebuilt));
+    }
+
+    // ---- hints: BF2 (x2) + BF1 (x1, renamed on collision) ----
+    let mut hints: Vec<ManifestHint> = nav2
+        .hints
+        .iter()
+        .map(|h| {
+            let mut nh = h.clone();
+            let rot = [h.xform[0], h.xform[1], h.xform[2]];
+            let nr = x2.apply_r(&rot);
+            let nt = x2.apply_t([h.xform[3][0], h.xform[3][1], h.xform[3][2]]);
+            nh.xform = [nr[0], nr[1], nr[2], nt];
+            nh
+        })
+        .collect();
+    for h in &nav1.hints {
+        let mut nh = h.clone();
+        if bf2_hints.contains(h.name.as_str()) {
+            nh.name = format!("{}_b1", h.name);
+        }
+        let rot = [h.xform[0], h.xform[1], h.xform[2]];
+        let nr = x1.apply_r(&rot);
+        let nt = x1.apply_t([h.xform[3][0], h.xform[3][1], h.xform[3][2]]);
+        nh.xform = [nr[0], nr[1], nr[2], nt];
+        hints.push(nh);
+    }
+
+    // ---- barriers: BF2 (x2) + BF1 (x1, renamed on collision) ----
+    let mut barriers: Vec<ManifestBarrier> = nav2
+        .barriers
+        .iter()
+        .map(|b| {
+            let mut nb = b.clone();
+            nb.pos = x2.apply_t(b.pos);
+            nb.rows = x2.apply_r(&b.rows);
+            nb
+        })
+        .collect();
+    for b in &nav1.barriers {
+        let mut nb = b.clone();
+        if bf2_barriers.contains(b.name.as_str()) {
+            nb.name = format!("{}_b1", b.name);
+        }
+        nb.pos = x1.apply_t(b.pos);
+        nb.rows = x1.apply_r(&b.rows);
+        barriers.push(nb);
+    }
+
+    let plan = ManifestNavPlan {
+        hubs,
+        arcs,
+        routes: "nav/routes_base.bin".to_string(),
+        plnp: if plnp_bin.is_some() {
+            Some(ManifestPlnp { groups: plnp_groups, records: "nav/plnp_base.bin".to_string() })
+        } else {
+            None
+        },
+    };
+    Ok((ManifestNav { plan: Some(plan), hints, barriers }, routes_bin, plnp_bin, seams))
+}
+
+fn uf_find(parent: &mut Vec<usize>, mut x: usize) -> usize {
+    while parent[x] != x {
+        parent[x] = parent[parent[x]];
+        x = parent[x];
+    }
+    x
+}
+
+/// Verify the merged nav: routes/plnp bins tile, plnp rows exist in the table,
+/// graph is connected, slots ≤ 8, seam entries present.
+fn verify_nav(m: &Manifest, routes_bin: &[u8], plnp_bin: &Option<Vec<u8>>, seams: &[SeamLink]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let nav = match &m.nav {
+        Some(n) => n,
+        None => return vec!["merged manifest has no nav".into()],
+    };
+    let plan = match &nav.plan {
+        Some(p) => p,
+        None => return vec!["nav has no plan".into()],
+    };
+    let n = plan.hubs.len();
+
+    // routes bin tiles at the merged width
+    let rt = match parse_routes_bin(routes_bin) {
+        Ok(rt) => rt,
+        Err(e) => return vec![format!("routes bin: {}", e)],
+    };
+    if rt.hub_count != n {
+        bad.push(format!("routes hub_count {} != hubs {}", rt.hub_count, n));
+    }
+    // row counts per (t, hub) for the plnp existence check
+    let mut row_counts = vec![vec![0usize; n]; 5];
+    for t in 0..rt.types.min(5) {
+        for h in 0..n.min(rt.hub_count) {
+            row_counts[t][h] = rt.rows[t][h].len();
+        }
+    }
+    // plnp records tile AND every patched row exists
+    if let Some(pb) = plnp_bin {
+        let recs = match parse_plnp_bin(pb) {
+            Ok(r) => r,
+            Err(e) => return {
+                bad.push(format!("plnp bin: {}", e));
+                return bad;
+            },
+        };
+        if let Some(pp) = &plan.plnp {
+            if recs.len() != (1usize << pp.groups.len()) {
+                bad.push(format!("plnp: {} records for {} groups", recs.len(), pp.groups.len()));
+            }
+        }
+        for (i, rec) in recs.iter().enumerate() {
+            let mut at = 0usize;
+            for hub in 0..n {
+                let has = rec.get(at).copied().unwrap_or(0);
+                at += 1;
+                if has == 0 {
+                    continue;
+                }
+                for t in 0..5 {
+                    let rows = rec.get(at).copied().unwrap_or(255) as usize;
+                    at += 1;
+                    for k in 0..rows {
+                        if at + n > rec.len() {
+                            bad.push(format!("plnp record {}: truncated run", i));
+                            break;
+                        }
+                        at += n;
+                        if k >= row_counts[t].get(hub).copied().unwrap_or(0) {
+                            bad.push(format!("plnp record {}: hub {} type {} row {} missing from table", i, hub, t, k));
+                        }
+                    }
+                }
+            }
+            if at != rec.len() {
+                bad.push(format!("plnp record {}: {} trailing bytes", i, rec.len() - at));
+            }
+        }
+    }
+    // hub slots + arc refs
+    for h in &plan.hubs {
+        if h.arcs.len() > 8 {
+            bad.push(format!("hub {} has {} arc slots (>8)", h.name, h.arcs.len()));
+        }
+        for &v in &h.arcs {
+            if v as usize >= plan.arcs.len() {
+                bad.push(format!("hub {} -> arc {} out of range", h.name, v));
+            }
+        }
+    }
+    for a in &plan.arcs {
+        if a.a as usize >= n || a.b as usize >= n {
+            bad.push(format!("arc {} endpoints out of range", a.name));
+        }
+    }
+    // connectivity
+    let mut parent: Vec<usize> = (0..n).collect();
+    for a in &plan.arcs {
+        let ra = uf_find(&mut parent, a.a as usize);
+        let rb = uf_find(&mut parent, a.b as usize);
+        if ra != rb {
+            parent[ra] = rb;
+        }
+    }
+    let root = uf_find(&mut parent, 0);
+    let unreachable = (0..n).filter(|&i| uf_find(&mut parent, i) != root).count();
+    if unreachable > 0 {
+        bad.push(format!("{} of {} hubs unreachable from hub 0", unreachable, n));
+    }
+    // seam entries present in the table
+    for (k, sm) in seams.iter().enumerate() {
+        for t in 0..5 {
+            if row_counts[t][sm.bf2] > 0 {
+                let want = (SEAM_WEIGHT << 3) | sm.slot2 as u8;
+                if rt.rows[t][sm.bf2][0][sm.bf1] != want {
+                    bad.push(format!("seamArc{}: bf2 row missing entry (want {:?})", k, want));
+                }
+            }
+            if row_counts[t][sm.bf1] > 0 {
+                let want = (SEAM_WEIGHT << 3) | sm.slot1 as u8;
+                if rt.rows[t][sm.bf1][0][sm.bf2] != want {
+                    bad.push(format!("seamArc{}: bf1 row missing entry (want {:?})", k, want));
+                }
+            }
+        }
+    }
+    bad
+}
+
 // ---- consistency checks ----
 
 fn consistency(m: &Manifest, src: &(HashSet<String>, HashSet<String>, HashSet<String>, HashSet<String>)) -> Vec<String> {
@@ -615,6 +1129,9 @@ fn main() {
     rewrite_manifest_names(&mut s2, &ren.bf2);
     transform_side(&mut s1, &x1);
     transform_side(&mut s2, &x2);
+    // nav extracted before the merge below partially moves s1/s2
+    let nav1 = s1.nav.take().expect("bf1 manifest has no nav");
+    let nav2 = s2.nav.take().expect("bf2 manifest has no nav");
 
     let mut classdefs1: Vec<ClassDef> = c1;
     let mut classdefs2: Vec<ClassDef> = c2;
@@ -744,12 +1261,40 @@ fn main() {
     }
     println!("additions: {} instances added, {} edits applied", added, edited);
 
+    // ---- stage C: nav merge ----
+    let (merged_nav, routes_bin, plnp_bin, seams) = match merge_nav(&nav1, &nav2, &x1, &x2, &b1, &b2) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("nav merge FAILED: {}", e);
+            std::process::exit(1);
+        }
+    };
+    {
+        let plan = merged_nav.plan.as_ref().unwrap();
+        println!(
+            "nav: {} hubs, {} arcs ({} seam), {} hints, {} barriers",
+            plan.hubs.len(), plan.arcs.len(), seams.len(), merged_nav.hints.len(), merged_nav.barriers.len()
+        );
+        for sm in &seams {
+            println!(
+                "  seam: {} <-> {} (slots {}/{})",
+                plan.hubs[sm.bf2].name, plan.hubs[sm.bf1].name, sm.slot2, sm.slot1
+            );
+        }
+    }
+    m.nav = Some(merged_nav);
+
     // ---- write outputs ----
     fs::create_dir_all(out.join("models")).ok();
     fs::create_dir_all(out.join("textures")).ok();
     fs::create_dir_all(out.join("collision")).ok();
     fs::create_dir_all(out.join("sounds")).ok();
-    fs::write(out.join("manifest.ron"), ron_str(&m)).expect("write manifest");
+    fs::create_dir_all(out.join("nav")).ok();
+    fs::write(out.join("nav").join("routes_base.bin"), &routes_bin).expect("write routes_base.bin");
+    if let Some(pb) = &plnp_bin {
+        fs::write(out.join("nav").join("plnp_base.bin"), pb).expect("write plnp_base.bin");
+    }
+    fs::write(out.join("manifest.ron"), ron_str(&m)).expect("write manifest.ron");
     fs::write(out.join("classes.ron"), ron_str(&classdefs1)).expect("write classes");
 
     // models (renamed entries: source file keeps the ORIGINAL name)
@@ -879,6 +1424,15 @@ fn main() {
     } else {
         println!("consistency: {} violations", bad.len());
         for b in bad.iter().take(15) {
+            println!("  {}", b);
+        }
+    }
+    let nav_bad = verify_nav(&reparsed, &routes_bin, &plnp_bin, &seams);
+    if nav_bad.is_empty() {
+        println!("nav verify: OK (routes tiles, plnp tiles + rows exist, graph connected, slots ok, seams wired)");
+    } else {
+        println!("nav verify: {} problems", nav_bad.len());
+        for b in nav_bad.iter().take(12) {
             println!("  {}", b);
         }
     }

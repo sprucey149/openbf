@@ -117,14 +117,19 @@ def stage_b_manifest(spec, root, out):
         raise Stub("kas_me_tools exited with %d — see output above." % r.returncode)
 
 def stage_c_nav(spec, root, out):
-    """[STUB] Merge nav graphs so bots can cross the seam."""
-    raise Stub(
-        "Stage C (nav merge): BF1's plan graph is INLINE in its manifest (hubs/connections "
-        "+ routes_base.bin, plnp: None); BF2 has inline data + routes_base.bin + "
-        "plnp_base.bin (groups). Merge = transform BF1 graph nodes into BF2's frame, "
-        "union graphs, reconnect across the seam, rename blocked arcs. Binary sidecar "
-        "handling via the Rust helper. Not yet implemented."
-    )
+    """Nav merge runs inside kas_me_tools during the stage-B manifest pass (one
+    Rust run does B+C: entities + nav graphs + route/plnp binaries). This stage
+    verifies the sidecars landed and reports what's in them."""
+    navdir = os.path.join(out, "nav")
+    if not os.path.isdir(navdir):
+        raise Stub("nav/ sidecars missing — re-run stage B (kas_me_tools manifest)")
+    files = sorted(os.listdir(navdir))
+    for f in files:
+        p = os.path.join(navdir, f)
+        print("  nav/%s (%d bytes)" % (f, os.path.getsize(p)))
+    if "routes_base.bin" not in files:
+        raise Stub("nav/routes_base.bin missing after stage B")
+    print("  stage C: nav sidecars verified (merge + seam arcs done by kas_me_tools)")
 
 def stage_d_look(spec, root, out):
     """Water/sky/lighting per spec.look — partially mechanical, partially stub."""

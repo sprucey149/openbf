@@ -44,7 +44,7 @@ Output (all local, all gitignored by OpenBF's rules):
 |---|-------|--------------|--------|
 | A | Terrain merge | Resample BF1 + BF2 heightfields into ONE grid in BF2's frame (BF1 rotated/translated per spec), blend texture layers, union cutters, rebuild lowres LOD, bridge the seam band | `[STUB]` — needs the heightfield tooling (see plan file §3) |
 | B | Manifest merge | Combine both `manifest.ron`s: instances, paths, regions transformed + namespaced; BF2 roster/colors as the identity layer; additions from spec applied | **DONE** — `tools/kas_me_tools/` (Rust, reuses `crates/manifest`); verified against the accepted Blender scene (354/354 props within 0.5u) |
-| C | Nav merge | Merge `plnp`/`routes` so bots cross the seam; rename arc blocks | `[STUB]` — format research pending |
+| C | Nav merge | Merge `plnp`/`routes` so bots cross the seam; rename arc blocks | **DONE** — runs inside `kas_me_tools` with stage B: 208 hubs / 273 arcs (3 seam arcs), route tables rebuilt, plnp records rebuilt; verified (tiles exactly, rows exist, graph connected) |
 | D | Water / sky / lighting | BF1 water texture + BF1 sky/lighting (user-accepted look); merged water meshes at the common level (z=−5, seabed −6.35) | partially spec'd |
 | E | Mission generation | Base = BF2 `kas2` Conquest (GCW) values read from the builder's local `bf2_kas2_con.ron`; spec overrides (name, rosters, heroes, CP policy); written locally | scaffolded |
 | F | Registration | Catalog entry + conquest_defaults + test-exemption notes printed as patch text | scaffolded |
