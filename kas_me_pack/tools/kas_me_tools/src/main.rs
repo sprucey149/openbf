@@ -660,6 +660,7 @@ fn merge_nav(
     let n2 = plan2.hubs.len();
     let n1 = plan1.hubs.len();
     let a2 = plan2.arcs.len();
+    let m1 = plan1.arcs.len(); // BF1 arc count (seam arcs sit after BF2+BF1 arcs)
     let new_hubs = n2 + n1;
 
     // BF2 name sets — colliding BF1 names get _b1 (BF2 keeps canonical names;
@@ -728,7 +729,7 @@ fn merge_nav(
         if hubs[n2 + *i1].arcs.len() >= 8 || hubs[*j2].arcs.len() >= 8 {
             continue; // no slot room (merged counts — multiple seams accumulate)
         }
-        let arc_idx = (a2 + n1 + seam_arcs.len()) as u16;
+        let arc_idx = (a2 + m1 + seam_arcs.len()) as u16;
         // slots = position in the MERGED hubs' arcs lists (multiple seams can
         // hit the same hub; plan2/plan1 lengths would collide)
         let slot1 = hubs[n2 + *i1].arcs.len();
@@ -945,14 +946,24 @@ fn verify_nav(m: &Manifest, routes_bin: &[u8], plnp_bin: &Option<Vec<u8>>, seams
             }
         }
     }
-    // hub slots + arc refs
-    for h in &plan.hubs {
+    // hub slots + arc refs — each slot must name an arc that actually touches
+    // this hub (the engine's nav loader assumes this; a stale slot index would
+    // silently mis-route bots, so verify it here rather than shipping it).
+    for (i, h) in plan.hubs.iter().enumerate() {
         if h.arcs.len() > 8 {
             bad.push(format!("hub {} has {} arc slots (>8)", h.name, h.arcs.len()));
         }
         for &v in &h.arcs {
             if v as usize >= plan.arcs.len() {
                 bad.push(format!("hub {} -> arc {} out of range", h.name, v));
+            } else {
+                let arc = &plan.arcs[v as usize];
+                if arc.a as usize != i && arc.b as usize != i {
+                    bad.push(format!(
+                        "hub {} slot arc {} joins {}..{} but does not touch hub {}",
+                        h.name, v, arc.a, arc.b, i
+                    ));
+                }
             }
         }
     }

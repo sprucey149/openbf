@@ -147,34 +147,139 @@ def stage_c_nav(spec, root, out):
         raise Stub("nav/routes_base.bin missing after stage B")
     print("  stage C: nav sidecars verified (merge + seam arcs done by kas_me_tools)")
 
+def _ron_scalar(text, field):
+    """Pull a `field:` value (balanced tuple or simple scalar) out of a manifest."""
+    import re
+    m = re.search(r"\b%s:\s*\(([^)]*)\)" % re.escape(field), text)
+    if m:
+        return "(" + m.group(1).strip() + ")"
+    m = re.search(r"\b%s:\s*([^,\n]+)" % re.escape(field), text)
+    return m.group(1).strip() if m else None
+
 def stage_d_look(spec, root, out):
-    """Water/sky/lighting per spec.look — partially mechanical, partially stub."""
-    raise Stub(
-        "Stage D (water/sky/lighting): BF1 sky+light blocks and water texture "
-        "selection are spec'd; merged water meshes + hill material mapping need "
-        "stage A/B outputs first."
-    )
+    """Confirm the merged map wears BF1's sky + lighting + water (spec.look).
+
+    Stage B carries BF1 as the environment base, so the merged manifest already
+    holds BF1's light/sky blocks; this stage *verifies* that (the user-approved
+    look) rather than assuming it, and fails loudly if a future merge drifts.
+    Water mesh/texture were rebuilt in stage A from BF1's water block.
+    """
+    man = os.path.join(out, "manifest.ron")
+    bf1_man = os.path.join(root, "engine", spec["sources"]["bf1"], "manifest.ron")
+    if not os.path.isfile(man):
+        raise Stub("manifest.ron missing — re-run stage A")
+    if not os.path.isfile(bf1_man):
+        raise Stub("BF1 source manifest missing — cannot verify the look")
+    merged = open(man, encoding="utf-8").read()
+    b1 = open(bf1_man, encoding="utf-8").read()
+
+    # Lighting must match BF1 exactly (the user-approved sun/ambient).
+    light_fields = ("sun_dir", "sun_color", "ambient_sky", "ambient_ground")
+    for f in light_fields:
+        mv, bv = _ron_scalar(merged, f), _ron_scalar(b1, f)
+        if mv is None or bv is None or mv != bv:
+            raise Stub("stage D: lighting %s drifted from BF1 (merged=%r bf1=%r)" % (f, mv, bv))
+        print("  lighting %-14s = BF1 %s" % (f, bv))
+
+    # Sky: BF1's sky_name + the BF1 dome/mountain models (dome carries _b1).
+    sky_name = _ron_scalar(merged, "sky_name")
+    if sky_name != _ron_scalar(b1, "sky_name"):
+        raise Stub("stage D: sky_name %r != BF1 %r" % (sky_name, _ron_scalar(b1, "sky_name")))
+    for geo in ("kas2_sky_dome_b1", "kas2_mountains"):
+        if geo not in merged:
+            raise Stub("stage D: sky model %s missing from merged manifest" % geo)
+    print("  sky: sky_name=%s, dome kas2_sky_dome_b1 + kas2_mountains (BF1)" % sky_name)
+
+    # Water: rebuilt in stage A from BF1's water block (texture kas2_water_b1).
+    if "kas2_water_b1" not in merged:
+        raise Stub("stage D: BF1 water texture kas2_water_b1 not referenced in merged manifest")
+    print("  water: texture kas2_water_b1 (BF1 look, level -5.0)")
+    print("  stage D: BF1 sky + lighting + water confirmed in the merged manifest")
 
 def stage_e_mission(spec, root, out):
-    """[SCAFFOLD] Generate kas_me_con.ron locally from the builder's BF2 mission."""
-    base = os.path.join(root, "engine", "missions", "bf2_kas2_con.ron")
-    if not os.path.isfile(base):
-        print("  note: local bf2_kas2_con.ron not found — run gen_missions.py/pack.py first.")
-        return
-    print("  would generate: engine/missions/%s_con.ron" % spec["map"]["key"])
-    print("  base: local bf2_kas2_con.ron (BF2 GCW conquest values), overrides from spec.identity")
-    raise Stub("Stage E (mission generation): RON text surgery on the local BF2 mission "
-               "(name/label, post roster union, heroes, Wookiees, camera-shot trim to 16, "
-               "provenance exemption for validation tests). Spec is complete; code pending.")
+    """Generate engine/missions/<key>_con.ron from the local BF2 conquest mission.
+
+    The merged map's identity is BF2 (red/blue CPs, BF2 roster + heroes), so the
+    mission is the BF2 GCW conquest script re-pointed at `kas_me`. Values are the
+    BF2 disc's (posts CP1CON/CP3CON/CP4CON/CP5CON, Chewbacca + Boba Fett, Wookiee
+    locals); only the map name, label and provenance change. source_game stays
+    "bf2" to match the merged manifest header (baked_map_missions_parse).
+    """
+    key = spec["map"]["key"]
+    label = spec["map"]["label"]
+    src = os.path.join(root, "engine", "missions", "bf2_kas2_con.ron")
+    dst = os.path.join(root, "engine", "missions", "%s_con.ron" % key)
+    if not os.path.isfile(src):
+        raise Stub("local bf2_kas2_con.ron not found — run OpenBF's pack.py/gen_missions.py first")
+    text = open(src, encoding="utf-8").read()
+
+    # Re-point the mission at the merged map (map field) and record provenance.
+    if 'map: "bf2_kas2"' not in text:
+        raise Stub('stage E: unexpected BF2 mission — map field not "bf2_kas2"')
+    text = text.replace('map: "bf2_kas2"', 'map: "%s"' % key, 1)
+    text = text.replace('source: "PS2 kas2g_con.luac"',
+                        'source: "kas_me recipe: BF2 GCW conquest (bf2_kas2_con.ron) re-pointed at %s"' % key, 1)
+
+    # Replace the "do not hand-edit / PS2 bytecode" header with recipe provenance.
+    header_end = text.index("(\n")
+    header = (
+        "// %s: %s — Conquest (GCW). GENERATED by kas_me_pack/merge_kas_me.py\n"
+        "// (stage E). Base: the local bf2_kas2_con.ron (BF2 GCW conquest values,\n"
+        "// read out of the PS2 mission bytecode); the merged map's identity is BF2,\n"
+        "// so the roster, heroes, posts and Wookiee locals are the BF2 disc's.\n"
+        "// Only map/label/provenance differ. Do not hand-edit — regenerate.\n"
+    ) % (label, key)
+    text = header + text[header_end:]
+
+    with open(dst, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    print("  wrote engine/missions/%s_con.ron (map=%s, source_game=bf2, posts=BF2 CPs)" % (key, key))
+    print("  stage E: mission generated from the BF2 conquest base")
 
 def stage_f_registration(spec, root, out):
-    """[SCAFFOLD] Print registration patch text (catalog + conquest_defaults)."""
-    print("  would print patch text for:")
-    print("    ui/src/shell/catalog.rs   MapEntry key=%s label=%r" % (spec["map"]["key"], spec["map"]["label"]))
-    print("    game/src/conquest_defaults.rs  entry(%r, false, ...)" % spec["map"]["key"])
-    print("    mission.rs validation exemptions (non-PS2 provenance, merged roster rules)")
-    raise Stub("Stage F (registration): emit as a .patch file the builder applies (or the "
-               "merge-pack repo carries as code). Pending stage B/E output shapes.")
+    """Verify the engine registration that makes the merged map selectable.
+
+    kas_me is not a stock map of either game, so it is registered by three small
+    engine edits (carried on the `mega` branch, committed alongside this recipe):
+
+      1. engine/crates/ui/src/shell/catalog.rs — a MapEntry ("Kashyyyk MEGA")
+         pushed *only* when a kas_me bake is present, so stock builds and CI
+         (which never bake kas_me) never show a dead menu row.
+      2. engine/crates/game/tests/suite/all_maps_load.rs — a naming exemption:
+         kas_me's key is a merged name rather than <game>_<lvl>, but its
+         identity is BF2 (manifest source_game), so the disc-inference rule
+         needs the special case.
+      3. engine/missions/<key>_con.ron — the conquest mission (stage E).
+
+    conquest_defaults::TABLE is *not* required: battle.rs falls back to the
+    mission's own tickets when a map has no TABLE row, so the map plays as-is.
+    Adding a tuned row there is optional polish (it would bump the table's
+    count/total unit tests). This stage verifies 1-3 are in place.
+    """
+    key = spec["map"]["key"]
+    label = spec["map"]["label"]
+    cat = os.path.join(root, "engine", "crates", "ui", "src", "shell", "catalog.rs")
+    nav_test = os.path.join(root, "engine", "crates", "game", "tests", "suite", "all_maps_load.rs")
+    mission = os.path.join(root, "engine", "missions", "%s_con.ron" % key)
+
+    problems = []
+    cat_text = open(cat, encoding="utf-8").read() if os.path.isfile(cat) else ""
+    if ('k == "%s"' % key) not in cat_text:
+        problems.append('catalog.rs: no gated MapEntry for "%s"' % key)
+    nav_text = open(nav_test, encoding="utf-8").read() if os.path.isfile(nav_test) else ""
+    if ('"%s" =>' % key) not in nav_text:
+        problems.append("all_maps_load.rs: no naming exemption for %s" % key)
+    if not os.path.isfile(mission):
+        problems.append("engine/missions/%s_con.ron missing (run stage E)" % key)
+
+    if problems:
+        raise Stub("stage F: registration incomplete — " + "; ".join(problems))
+
+    print('  catalog.rs: gated MapEntry "%s" present (listed only when baked)' % label)
+    print("  all_maps_load.rs: %s naming exemption present" % key)
+    print("  engine/missions/%s_con.ron present (stage E)" % key)
+    print("  conquest_defaults: not required (battle.rs falls back to the mission's tickets)")
+    print("  stage F: registration verified")
 
 def verify(root, out, write):
     """SHA-256 every output file; --check compares against the recorded list."""

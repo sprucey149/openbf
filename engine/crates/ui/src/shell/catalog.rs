@@ -584,6 +584,34 @@ pub fn catalog_with_mods_and_eras(
         out.push(entry(Game::Bf1, code.to_owned(), name.clone(), name, modes));
     }
 
+    // The merged "Kashyyyk MEGA" map (kas_me recipe): a local merged bake of
+    // BF1's world carrying BF2's mountain block — not a stock map of either
+    // game. Listed only once the recipe has actually baked it, so stock builds
+    // and CI (no kas_me bake) never show a dead entry. Identity/values are BF2
+    // (see engine/missions/kas_me_con.ron); the sky + lighting are BF1's.
+    if bakes.iter().any(|(k, _)| k == "kas_me") {
+        let mut missions = Vec::new();
+        for pair in missions_fn("kas_me", Mode::Con) {
+            missions.push((Mode::Con, pair));
+        }
+        let mut modes = BTreeMap::new();
+        modes.insert(Era::Gcw, vec![Mode::Con]);
+        out.push(MapEntry {
+            key: "kas_me".to_owned(),
+            game: Game::Bf2,
+            code: "kas_me".to_owned(),
+            label: "Kashyyyk MEGA".to_owned(),
+            name: "Kashyyyk MEGA".to_owned(),
+            source: "Merged BF1 + BF2 Kashyyyk (kas_me recipe)".to_owned(),
+            description: "BF1's Kashyyyk world carrying BF2's mountain block — the merged Kashyyyk MEGA map.".to_owned(),
+            modes,
+            era_overrides: BTreeMap::new(),
+            baked: true,
+            missions,
+            custom_era_missions: Vec::new(),
+        });
+    }
+
     let mut name_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     for m in mod_maps.iter().filter(|m| m.stock_row.is_none()) {
