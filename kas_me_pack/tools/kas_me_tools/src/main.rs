@@ -1396,11 +1396,10 @@ fn main() {
             }
         }
     }
-    // stage A wrote merged terrain_kas2.glb + water.glb; drop stale layer/lowres
-    // placeholders (the manifest points them at None now).
-    for f in ["terrain_layers_kas2.glb", "lowres_kas2.glb"] {
-        let _ = fs::remove_file(out.join(f));
-    }
+    // stage A wrote merged terrain_kas2.glb + water.glb + terrain_layers_kas2.glb.
+    // terrain_layers_kas2.glb is now a proper merged mesh (manifest points at it)
+    // -> keep it. lowres_kas2.glb stays a stale placeholder (manifest None) -> drop.
+    let _ = fs::remove_file(out.join("lowres_kas2.glb"));
     for f in ["effects.ron", "world_anims.ron", "load_order", "foliage.bin"] {
         if b2.join(f).exists() {
             fs::copy(b2.join(f), out.join(f)).ok();

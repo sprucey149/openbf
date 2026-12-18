@@ -321,6 +321,233 @@ pub fn parse_terrain_glb(path: &Path) -> Result<TerrainGlb, String> {
     Ok(TerrainGlb { n, unit, pos, uv, material })
 }
 
+// ---- painted terrain layers (terrain_layers_kas2.glb) ----
+//
+// The base terrain GLB draws LTEX[0] opaque over the whole heightfield; the
+// painted ground variation (grass / rock / cobble patches) lives in a separate
+// mesh, one primitive per layer, alpha-blended over the base in ascending
+// order (bake::terrain_glb::terrain_layers_to_glb contract). Stage A v1 shipped
+// only the base surface, so the merged ground read as flat single-texture green.
+// Each source bake already carries its own terrain_layers_kas2.glb; merging is
+// therefore a transform + material-namespace job: reproject every source vertex
+// through that side's pinned transform (the same one build_merged uses, so layer
+// triangles land exactly on the merged terrain triangles beneath them) and rename
+// each layer material to the namespaced texture that exists in the merged map.
+
+struct LayerPrim {
+    pos: Vec<[f32; 3]>,
+    nor: Vec<[f32; 3]>,
+    uv: Vec<[f32; 2]>,
+    col: Vec<[u8; 4]>,
+    idx: Vec<u32>,
+    material: String,
+}
+
+/// Read accessor `idx` as a tight (stride-free) byte range + element count.
+fn layer_acc<'a>(
+    accessors: &[serde_json_glb::Value],
+    buffer_views: &[serde_json_glb::Value],
+    bin: &'a [u8],
+    idx: usize,
+) -> Result<(&'a [u8], usize), String> {
+    let acc = &accessors[idx];
+    let count = acc.get("count").and_then(|v| v.as_u64()).ok_or("acc count")? as usize;
+    let bv_i = acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("acc bufferView")? as usize;
+    let bv = &buffer_views[bv_i];
+    let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let byte_len = bv.get("byteLength").and_then(|v| v.as_u64()).ok_or("byteLength")? as usize;
+    Ok((&bin[off..off + byte_len], count))
+}
+
+fn layer_f32(b: &[u8], i: usize) -> f32 {
+    f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// Parse every primitive of a terrain_layers GLB. Each primitive is one painted
+/// layer with POSITION + NORMAL + TEXCOORD_0 + COLOR_0 (u8 normalized VEC4) and
+/// u32 indices — the layout bake::terrain_glb emits.
+fn parse_layer_prims(path: &Path) -> Result<Vec<LayerPrim>, String> {
+    let (js, bin) = read_glb_chunks(path)?;
+    let meshes = js.get("meshes").and_then(|v| v.arr()).ok_or("no meshes")?;
+    let accessors = js.get("accessors").and_then(|v| v.arr()).ok_or("no accessors")?;
+    let buffer_views = js.get("bufferViews").and_then(|v| v.arr()).ok_or("no bufferViews")?;
+    let materials = js.get("materials").and_then(|v| v.arr()).cloned().unwrap_or_default();
+
+    let mut out = Vec::new();
+    for mesh in meshes {
+        let prims = mesh.get("primitives").and_then(|v| v.arr()).ok_or("no primitives")?;
+        for p in prims {
+            let attrs = p.get("attributes").ok_or("no attributes")?;
+            let pos_i = attrs.get("POSITION").and_then(|v| v.as_u64()).ok_or("no POSITION")? as usize;
+            let (pb, n) = layer_acc(accessors, buffer_views, &bin, pos_i)?;
+            if pb.len() < n * 12 {
+                return Err(format!("{}: POSITION short", path.display()));
+            }
+            let mut pos = Vec::with_capacity(n);
+            for i in 0..n {
+                pos.push([layer_f32(pb, i * 12), layer_f32(pb, i * 12 + 4), layer_f32(pb, i * 12 + 8)]);
+            }
+            let mut nor = vec![[0.0f32; 3]; n];
+            if let Some(ni) = attrs.get("NORMAL").and_then(|v| v.as_u64()) {
+                let (nb, nc) = layer_acc(accessors, buffer_views, &bin, ni as usize)?;
+                for i in 0..nc.min(n) {
+                    nor[i] = [layer_f32(nb, i * 12), layer_f32(nb, i * 12 + 4), layer_f32(nb, i * 12 + 8)];
+                }
+            }
+            let mut uv = vec![[0.0f32; 2]; n];
+            if let Some(ui) = attrs.get("TEXCOORD_0").and_then(|v| v.as_u64()) {
+                let (ub, uc) = layer_acc(accessors, buffer_views, &bin, ui as usize)?;
+                for i in 0..uc.min(n) {
+                    uv[i] = [layer_f32(ub, i * 8), layer_f32(ub, i * 8 + 4)];
+                }
+            }
+            let mut col = vec![[255u8; 4]; n];
+            if let Some(ci) = attrs.get("COLOR_0").and_then(|v| v.as_u64()) {
+                let (cb, cc) = layer_acc(accessors, buffer_views, &bin, ci as usize)?;
+                for i in 0..cc.min(n) {
+                    col[i] = [cb[i * 4], cb[i * 4 + 1], cb[i * 4 + 2], cb[i * 4 + 3]];
+                }
+            }
+            let mut idx = Vec::new();
+            if let Some(ii) = p.get("indices").and_then(|v| v.as_u64()) {
+                let (ib, ic) = layer_acc(accessors, buffer_views, &bin, ii as usize)?;
+                for i in 0..ic {
+                    idx.push(u32::from_le_bytes([ib[i * 4], ib[i * 4 + 1], ib[i * 4 + 2], ib[i * 4 + 3]]));
+                }
+            }
+            let mat_i = p.get("material").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+            let material = materials
+                .get(mat_i)
+                .and_then(|m| m.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("layer")
+                .to_string();
+            out.push(LayerPrim { pos, nor, uv, col, idx, material });
+        }
+    }
+    Ok(out)
+}
+
+/// Write a multi-primitive layer GLB (one primitive + one material per layer).
+/// Returns the triangle count. POSITION accessors carry min/max like the base
+/// terrain writer so strict glTF loaders are satisfied.
+fn write_layers_glb(path: &Path, prims: &[LayerPrim]) -> Result<usize, String> {
+    let mut gb = GlbBuilder::new();
+    let mut accs: Vec<String> = Vec::new();
+    let mut prim_parts: Vec<String> = Vec::new();
+    let mut mat_parts: Vec<String> = Vec::new();
+    let mut total_tris = 0usize;
+
+    for (li, p) in prims.iter().enumerate() {
+        let n = p.pos.len();
+        let pos_flat: Vec<f32> = p.pos.iter().flat_map(|v| v.iter().copied()).collect();
+        let nor_flat: Vec<f32> = p.nor.iter().flat_map(|v| v.iter().copied()).collect();
+        let uv_flat: Vec<f32> = p.uv.iter().flat_map(|v| v.iter().copied()).collect();
+        let col_flat: Vec<u8> = p.col.iter().flat_map(|v| v.iter().copied()).collect();
+
+        let mut pmin = [f32::MAX; 3];
+        let mut pmax = [f32::MIN; 3];
+        for v in &p.pos {
+            for c in 0..3 {
+                pmin[c] = pmin[c].min(v[c]);
+                pmax[c] = pmax[c].max(v[c]);
+            }
+        }
+
+        let a_pos = gb.add_f32(34962, &pos_flat);
+        let a_nor = gb.add_f32(34962, &nor_flat);
+        let a_uv = gb.add_f32(34962, &uv_flat);
+        let a_col = gb.add_u8(34962, &col_flat);
+        let a_idx = gb.add_u32(34963, &p.idx);
+        let base = accs.len();
+        accs.push(format!(
+            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}}",
+            a_pos, n, pmin[0], pmin[1], pmin[2], pmax[0], pmax[1], pmax[2]));
+        accs.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\"}}", a_nor, n));
+        accs.push(format!("{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC2\"}}", a_uv, n));
+        accs.push(format!("{{\"bufferView\":{},\"componentType\":5121,\"count\":{},\"type\":\"VEC4\",\"normalized\":true}}", a_col, n));
+        accs.push(format!("{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}", a_idx, p.idx.len()));
+
+        prim_parts.push(format!(
+            "{{\"attributes\":{{\"POSITION\":{},\"NORMAL\":{},\"TEXCOORD_0\":{},\"COLOR_0\":{}}},\"indices\":{},\"material\":{},\"mode\":4}}",
+            base, base + 1, base + 2, base + 3, a_idx, li));
+        mat_parts.push(format!("{{\"name\":\"{}\"}}", p.material));
+        total_tris += p.idx.len() / 3;
+    }
+
+    let views_json: Vec<String> = gb
+        .views
+        .iter()
+        .map(|(o, l, t)| format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":{}}}", o, l, t))
+        .collect();
+    let doc = format!(
+        concat!(
+            "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"kas_me_tools stage A\"}},",
+            "\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0,\"name\":\"kas2_layers\"}}],",
+            "\"meshes\":[{{\"name\":\"kas2_layers\",\"primitives\":[{}]}}],",
+            "\"materials\":[{}],",
+            "\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}"),
+        prim_parts.join(","),
+        mat_parts.join(","),
+        accs.join(","),
+        views_json.join(","),
+        gb.bin.len());
+    gb.write_glb_file(path, &doc)?;
+    Ok(total_tris)
+}
+
+/// Merge both sources' painted layers into one mesh in merged world space.
+/// BF1 vertices go through bf1_xform (A·v + d); BF2 through the pure stored
+/// translation +(883, -6, 0). Materials are renamed to the merged-map texture
+/// namespace. Returns (layer count, triangle count); Err only on I/O/parse fault.
+fn merge_terrain_layers(b1: &Path, b2: &Path, out: &Path) -> Result<(usize, usize), String> {
+    let p1 = b1.join("terrain_layers_kas2.glb");
+    let p2 = b2.join("terrain_layers_kas2.glb");
+    if !p1.exists() || !p2.exists() {
+        return Err(format!("missing source layer glb (bf1 {} bf2 {})", p1.display(), p2.display()));
+    }
+    let mut l1 = parse_layer_prims(&p1)?;
+    let mut l2 = parse_layer_prims(&p2)?;
+
+    // BF1: stored-space rotation + translation (same transform build_merged uses).
+    let (a, d, _mt) = bf1_xform();
+    for p in l1.iter_mut() {
+        for v in p.pos.iter_mut() {
+            let t = mat3_vec(&a, *v);
+            *v = [t[0] + d[0], t[1] + d[1], t[2] + d[2]];
+        }
+        for nv in p.nor.iter_mut() {
+            let t = mat3_vec(&a, *nv);
+            let len = (t[0] * t[0] + t[1] * t[1] + t[2] * t[2]).sqrt();
+            if len > 1e-6 {
+                *nv = [t[0] / len, t[1] / len, t[2] / len];
+            }
+        }
+        // kas2_cobbles_02 is shared byte-identical across both maps -> stays unsuffixed;
+        // main_2 / main_3 collided -> BF1 side takes the _b1 namespace.
+        p.material = match p.material.as_str() {
+            "kas2_main_2" => "kas2_main_2_b1".to_string(),
+            "kas2_main_3" => "kas2_main_3_b1".to_string(),
+            other => other.to_string(),
+        };
+    }
+    // BF2: pure translation, no rotation.
+    for p in l2.iter_mut() {
+        for v in p.pos.iter_mut() {
+            *v = [v[0] + BF2_OFF[0], v[1] + BF2_OFF[2], v[2]];
+        }
+        p.material = match p.material.as_str() {
+            "kas2_main_2" => "kas2_main_2_b2".to_string(),
+            "kas2_main_3" => "kas2_main_3_b2".to_string(),
+            other => other.to_string(),
+        };
+    }
+
+    l1.extend(l2); // BF1 layers first, BF2 composited over them at the seam band
+    let tris = write_layers_glb(out, &l1)?;
+    Ok((l1.len(), tris))
+}
+
 // ---- BF1 / BF2 world samplers ----
 
 /// BF1 stored-space rotation A = M^T * Rz(-45) * M and translation d = M^T * t.
@@ -526,6 +753,33 @@ impl GlbBuilder {
             self.accs, views_json.join(","), self.bin.len());
         // pad JSON to 4
         let mut json_bytes = doc.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let mut bin = self.bin.clone();
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out: Vec<u8> = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+        fs::write(path, &out).map_err(|e| format!("write {}: {}", path.display(), e))?;
+        Ok(())
+    }
+
+    /// Write a GLB from an already-built JSON document + the accumulated bin.
+    /// Shared by `finish` (single-prim terrain/water) and `write_layers_glb`
+    /// (multi-prim painted layers).
+    fn write_glb_file(&self, path: &Path, json_doc: &str) -> Result<(), String> {
+        let mut json_bytes = json_doc.as_bytes().to_vec();
         while json_bytes.len() % 4 != 0 {
             json_bytes.push(b' ');
         }
@@ -876,7 +1130,15 @@ pub fn merge_terrain(
     // manifest: terrain pointers + water block
     m.terrain_name = Some("kas2".to_string());
     m.terrain_glb = Some("terrain_kas2.glb".to_string());
-    m.terrain_layers_glb = None; // stage A v1: base surface only
+    // Painted ground layers: merge both maps' layer meshes into merged world
+    // space (stage A v1 left this None -> ground rendered as flat base texture).
+    match merge_terrain_layers(b1, b2, &out.join("terrain_layers_kas2.glb")) {
+        Ok(_) => m.terrain_layers_glb = Some("terrain_layers_kas2.glb".to_string()),
+        Err(e) => {
+            eprintln!("kas_me stage A: terrain layers skipped ({e})");
+            m.terrain_layers_glb = None;
+        }
+    }
     m.lowres_glb = None;         // far LOD sheet gated off by default anyway
     m.terrain_detail = None;
     m.terrain_query_size = None; // sim heightfield = whole grid
