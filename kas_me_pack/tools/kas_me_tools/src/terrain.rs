@@ -499,8 +499,15 @@ fn write_layers_glb(path: &Path, prims: &[LayerPrim]) -> Result<usize, String> {
 /// Merge both sources' painted layers into one mesh in merged world space.
 /// BF1 vertices go through bf1_xform (A·v + d); BF2 through the pure stored
 /// translation +(883, -6, 0). Materials are renamed to the merged-map texture
-/// namespace. Returns (layer count, triangle count); Err only on I/O/parse fault.
-fn merge_terrain_layers(b1: &Path, b2: &Path, out: &Path) -> Result<(usize, usize), String> {
+/// namespace. `grid` is the authoritative merged heightfield the layers are
+/// conformed onto (see the reprojection note below). Returns (layer count,
+/// triangle count); Err only on I/O/parse fault.
+fn merge_terrain_layers(
+    b1: &Path,
+    b2: &Path,
+    out: &Path,
+    grid: &MergedGrid,
+) -> Result<(usize, usize), String> {
     let p1 = b1.join("terrain_layers_kas2.glb");
     let p2 = b2.join("terrain_layers_kas2.glb");
     if !p1.exists() || !p2.exists() {
@@ -544,6 +551,25 @@ fn merge_terrain_layers(b1: &Path, b2: &Path, out: &Path) -> Result<(usize, usiz
     }
 
     l1.extend(l2); // BF1 layers first, BF2 composited over them at the seam band
+
+    // Conform every painted-layer vertex onto the authoritative terrain grid so
+    // the decals sit ON the ground. The baked layer heights follow each source
+    // map's own terrain; once the merged heightfield is scene-derived those
+    // heights no longer line up, and layer triangles that end up below the
+    // surface are occluded by the heightfield — the bare base texture (the dark
+    // kas2_main_1 grass) then shows through as "green patches". Bilinear grid
+    // sample + a small lift keeps the decal above the surface: BF1 layers
+    // already render correctly sitting +0.26..+0.39 over this same terrain, so
+    // 0.35 is inside the proven sit range and neither z-fights nor floats.
+    // Layer positions are glTF (x, y=height, z=-blender_y); MergedGrid::sample
+    // wants blender (x, y), hence the negated z.
+    const LAYER_LIFT: f32 = 0.35;
+    for p in l1.iter_mut() {
+        for v in p.pos.iter_mut() {
+            v[1] = grid.sample(v[0], -v[2]) + LAYER_LIFT;
+        }
+    }
+
     let tris = write_layers_glb(out, &l1)?;
     Ok((l1.len(), tris))
 }
@@ -1206,7 +1232,7 @@ pub fn merge_terrain(
     m.terrain_glb = Some("terrain_kas2.glb".to_string());
     // Painted ground layers: merge both maps' layer meshes into merged world
     // space (stage A v1 left this None -> ground rendered as flat base texture).
-    match merge_terrain_layers(b1, b2, &out.join("terrain_layers_kas2.glb")) {
+    match merge_terrain_layers(b1, b2, &out.join("terrain_layers_kas2.glb"), &grid) {
         Ok(_) => m.terrain_layers_glb = Some("terrain_layers_kas2.glb".to_string()),
         Err(e) => {
             eprintln!("kas_me stage A: terrain layers skipped ({e})");
