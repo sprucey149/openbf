@@ -1321,7 +1321,12 @@ fn main() {
         fs::write(out.join("nav").join("plnp_base.bin"), pb).expect("write plnp_base.bin");
     }
     // ---- stage A: merged terrain + water (replaces BF1 placeholders) ----
-    let tstats = terrain::merge_terrain(&b1, &b2, &out, &mut m, water_src.as_ref())
+    // Scene-derived ground wins when the builder dumped scene_terrain.json
+    // next to the scene (ray-cast of the accepted Blender terrain meshes).
+    let st_path = scene_path
+        .as_deref()
+        .map(|sp| sp.parent().unwrap_or(Path::new("")).join("scene_terrain.json"));
+    let tstats = terrain::merge_terrain(&b1, &b2, &out, &mut m, water_src.as_ref(), st_path.as_deref())
         .expect("stage A terrain merge");
     println!(
         "terrain: {} tris | water {} cells/{} tris | sides bf1={} bf2={} fill={} | h[{:.1},{:.1}]",

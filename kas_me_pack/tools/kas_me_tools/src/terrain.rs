@@ -700,6 +700,58 @@ pub fn build_merged(b1: &TerrainGlb, b2: &TerrainGlb) -> MergedGrid {
     MergedGrid { h, side }
 }
 
+/// Scene-derived terrain grid (scene_terrain.json), exported by ray-casting the
+/// accepted Blender scene's two terrain meshes (kas2 + kas2.001, world space,
+/// evaluated meshes) onto the merged grid: cells = [[i, j, h, side], ...] with
+/// side 0=BF1 1=BF2 (the visible-surface winner per cell), everything else
+/// seabed. When present this is the AUTHORITATIVE ground: the bake merge's
+/// max(BF1, BF2) envelope cannot reproduce hand edits to either source terrain
+/// (e.g. the scene's BF1 mesh is cut away east of the seam, while the full
+/// baked BF1 still carries a ~16 shelf there that buried the platforms).
+pub fn load_scene_terrain(path: &Path) -> Result<MergedGrid, String> {
+    let txt = fs::read_to_string(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    let v: serde_json::Value = serde_json::from_str(&txt).map_err(|e| e.to_string())?;
+    let g = v.get("grid").ok_or("scene_terrain: no grid block")?;
+    let num = |k: &str| g.get(k).and_then(|x| x.as_f64()).ok_or_else(|| format!("grid.{k} missing"));
+    let (x0, y0, unit, n) = (num("x0")?, num("y0")?, num("unit")?, num("n")?);
+    if (x0 - GRID_X0 as f64).abs() > 0.01
+        || (y0 - GRID_Y0 as f64).abs() > 0.01
+        || (unit - GRID_UNIT as f64).abs() > 0.01
+        || (n - GRID_N as f64).abs() > 0.01
+    {
+        return Err(format!(
+            "grid mismatch ({} {} {} {}), expected {} {} {} {}",
+            x0, y0, unit, n, GRID_X0, GRID_Y0, GRID_UNIT, GRID_N
+        ));
+    }
+    let cells = v
+        .get("cells")
+        .and_then(|c| c.as_array())
+        .ok_or("scene_terrain: no cells array")?;
+    let mut h = vec![SEABED; GRID_N * GRID_N];
+    let mut side = vec![SIDE_FILL; GRID_N * GRID_N];
+    for c in cells {
+        let a = c.as_array().ok_or("cell not an array")?;
+        if a.len() < 4 {
+            return Err("cell needs [i, j, h, side]".to_string());
+        }
+        let ci = a[0].as_u64().ok_or("cell.i")? as usize;
+        let cj = a[1].as_u64().ok_or("cell.j")? as usize;
+        if ci >= GRID_N || cj >= GRID_N {
+            return Err(format!("cell out of range i={ci} j={cj}"));
+        }
+        let ch = a[2].as_f64().ok_or("cell.h")? as f32;
+        let cs = a[3].as_u64().ok_or("cell.side")? as u8;
+        h[cj * GRID_N + ci] = ch;
+        side[cj * GRID_N + ci] = match cs {
+            0 => SIDE_BF1,
+            1 => SIDE_BF2,
+            _ => SIDE_FILL,
+        };
+    }
+    Ok(MergedGrid { h, side })
+}
+
 // ---- GLB writing ----
 
 struct GlbBuilder {
@@ -1082,6 +1134,7 @@ pub fn merge_terrain(
     out: &Path,
     m: &mut Manifest,
     water_src: Option<&ManifestWater>,
+    scene_terrain: Option<&Path>,
 ) -> Result<TerrainStats, String> {
     let t1 = parse_terrain_glb(&b1.join("terrain_kas2.glb"))?;
     let t2 = parse_terrain_glb(&b2.join("terrain_kas2.glb"))?;
@@ -1092,7 +1145,23 @@ pub fn merge_terrain(
         return Err(format!("unexpected grid sizes bf1 {} bf2 {}", t1.n, t2.n));
     }
 
-    let grid = build_merged(&t1, &t2);
+    // Scene-derived grid (accepted Blender scene) is the authoritative ground
+    // when present; the bake merge max(BF1,BF2) is the fallback for builders
+    // who have not dumped a scene terrain export.
+    let grid = if let Some(p) = scene_terrain {
+        match load_scene_terrain(p) {
+            Ok(g) => {
+                println!("terrain: scene-derived grid from {} (authoritative)", p.display());
+                g
+            }
+            Err(e) => {
+                eprintln!("terrain: scene grid unusable ({e}) — falling back to bake merge");
+                build_merged(&t1, &t2)
+            }
+        }
+    } else {
+        build_merged(&t1, &t2)
+    };
 
     // base material = BF2's kas2_main_1 (stage B renamed the collision to _b2)
     let base_mat = "kas2_main_1_b2".to_string();
