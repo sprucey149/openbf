@@ -56,7 +56,7 @@ def check_inputs(spec, root):
     # terrain + nav sidecars that stages A/C consume (plnp is BF2-only:
     # BF1's plan graph lives inline in the manifest as hubs/connections)
     for side in ("bf1", "bf2"):
-        d = os.path.join(root, "engine", "assets_baked", spec["sources"][side])
+        d = os.path.join(root, "engine", spec["sources"][side])
         import glob
         for rel, required in (("terrain_*.glb", True), ("nav/routes_base.bin", True),
                               ("water.glb", True), ("nav/plnp_base.bin", False)):
@@ -78,13 +78,43 @@ def stage_a_terrain(spec, root, out):
     )
 
 def stage_b_manifest(spec, root, out):
-    """[STUB] Merge instances/paths/regions via the Rust helper."""
-    raise Stub(
-        "Stage B (manifest merge): tools/kas_me_tools (Rust, reuses crates/manifest) "
-        "must transform+namespace BF1 entities/paths/regions into BF2's frame, apply "
-        "spec.namespace_rules, then apply spec.additions (the hand edits). Not yet "
-        "implemented."
-    )
+    """Merge instances/paths/regions via the Rust helper (tools/kas_me_tools)."""
+    import subprocess
+    tool_dir = os.path.join(HERE, "tools", "kas_me_tools")
+    rel = os.path.join("target", "release")
+    exe = None
+    for n in ("kas_me_tools.exe", "kas_me_tools"):
+        cand = os.path.join(tool_dir, rel, n)
+        if os.path.isfile(cand):
+            exe = cand
+            break
+    if exe is None:
+        print("  kas_me_tools not built — running cargo build --release (first time takes a few minutes)...")
+        r = subprocess.run(["cargo", "build", "--release"], cwd=tool_dir)
+        if r.returncode != 0:
+            raise Stub("kas_me_tools failed to build — see cargo output above.")
+        for n in ("kas_me_tools.exe", "kas_me_tools"):
+            cand = os.path.join(tool_dir, rel, n)
+            if os.path.isfile(cand):
+                exe = cand
+                break
+    if exe is None:
+        raise Stub("kas_me_tools built but executable not found — check target/release/.")
+    baked = os.path.join(root, "engine", "assets_baked")
+    cmd = [exe, "manifest", "--baked", baked, "--out", out,
+           "--spec", os.path.join(HERE, "spec.json")]
+    # scene verification is optional: only machines that dumped the accepted
+    # Blender scene (dump_scene.py) can pass it
+    import glob
+    cands = ([os.environ["OPENBF_SCENE"]] if os.environ.get("OPENBF_SCENE") else []) + \
+            glob.glob(os.path.join(root, "..", "blender", "kashyyyk", "scene_new.json"))
+    for cand in cands:
+        if os.path.isfile(cand):
+            cmd += ["--scene", cand]
+            break
+    r = subprocess.run(cmd)
+    if r.returncode != 0:
+        raise Stub("kas_me_tools exited with %d — see output above." % r.returncode)
 
 def stage_c_nav(spec, root, out):
     """[STUB] Merge nav graphs so bots can cross the seam."""
@@ -168,6 +198,7 @@ def main():
     ap.add_argument("--plan", action="store_true", help="validate inputs, print plan, change nothing")
     ap.add_argument("--build", action="store_true", help="run the pipeline (stops at first stub)")
     ap.add_argument("--check", action="store_true", help="verify outputs against recorded checksums")
+    ap.add_argument("--only", help="comma-separated stage tags to run (e.g. 'B' or 'A,B'); default: all")
     a = ap.parse_args()
 
     spec = load_spec()
@@ -186,7 +217,15 @@ def main():
             print("inputs missing — fix the above, then re-run.")
             return 2
         os.makedirs(out, exist_ok=True)
-        for tag, name, fn in STAGES:
+        stages = STAGES
+        if a.only:
+            want = {t.strip().upper() for t in a.only.split(",")}
+            stages = [s for s in STAGES if s[0] in want]
+            missing = want - {s[0] for s in stages}
+            if missing:
+                print("unknown stage tag(s): %s" % ", ".join(sorted(missing)))
+                return 2
+        for tag, name, fn in stages:
             print("stage %s: %s ..." % (tag, name))
             try:
                 fn(spec, root, out)

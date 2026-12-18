@@ -1,1680 +1,1702 @@
 {
-  "pack": "kas_me",
-  "map": {
-    "key": "kas_me",
-    "label": "Kashyyyk MEGA",
-    "description": "Both original Kashyyyk maps merged into one playable world.",
-    "modes_first": [
-      "con"
+ "pack": "kas_me",
+ "map": {
+  "key": "kas_me",
+  "label": "Kashyyyk MEGA",
+  "description": "Both original Kashyyyk maps merged into one playable world.",
+  "modes_first": [
+   "con"
+  ],
+  "modes_later": [
+   "ctf"
+  ],
+  "era": "gcw"
+ },
+ "sources": {
+  "bf1": "assets_baked/bf1_kas2",
+  "bf2": "assets_baked/bf2_kas2"
+ },
+ "frame": {
+  "note": "Final world = BF2's original coordinate frame. BF2 data unchanged except z-6; BF1 data transformed into BF2's frame. Algorithm identical to the accepted Blender merge (kashyyyk/merge_v2.py), RECOMPUTED from each builder's own bakes so results match across copies.",
+  "bf1_rotation_deg_z": -45.0,
+  "bf1_rotation_pivot": "centroid of BF1 non-terrain/non-water instances (recomputed; reference value from accepted build: (108.9, -9.4, 0))",
+  "gap": 70.0,
+  "bf1_translation": "dx = (min_x_bf2 - gap) - max_x_bf1_rotated; dy = cy_bf2 - cy_bf1 (recomputed; reference values: dx=512, dy=25)",
+  "bf2_translation": [
+   0.0,
+   0.0,
+   -6.0
+  ],
+  "reference_values": {
+   "seam_x": 803.0,
+   "bf2_west_edge_x": 657.0,
+   "water_z": -5.0,
+   "seabed_z": -6.35,
+   "bf1_terrain_x_after": [
+    19.0,
+    803.0
+   ],
+   "bf2_terrain_x": [
+    657.0,
+    1387.0
+   ],
+   "overlap_band_x": [
+    657.0,
+    803.0
+   ]
+  },
+  "pinned_transform": {
+   "note": "FITTED to the accepted Blender scene (scene_new.json, 2026-12-18) and pinned; deterministic from source data. Replaces the recomputed-dx/dy scheme (its inputs included scene-only terrain object origins).",
+   "bf1": {
+    "rotation_deg_z": -45.0,
+    "translation_blender_xy": [
+     551.0008,
+     99.1205
     ],
-    "modes_later": [
-      "ctf"
+    "fit_pairs": 128,
+    "fit_residual_med": 0.0091,
+    "fit_residual_max": 0.4195
+   },
+   "bf2": {
+    "translation_blender": [
+     883.0,
+     0.0,
+     -6.0
     ],
-    "era": "gcw"
-  },
-  "sources": {
-    "bf1": "assets_baked/bf1_kas2",
-    "bf2": "assets_baked/bf2_kas2"
-  },
-  "frame": {
-    "note": "Final world = BF2's original coordinate frame. BF2 data unchanged except z-6; BF1 data transformed into BF2's frame. Algorithm identical to the accepted Blender merge (kashyyyk/merge_v2.py), RECOMPUTED from each builder's own bakes so results match across copies.",
-    "bf1_rotation_deg_z": -45.0,
-    "bf1_rotation_pivot": "centroid of BF1 non-terrain/non-water instances (recomputed; reference value from accepted build: (108.9, -9.4, 0))",
-    "gap": 70.0,
-    "bf1_translation": "dx = (min_x_bf2 - gap) - max_x_bf1_rotated; dy = cy_bf2 - cy_bf1 (recomputed; reference values: dx=512, dy=25)",
-    "bf2_translation": [
-      0.0,
-      0.0,
-      -6.0
-    ],
-    "reference_values": {
-      "seam_x": 803.0,
-      "bf2_west_edge_x": 657.0,
-      "water_z": -5.0,
-      "seabed_z": -6.35,
-      "bf1_terrain_x_after": [
-        19.0,
-        803.0
-      ],
-      "bf2_terrain_x": [
-        657.0,
-        1387.0
-      ],
-      "overlap_band_x": [
-        657.0,
-        803.0
-      ]
-    }
-  },
-  "identity": {
-    "note": "User decision 2026-12-17: CPs and characters are BF2, not BF1.",
-    "base_mission": "bf2_kas2 Conquest (GCW) — read from the builder's locally generated bf2_kas2_con.ron, never shipped",
-    "teams": "BF2 values: faction all vs imp, 22v22 units, 150 tickets each, BF2 class rosters (jungle variants included)",
-    "heroes": [
-      "all_hero_chewbacca",
-      "imp_hero_bobafett"
-    ],
-    "local_team": "BF2 Wookiee team (5 units) with BF2 relations (friendly to team 1, hostile to team 2); BF1's 7-unit Wookiee team NOT added (would need inverted relations — user said keep same as before / BF2 identity)",
-    "cp_colors": "BF2 scheme: red/blue (NOT BF1 green/red)",
-    "cp_policy": "CPs from BOTH landmasses stay capturable so neither side is spawn-dead; BF2-style colors/roster applied to all. (User veto point offered; default stands.)",
-    "fly_heights": "BF2 values (AI band 70; player default)",
-    "music_sound": "kas / kas2gcw (identical on both maps — free)",
-    "surplus": "ALL world entities from both maps kept: BF1 11 + BF2 30 vehicle spawns, BF1 16 gunturrets + BF2 towers, all recharge items, all ambient emitters. BF1 CP buildings kept as capturable posts styled per BF2 palette (see cp_policy)."
-  },
-  "boundaries": {
-    "policy": "union of all 3 original shapes (BF1 Boundary1; BF2 boundary1 + boundary2) + seam patch over the overlap band; new shape(s) to be authored once map edits settle",
-    "shapes_from_sources": true,
-    "seam_patch": null,
-    "invariant": "every post and every post-spawn-path node must lie inside the boundary union (verified invariant on all 30 boundary maps, re-boundary.md D2)"
-  },
-  "look": {
-    "sky": "BF1 (kas2_sky + manifest sun values) — user-accepted in Blender scene",
-    "lighting": "BF1",
-    "water_texture": "BF1 kas2_water.png, world-space planar projection (user-accepted)",
-    "hill_material": "BF1 grass (kas2_main_1) on the hill faces — mirrors the accepted Blender change",
-    "terrain_layers": "blend of both maps' layer textures in the merged grid; seam band blended"
-  },
-  "nav": {
-    "bf1": "plan graph INLINE in manifest (hubs+connections) + nav/routes_base.bin; plnp: None",
-    "bf2": "inline data + nav/routes_base.bin + nav/plnp_base.bin (groups)",
-    "merge": "transform BF1 graph into BF2 frame, union, reconnect across seam, rename blocked arcs (seawall1/woodl/woodc/woodr get _b2 suffix per namespace_rules)"
-  },
-  "namespace_rules": {
-    "note": "BF1 and BF2 share class/instance/path/region names with possibly different meshes. Collisions get suffixes.",
-    "class_suffixes": {
-      "bf1": "_b1",
-      "bf2": "_b2"
-    },
-    "instance_rename": "unique across merge",
-    "path_rename": "boundary1 exists on BOTH maps -> BF1's becomes boundary1_b1, BF2's stay boundary1/boundary2",
-    "arc_rename": "blocked arcs renamed with map suffix; mission arc_blocks updated to match",
-    "dedupe": "byte-identical class bakes deduped; differing same-name classes kept as separate suffixed classes"
-  },
-  "additions": {
-    "note": "USER HAND EDITS — recorded 2026-12-18 from scene diff (kashyyyk_merged_v4_pre_grass_backup.blend vs kashyyyk_merged_v4.blend). 39 objects added (seam-area props: bridges, ramps, bunkers, huts, stairs, rocks, bamboo, tree, barriers, tech pillar; some BF2-side), 8 objects nudged ~1 unit, 0 removed. Materials on new objects are duplicates of existing game materials. Recipe applies these after the base merge.",
-    "instances": [
-      {
-        "blender_name": "kas1_prop_bamboo2.023",
-        "class": "kas1_prop_bamboo2",
-        "matrix_world": [
-          -0.7071,
-          -0.7071,
-          0.0,
-          862.7192,
-          0.7071,
-          -0.7071,
-          0.0,
-          89.5025,
-          0.0,
-          0.0,
-          1.0,
-          0.639,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 356,
-        "materials": [
-          [
-            "kas2_prop_bamboo.002",
-            "//tex_bf1\\kas2_prop_bamboo.png"
-          ],
-          [
-            "kas2_prop_bamboo.003",
-            "//tex_bf1\\kas2_prop_bamboo.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_bamboo2.024",
-        "class": "kas1_prop_bamboo2",
-        "matrix_world": [
-          0.9984,
-          -0.0573,
-          0.0,
-          869.1203,
-          0.0573,
-          0.9984,
-          -0.0,
-          109.227,
-          -0.0,
-          0.0,
-          1.0,
-          4.7029,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 356,
-        "materials": [
-          [
-            "kas2_prop_bamboo.004",
-            "//tex_bf1\\kas2_prop_bamboo.png"
-          ],
-          [
-            "kas2_prop_bamboo.005",
-            "//tex_bf1\\kas2_prop_bamboo.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_stairs.006",
-        "class": "kas1_prop_stairs",
-        "matrix_world": [
-          -0.7631,
-          0.6463,
-          -0.0,
-          847.4943,
-          -0.6463,
-          -0.7631,
-          0.0,
-          36.8221,
-          -0.0,
-          0.0,
-          1.0,
-          18.7129,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 52,
-        "materials": [
-          [
-            "kas2_metals.017",
-            "//tex_bf2\\kas2_metals.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_stairs.013",
-        "class": "kas1_prop_stairs",
-        "matrix_world": [
-          -0.7631,
-          0.6463,
-          -0.0,
-          846.2484,
-          -0.6463,
-          -0.7631,
-          0.0,
-          35.8296,
-          -0.0,
-          0.0,
-          1.0,
-          17.8304,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 52,
-        "materials": [
-          [
-            "kas2_metals.018",
-            "//tex_bf2\\kas2_metals.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_stairs.014",
-        "class": "kas1_prop_stairs",
-        "matrix_world": [
-          -0.7631,
-          0.6463,
-          -0.0,
-          845.0028,
-          -0.6463,
-          -0.7631,
-          0.0,
-          34.7365,
-          -0.0,
-          0.0,
-          1.0,
-          16.9167,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 52,
-        "materials": [
-          [
-            "kas2_metals.019",
-            "//tex_bf2\\kas2_metals.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_stairs.015",
-        "class": "kas1_prop_stairs",
-        "matrix_world": [
-          -0.7127,
-          -0.7015,
-          0.0,
-          753.8107,
-          0.7015,
-          -0.7127,
-          0.0,
-          139.7876,
-          -0.0,
-          0.0,
-          1.0,
-          16.3096,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 52,
-        "materials": [
-          [
-            "kas2_metals.024",
-            "//tex_bf2\\kas2_metals.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_stairs.016",
-        "class": "kas1_prop_stairs",
-        "matrix_world": [
-          -0.9998,
-          -0.0184,
-          -0.0,
-          750.1392,
-          0.0184,
-          -0.9998,
-          0.0,
-          130.3339,
-          -0.0,
-          0.0,
-          1.0,
-          16.3572,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 52,
-        "materials": [
-          [
-            "kas2_metals.025",
-            "//tex_bf2\\kas2_metals.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas1_prop_stairs.017",
-        "class": "kas1_prop_stairs",
-        "matrix_world": [
-          -0.6988,
-          0.7153,
-          -0.0,
-          754.2687,
-          -0.7153,
-          -0.6988,
-          0.0,
-          121.1801,
-          -0.0,
-          0.0,
-          1.0,
-          16.3913,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 52,
-        "materials": [
-          [
-            "kas2_metals.026",
-            "//tex_bf2\\kas2_metals.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_bridge_1.007",
-        "class": "kas2_bldg_bridge_1",
-        "matrix_world": [
-          -0.2393,
-          0.8595,
-          -0.0269,
-          873.5837,
-          -0.4994,
-          -0.4123,
-          -0.0302,
-          79.5324,
-          -0.0215,
-          0.0107,
-          0.9992,
-          19.9185,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 110,
-        "materials": [
-          [
-            "kas2_bldg_platform_EDGE.008",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_bridge_1.012",
-        "class": "kas2_bldg_bridge_1",
-        "matrix_world": [
-          -0.2289,
-          0.5616,
-          -0.0543,
-          894.9711,
-          -0.2374,
-          -0.5414,
-          -0.0584,
-          103.6932,
-          -0.0298,
-          -0.0013,
-          0.8814,
-          20.872,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 110,
-        "materials": [
-          [
-            "kas2_bldg_platform_EDGE.009",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_hut_base_low.003",
-        "class": "kas2_bldg_hut_base_low",
-        "matrix_world": [
-          0.7071,
-          0.7071,
-          0.0,
-          763.3734,
-          -0.7071,
-          0.7071,
-          0.0,
-          130.4613,
-          0.0,
-          0.0,
-          1.0,
-          13.9651,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 372,
-        "materials": [
-          [
-            "kas2_metals.020",
-            "//tex_bf1\\kas2_metals.tier2.png"
-          ],
-          [
-            "kas2_metals.021",
-            "//tex_bf1\\kas2_metals.tier2.png"
-          ],
-          [
-            "kas2_bldg_platform_small.004",
-            "//tex_bf1\\kas2_bldg_platform_small.tier2.png"
-          ],
-          [
-            "kas2_bldg_platform_EDGE.010",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_hut_base_low.004",
-        "class": "kas2_bldg_hut_base_low",
-        "matrix_world": [
-          0.7071,
-          0.7071,
-          0.0,
-          763.3734,
-          -0.7071,
-          0.7071,
-          0.0,
-          130.4613,
-          0.0,
-          0.0,
-          1.0,
-          10.1825,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 372,
-        "materials": [
-          [
-            "kas2_metals.022",
-            "//tex_bf1\\kas2_metals.tier2.png"
-          ],
-          [
-            "kas2_metals.023",
-            "//tex_bf1\\kas2_metals.tier2.png"
-          ],
-          [
-            "kas2_bldg_platform_small.005",
-            "//tex_bf1\\kas2_bldg_platform_small.tier2.png"
-          ],
-          [
-            "kas2_bldg_platform_EDGE.011",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_log_bunker2.005",
-        "class": "kas2_bldg_log_bunker2",
-        "matrix_world": [
-          -0.0773,
-          0.99,
-          -0.1182,
-          801.2156,
-          -0.9861,
-          -0.0934,
-          -0.1373,
-          -34.8206,
-          -0.147,
-          0.106,
-          0.9834,
-          8.1716,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 512,
-        "materials": [
-          [
-            "kas2_logs.004",
-            "//tex_bf1\\kas2_logs.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_log_bunker2.006",
-        "class": "kas2_bldg_log_bunker2",
-        "matrix_world": [
-          -0.0773,
-          0.99,
-          -0.1182,
-          801.2156,
-          -0.9861,
-          -0.0934,
-          -0.1373,
-          -41.9901,
-          -0.147,
-          0.106,
-          0.9834,
-          7.2947,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 512,
-        "materials": [
-          [
-            "kas2_logs.005",
-            "//tex_bf1\\kas2_logs.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_log_bunker2.007",
-        "class": "kas2_bldg_log_bunker2",
-        "matrix_world": [
-          -0.0858,
-          0.9946,
-          0.059,
-          811.3502,
-          -0.9955,
-          -0.0832,
-          -0.0456,
-          20.3653,
-          -0.0404,
-          -0.0626,
-          0.9972,
-          12.6158,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 512,
-        "materials": [
-          [
-            "kas2_logs.006",
-            "//tex_bf1\\kas2_logs.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_log_bunker2.008",
-        "class": "kas2_bldg_log_bunker2",
-        "matrix_world": [
-          -0.0858,
-          0.9946,
-          0.059,
-          811.3502,
-          -0.9955,
-          -0.0832,
-          -0.0456,
-          12.1183,
-          -0.0404,
-          -0.0626,
-          0.9972,
-          12.3243,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 512,
-        "materials": [
-          [
-            "kas2_logs.007",
-            "//tex_bf1\\kas2_logs.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_log_bunker2.009",
-        "class": "kas2_bldg_log_bunker2",
-        "matrix_world": [
-          -0.0858,
-          0.9946,
-          0.059,
-          812.8833,
-          -0.9935,
-          -0.081,
-          -0.0805,
-          38.3258,
-          -0.0753,
-          -0.0655,
-          0.995,
-          14.0141,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 512,
-        "materials": [
-          [
-            "kas2_logs.008",
-            "//tex_bf1\\kas2_logs.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_log_bunker2.010",
-        "class": "kas2_bldg_log_bunker2",
-        "matrix_world": [
-          -0.0858,
-          0.9946,
-          0.059,
-          812.8833,
-          -0.9935,
-          -0.081,
-          -0.0805,
-          46.5574,
-          -0.0753,
-          -0.0655,
-          0.995,
-          14.5945,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 512,
-        "materials": [
-          [
-            "kas2_logs.009",
-            "//tex_bf1\\kas2_logs.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_ramp.006",
-        "class": "kas2_bldg_ramp",
-        "matrix_world": [
-          0.9898,
-          0.006,
-          0.1423,
-          836.2622,
-          -0.006,
-          1.0,
-          -0.0,
-          30.0432,
-          -0.1423,
-          -0.0009,
-          0.9898,
-          14.6546,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 100,
-        "materials": [
-          [
-            "kas2_bldg_platform_EDGE.005",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_ramp.007",
-        "class": "kas2_bldg_ramp",
-        "matrix_world": [
-          0.2542,
-          0.9488,
-          -0.0436,
-          1091.4304,
-          -0.8055,
-          0.3008,
-          0.0984,
-          -173.6438,
-          0.0909,
-          0.0118,
-          0.9942,
-          21.1887,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 100,
-        "materials": [
-          [
-            "kas2_bldg_platform_EDGE.012",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_ramp.008",
-        "class": "kas2_bldg_ramp",
-        "matrix_world": [
-          0.2542,
-          0.9488,
-          -0.0436,
-          1036.2432,
-          -0.8049,
-          0.3008,
-          0.1049,
-          -190.2695,
-          0.0962,
-          0.0098,
-          0.9935,
-          21.3509,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 100,
-        "materials": [
-          [
-            "kas2_bldg_platform_EDGE.013",
-            "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_tree.005",
-        "class": "kas2_bldg_tree",
-        "matrix_world": [
-          0.2177,
-          -0.976,
-          0.0,
-          774.5688,
-          0.976,
-          0.2177,
-          0.0,
-          247.5772,
-          -0.0,
-          0.0,
-          1.0,
-          -11.265,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 324,
-        "materials": [
-          [
-            "kas2_logs.011",
-            "//tex_bf2\\kas2_logs.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_tree_leaves.005",
-        "class": "kas2_bldg_tree_leaves",
-        "matrix_world": [
-          0.2177,
-          -0.976,
-          0.0,
-          774.5688,
-          0.976,
-          0.2177,
-          0.0,
-          247.5772,
-          -0.0,
-          0.0,
-          1.0,
-          -11.265,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 1128,
-        "materials": [
-          [
-            "yav_prop_bush1.002",
-            "//tex_bf2\\yav_prop_bush1.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_bldg_tree_top.005",
-        "class": "kas2_bldg_tree_top",
-        "matrix_world": [
-          0.2195,
-          -0.9756,
-          0.0,
-          779.2985,
-          0.9756,
-          0.2195,
-          0.0,
-          242.5109,
-          -0.0,
-          0.0,
-          1.0,
-          -12.0,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 47,
-        "materials": [
-          [
-            "kas2_logs.010",
-            "//tex_bf2\\kas2_logs.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_barrier.009",
-        "class": "kas2_prop_barrier",
-        "matrix_world": [
-          0.285,
-          0.9584,
-          0.0152,
-          848.0477,
-          -0.9585,
-          0.2851,
-          -0.005,
-          50.0436,
-          -0.0092,
-          -0.0131,
-          0.9999,
-          19.6913,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 624,
-        "materials": [
-          [
-            "kas2_prop_barrier.007",
-            "//tex_bf2\\kas2_prop_barrier.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_barrier.010",
-        "class": "kas2_prop_barrier",
-        "matrix_world": [
-          -0.3295,
-          -0.944,
-          -0.0154,
-          868.0829,
-          0.9441,
-          -0.3296,
-          0.0043,
-          42.7641,
-          -0.0092,
-          -0.0131,
-          0.9999,
-          19.6913,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 624,
-        "materials": [
-          [
-            "kas2_prop_barrier.008",
-            "//tex_bf2\\kas2_prop_barrier.tier2.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.011",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          0.9898,
-          0.1323,
-          -0.0526,
-          1095.4989,
-          -0.1424,
-          0.9175,
-          -0.3714,
-          -58.3857,
-          -0.0009,
-          0.3751,
-          0.927,
-          -7.6463,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.004",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.012",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          0.047,
-          -0.1196,
-          0.9917,
-          1101.8301,
-          0.1545,
-          0.9817,
-          0.111,
-          -88.536,
-          -0.9869,
-          0.148,
-          0.0647,
-          -1.7244,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.006",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.013",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          -0.9968,
-          0.08,
-          -0.0,
-          1087.1716,
-          -0.08,
-          -0.9968,
-          0.0,
-          -134.5543,
-          0.0,
-          0.0,
-          1.0,
-          -2.9857,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.007",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.014",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          -0.2842,
-          -0.9588,
-          0.0,
-          817.6042,
-          0.9588,
-          -0.2842,
-          0.0,
-          115.5355,
-          -0.0,
-          0.0,
-          1.0,
-          9.1644,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.011",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.015",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          -0.2842,
-          -0.9588,
-          0.0,
-          817.6042,
-          -0.0712,
-          0.0211,
-          0.9972,
-          115.5355,
-          -0.9561,
-          0.2834,
-          -0.0742,
-          9.1644,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.012",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.016",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          0.2144,
-          0.6699,
-          0.7108,
-          823.4706,
-          0.1877,
-          0.6859,
-          -0.7031,
-          129.6615,
-          -0.9585,
-          0.2842,
-          0.0213,
-          6.0673,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.013",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_l.017",
-        "class": "kas2_prop_rock_l",
-        "matrix_world": [
-          -0.3479,
-          0.754,
-          0.5571,
-          799.249,
-          -0.7316,
-          -0.5899,
-          0.3416,
-          143.842,
-          0.5863,
-          -0.2888,
-          0.7569,
-          -0.9636,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 150,
-        "materials": [
-          [
-            "kas2_prop_rock.014",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_m.017",
-        "class": "kas2_prop_rock_m",
-        "matrix_world": [
-          -0.6152,
-          -0.7868,
-          -0.0498,
-          1091.6573,
-          0.7833,
-          -0.6172,
-          0.0746,
-          -54.1826,
-          -0.0894,
-          0.0069,
-          0.996,
-          -7.3892,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 112,
-        "materials": [
-          [
-            "kas2_prop_rock.003",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_m.018",
-        "class": "kas2_prop_rock_m",
-        "matrix_world": [
-          -0.6152,
-          -0.7868,
-          -0.0498,
-          1113.5345,
-          0.7833,
-          -0.6172,
-          0.0746,
-          -54.1826,
-          -0.0894,
-          0.0069,
-          0.996,
-          -3.0801,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 112,
-        "materials": [
-          [
-            "kas2_prop_rock.005",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_m.019",
-        "class": "kas2_prop_rock_m",
-        "matrix_world": [
-          -0.3265,
-          0.9452,
-          -0.0,
-          850.5917,
-          -0.9452,
-          -0.3265,
-          0.0,
-          80.9785,
-          0.0,
-          0.0,
-          1.0,
-          0.889,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 112,
-        "materials": [
-          [
-            "kas2_prop_rock.008",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_m.020",
-        "class": "kas2_prop_rock_m",
-        "matrix_world": [
-          -0.3265,
-          0.9452,
-          -0.0,
-          850.5917,
-          -0.8625,
-          -0.298,
-          -0.409,
-          76.0794,
-          -0.3866,
-          -0.1336,
-          0.9125,
-          -0.3626,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 112,
-        "materials": [
-          [
-            "kas2_prop_rock.009",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_rock_m.021",
-        "class": "kas2_prop_rock_m",
-        "matrix_world": [
-          0.0008,
-          0.8886,
-          -0.4588,
-          838.6029,
-          -0.6023,
-          0.3667,
-          0.7091,
-          96.5826,
-          0.7983,
-          0.2758,
-          0.5355,
-          6.9252,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 112,
-        "materials": [
-          [
-            "kas2_prop_rock.010",
-            "//tex_bf2\\kas2_prop_rock.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      },
-      {
-        "blender_name": "kas2_prop_tech_pillar_1.002",
-        "class": "kas2_prop_tech_pillar_1",
-        "matrix_world": [
-          -0.7307,
-          -0.6827,
-          0.0,
-          806.6726,
-          0.6827,
-          -0.7307,
-          0.0,
-          -12.8188,
-          0.0,
-          0.0,
-          1.0,
-          8.961,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "polys": 380,
-        "materials": [
-          [
-            "kas2_tech.005",
-            "//tex_bf1\\kas2_tech.png"
-          ],
-          [
-            "kas2_tech.006",
-            "//tex_bf1\\kas2_tech.png"
-          ],
-          [
-            "kas2_tech.007",
-            "//tex_bf1\\kas2_tech.png"
-          ]
-        ],
-        "source": "user hand edit 2026-12-18 (original assets only)"
-      }
-    ],
-    "path_edits": [],
-    "boundary_patches": [],
-    "material_swaps": [],
-    "terrain_edits": [],
-    "instance_transform_edits": [
-      {
-        "blender_name": "kas2_bldg_bridge_1.011",
-        "old_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1091.998,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -176.241,
-          0.0,
-          0.0,
-          1.0,
-          45.105,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1091.998,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -176.241,
-          0.0,
-          0.0,
-          1.0,
-          20.6138,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          0.0,
-          0.0,
-          -24.491
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_hut_round.001",
-        "old_matrix_world": [
-          0.3341,
-          -0.9425,
-          0.0,
-          763.3734,
-          0.9425,
-          0.3341,
-          0.0,
-          130.4613,
-          -0.0,
-          0.0,
-          1.0,
-          19.069,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -0.3964,
-          0.9181,
-          -0.0,
-          763.3734,
-          -0.9181,
-          -0.3964,
-          -0.0,
-          130.4613,
-          -0.0,
-          0.0,
-          1.0,
-          19.069,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          0.0,
-          0.0,
-          0.0
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_platform_1.014",
-        "old_matrix_world": [
-          -1.0,
-          0.0,
-          0.0,
-          892.44,
-          0.0,
-          -1.0,
-          0.0,
-          77.625,
-          0.0,
-          0.0,
-          1.0,
-          38.216,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -1.0,
-          0.0,
-          0.0,
-          876.2504,
-          0.0,
-          -1.0,
-          0.0,
-          84.6766,
-          0.0,
-          0.0,
-          1.0,
-          19.9074,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          -16.19,
-          7.052,
-          -18.309
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_platform_1.015",
-        "old_matrix_world": [
-          -1.0,
-          0.0,
-          0.0,
-          857.0,
-          0.0,
-          -1.0,
-          0.0,
-          36.0,
-          0.0,
-          0.0,
-          1.0,
-          33.774,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -1.0,
-          0.0,
-          0.0,
-          836.2269,
-          0.0,
-          -1.0,
-          0.0,
-          29.8008,
-          0.0,
-          0.0,
-          1.0,
-          16.8,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          -20.773,
-          -6.199,
-          -16.974
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_platform_1.016",
-        "old_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1037.0,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -193.0,
-          0.0,
-          0.0,
-          1.0,
-          45.105,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1037.0,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -193.0,
-          0.0,
-          0.0,
-          1.0,
-          20.6138,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          0.0,
-          0.0,
-          -24.491
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_platform_1.018",
-        "old_matrix_world": [
-          -1.0,
-          0.0,
-          0.0,
-          874.707,
-          0.0,
-          -1.0,
-          0.0,
-          58.073,
-          0.0,
-          0.0,
-          1.0,
-          36.216,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -1.0,
-          0.0,
-          0.0,
-          857.8779,
-          0.0,
-          -1.0,
-          0.0,
-          45.9916,
-          0.0,
-          0.0,
-          1.0,
-          19.4809,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          -16.829,
-          -12.081,
-          -16.735
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_platform_1.021",
-        "old_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1091.998,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -176.241,
-          0.0,
-          0.0,
-          1.0,
-          45.105,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1091.998,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -176.241,
-          0.0,
-          0.0,
-          1.0,
-          20.6138,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          0.0,
-          0.0,
-          -24.491
-        ]
-      },
-      {
-        "blender_name": "kas2_bldg_platform_roof.009",
-        "old_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1037.0,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -193.0,
-          0.0,
-          0.0,
-          1.0,
-          45.105,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "new_matrix_world": [
-          -0.9597,
-          0.2811,
-          -0.0,
-          1037.0,
-          -0.2811,
-          -0.9597,
-          0.0,
-          -193.0,
-          0.0,
-          0.0,
-          1.0,
-          20.6138,
-          0.0,
-          0.0,
-          0.0,
-          1.0
-        ],
-        "delta_loc": [
-          0.0,
-          0.0,
-          -24.491
-        ]
-      }
-    ],
-    "review_flags": [
-      "kas2_prop_rock_l.014 and .015 share the identical position (817.6, 115.5, 9.2) — intentional duplicate?",
-      "kas2_bldg_tree.005 sits at z=-11.3 (below seabed -6.35) at (774.6, 247.6) — intentional?"
-    ]
-  },
-  "verification": {
-    "checksums": "sha256 of every output file -> kas_me_checksums.txt (local, not published)",
-    "acceptance_checks": [
-      "headless scene report passes on kas_me",
-      "every CP capturable, spawnable, inside boundary",
-      "AI can cross the seam (nav graph connected)",
-      "water level continuous across both landmasses",
-      "checksums identical across two builder machines"
-    ]
+    "verified": "182/285 instances match scene; unmatched are meshless gameplay items (com_*, .msh*)"
+   },
+   "stored_space": "manifest stores Y-up (glTF): blender = (x, -z, y); M = R_x(90). Tools conjugate transforms by M."
   }
+ },
+ "identity": {
+  "note": "User decision 2026-12-17: CPs and characters are BF2, not BF1.",
+  "base_mission": "bf2_kas2 Conquest (GCW) — read from the builder's locally generated bf2_kas2_con.ron, never shipped",
+  "teams": "BF2 values: faction all vs imp, 22v22 units, 150 tickets each, BF2 class rosters (jungle variants included)",
+  "heroes": [
+   "all_hero_chewbacca",
+   "imp_hero_bobafett"
+  ],
+  "local_team": "BF2 Wookiee team (5 units) with BF2 relations (friendly to team 1, hostile to team 2); BF1's 7-unit Wookiee team NOT added (would need inverted relations — user said keep same as before / BF2 identity)",
+  "cp_colors": "BF2 scheme: red/blue (NOT BF1 green/red)",
+  "cp_policy": "CPs from BOTH landmasses stay capturable so neither side is spawn-dead; BF2-style colors/roster applied to all. (User veto point offered; default stands.)",
+  "fly_heights": "BF2 values (AI band 70; player default)",
+  "music_sound": "kas / kas2gcw (identical on both maps — free)",
+  "surplus": "ALL world entities from both maps kept: BF1 11 + BF2 30 vehicle spawns, BF1 16 gunturrets + BF2 towers, all recharge items, all ambient emitters. BF1 CP buildings kept as capturable posts styled per BF2 palette (see cp_policy)."
+ },
+ "boundaries": {
+  "policy": "union of all 3 original shapes (BF1 Boundary1; BF2 boundary1 + boundary2) + seam patch over the overlap band; new shape(s) to be authored once map edits settle",
+  "shapes_from_sources": true,
+  "seam_patch": null,
+  "invariant": "every post and every post-spawn-path node must lie inside the boundary union (verified invariant on all 30 boundary maps, re-boundary.md D2)"
+ },
+ "look": {
+  "sky": "BF1 (kas2_sky + manifest sun values) — user-accepted in Blender scene",
+  "lighting": "BF1",
+  "water_texture": "BF1 kas2_water.png, world-space planar projection (user-accepted)",
+  "hill_material": "BF1 grass (kas2_main_1) on the hill faces — mirrors the accepted Blender change",
+  "terrain_layers": "blend of both maps' layer textures in the merged grid; seam band blended"
+ },
+ "nav": {
+  "bf1": "plan graph INLINE in manifest (hubs+connections) + nav/routes_base.bin; plnp: None",
+  "bf2": "inline data + nav/routes_base.bin + nav/plnp_base.bin (groups)",
+  "merge": "transform BF1 graph into BF2 frame, union, reconnect across seam, rename blocked arcs (seawall1/woodl/woodc/woodr get _b2 suffix per namespace_rules)"
+ },
+ "namespace_rules": {
+  "note": "BF1 and BF2 share class/instance/path/region names with possibly different meshes. Collisions get suffixes.",
+  "class_suffixes": {
+   "bf1": "_b1",
+   "bf2": "_b2"
+  },
+  "instance_rename": "unique across merge",
+  "path_rename": "boundary1 exists on BOTH maps -> BF1's becomes boundary1_b1, BF2's stay boundary1/boundary2",
+  "arc_rename": "blocked arcs renamed with map suffix; mission arc_blocks updated to match",
+  "dedupe": "byte-identical class bakes deduped; differing same-name classes kept as separate suffixed classes"
+ },
+ "additions": {
+  "note": "USER HAND EDITS — recorded 2026-12-18 from scene diff (kashyyyk_merged_v4_pre_grass_backup.blend vs kashyyyk_merged_v4.blend). 39 objects added (seam-area props: bridges, ramps, bunkers, huts, stairs, rocks, bamboo, tree, barriers, tech pillar; some BF2-side), 8 objects nudged ~1 unit, 0 removed. Materials on new objects are duplicates of existing game materials. Recipe applies these after the base merge.",
+  "instances": [
+   {
+    "blender_name": "kas1_prop_bamboo2.023",
+    "class": "kas1_prop_bamboo2",
+    "matrix_world": [
+     -0.7071,
+     -0.7071,
+     0.0,
+     862.7192,
+     0.7071,
+     -0.7071,
+     0.0,
+     89.5025,
+     0.0,
+     0.0,
+     1.0,
+     0.639,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 356,
+    "materials": [
+     [
+      "kas2_prop_bamboo.002",
+      "//tex_bf1\\kas2_prop_bamboo.png"
+     ],
+     [
+      "kas2_prop_bamboo.003",
+      "//tex_bf1\\kas2_prop_bamboo.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_bamboo2.024",
+    "class": "kas1_prop_bamboo2",
+    "matrix_world": [
+     0.9984,
+     -0.0573,
+     0.0,
+     869.1203,
+     0.0573,
+     0.9984,
+     -0.0,
+     109.227,
+     -0.0,
+     0.0,
+     1.0,
+     4.7029,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 356,
+    "materials": [
+     [
+      "kas2_prop_bamboo.004",
+      "//tex_bf1\\kas2_prop_bamboo.png"
+     ],
+     [
+      "kas2_prop_bamboo.005",
+      "//tex_bf1\\kas2_prop_bamboo.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_stairs.006",
+    "class": "kas1_prop_stairs",
+    "matrix_world": [
+     -0.7631,
+     0.6463,
+     -0.0,
+     847.4943,
+     -0.6463,
+     -0.7631,
+     0.0,
+     36.8221,
+     -0.0,
+     0.0,
+     1.0,
+     18.7129,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 52,
+    "materials": [
+     [
+      "kas2_metals.017",
+      "//tex_bf2\\kas2_metals.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_stairs.013",
+    "class": "kas1_prop_stairs",
+    "matrix_world": [
+     -0.7631,
+     0.6463,
+     -0.0,
+     846.2484,
+     -0.6463,
+     -0.7631,
+     0.0,
+     35.8296,
+     -0.0,
+     0.0,
+     1.0,
+     17.8304,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 52,
+    "materials": [
+     [
+      "kas2_metals.018",
+      "//tex_bf2\\kas2_metals.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_stairs.014",
+    "class": "kas1_prop_stairs",
+    "matrix_world": [
+     -0.7631,
+     0.6463,
+     -0.0,
+     845.0028,
+     -0.6463,
+     -0.7631,
+     0.0,
+     34.7365,
+     -0.0,
+     0.0,
+     1.0,
+     16.9167,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 52,
+    "materials": [
+     [
+      "kas2_metals.019",
+      "//tex_bf2\\kas2_metals.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_stairs.015",
+    "class": "kas1_prop_stairs",
+    "matrix_world": [
+     -0.7127,
+     -0.7015,
+     0.0,
+     753.8107,
+     0.7015,
+     -0.7127,
+     0.0,
+     139.7876,
+     -0.0,
+     0.0,
+     1.0,
+     16.3096,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 52,
+    "materials": [
+     [
+      "kas2_metals.024",
+      "//tex_bf2\\kas2_metals.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_stairs.016",
+    "class": "kas1_prop_stairs",
+    "matrix_world": [
+     -0.9998,
+     -0.0184,
+     -0.0,
+     750.1392,
+     0.0184,
+     -0.9998,
+     0.0,
+     130.3339,
+     -0.0,
+     0.0,
+     1.0,
+     16.3572,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 52,
+    "materials": [
+     [
+      "kas2_metals.025",
+      "//tex_bf2\\kas2_metals.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas1_prop_stairs.017",
+    "class": "kas1_prop_stairs",
+    "matrix_world": [
+     -0.6988,
+     0.7153,
+     -0.0,
+     754.2687,
+     -0.7153,
+     -0.6988,
+     0.0,
+     121.1801,
+     -0.0,
+     0.0,
+     1.0,
+     16.3913,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 52,
+    "materials": [
+     [
+      "kas2_metals.026",
+      "//tex_bf2\\kas2_metals.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_bridge_1.007",
+    "class": "kas2_bldg_bridge_1",
+    "matrix_world": [
+     -0.2393,
+     0.8595,
+     -0.0269,
+     873.5837,
+     -0.4994,
+     -0.4123,
+     -0.0302,
+     79.5324,
+     -0.0215,
+     0.0107,
+     0.9992,
+     19.9185,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 110,
+    "materials": [
+     [
+      "kas2_bldg_platform_EDGE.008",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_bridge_1.012",
+    "class": "kas2_bldg_bridge_1",
+    "matrix_world": [
+     -0.2289,
+     0.5616,
+     -0.0543,
+     894.9711,
+     -0.2374,
+     -0.5414,
+     -0.0584,
+     103.6932,
+     -0.0298,
+     -0.0013,
+     0.8814,
+     20.872,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 110,
+    "materials": [
+     [
+      "kas2_bldg_platform_EDGE.009",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_hut_base_low.003",
+    "class": "kas2_bldg_hut_base_low",
+    "matrix_world": [
+     0.7071,
+     0.7071,
+     0.0,
+     763.3734,
+     -0.7071,
+     0.7071,
+     0.0,
+     130.4613,
+     0.0,
+     0.0,
+     1.0,
+     13.9651,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 372,
+    "materials": [
+     [
+      "kas2_metals.020",
+      "//tex_bf1\\kas2_metals.tier2.png"
+     ],
+     [
+      "kas2_metals.021",
+      "//tex_bf1\\kas2_metals.tier2.png"
+     ],
+     [
+      "kas2_bldg_platform_small.004",
+      "//tex_bf1\\kas2_bldg_platform_small.tier2.png"
+     ],
+     [
+      "kas2_bldg_platform_EDGE.010",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_hut_base_low.004",
+    "class": "kas2_bldg_hut_base_low",
+    "matrix_world": [
+     0.7071,
+     0.7071,
+     0.0,
+     763.3734,
+     -0.7071,
+     0.7071,
+     0.0,
+     130.4613,
+     0.0,
+     0.0,
+     1.0,
+     10.1825,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 372,
+    "materials": [
+     [
+      "kas2_metals.022",
+      "//tex_bf1\\kas2_metals.tier2.png"
+     ],
+     [
+      "kas2_metals.023",
+      "//tex_bf1\\kas2_metals.tier2.png"
+     ],
+     [
+      "kas2_bldg_platform_small.005",
+      "//tex_bf1\\kas2_bldg_platform_small.tier2.png"
+     ],
+     [
+      "kas2_bldg_platform_EDGE.011",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_log_bunker2.005",
+    "class": "kas2_bldg_log_bunker2",
+    "matrix_world": [
+     -0.0773,
+     0.99,
+     -0.1182,
+     801.2156,
+     -0.9861,
+     -0.0934,
+     -0.1373,
+     -34.8206,
+     -0.147,
+     0.106,
+     0.9834,
+     8.1716,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 512,
+    "materials": [
+     [
+      "kas2_logs.004",
+      "//tex_bf1\\kas2_logs.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_log_bunker2.006",
+    "class": "kas2_bldg_log_bunker2",
+    "matrix_world": [
+     -0.0773,
+     0.99,
+     -0.1182,
+     801.2156,
+     -0.9861,
+     -0.0934,
+     -0.1373,
+     -41.9901,
+     -0.147,
+     0.106,
+     0.9834,
+     7.2947,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 512,
+    "materials": [
+     [
+      "kas2_logs.005",
+      "//tex_bf1\\kas2_logs.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_log_bunker2.007",
+    "class": "kas2_bldg_log_bunker2",
+    "matrix_world": [
+     -0.0858,
+     0.9946,
+     0.059,
+     811.3502,
+     -0.9955,
+     -0.0832,
+     -0.0456,
+     20.3653,
+     -0.0404,
+     -0.0626,
+     0.9972,
+     12.6158,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 512,
+    "materials": [
+     [
+      "kas2_logs.006",
+      "//tex_bf1\\kas2_logs.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_log_bunker2.008",
+    "class": "kas2_bldg_log_bunker2",
+    "matrix_world": [
+     -0.0858,
+     0.9946,
+     0.059,
+     811.3502,
+     -0.9955,
+     -0.0832,
+     -0.0456,
+     12.1183,
+     -0.0404,
+     -0.0626,
+     0.9972,
+     12.3243,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 512,
+    "materials": [
+     [
+      "kas2_logs.007",
+      "//tex_bf1\\kas2_logs.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_log_bunker2.009",
+    "class": "kas2_bldg_log_bunker2",
+    "matrix_world": [
+     -0.0858,
+     0.9946,
+     0.059,
+     812.8833,
+     -0.9935,
+     -0.081,
+     -0.0805,
+     38.3258,
+     -0.0753,
+     -0.0655,
+     0.995,
+     14.0141,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 512,
+    "materials": [
+     [
+      "kas2_logs.008",
+      "//tex_bf1\\kas2_logs.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_log_bunker2.010",
+    "class": "kas2_bldg_log_bunker2",
+    "matrix_world": [
+     -0.0858,
+     0.9946,
+     0.059,
+     812.8833,
+     -0.9935,
+     -0.081,
+     -0.0805,
+     46.5574,
+     -0.0753,
+     -0.0655,
+     0.995,
+     14.5945,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 512,
+    "materials": [
+     [
+      "kas2_logs.009",
+      "//tex_bf1\\kas2_logs.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_ramp.006",
+    "class": "kas2_bldg_ramp",
+    "matrix_world": [
+     0.9898,
+     0.006,
+     0.1423,
+     836.2622,
+     -0.006,
+     1.0,
+     -0.0,
+     30.0432,
+     -0.1423,
+     -0.0009,
+     0.9898,
+     14.6546,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 100,
+    "materials": [
+     [
+      "kas2_bldg_platform_EDGE.005",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_ramp.007",
+    "class": "kas2_bldg_ramp",
+    "matrix_world": [
+     0.2542,
+     0.9488,
+     -0.0436,
+     1091.4304,
+     -0.8055,
+     0.3008,
+     0.0984,
+     -173.6438,
+     0.0909,
+     0.0118,
+     0.9942,
+     21.1887,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 100,
+    "materials": [
+     [
+      "kas2_bldg_platform_EDGE.012",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_ramp.008",
+    "class": "kas2_bldg_ramp",
+    "matrix_world": [
+     0.2542,
+     0.9488,
+     -0.0436,
+     1036.2432,
+     -0.8049,
+     0.3008,
+     0.1049,
+     -190.2695,
+     0.0962,
+     0.0098,
+     0.9935,
+     21.3509,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 100,
+    "materials": [
+     [
+      "kas2_bldg_platform_EDGE.013",
+      "C:\\Dev\\blender\\kashyyyk\\tex_bf2\\kas2_bldg_platform_edge.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_tree.005",
+    "class": "kas2_bldg_tree",
+    "matrix_world": [
+     0.2177,
+     -0.976,
+     0.0,
+     774.5688,
+     0.976,
+     0.2177,
+     0.0,
+     247.5772,
+     -0.0,
+     0.0,
+     1.0,
+     -11.265,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 324,
+    "materials": [
+     [
+      "kas2_logs.011",
+      "//tex_bf2\\kas2_logs.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_tree_leaves.005",
+    "class": "kas2_bldg_tree_leaves",
+    "matrix_world": [
+     0.2177,
+     -0.976,
+     0.0,
+     774.5688,
+     0.976,
+     0.2177,
+     0.0,
+     247.5772,
+     -0.0,
+     0.0,
+     1.0,
+     -11.265,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 1128,
+    "materials": [
+     [
+      "yav_prop_bush1.002",
+      "//tex_bf2\\yav_prop_bush1.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_bldg_tree_top.005",
+    "class": "kas2_bldg_tree_top",
+    "matrix_world": [
+     0.2195,
+     -0.9756,
+     0.0,
+     779.2985,
+     0.9756,
+     0.2195,
+     0.0,
+     242.5109,
+     -0.0,
+     0.0,
+     1.0,
+     -12.0,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 47,
+    "materials": [
+     [
+      "kas2_logs.010",
+      "//tex_bf2\\kas2_logs.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_barrier.009",
+    "class": "kas2_prop_barrier",
+    "matrix_world": [
+     0.285,
+     0.9584,
+     0.0152,
+     848.0477,
+     -0.9585,
+     0.2851,
+     -0.005,
+     50.0436,
+     -0.0092,
+     -0.0131,
+     0.9999,
+     19.6913,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 624,
+    "materials": [
+     [
+      "kas2_prop_barrier.007",
+      "//tex_bf2\\kas2_prop_barrier.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_barrier.010",
+    "class": "kas2_prop_barrier",
+    "matrix_world": [
+     -0.3295,
+     -0.944,
+     -0.0154,
+     868.0829,
+     0.9441,
+     -0.3296,
+     0.0043,
+     42.7641,
+     -0.0092,
+     -0.0131,
+     0.9999,
+     19.6913,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 624,
+    "materials": [
+     [
+      "kas2_prop_barrier.008",
+      "//tex_bf2\\kas2_prop_barrier.tier2.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.011",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     0.9898,
+     0.1323,
+     -0.0526,
+     1095.4989,
+     -0.1424,
+     0.9175,
+     -0.3714,
+     -58.3857,
+     -0.0009,
+     0.3751,
+     0.927,
+     -7.6463,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.004",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.012",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     0.047,
+     -0.1196,
+     0.9917,
+     1101.8301,
+     0.1545,
+     0.9817,
+     0.111,
+     -88.536,
+     -0.9869,
+     0.148,
+     0.0647,
+     -1.7244,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.006",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.013",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     -0.9968,
+     0.08,
+     -0.0,
+     1087.1716,
+     -0.08,
+     -0.9968,
+     0.0,
+     -134.5543,
+     0.0,
+     0.0,
+     1.0,
+     -2.9857,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.007",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.014",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     -0.2842,
+     -0.9588,
+     0.0,
+     817.6042,
+     0.9588,
+     -0.2842,
+     0.0,
+     115.5355,
+     -0.0,
+     0.0,
+     1.0,
+     9.1644,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.011",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.015",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     -0.2842,
+     -0.9588,
+     0.0,
+     817.6042,
+     -0.0712,
+     0.0211,
+     0.9972,
+     115.5355,
+     -0.9561,
+     0.2834,
+     -0.0742,
+     9.1644,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.012",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.016",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     0.2144,
+     0.6699,
+     0.7108,
+     823.4706,
+     0.1877,
+     0.6859,
+     -0.7031,
+     129.6615,
+     -0.9585,
+     0.2842,
+     0.0213,
+     6.0673,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.013",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_l.017",
+    "class": "kas2_prop_rock_l",
+    "matrix_world": [
+     -0.3479,
+     0.754,
+     0.5571,
+     799.249,
+     -0.7316,
+     -0.5899,
+     0.3416,
+     143.842,
+     0.5863,
+     -0.2888,
+     0.7569,
+     -0.9636,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 150,
+    "materials": [
+     [
+      "kas2_prop_rock.014",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_m.017",
+    "class": "kas2_prop_rock_m",
+    "matrix_world": [
+     -0.6152,
+     -0.7868,
+     -0.0498,
+     1091.6573,
+     0.7833,
+     -0.6172,
+     0.0746,
+     -54.1826,
+     -0.0894,
+     0.0069,
+     0.996,
+     -7.3892,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 112,
+    "materials": [
+     [
+      "kas2_prop_rock.003",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_m.018",
+    "class": "kas2_prop_rock_m",
+    "matrix_world": [
+     -0.6152,
+     -0.7868,
+     -0.0498,
+     1113.5345,
+     0.7833,
+     -0.6172,
+     0.0746,
+     -54.1826,
+     -0.0894,
+     0.0069,
+     0.996,
+     -3.0801,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 112,
+    "materials": [
+     [
+      "kas2_prop_rock.005",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_m.019",
+    "class": "kas2_prop_rock_m",
+    "matrix_world": [
+     -0.3265,
+     0.9452,
+     -0.0,
+     850.5917,
+     -0.9452,
+     -0.3265,
+     0.0,
+     80.9785,
+     0.0,
+     0.0,
+     1.0,
+     0.889,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 112,
+    "materials": [
+     [
+      "kas2_prop_rock.008",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_m.020",
+    "class": "kas2_prop_rock_m",
+    "matrix_world": [
+     -0.3265,
+     0.9452,
+     -0.0,
+     850.5917,
+     -0.8625,
+     -0.298,
+     -0.409,
+     76.0794,
+     -0.3866,
+     -0.1336,
+     0.9125,
+     -0.3626,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 112,
+    "materials": [
+     [
+      "kas2_prop_rock.009",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_rock_m.021",
+    "class": "kas2_prop_rock_m",
+    "matrix_world": [
+     0.0008,
+     0.8886,
+     -0.4588,
+     838.6029,
+     -0.6023,
+     0.3667,
+     0.7091,
+     96.5826,
+     0.7983,
+     0.2758,
+     0.5355,
+     6.9252,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 112,
+    "materials": [
+     [
+      "kas2_prop_rock.010",
+      "//tex_bf2\\kas2_prop_rock.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   },
+   {
+    "blender_name": "kas2_prop_tech_pillar_1.002",
+    "class": "kas2_prop_tech_pillar_1",
+    "matrix_world": [
+     -0.7307,
+     -0.6827,
+     0.0,
+     806.6726,
+     0.6827,
+     -0.7307,
+     0.0,
+     -12.8188,
+     0.0,
+     0.0,
+     1.0,
+     8.961,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "polys": 380,
+    "materials": [
+     [
+      "kas2_tech.005",
+      "//tex_bf1\\kas2_tech.png"
+     ],
+     [
+      "kas2_tech.006",
+      "//tex_bf1\\kas2_tech.png"
+     ],
+     [
+      "kas2_tech.007",
+      "//tex_bf1\\kas2_tech.png"
+     ]
+    ],
+    "source": "user hand edit 2026-12-18 (original assets only)"
+   }
+  ],
+  "path_edits": [],
+  "boundary_patches": [],
+  "material_swaps": [],
+  "terrain_edits": [],
+  "instance_transform_edits": [
+   {
+    "blender_name": "kas2_bldg_bridge_1.011",
+    "old_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1091.998,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -176.241,
+     0.0,
+     0.0,
+     1.0,
+     45.105,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1091.998,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -176.241,
+     0.0,
+     0.0,
+     1.0,
+     20.6138,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     0.0,
+     0.0,
+     -24.491
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_hut_round.001",
+    "old_matrix_world": [
+     0.3341,
+     -0.9425,
+     0.0,
+     763.3734,
+     0.9425,
+     0.3341,
+     0.0,
+     130.4613,
+     -0.0,
+     0.0,
+     1.0,
+     19.069,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -0.3964,
+     0.9181,
+     -0.0,
+     763.3734,
+     -0.9181,
+     -0.3964,
+     -0.0,
+     130.4613,
+     -0.0,
+     0.0,
+     1.0,
+     19.069,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     0.0,
+     0.0,
+     0.0
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_platform_1.014",
+    "old_matrix_world": [
+     -1.0,
+     0.0,
+     0.0,
+     892.44,
+     0.0,
+     -1.0,
+     0.0,
+     77.625,
+     0.0,
+     0.0,
+     1.0,
+     38.216,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -1.0,
+     0.0,
+     0.0,
+     876.2504,
+     0.0,
+     -1.0,
+     0.0,
+     84.6766,
+     0.0,
+     0.0,
+     1.0,
+     19.9074,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     -16.19,
+     7.052,
+     -18.309
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_platform_1.015",
+    "old_matrix_world": [
+     -1.0,
+     0.0,
+     0.0,
+     857.0,
+     0.0,
+     -1.0,
+     0.0,
+     36.0,
+     0.0,
+     0.0,
+     1.0,
+     33.774,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -1.0,
+     0.0,
+     0.0,
+     836.2269,
+     0.0,
+     -1.0,
+     0.0,
+     29.8008,
+     0.0,
+     0.0,
+     1.0,
+     16.8,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     -20.773,
+     -6.199,
+     -16.974
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_platform_1.016",
+    "old_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1037.0,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -193.0,
+     0.0,
+     0.0,
+     1.0,
+     45.105,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1037.0,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -193.0,
+     0.0,
+     0.0,
+     1.0,
+     20.6138,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     0.0,
+     0.0,
+     -24.491
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_platform_1.018",
+    "old_matrix_world": [
+     -1.0,
+     0.0,
+     0.0,
+     874.707,
+     0.0,
+     -1.0,
+     0.0,
+     58.073,
+     0.0,
+     0.0,
+     1.0,
+     36.216,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -1.0,
+     0.0,
+     0.0,
+     857.8779,
+     0.0,
+     -1.0,
+     0.0,
+     45.9916,
+     0.0,
+     0.0,
+     1.0,
+     19.4809,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     -16.829,
+     -12.081,
+     -16.735
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_platform_1.021",
+    "old_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1091.998,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -176.241,
+     0.0,
+     0.0,
+     1.0,
+     45.105,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1091.998,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -176.241,
+     0.0,
+     0.0,
+     1.0,
+     20.6138,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     0.0,
+     0.0,
+     -24.491
+    ]
+   },
+   {
+    "blender_name": "kas2_bldg_platform_roof.009",
+    "old_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1037.0,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -193.0,
+     0.0,
+     0.0,
+     1.0,
+     45.105,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "new_matrix_world": [
+     -0.9597,
+     0.2811,
+     -0.0,
+     1037.0,
+     -0.2811,
+     -0.9597,
+     0.0,
+     -193.0,
+     0.0,
+     0.0,
+     1.0,
+     20.6138,
+     0.0,
+     0.0,
+     0.0,
+     1.0
+    ],
+    "delta_loc": [
+     0.0,
+     0.0,
+     -24.491
+    ]
+   }
+  ],
+  "review_flags": [
+   "kas2_prop_rock_l.014 and .015 share the identical position (817.6, 115.5, 9.2) — intentional duplicate?",
+   "kas2_bldg_tree.005 sits at z=-11.3 (below seabed -6.35) at (774.6, 247.6) — intentional?"
+  ]
+ },
+ "verification": {
+  "checksums": "sha256 of every output file -> kas_me_checksums.txt (local, not published)",
+  "acceptance_checks": [
+   "headless scene report passes on kas_me",
+   "every CP capturable, spawnable, inside boundary",
+   "AI can cross the seam (nav graph connected)",
+   "water level continuous across both landmasses",
+   "checksums identical across two builder machines"
+  ]
+ }
 }

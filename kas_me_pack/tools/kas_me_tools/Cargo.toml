@@ -1,36 +1,13 @@
-# KasMeTools — helper for the Kashyyyk MEGA merge recipe (SKELETON, not built).
-#
-# Why Rust: OpenBF's manifest.ron and the nav/plnp binaries are owned by the
-# engine's `manifest`/`mungefs` crates; hand-parsing them from Python is fragile.
-# This helper reuses those crates so the merge speaks the engine's own types.
-#
-# Build (once implemented), from this directory:
-#   cargo build --release
-# It path-depends on the OpenBF checkout's crates, so it must live inside (or
-# be pointed at) a checkout. Tracked as pack stage B/C in merge_kas_me.py.
-
 [package]
 name = "kas_me_tools"
 version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# path deps resolved against the OpenBF checkout; adjust if the pack is moved
-manifest = { path = "../../crates/manifest" }
-# mungefs = { path = "../../crates/mungefs" }   # for nav/plnp binaries (stage C)
+manifest = { path = "../../../engine/crates/manifest" }
+ron = "0.10"
 serde_json = "1"
-# glam = "0.27"  # transforms (stage A/B) — match the workspace's glam version
+serde = { version = "1", features = ["derive"] }
 
-# TODO (stage A): terrain heightfield merge —
-#   read both terrain GLBs / source height data, resample BF1 into BF2's frame
-#   (rotate -45deg about recomputed BF1 instance centroid; translate per GAP=70),
-#   blend the overlap band, union cutters, write merged terrain GLB + lowres LOD.
-# TODO (stage B): manifest merge —
-#   load both Manifests via crates/manifest, transform BF1 instances/paths/regions,
-#   apply namespace rules from spec.json, apply spec.additions, write kas_me/manifest.ron.
-# TODO (stage C): nav merge —
-#   plnp/routes sidecar handling (format research pending).
-
-[[bin]]
-name = "kas_me_tools"
-path = "src/main.rs"
+[profile.release]
+opt-level = 1
