@@ -220,6 +220,17 @@ def stage_e_mission(spec, root, out):
     text = text.replace('source: "PS2 kas2g_con.luac"',
                         'source: "kas_me recipe: BF2 GCW conquest (bf2_kas2_con.ron) re-pointed at %s"' % key, 1)
 
+    # The merge namespaces the BF2 "bird" texture to bird_b2 (BF1 ships its own
+    # "bird"), and the forest-bird renderer (forest.rs) looks the name up verbatim
+    # in the map texture library, which is keyed by the manifest texture names.
+    # Re-point the birds field at the merged texture, or the map fails to start.
+    if 'birds: [(1.0, "bird")]' not in text:
+        raise Stub('stage E: unexpected birds field — expected [(1.0, "bird")]')
+    text = text.replace('birds: [(1.0, "bird")]', 'birds: [(1.0, "bird_b2")]', 1)
+    manifest = os.path.join(root, "engine", "assets_baked", key, "manifest.ron")
+    if os.path.isfile(manifest) and '"bird_b2"' not in open(manifest, encoding="utf-8").read():
+        raise Stub("stage E: merged manifest does not list bird_b2 — bird namespace changed?")
+
     # Replace the "do not hand-edit / PS2 bytecode" header with recipe provenance.
     header_end = text.index("(\n")
     header = (
