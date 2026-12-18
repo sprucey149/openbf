@@ -145,7 +145,20 @@ fn rewrite_glb_materials(src: &Path, dst: &Path, renames: &HashMap<String, Strin
     if let Some(mats) = jv.get_mut("materials").and_then(|v| v.as_array_mut()) {
         for mat in mats.iter_mut() {
             if let Some(n) = mat.get("name").and_then(|v| v.as_str()) {
-                if let Some(new) = renames.get(n) {
+                // Exact match first, then a case-insensitive fallback: source GLB
+                // material casing can differ from the manifest texture name (e.g.
+                // material "kas2_bldg_platform_EDGE" vs texture
+                // "kas2_bldg_platform_edge"). The engine binds material->texture
+                // case-insensitively, so the rename must too; otherwise the material
+                // keeps the unsuffixed name and the collided texture (only _b1/_b2
+                // exist after the merge) fails to resolve, rendering the prop white.
+                let new = renames.get(n).or_else(|| {
+                    renames
+                        .iter()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(n))
+                        .map(|(_, v)| v)
+                });
+                if let Some(new) = new {
                     mat["name"] = serde_json::Value::String(new.clone());
                 }
             }
