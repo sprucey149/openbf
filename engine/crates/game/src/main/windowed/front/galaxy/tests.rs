@@ -661,7 +661,7 @@ fn the_cards_land_where_the_ps2_draws_them() {
 #[test]
 fn a_cards_pointer_box_is_the_box_it_draws_in() {
     use super::showcase::{
-        bonus_arc, card_model, card_pick_row, card_rect, shell_projection, CARD_HALF_FALLBACK,
+        bonus_arc, card_model, card_pick_row, card_rect, card_space, CARD_HALF_FALLBACK,
         SHELL_FOV_Y,
     };
     let half = CARD_HALF_FALLBACK;
@@ -674,8 +674,8 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
         ..Camera::default()
     };
     // Drawn as push_showcase draws it: the shell pass's projection under the
-    // scene camera.
-    let cam_world = camera.view().inverse() * shell_projection(camera.fov_y, SHELL_FOV_Y);
+    // scene camera, pulled toward the eye.
+    let cam_world = card_space(&camera);
     for viewport in [[1280.0, 720.0], [1024.0, 768.0], [2560.0, 1080.0]] {
         for place in bonus_arc(9, 4).into_iter().chain(card_pick_row(3, 1)) {
             // The plate's corners as drawn (on XZ in the mesh), projected
@@ -698,6 +698,45 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
                     (hit[k] - drawn[k]).abs() < 0.5,
                     "{viewport:?} {place:?}: {hit:?} vs {drawn:?}"
                 );
+            }
+        }
+    }
+}
+
+/// The Card Pick card draws in front of the Zoom 2 globe, as the PS2's
+/// frame 13 shows it over the planet. The card was 29 units out, behind
+/// the near side of a framed globe (seen on the Death Star). Every
+/// card's farthest corner must be nearer the eye than the globe's nearest
+/// point, for small and large globes, at 4:3, 16:10, 16:9 and 21:9.
+#[test]
+fn the_card_pick_cards_draw_in_front_of_the_globe() {
+    use super::showcase::{bonus_arc, card_model, card_pick_row, card_space, CARD_HALF_FALLBACK};
+    let half = CARD_HALF_FALLBACK;
+    let centre = Vec3::new(-145.0, 6.0, -51.0);
+    for viewport in [
+        [1440.0, 1080.0],
+        [1920.0, 1200.0],
+        [1920.0, 1080.0],
+        [2408.0, 1519.0],
+        [2560.0, 1080.0],
+    ] {
+        let area = ui::shell_ps2::galactic::body_globe_area_for(viewport, false);
+        for radius in [2.0, 7.5, 20.0, 60.0] {
+            for dir in [Vec3::new(0.3, -0.4, -1.0), Vec3::NEG_Z] {
+                let cam = frame_globe(dir, centre, radius, PS2_GAL_FOV_Y_RAD, viewport, area, 0.86);
+                let globe_near = cam.position.distance(centre) - radius;
+                let space = card_space(&cam);
+                for place in card_pick_row(3, 1).into_iter().chain(bonus_arc(9, 4)) {
+                    let model = space * card_model(&place);
+                    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                        let w = model.transform_point3(Vec3::new(x * half[0], 0.0, z * half[1]));
+                        let d = cam.position.distance(w);
+                        assert!(
+                            d < globe_near && d > cam.near,
+                            "{viewport:?} r {radius}: card at {d}, globe from {globe_near}"
+                        );
+                    }
+                }
             }
         }
     }

@@ -528,6 +528,8 @@ fn gc_shared_renderer_shots() {
         // description in any table.
         ("14e_gc_body_hoth", Some("hot".to_owned())),
         ("14f_gc_body_bespin", Some("bes".to_owned())),
+        // Lit as Card Pick lights it (18b): the cards' lights stay on them.
+        ("14g_gc_body_death_star", Some("dea".to_owned())),
     ] {
         let Some(body) = body else {
             missing.push(format!("{name} (no such body)"));
@@ -654,6 +656,16 @@ fn gc_shared_renderer_shots() {
     }
     if picked {
         s.gc("18_gc_card_pick", &mut m, &session);
+        // The same pick framed on the Death Star: its globe sits centred,
+        // right behind the card, which must still draw over it.
+        let keep = m.galactic.selected_body;
+        if let Some(i) = m.galactic.bodies.iter().position(|b| b.id == "dea") {
+            m.galactic.selected_body = i;
+            s.gc("18b_gc_card_pick_death_star", &mut m, &session);
+            m.galactic.selected_body = keep;
+        } else {
+            missing.push("18b: no Death Star in the galaxy".into());
+        }
         let side = m.galactic.card_pick_side;
         let card = m.galactic.card_pick_choices.first().map(|c| c.id.clone());
         let res = command(

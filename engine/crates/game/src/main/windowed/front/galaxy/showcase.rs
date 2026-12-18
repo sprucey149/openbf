@@ -90,6 +90,16 @@ pub(super) const SHELL_FOV_Y: f32 = 0.817_275_7;
 /// `[ours]` The Build Fleet ship's projection, kept from before the shell
 /// pass was traced. replace: the inline build on the galaxy screen.
 const FLEET_FOV_Y: f32 = 60.0 * PI / 180.0;
+/// `[ours]` How far the bonus cards are pulled toward the eye. The PS2
+/// draws its shell models after the galaxy scene, so they cover it: frame
+/// 13 shows the Card Pick card over the planet and the cruiser behind it.
+/// The port draws them in the scene's own depth pass, where a card 29 units
+/// out sat behind a Zoom 2 globe, whose near side is closer. Scaling the
+/// cards about the eye keeps every pixel where it was and brings them
+/// nearer than any globe (the nearest card point is then under 1 unit out,
+/// the near plane 0.1). Their lights move with them (light_place).
+/// replace: a shell pass of its own after the scene.
+pub(super) const SHELL_PULL: f32 = 0.01;
 /// Half the card plate's width and height when the bake lacks
 /// gal_shell_empty (its bounds otherwise).
 pub(super) const CARD_HALF_FALLBACK: [f32; 2] = [2.902, 3.140_007];
@@ -257,6 +267,22 @@ pub(super) fn card_pick_row(n: usize, selected: usize) -> Vec<CardPlace> {
 pub(super) fn shell_projection(fov_y: f32, shell_fov: f32) -> Mat4 {
     let k = (0.5 * fov_y).tan() / (0.5 * shell_fov).tan();
     Mat4::from_scale(Vec3::new(k, k, 1.0))
+}
+
+/// Where the card pass puts camera space in the world: the scene camera's
+/// inverse view, the pull toward the eye and the shell pass's projection.
+pub(super) fn card_space(camera: &render::Camera) -> Mat4 {
+    camera.view().inverse()
+        * Mat4::from_scale(Vec3::splat(SHELL_PULL))
+        * shell_projection(camera.fov_y, SHELL_FOV_Y)
+}
+
+/// A card light at `pos` (camera space, before the pull) with `range`,
+/// pulled toward the eye as the cards are, so they light the cards as
+/// before (the falloff goes by distance over range).
+fn light_place(cam_world: Mat4, pos: Vec3, rgb: [u8; 3], range: f32) -> PointLight {
+    let at = cam_world.transform_point3(pos * SHELL_PULL);
+    game::point_light::omni(at, rgb, range * SHELL_PULL, false)
 }
 
 /// The model's own axes in the shell camera (SHELL_AXES).
@@ -455,7 +481,7 @@ impl GalaxyView {
             return Vec::new();
         }
         let cam_world = self.camera.view().inverse();
-        let shell = cam_world * shell_projection(self.camera.fov_y, SHELL_FOV_Y);
+        let shell = card_space(&self.camera);
         let card = |draws: &mut Vec<DrawCmd>, key: &str, p: &CardPlace| {
             if let Some(tpl) = self.card_template(key) {
                 let s = p.shade;
@@ -501,14 +527,26 @@ impl GalaxyView {
             }
             GalaxyShowcase::None | GalaxyShowcase::PurchaseUnits { .. } => {}
         }
-        // [ours] A key and a fill light on the camera. The PS2 uses
-        // ifs_purchase_lighting (ambient 0.25 grey, a white directional
-        // light along (0, -0.7, -0.7)). replace: that lighting.
-        let key_pos = (cam_world * Vec3::new(4.0, 6.0, -11.0).extend(1.0)).truncate();
-        let fill_pos = (cam_world * Vec3::new(-6.0, 2.0, -13.0).extend(1.0)).truncate();
+        // [ours] A key and a fill light on the camera, pulled with the cards
+        // (the Build Fleet ship is not pulled, so neither are its lights).
+        // The PS2 uses ifs_purchase_lighting (ambient 0.25 grey, a white
+        // directional light along (0, -0.7, -0.7)). replace: that lighting.
+        if matches!(self.showcase, GalaxyShowcase::PurchaseFleet { .. }) {
+            let key_pos = cam_world.transform_point3(Vec3::new(4.0, 6.0, -11.0));
+            let fill_pos = cam_world.transform_point3(Vec3::new(-6.0, 2.0, -13.0));
+            return vec![
+                game::point_light::omni(key_pos, [255, 252, 245], 90.0, false),
+                game::point_light::omni(fill_pos, [180, 210, 255], 90.0, false),
+            ];
+        }
         vec![
-            game::point_light::omni(key_pos, [255, 252, 245], 90.0, false),
-            game::point_light::omni(fill_pos, [180, 210, 255], 90.0, false),
+            light_place(cam_world, Vec3::new(4.0, 6.0, -11.0), [255, 252, 245], 90.0),
+            light_place(
+                cam_world,
+                Vec3::new(-6.0, 2.0, -13.0),
+                [180, 210, 255],
+                90.0,
+            ),
         ]
     }
 }
