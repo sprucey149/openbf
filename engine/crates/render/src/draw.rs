@@ -177,6 +177,27 @@ pub const IFACE_AMBIENT: f32 = 0.5;
 /// the PS2's, 62 / 71 against 57 / 66; `lead_tmp/sselb/tools/light_score.py`).
 pub const IFACE_DIR_CAMERA: [f32; 3] = [-0.57735, -0.57735, -0.57735];
 
+/// The share of the reverse-Z depth range interface draws keep: they lie
+/// in its nearest 1/64, so map geometry hides them only within about 1.6
+/// percent of the near plane (0.1016 m at 0.1).
+pub const IFACE_DEPTH_SHARE: f32 = 1.0 / 64.0;
+
+/// The interface view-projection squeezed into the near end of the depth
+/// range: a UI model is drawn over the level, as the PS2 draws its UI scene
+/// over the world. A camera shot can stand an arm's length from a wall
+/// (the Death Star's third shot); the spawn screens' soldiers, within a
+/// metre and a half of the eye, hid behind it. Their own order is kept.
+pub fn iface_depth_squeeze(view_proj: glam::Mat4) -> glam::Mat4 {
+    // z' = share * z + (1 - share) * w: depth 1 stays 1, 0 goes to 1 - share.
+    let squeeze = glam::Mat4::from_cols(
+        glam::Vec4::X,
+        glam::Vec4::Y,
+        glam::Vec4::new(0.0, 0.0, IFACE_DEPTH_SHARE, 0.0),
+        glam::Vec4::new(0.0, 0.0, 1.0 - IFACE_DEPTH_SHARE, 1.0),
+    );
+    squeeze * view_proj
+}
+
 /// One entry in the draw list.
 #[derive(Debug, Clone, Copy)]
 pub struct DrawCmd {
@@ -775,5 +796,35 @@ mod lod_tests {
         assert!(all_discarded(c, n, 501.0, 600.0), "wholly past its cull");
         let (c, n) = plain;
         assert!(!all_discarded(c, n, 0.0, 0.0) && !all_discarded(c, n, 1e6, 2e6));
+    }
+}
+
+#[cfg(test)]
+mod iface_depth_tests {
+    use super::*;
+    use glam::{Mat4, Vec3};
+
+    fn depth(m: Mat4, at: Vec3) -> f32 {
+        let c = m * at.extend(1.0);
+        c.z / c.w
+    }
+
+    #[test]
+    fn interface_depth_lies_before_the_map_and_keeps_its_order() {
+        let cam = crate::Camera::default();
+        let vp = cam.view_proj(16.0 / 9.0);
+        let ui = iface_depth_squeeze(vp);
+        let ahead = |d: f32| cam.position + cam.forward().normalize() * d;
+        // A wall 0.11 m from the eye still lies behind a soldier 1.2 m away.
+        let wall = depth(vp, ahead(0.11));
+        let near = depth(ui, ahead(0.3));
+        let far = depth(ui, ahead(1.2));
+        assert!(far > wall, "{far} {wall}");
+        assert!(near > far);
+        // The near plane and x, y, w are kept.
+        assert!((depth(ui, ahead(cam.near)) - 1.0).abs() < 1e-5);
+        let p = (ahead(0.7) + Vec3::new(0.1, -0.05, 0.02)).extend(1.0);
+        let (a, b) = (vp * p, ui * p);
+        assert_eq!((a.x, a.y, a.w), (b.x, b.y, b.w));
     }
 }

@@ -303,7 +303,7 @@ impl Renderer {
             character_ambient_on: f32::from(u8::from(self.lighting.character_ambient.is_some())),
             iface_dir: iface_dir(camera).to_array(),
             _pad11: 0.0,
-            iface_view_proj: iface_view_proj.to_cols_array_2d(),
+            iface_view_proj: crate::draw::iface_depth_squeeze(iface_view_proj).to_cols_array_2d(),
             eye_axes: glam::Mat4::from_mat3(glam::Mat3::from_mat4(camera.view()).transpose())
                 .to_cols_array_2d(),
         };
