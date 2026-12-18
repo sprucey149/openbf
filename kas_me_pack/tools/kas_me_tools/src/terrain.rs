@@ -576,7 +576,13 @@ pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &T
         let wy = GRID_Y0 + GRID_UNIT * j as f32;
         for i in 0..n {
             let wx = GRID_X0 + GRID_UNIT * i as f32;
-            let k = j * n + i;
+            // Engine heightfield convention (Scene::heightfield / terrain_grid_size):
+            // vertex row 0 must sit at MIN glTF z, with z increasing per row. The
+            // blender->glTF flip `z = -wy` makes increasing j DECREASE z, so blender
+            // row j is emitted at output row (n-1-j). Geometry is unchanged — only
+            // the vertex emission order — but the sim ground query now anchors on the
+            // min-z corner instead of clamping the whole map to row 0 (seabed).
+            let k = (n - 1 - j) * n + i;
             let hgt = grid.at(i, j);
             // glTF position: (blender_x, height, -blender_y)
             pos[k * 3] = wx;
@@ -619,14 +625,17 @@ pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &T
         }
     }
 
-    // indices: PS2 quad split
+    // indices: PS2 quad split. Same blender quads as before, but the four corners
+    // are remapped into the row-flipped vertex layout from the position loop above
+    // (blender row jj lives at output row n-1-jj), so triangle connectivity and
+    // winding are identical — only the vertex indices move.
     let mut idx: Vec<u32> = Vec::with_capacity((n - 1) * (n - 1) * 6);
     for j in 0..n - 1 {
         for i in 0..n - 1 {
-            let a = (j * n + i) as u32;
-            let b = (j * n + i + 1) as u32;
-            let c = ((j + 1) * n + i) as u32;
-            let d = ((j + 1) * n + i + 1) as u32;
+            let a = ((n - 1 - j) * n + i) as u32;
+            let b = ((n - 1 - j) * n + i + 1) as u32;
+            let c = ((n - 2 - j) * n + i) as u32;
+            let d = ((n - 2 - j) * n + i + 1) as u32;
             if j % 2 == 0 {
                 idx.extend_from_slice(&[a, c, d, a, d, b]);
             } else {
