@@ -781,9 +781,15 @@ fn look_high_msaa_differs_and_medium_is_exact_after() {
     };
     let (medium, _) = frame(&mut r, GraphicsTier::Medium, 0);
     let (high, samples) = frame(&mut r, GraphicsTier::High, 0);
-    let (high_one, one) = frame(&mut r, GraphicsTier::High, 1);
+    // The ladder's MSAA step (after the AO step).
+    let ladder = &table().entry(GraphicsTier::High).unwrap().ladder;
+    let msaa_step = ladder
+        .iter()
+        .position(|s| *s == crate::graphics_tier::Step::Msaa(1))
+        .unwrap();
+    let (high_one, one) = frame(&mut r, GraphicsTier::High, msaa_step + 1);
     let (back, _) = frame(&mut r, GraphicsTier::Medium, 0);
-    assert_eq!(one, 1, "High's first step is 1 sample");
+    assert_eq!(one, 1, "High's MSAA step is 1 sample");
     let moved = high
         .as_chunks::<4>()
         .0
@@ -1009,4 +1015,75 @@ fn look_high_enhanced_water_on_a_reflection_bake() {
         enhanced_water_on(std::path::Path::new(&dir)),
         "the PC reflection drew"
     );
+}
+
+/// Issue #198: High's ambient occlusion darkens only Lit models' ambient
+/// light. Aimed at a map's Lit draws in turn (4 m back and 1.5 m up), High
+/// draws differently from High without AO on at least one, and Medium after
+/// High is byte-exact. Each look draws two frames (AO reads the last one).
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk and BF1 Hoth bakes"]
+fn look_high_ao_darkens_lit_models_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let high = table().look(GraphicsTier::High, Overrides::of(GraphicsTier::High), 0);
+    let medium = table().look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 0);
+    assert!(high.ao != render::Ao::Off && medium.ao == render::Ao::Off);
+    let mut moved_any = 0;
+    for map in ["bf2_kas2", "bf1_hot1"] {
+        let root = crate::assets::baked_root();
+        let scene = crate::assets::load_scene(&root.join(map)).unwrap();
+        let mut r = Renderer::new_headless(640, 480).unwrap();
+        let mut gpu = upload_scene(&mut r, &scene).unwrap();
+        let lit: Vec<Vec3> = gpu
+            .draws
+            .iter()
+            .filter(|d| d.light == render::LightPath::Lit && d.layer == render::DrawLayer::Opaque)
+            .map(|d| d.model.w_axis.truncate())
+            .collect();
+        let mut best = 0usize;
+        for &at in lit.iter().step_by((lit.len() / 8).max(1)).take(8) {
+            let eye = at + Vec3::new(4.0, 1.5, 0.0);
+            let to = at - eye;
+            let camera = render::Camera {
+                position: eye,
+                yaw: (-to.x).atan2(-to.z),
+                pitch: (to.y / to.length()).asin(),
+                ..Default::default()
+            };
+            let mut frame = |r: &mut Renderer, look: &render::Look| {
+                gpu.apply_look(r, look);
+                for _ in 0..2 {
+                    r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                        .unwrap();
+                }
+                r.capture_rgba().unwrap().0
+            };
+            let before = frame(&mut r, &medium);
+            let ao = frame(&mut r, &high);
+            let off = frame(
+                &mut r,
+                &render::Look {
+                    ao: render::Ao::Off,
+                    ..high
+                },
+            );
+            let back = frame(&mut r, &medium);
+            assert!(before == back, "{map}: Medium is exact after High");
+            let moved = ao
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(off.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            best = best.max(moved);
+        }
+        eprintln!(
+            "{map}: {} Lit opaque draws; High with AO against without: most moved {best} of {}",
+            lit.len(),
+            640 * 480
+        );
+        moved_any = moved_any.max(best);
+    }
+    assert!(moved_any > 0, "AO darkens a Lit model");
 }

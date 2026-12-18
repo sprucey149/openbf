@@ -10,7 +10,8 @@
 //!   particles, point lights per pixel and far sun shadow cascades (one at
 //!   High, two at Ultra) with a wider shadow filter. They draw the world in HDR,
 //!   tone mapped (`render::tonemap`), with physical bloom (six levels
-//!   at High, seven at Ultra). Their modern effects land one by one; the menu
+//!   at High, seven at Ultra) and screen-space ambient occlusion (half size
+//!   at High and Ultra). Their modern effects land one by one; the menu
 //!   says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
 //!   rows are overrides on top of the tier: choosing a tier sets them to its
@@ -121,6 +122,7 @@ pub enum Step {
     Water(render::Water),
     Hdr(bool),
     Bloom(render::BloomStyle),
+    Ao(render::Ao),
 }
 
 impl Step {
@@ -142,6 +144,7 @@ impl Step {
             Step::Water(w) => look.water = w,
             Step::Hdr(on) => look.hdr = on,
             Step::Bloom(b) => look.bloom = b,
+            Step::Ao(a) => look.ao = a,
         }
     }
 }
@@ -216,7 +219,7 @@ pub const SHIPPED: &str = r#"
             tier: High,
             // Medium plus 8x anisotropic filtering, 4x MSAA (FXAA stays on
             // over it), soft particles, point lights per pixel and a far sun
-            // shadow cascade, so far.
+            // shadow cascade (and AO, below), so far.
             // OURS, PROVISIONAL, measure: tier:high against tier:medium,
             // tier:high~msaa:1, tier:high~soft:off and tier:high~px:off with
             // OPENBF_FRAMEAB on the couch PC.
@@ -245,7 +248,13 @@ pub const SHIPPED: &str = r#"
                 // 0.76 ms more on a BF1 map that authors none. OURS, PROVISIONAL,
                 // measure: tier:high against tier:high~bloom:authored on the couch PC.
                 bloom: Physical(6),
+                // Screen-space ambient occlusion at half size on the ambient light of
+                // lit models and soldiers (render::ssao). OURS, PROVISIONAL, measure:
+                // tier:high against tier:high~ao:off on the couch PC.
+                ao: Half,
             ),
+            // AO goes first: a pass over the depth every frame wherever lit models
+            // and soldiers stand (issue #198 card: cost).
             // Its own extras first, the costliest first (MSAA), then Medium's
             // steps down to Low's look. Point lights per pixel go after HDR: about
             // 1 ms at 1080p on the Intel iGPU in a lamp-lit Utapau hall (1.8 ms
@@ -264,6 +273,7 @@ pub const SHIPPED: &str = r#"
             // Physical bloom goes with HDR (it needs it); no step of its own, since
             // the authored chain it would fall back to costs more on BF2 maps.
             ladder: [
+                Ao(Off),
                 Msaa(1),
                 Hdr(false),
                 PixelLights(false),
@@ -298,8 +308,14 @@ pub const SHIPPED: &str = r#"
                 water: Enhanced,
                 hdr: true,
                 bloom: Physical(7),
+                // AO at half size, as at High: the maintainer saw no difference between
+                // half and full size in matched stills (2026-12-17), and full
+                // costs 3 to 5 times as much. OURS, PROVISIONAL, measure: a
+                // look at tier:ultra~ao:full in play on a map with lit models.
+                ao: Half,
             ),
             ladder: [
+                Ao(Off),
                 Msaa(1),
                 Hdr(false),
                 PixelLights(false),
@@ -595,6 +611,7 @@ mod tests {
                 water: render::Water::Classic,
                 hdr: false,
                 bloom: render::BloomStyle::Authored,
+                ao: render::Ao::Off,
             }
         );
         assert_eq!(t.steps(GraphicsTier::Low), 0);
@@ -656,9 +673,10 @@ mod tests {
                     water: render::Water::Enhanced,
                     hdr: true,
                     bloom: t.base(tier).bloom,
+                    ao: t.base(tier).ao,
                     ..Look::default()
                 },
-                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades, HDR, bloom"
+                "{tier:?} is Medium but for anisotropy, MSAA, soft particles, pixel lights, cascades, HDR, bloom, AO"
             );
             let o = Overrides::of(tier);
             assert_eq!(o, Overrides::of(GraphicsTier::Medium), "{tier:?}");
@@ -674,21 +692,23 @@ mod tests {
             );
         }
         let high = |down| t.look(GraphicsTier::High, Overrides::of(GraphicsTier::High), down);
-        assert_eq!(high(1).msaa, 1, "High drops MSAA first");
-        assert!(high(1).hdr);
-        assert!(!high(2).hdr, "then HDR");
-        assert!(!high(3).pixel_lights, "then point lights per pixel");
-        assert_eq!(high(4).shadow_pcf, 1, "then the shadow filter");
-        assert_eq!(high(5).shadow_cascades, 1, "then the far cascade");
-        assert_eq!(high(5).water, render::Water::Enhanced);
-        assert_eq!(high(6).water, render::Water::Classic, "then Enhanced water");
-        assert_eq!(high(7).aa, render::Aa::Off, "then FXAA");
-        assert!(!high(8).soft_particles, "then soft particles");
+        assert_eq!(high(0).ao, render::Ao::Half);
+        assert_eq!(high(1).ao, render::Ao::Off, "High drops AO first");
+        assert_eq!(high(2).msaa, 1, "then MSAA");
+        assert!(high(2).hdr);
+        assert!(!high(3).hdr, "then HDR");
+        assert!(!high(4).pixel_lights, "then point lights per pixel");
+        assert_eq!(high(5).shadow_pcf, 1, "then the shadow filter");
+        assert_eq!(high(6).shadow_cascades, 1, "then the far cascade");
+        assert_eq!(high(6).water, render::Water::Enhanced);
+        assert_eq!(high(7).water, render::Water::Classic, "then Enhanced water");
+        assert_eq!(high(8).aa, render::Aa::Off, "then FXAA");
+        assert!(!high(9).soft_particles, "then soft particles");
         let medium_one = t.look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 1);
         assert_eq!(
-            high(9),
+            high(10),
             medium_one,
-            "High nine steps down is Medium one down"
+            "High ten steps down is Medium one down"
         );
         let ultra = |down| {
             t.look(
@@ -697,7 +717,9 @@ mod tests {
                 down,
             )
         };
-        let a: Vec<_> = (0..13)
+        assert_eq!(ultra(0).ao, render::Ao::Half);
+        assert_eq!(ultra(1).ao, render::Ao::Off, "Ultra drops AO first");
+        let a: Vec<_> = (1..14)
             .map(|d| {
                 let l = ultra(d);
                 let shadows = (l.shadow_cascades, l.shadow_pcf);
@@ -750,12 +772,12 @@ mod tests {
             GraphicsTier::High,
             GraphicsTier::Ultra,
         ] {
-            // High and Ultra drop MSAA, HDR, point lights per pixel and their
+            // High and Ultra drop AO, MSAA, HDR, point lights per pixel and their
             // cascade and filter steps before.
             let down = match tier {
                 GraphicsTier::Medium => 1,
-                GraphicsTier::High => 7,
-                _ => 9,
+                GraphicsTier::High => 8,
+                _ => 10,
             };
             assert_eq!(
                 t.look(tier, Overrides::of(tier), down - 1).aa,
@@ -775,7 +797,7 @@ mod tests {
             .collect();
         assert_eq!(m, [1, 1, 4, 4], "Low and Medium stay one sample");
         for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
-            let one_down = t.look(tier, Overrides::of(tier), 1);
+            let one_down = t.look(tier, Overrides::of(tier), 1 + ao_steps(tier));
             assert_eq!(one_down.msaa, 1, "{tier:?}");
             assert_eq!(one_down.aa, render::Aa::Fxaa, "{tier:?} keeps FXAA");
         }
@@ -791,7 +813,7 @@ mod tests {
             .map(|&tier| t.base(tier).soft_particles)
             .collect();
         assert_eq!(s, [false, false, true, true]);
-        for (tier, at) in [(GraphicsTier::High, 8), (GraphicsTier::Ultra, 10)] {
+        for (tier, at) in [(GraphicsTier::High, 9), (GraphicsTier::Ultra, 11)] {
             let o = Overrides::of(tier);
             assert!(t.look(tier, o, at - 1).soft_particles, "{tier:?}");
             assert!(!t.look(tier, o, at).soft_particles, "{tier:?}");
@@ -809,7 +831,7 @@ mod tests {
             .map(|&tier| t.base(tier).water)
             .collect();
         assert_eq!(w, [Classic, Classic, Enhanced, Enhanced]);
-        for (tier, at) in [(GraphicsTier::High, 6), (GraphicsTier::Ultra, 8)] {
+        for (tier, at) in [(GraphicsTier::High, 7), (GraphicsTier::Ultra, 9)] {
             let o = Overrides::of(tier);
             let before = t.look(tier, o, at - 1);
             let after = t.look(tier, o, at);
@@ -838,8 +860,9 @@ mod tests {
         assert_eq!(s, [false, false, true, true]);
         for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
             let o = Overrides::of(tier);
-            assert!(t.look(tier, o, 2).pixel_lights, "{tier:?}");
-            assert!(!t.look(tier, o, 3).pixel_lights, "{tier:?}");
+            let k = ao_steps(tier);
+            assert!(t.look(tier, o, 2 + k).pixel_lights, "{tier:?}");
+            assert!(!t.look(tier, o, 3 + k).pixel_lights, "{tier:?}");
         }
     }
 
@@ -892,7 +915,7 @@ mod tests {
                 .position(|s| *s == Step::Hdr(false))
                 .expect("an HDR step")
                 + 1;
-            assert_eq!(at, 2, "{tier:?}: straight after MSAA");
+            assert_eq!(at, 2 + ao_steps(tier), "{tier:?}: straight after MSAA");
             let on = t.look(tier, o, at - 1);
             assert!(on.hdr, "{tier:?}");
             assert_eq!(on.msaa, 1, "{tier:?}");
@@ -920,14 +943,55 @@ mod tests {
         assert_eq!(b, [Authored, Authored, Physical(6), Physical(7)]);
         for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
             let look = |down| t.look(tier, Overrides::of(tier), down);
-            assert_eq!(look(1).bloom, t.base(tier).bloom, "{tier:?}");
-            assert!(!look(2).hdr);
-            assert_eq!(look(2).bloom, Authored, "{tier:?}: with HDR");
+            let k = ao_steps(tier);
+            assert_eq!(look(1 + k).bloom, t.base(tier).bloom, "{tier:?}");
+            assert!(!look(2 + k).hdr);
+            assert_eq!(look(2 + k).bloom, Authored, "{tier:?}: with HDR");
         }
         // A table step to the authored bloom (OPENBF_GRAPHICS_TIERS).
         let mut l = t.base(GraphicsTier::High);
         Step::Bloom(Authored).apply(&mut l);
         assert_eq!(l.bloom, Authored);
+    }
+
+    /// The steps at the head of a tier's ladder that change only the AO.
+    fn ao_steps(tier: GraphicsTier) -> usize {
+        TierTable::shipped()
+            .drawn_entry(tier)
+            .ladder
+            .iter()
+            .take_while(|s| matches!(s, Step::Ao(_)))
+            .count()
+    }
+
+    /// AO at Half on High and Ultra, never below; both drop it first, before
+    /// MSAA.
+    #[test]
+    fn ao_on_high_and_ultra_dropped_first() {
+        use render::Ao::{Half, Off};
+        let t = TierTable::shipped();
+        let a: Vec<_> = GraphicsTier::ALL
+            .iter()
+            .map(|&tier| t.base(tier).ao)
+            .collect();
+        assert_eq!(a, [Off, Off, Half, Half]);
+        assert_eq!(
+            (ao_steps(GraphicsTier::High), ao_steps(GraphicsTier::Ultra)),
+            (1, 1)
+        );
+        for tier in [GraphicsTier::High, GraphicsTier::Ultra] {
+            let k = ao_steps(tier);
+            let o = Overrides::of(tier);
+            let off = t.look(tier, o, k);
+            assert_eq!(
+                off,
+                Look {
+                    ao: Off,
+                    ..t.base(tier)
+                },
+                "{tier:?}: only AO changes"
+            );
+        }
     }
 
     #[test]

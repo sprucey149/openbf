@@ -9,6 +9,7 @@ use super::{
 use crate::frustum;
 use crate::mesh::{self, GpuMesh, Instance};
 use crate::pixel_lights::put_back;
+use crate::ssao::fields;
 use crate::{
     Camera, DrawCmd, DrawLayer, DrawOrder, Globals, LightPath, RenderError, Renderer,
     SkinnedDrawCmd, Target, MAX_JOINTS, PALETTE_STRIDE,
@@ -962,6 +963,9 @@ impl Renderer {
         if let Some(t) = &mut timer {
             t.begin(&self.device, &mut encoder, first || !self.time_every_view);
         }
+        // Ambient occlusion (`ssao.rs`): the view's last occlusion in place.
+        let ao = self.ao();
+        let ao_on = crate::ssao::begin(fields!(self), ao, slot.map(|s| s.rect), [width, height]);
         let sun_pass = self.sun_shadow.as_ref().filter(|_| shadow_before.is_some());
         if let Some(shadow) = sun_pass {
             draw_calls += shadow.draw_casters(
@@ -1608,6 +1612,20 @@ impl Renderer {
             // Point lights per pixel at 1 sample: the frame's set back.
             put_back(&mut self.world, &mut self.world_sets, map_key, single_set);
             let (view, depth_view) = (single.1, single.2);
+            if ao_on {
+                drop(pass);
+                let (enc, eye) = (&mut encoder, scene_camera.position);
+                crate::ssao::pass(
+                    fields!(self),
+                    enc,
+                    ao,
+                    depth_view,
+                    view_proj,
+                    eye,
+                    &mut timer,
+                );
+                pass = continue_pass(&mut encoder, &view, depth_view, "after ssao");
+            }
 
             // The energy shell (`energy_dome.rs`): after the blend pass and
             // before the bolts and particles, in a pass of its own that reads

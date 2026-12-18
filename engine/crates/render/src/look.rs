@@ -30,6 +30,10 @@
 //! Physical bloom (High and Ultra, `bloom_physical.rs`) needs the HDR world:
 //! without it the map's authored bloom draws, as at Medium.
 //!
+//! Ambient occlusion (High and Ultra, `ssao.rs`) needs shaders that load
+//! depth texels; OpenGL leaves it out (its programs ignore the world
+//! shader's AO constant), and the renderer says so once.
+//!
 //! Some fields are applied by the game where it builds the lists they change
 //! (terrain LOD and softness on the scene, the particle LOD bias in the
 //! effects, the world cap in the render scale); the renderer keeps them so one
@@ -98,6 +102,21 @@ pub struct Look {
     /// How the world blooms (`bloom.rs`, `bloom_physical.rs`). Physical
     /// needs the HDR world; without it the authored bloom draws.
     pub bloom: BloomStyle,
+    /// Screen-space ambient occlusion on the ambient light of lit models
+    /// and soldiers (`ssao.rs`); never on baked light or the sun.
+    pub ao: Ao,
+}
+
+/// A look's ambient occlusion ([`Look::ao`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Ao {
+    /// None: the ambient light is drawn as it always was.
+    #[default]
+    Off,
+    /// Occlusion found at half the world's size, blurred and upsampled.
+    Half,
+    /// At the world's full size, with more samples.
+    Full,
 }
 
 /// A look's bloom ([`Look::bloom`]).
@@ -172,6 +191,8 @@ impl Default for Look {
             hdr: false,
             // The authored bloom: physical bloom is High's and Ultra's.
             bloom: BloomStyle::Authored,
+            // Ambient occlusion is High's and Ultra's.
+            ao: Ao::Off,
         }
     }
 }
@@ -275,6 +296,7 @@ impl Renderer {
         self.prepare_cascades();
         self.prepare_water();
         self.prepare_hdr();
+        self.prepare_ao();
     }
 
     /// The anisotropy textures are sampled at: the look's, or 1 where the
@@ -324,6 +346,7 @@ impl Renderer {
             water: self.water(),
             hdr: self.hdr(),
             bloom: self.bloom_style(),
+            ao: self.ao(),
             ..self.look
         }
     }

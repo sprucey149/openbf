@@ -24,6 +24,9 @@ pub struct PassKey {
     /// The HDR world (`hdr.rs`): its pipelines take the world shader's
     /// `HDR` constant. True only for the High tiers' Rgba16Float keys.
     pub hdr: bool,
+    /// Ambient occlusion (`ssao.rs`): its pipelines take the world shader's
+    /// `AO` constant. True only for the map pass keys of a look with AO.
+    pub ao: bool,
 }
 
 impl PassKey {
@@ -35,6 +38,7 @@ impl PassKey {
             samples: 1,
             pixel_lights: false,
             hdr: false,
+            ao: false,
         }
     }
 
@@ -51,6 +55,11 @@ impl PassKey {
     /// This key with the world shader's HDR constant on or off.
     pub fn with_hdr(self, hdr: bool) -> Self {
         Self { hdr, ..self }
+    }
+
+    /// This key with the world shader's AO constant on or off.
+    pub fn with_ao(self, ao: bool) -> Self {
+        Self { ao, ..self }
     }
 
     /// This key with point lights per pixel or per vertex.
@@ -217,6 +226,7 @@ mod tests {
             samples: 1,
             pixel_lights: false,
             hdr: false,
+            ao: false,
         };
         assert_eq!(key.multisample(), wgpu::MultisampleState::default());
         assert_eq!(key.with_samples(4).multisample().count, 4);

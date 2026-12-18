@@ -126,8 +126,17 @@ fn every_tier_vantage_matches_its_golden() {
         let mut frame = |tier: GraphicsTier| {
             let look = table().look(tier, Overrides::of(tier), 0);
             gpu.apply_look(&mut r, &look);
-            r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
-                .expect("render");
+            // Ambient occlusion reads the frame before (render::ssao): High and
+            // Ultra draw twice (also with AO off in a tuning table, so the two
+            // compare).
+            let frames = match tier {
+                GraphicsTier::High | GraphicsTier::Ultra => 2,
+                _ => 1,
+            };
+            for _ in 0..frames {
+                r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                    .expect("render");
+            }
             let drawn = render::Look {
                 anisotropy: r.anisotropy(),
                 ..r.current_look()

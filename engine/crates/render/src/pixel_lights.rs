@@ -85,12 +85,13 @@ impl Renderer {
     }
 
     /// The key the map pass draws with: the frame's, with the look's samples
-    /// (`msaa.rs`) and point lights per pixel.
+    /// (`msaa.rs`), point lights per pixel and ambient occlusion (`ssao.rs`).
     pub(crate) fn map_key(&self) -> PassKey {
         self.world
             .key
             .with_samples(self.msaa())
             .with_pixel_lights(self.pixel_lights())
+            .with_ao(self.ao() != crate::Ao::Off)
     }
 
     /// Build the map pass's set when pixel lights are on (once per key and

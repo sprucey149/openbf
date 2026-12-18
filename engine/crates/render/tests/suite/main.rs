@@ -32,6 +32,7 @@ mod skinned;
 mod sky_shell;
 mod soft_particles;
 mod specular;
+mod ssao;
 mod sun_flare;
 mod underwater;
 mod uv_scroll;

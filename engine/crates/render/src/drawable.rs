@@ -3,7 +3,7 @@
 //! adapter cannot draw draws its lower setting (Renderer::current_look
 //! reports the same once the look is applied).
 
-use crate::{Aa, BloomStyle, Look, Renderer, Water};
+use crate::{Aa, Ao, BloomStyle, Look, Renderer, Water};
 
 impl Renderer {
     /// The look this adapter would draw for asked: asked, with each feature
@@ -40,6 +40,11 @@ impl Renderer {
             } else {
                 BloomStyle::Authored
             },
+            // OpenGL and adapters without depth loads: ssao.rs refuses it.
+            ao: match crate::ssao::refusal(gl, self.depth_load_ok) {
+                None if !self.ssao_refused => asked.ao,
+                _ => Ao::Off,
+            },
             ..asked
         }
     }
@@ -69,6 +74,9 @@ impl Look {
     /// names, highest cost first. Empty when drawn draws all of it.
     pub fn left_out(&self, drawn: &Look) -> Vec<&'static str> {
         let mut out = Vec::new();
+        if self.ao != drawn.ao {
+            out.push("ambient occlusion");
+        }
         if self.msaa > drawn.msaa {
             out.push("4x MSAA");
         }
@@ -119,6 +127,7 @@ mod tests {
             anisotropy: 16,
             hdr: true,
             bloom: BloomStyle::Physical(6),
+            ao: Ao::Half,
             ..Look::default()
         };
         assert!(top.left_out(&top).is_empty());
@@ -130,11 +139,13 @@ mod tests {
             water: Water::Classic,
             hdr: false,
             bloom: BloomStyle::Authored,
+            ao: Ao::Off,
             ..top
         };
         assert_eq!(
             top.left_out(&gl),
             [
+                "ambient occlusion",
                 "4x MSAA",
                 "FXAA",
                 "HDR",

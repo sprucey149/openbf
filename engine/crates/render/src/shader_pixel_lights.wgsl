@@ -253,6 +253,13 @@ fn px_light(in: VsOut, lights: u32) -> vec3<f32> {
             if material.bump.x > 0.5 {
                 return local;
             }
+            // Ambient occlusion comes off the sum before the clamp here:
+            // the carried colour is in display units (`ao_light` would
+            // read it as linear).
+            if AO {
+                let sum = in.lighting - ao_px(in);
+                return min(in.color.rgb * clamp(sum + local, vec3<f32>(0.0), top), top);
+            }
             return min(in.color.rgb * clamp(in.lighting + local, vec3<f32>(0.0), top), top);
         }
     }

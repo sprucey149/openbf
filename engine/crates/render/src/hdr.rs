@@ -86,17 +86,23 @@ impl Renderer {
         let base = self.hdr_key();
         let map = base
             .with_samples(self.msaa())
-            .with_pixel_lights(self.pixel_lights());
+            .with_pixel_lights(self.pixel_lights())
+            .with_ao(self.ao() != crate::Ao::Off);
         let gl = self.adapter_info.backend == wgpu::Backend::Gl;
         let why = gl_refusal(gl)
             .or_else(|| refusal(features))
             .map(str::to_string)
             .or_else(|| (!self.supports(map)).then(|| format!("cannot draw {map:?}")));
         let why = why.or_else(|| {
-            [base, base.with_pixel_lights(map.pixel_lights), map]
-                .into_iter()
-                .find_map(|k| self.prepare_pass(k).err())
-                .map(|e| e.to_string())
+            [
+                base,
+                base.with_pixel_lights(map.pixel_lights),
+                map.with_ao(false),
+                map,
+            ]
+            .into_iter()
+            .find_map(|k| self.prepare_pass(k).err())
+            .map(|e| e.to_string())
         });
         let why = why.or_else(|| {
             if self.tonemap.is_some() {

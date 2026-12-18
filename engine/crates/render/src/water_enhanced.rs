@@ -447,7 +447,7 @@ impl Renderer {
             self.water_hi_refused = true;
             return;
         }
-        let key = self.map_key();
+        let key = self.map_key().with_ao(false);
         let display = self.world.display;
         let surface = self.water_reflect.surface_target();
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -478,7 +478,7 @@ impl Renderer {
         if !water || self.water() != Water::Enhanced {
             return None;
         }
-        let key = self.map_key();
+        let key = self.map_key().with_ao(false);
         let display = self.world.display;
         let surface = match self.world.key.hdr {
             true => (crate::tonemap::HDR_FORMAT, false),

@@ -75,6 +75,9 @@ pub struct FrameAb {
     /// The bloom this frame (`bloom:authored`, `bloom:physical[:<n>]`), over the
     /// tier's look or the run's own. Applied by the bench like `tier`.
     pub bloom: Option<crate::BloomStyle>,
+    /// The ambient occlusion this frame (`ao:off`, `ao:half`, `ao:full`), over
+    /// the tier's look or the run's own. Applied by the bench like `tier`.
+    pub ao: Option<crate::Ao>,
 }
 
 /// The graphics tiers a `tier:` state can name (issue #198), lower case. The
@@ -84,7 +87,7 @@ pub const TIER_NAMES: [&str; 4] = ["low", "medium", "high", "ultra"];
 impl FrameAb {
     /// A state by name: `base`, `no:<section>`, `order:<order>`, `discard:on`,
     /// `scale:<fraction>`, `foliage:unfiltered`, `tier:<name>`, `aniso:<n>`, `aa:<off|fxaa>`, `msaa:<1|4>`, `soft:<on|off>`, `px:<on|off>`, `csm:<1-3>`, `pcf:<1|3|5>`,
-    /// `water:<classic|enhanced>`, `hdr:<on|off>`, `bloom:<authored|physical|physical:<n>>`, or several
+    /// `water:<classic|enhanced>`, `hdr:<on|off>`, `bloom:<authored|physical|physical:<n>>`, `ao:<off|half|full>`, or several
     /// joined by `~`.
     ///
     /// `tier:<name>` (low, medium, high, ultra; any case) draws the frame in
@@ -201,6 +204,14 @@ impl FrameAb {
                         Some(Ok(n)) if (2..=8).contains(&n) => crate::BloomStyle::Physical(n),
                         _ => return Err(format!("no bloom {b:?}")),
                     },
+                });
+            }
+            Some(("ao", a)) => {
+                ab.ao = Some(match a {
+                    "off" => crate::Ao::Off,
+                    "half" => crate::Ao::Half,
+                    "full" => crate::Ao::Full,
+                    _ => return Err(format!("no ambient occlusion {a:?}")),
                 });
             }
             Some(("scale", fraction)) => {
@@ -321,6 +332,10 @@ mod tests {
             Some(crate::Water::Enhanced)
         );
         assert!(FrameAb::parse("water:on").is_err());
+        let ao = FrameAb::parse("tier:ultra~ao:half").unwrap();
+        assert_eq!((ao.tier, ao.ao), (Some("ultra"), Some(crate::Ao::Half)));
+        assert_eq!(FrameAb::parse("ao:off").unwrap().ao, Some(crate::Ao::Off));
+        assert!(FrameAb::parse("ao:on").is_err());
         let own = FrameAb::parse("scale:0.5~tier:low").unwrap().or_scale(0.75);
         assert_eq!(own.world_scale, Some(0.5));
         for bad in [

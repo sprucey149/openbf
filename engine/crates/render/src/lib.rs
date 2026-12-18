@@ -99,6 +99,7 @@ mod rand;
 mod resources;
 mod shadow;
 mod soft_particles;
+mod ssao;
 mod sun_cascades;
 mod sun_flare;
 mod sun_shadow;
@@ -142,7 +143,7 @@ pub use lighting::{
     decode as srgb_decode, encode as srgb_encode, light_sum, CharacterLightRegion,
     CharacterLightVolume, DirLight, FarFade, Fog, Lighting, WaterDiffuse, WaterShading,
 };
-pub use look::{Aa, BloomStyle, Look, Water};
+pub use look::{Aa, Ao, BloomStyle, Look, Water};
 pub use mesh::{
     MeshData, MeshHandle, SkinnedMeshData, SkinnedMeshHandle, SkinnedVertex, Vertex, MAX_JOINTS,
 };
@@ -504,6 +505,12 @@ pub struct Renderer {
     physical_bloom: Option<bloom_physical::PhysicalBloom>,
     /// The adapter could not draw the HDR world; said once, not tried again.
     hdr_refused: bool,
+    /// Ambient occlusion's pass and histories (`ssao.rs`), made when a look
+    /// first asks for it; refused once where it cannot draw.
+    ssao: Option<ssao::SsaoState>,
+    ssao_refused: bool,
+    /// The world's AO uniform (globals group binding 3, `ssao.rs`).
+    ao_view_buf: wgpu::Buffer,
     /// Tests only: the last HDR world target ([`Renderer::read_hdr_world`]).
     #[cfg(feature = "test-support")]
     last_hdr_world: Option<wgpu::Texture>,

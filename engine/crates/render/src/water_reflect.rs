@@ -100,6 +100,7 @@ impl WaterReflectState {
         texture_bgl: &wgpu::BindGroupLayout,
         palette_bgl: &wgpu::BindGroupLayout,
         points_buf: &wgpu::Buffer,
+        ao: (&wgpu::TextureView, &wgpu::Buffer),
         _format: wgpu::TextureFormat,
         display_target: wgpu::TextureFormat,
         use_display_fs: bool,
@@ -141,16 +142,14 @@ impl WaterReflectState {
             std::mem::size_of::<Globals>() as u64,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let reflect_globals_bg = crate::made::bind_group(
+        // The reflection never takes ambient occlusion: the blank history.
+        let reflect_globals_bg = crate::ssao::globals_group(
             device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("water reflect globals bg"),
-                layout: globals_bgl,
-                entries: &[
-                    bindings::entire_buffer(0, &reflect_globals_buf),
-                    bindings::entire_buffer(1, points_buf),
-                ],
-            },
+            globals_bgl,
+            &reflect_globals_buf,
+            points_buf,
+            ao.0,
+            ao.1,
         );
         let sampler = crate::made::sampler(
             device,

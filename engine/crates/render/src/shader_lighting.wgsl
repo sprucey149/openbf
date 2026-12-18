@@ -202,6 +202,9 @@ fn bump_lit(in: VsOut, nb: vec3<f32>) -> vec3<f32> {
         let l2 = -normalize(globals.light2_dir);
         light2_g = linear_to_srgb(globals.light2_color) * (w.y * max(dot(nb, l2), 0.0) * bump_front(n, l2));
     }
+    if AO {
+        ambient_g = ao_bump(in, ambient_g);
+    }
     return clamp(ambient_g + sun_g, vec3<f32>(0.0), vec3<f32>(1.0)) + light2_g + max(in.lighting, vec3<f32>(0.0));
 }
 
@@ -230,6 +233,9 @@ fn shade_unfogged(in: VsOut) -> vec4<f32> {
         var light = max(in.lighting, vec3<f32>(0.0));
         if bumped && bump_path(in.light) {
             light = linear_to_srgb(max(in.color.rgb, vec3<f32>(0.0))) * bump_lit(in, bump.nb);
+        }
+        if AO {
+            light = ao_light(in, light);
         }
         if HDR {
             return vec4<f32>(srgb_to_linear(tex_g * d_g * light), base.a);

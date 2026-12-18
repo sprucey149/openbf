@@ -724,7 +724,8 @@ fn graphics_quality_help(q: GraphicsQuality, left_out: &[&str]) -> String {
              blaster bolts, explosions and lamps, and cast sun shadows much \
              farther out with softer edges. Water shows sharper reflections, \
              a soft shoreline and deeper water fading into its colour. \
-             Light brighter than white glows with a soft halo. More \
+             Light brighter than white glows with a soft halo, and soldiers \
+             and vehicles darken softly in corners and close to walls. More \
              modern lighting and effects are coming."
         }
     };

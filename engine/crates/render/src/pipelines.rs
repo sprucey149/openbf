@@ -31,6 +31,7 @@ impl Renderer {
         let caps = crate::device::AdapterCaps::of(&adapter);
         // Bind group layouts: group 0 = globals uniform, group 1 = texture+sampler.
         // Shape from an earlier wgpu project's pipeline_m.rs `BindGroupLayouts`.
+        let ssao_entries = crate::ssao::layout_entries();
         let globals_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals bgl"),
             entries: &[
@@ -49,6 +50,9 @@ impl Renderer {
                     false,
                     None,
                 ),
+                // The view's ambient occlusion and its uniform (`ssao.rs`).
+                ssao_entries[0],
+                ssao_entries[1],
             ],
         });
         let texture_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -97,16 +101,14 @@ impl Renderer {
             crate::point_light::POINT_TABLE_BYTES,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let globals_bg = crate::made::bind_group(
+        let (ao_blank, ao_view_buf) = crate::ssao::blank(&device);
+        let globals_bg = crate::ssao::globals_group(
             &device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("globals bg"),
-                layout: &globals_bgl,
-                entries: &[
-                    bindings::entire_buffer(0, &globals_buf),
-                    bindings::entire_buffer(1, &points_buf),
-                ],
-            },
+            &globals_bgl,
+            &globals_buf,
+            &points_buf,
+            &ao_blank,
+            &ao_view_buf,
         );
         // The world pass's pipelines (`world_pipelines.rs`): their shaders
         // and layouts once, then the set for the frame's key. Attribution
@@ -166,6 +168,7 @@ impl Renderer {
             &texture_bgl,
             &palette_bgl,
             &points_buf,
+            (&ao_blank, &ao_view_buf),
             format,
             display_target,
             display_format.is_some(),
@@ -364,6 +367,9 @@ impl Renderer {
             tonemap: None,
             physical_bloom: None,
             hdr_refused: false,
+            ssao: None,
+            ssao_refused: false,
+            ao_view_buf,
             #[cfg(feature = "test-support")]
             last_hdr_world: None,
             _gpu_turn: gpu_turn,
@@ -503,11 +509,17 @@ impl<'a> PipelineDesc<'a> {
             true => crate::pixel_lights::entries(self.vs, self.fs),
             false => (self.vs, self.fs),
         };
-        // An HDR key's pipelines keep light above white (`hdr.rs`).
-        let with_hdr: Vec<(&str, f64)>;
-        let constants = if key.hdr {
-            with_hdr = constants.iter().copied().chain([("HDR", 1.0)]).collect();
-            &with_hdr[..]
+        // An HDR key's pipelines keep light above white (`hdr.rs`); an AO
+        // key's take the ambient occlusion (`ssao.rs`).
+        let extra = [("HDR", key.hdr), ("AO", key.ao)];
+        let with_keys: Vec<(&str, f64)>;
+        let constants = if key.hdr || key.ao {
+            with_keys = constants
+                .iter()
+                .copied()
+                .chain(extra.into_iter().filter(|e| e.1).map(|e| (e.0, 1.0)))
+                .collect();
+            &with_keys[..]
         } else {
             constants
         };

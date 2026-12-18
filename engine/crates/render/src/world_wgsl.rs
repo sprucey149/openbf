@@ -1,10 +1,11 @@
-//! The world's WGSL module, kept in three files to stay under the file size
+//! The world's WGSL module, kept in four files to stay under the file size
 //! limit and joined back here into one text, in this order:
 //! `shader_base.wgsl` (globals, bindings, the vertex stage, fs_main, the
 //! cutouts and fades), `shader_lighting.wgsl` (the light paths, fog,
 //! terrain layers, water, speckle and sky) and `shader_spec_skin.wgsl` (the
-//! specular pass, the skinned vertex stage and bloom). Each cut sits at a
-//! line end, so the joined text is the old single file byte for byte.
+//! specular pass, the skinned vertex stage and bloom), then `shader_ao.wgsl`
+//! (the High tiers' ambient occlusion, `ssao.rs`). Each cut sits at a line
+//! end.
 
 /// The world module's text followed by any extra `.wgsl` files named, all
 /// relative to `render/src`, as one `&'static str`. include_str! resolves
@@ -14,7 +15,8 @@ macro_rules! world_wgsl {
         concat!(
             include_str!("shader_base.wgsl"),
             include_str!("shader_lighting.wgsl"),
-            include_str!("shader_spec_skin.wgsl")
+            include_str!("shader_spec_skin.wgsl"),
+            include_str!("shader_ao.wgsl")
             $(, include_str!($extra))*
         )
     };

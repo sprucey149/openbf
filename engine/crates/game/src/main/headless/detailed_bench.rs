@@ -749,6 +749,12 @@ fn price_states(
                     ..look.unwrap_or(base_look)
                 });
             }
+            if let Some(ao) = s.1.ao {
+                look = Some(render::Look {
+                    ao,
+                    ..look.unwrap_or(base_look)
+                });
+            }
             look
         })
         .collect();

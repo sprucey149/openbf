@@ -95,6 +95,12 @@ override CULLS: bool = true;
 // map; false leaves every clamp below as it was.
 override HDR: bool = false;
 
+// The High tiers' ambient occlusion (#198, `render::ssao`): true only in the
+// map pass pipelines of a look with it. A Lit or Character pixel then loses
+// the occluded share of its ambient light (`shader_ao.wgsl`); false leaves
+// every path as it was.
+override AO: bool = false;
+
 @group(0) @binding(0) var<uniform> globals: Globals;
 // BF2's local lights (`render::point_light`, card BPNT): the view's table.
 // Record 0 is "no light"; an instance names up to four records.
@@ -108,6 +114,16 @@ struct PointTable {
     lights: array<PointRecord, 256>,
 };
 @group(0) @binding(1) var<uniform> points: PointTable;
+// The view's last ambient occlusion (`render::ssao`): r the occlusion, g the
+// view depth it was found at. Read only where `AO` is true.
+@group(0) @binding(2) var ao_history: texture_2d<f32>;
+struct AoView {
+    // The view-projection the history was made with.
+    prev_view_proj: mat4x4<f32>,
+    // xy the history's size in texels; z = 1 when it holds a frame.
+    size: vec4<f32>,
+};
+@group(0) @binding(3) var<uniform> ao_view: AoView;
 @group(1) @binding(0) var t_color: texture_2d<f32>;
 @group(1) @binding(1) var s_color: sampler;
 @group(1) @binding(4) var t_color_display: texture_2d<f32>;
