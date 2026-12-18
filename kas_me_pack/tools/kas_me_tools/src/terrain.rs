@@ -914,8 +914,13 @@ pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &T
             nor[k * 3] = nx;
             nor[k * 3 + 1] = ny;
             nor[k * 3 + 2] = nz;
-            // UV from the winning side
-            match grid.side[k] {
+            // UV from the winning side. grid.side/grid.h are stored in SCENE
+            // order (j*n+i); k is the row-flipped OUTPUT index (k=(n-1-j)*n+i),
+            // so reading side[k] picks the mirrored row 383-j — which is seabed
+            // (SIDE_FILL) for nearly the whole map — leaving uv at (0,0), the
+            // texture corner texel: flat dark-green patches wherever a painted
+            // layer doesn't cover the base. Index in scene order instead.
+            match grid.side[j * n + i] {
                 SIDE_BF2 => {
                     if let Some((_, gi, gj)) = s2.sample(wx, wy) {
                         let u = s2.uv_at(gi, gj);
