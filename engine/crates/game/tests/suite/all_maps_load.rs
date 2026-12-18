@@ -256,6 +256,10 @@ fn every_terrain_map_bakes_as_its_own_disc() {
         let want = match key.as_str() {
             "tat1" => "bf1",
             "tat2" => "bf2",
+            // kas_me: the merged "Kashyyyk MEGA" (kas_me recipe). Its identity
+            // is BF2 (manifest source_game "bf2"), but the key is a merged
+            // name rather than <game>_<lvl>, so the prefix rule doesn't fit.
+            "kas_me" => "bf2",
             k => k.split('_').next().unwrap_or(k),
         };
         assert_eq!(game_name, want, "{key}: baked as the wrong game");
