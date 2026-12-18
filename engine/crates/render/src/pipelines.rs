@@ -365,6 +365,7 @@ impl Renderer {
             msaa_refused: false,
             pixel_lights_refused: false,
             tonemap: None,
+            pack_look: Default::default(),
             physical_bloom: None,
             hdr_refused: false,
             ssao: None,

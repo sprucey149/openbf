@@ -4,10 +4,12 @@
 //! stock original of every entry a pack replaced, under `visual_stock/`, and
 //! `visual_stock/applied.json` (archive name -> payload SHA256). HD pack
 //! textures go in as BC7 copies kept in `visual_hd_cache`;
-//! `visual_stock/encoder.txt` names the encoder that made them. So the stock
-//! game can always be rebuilt from the archive without baking again: applying
-//! packs unpacks the archive, puts the stock originals back, matches the
-//! enabled packs and writes the archive again. A game built without packs
+//! `visual_stock/encoder.txt` names the encoder that made them. Pack look
+//! data (look.rs) goes in as `visual_stock/look.ron` and
+//! `visual_stock/grade.cube`. So the stock game can always be rebuilt from
+//! the archive without baking again: applying packs unpacks the archive,
+//! puts the stock originals back, matches the enabled packs and writes the
+//! archive again. A game built without packs
 //! carries none of this and is byte-identical to a build without this code.
 
 use super::{
@@ -60,7 +62,7 @@ fn discover_enabled(
 
 /// What a resolved report installs: archive name -> payload SHA256.
 pub fn planned(report: &Report) -> BTreeMap<String, String> {
-    report
+    let mut out: BTreeMap<String, String> = report
         .targets
         .iter()
         .filter(|t| t.status == Status::Installed)
@@ -70,7 +72,11 @@ pub fn planned(report: &Report) -> BTreeMap<String, String> {
                 t.replacement_sha256.clone(),
             )
         })
-        .collect()
+        .collect();
+    if let Some(look) = &report.look {
+        out.insert(extensions::look::LOOK_ENTRY.to_owned(), look.sha256.clone());
+    }
+    out
 }
 
 /// What the built archive says packs replaced (empty for a stock build).
@@ -191,7 +197,7 @@ pub fn stage(
     log: &dyn Fn(&str),
     cancel: &AtomicBool,
 ) -> Result<PackExtras> {
-    if mapping.is_empty() {
+    if mapping.is_empty() && report.look.is_none() {
         prune(cache, &BTreeSet::new());
         return Ok(PackExtras::default());
     }
@@ -219,6 +225,9 @@ pub fn stage(
         serde_json::to_vec_pretty(&hashes)?,
     )?;
     std::fs::write(stock_root.join("encoder.txt"), super::hd::ENCODER)?;
+    if let Some(look) = &report.look {
+        super::look::stage(look, &stock_root)?;
+    }
     let mapping = compress_hd(mapping, &hashes, &stock_root, cache, log, cancel)?;
     let list = temp.join("visual_replacements.json");
     std::fs::write(&list, serde_json::to_vec(&mapping)?)?;
@@ -607,6 +616,8 @@ pub struct PackRow {
     pub mismatch: usize,
     pub duplicate: usize,
     pub invalid: usize,
+    /// The pack carries look data (a grade, exposure or bloom scale).
+    pub look: bool,
     pub error: Option<String>,
 }
 
@@ -660,6 +671,7 @@ pub fn survey(paths: &LauncherPaths, disabled: &BTreeSet<String>) -> Survey {
         let mut row = PackRow {
             name: pack.name.clone(),
             enabled: true,
+            look: pack.look.is_some(),
             ..PackRow::default()
         };
         for t in report.targets.iter().filter(|t| t.pack == pack.name) {

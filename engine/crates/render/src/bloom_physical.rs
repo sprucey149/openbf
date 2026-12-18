@@ -301,7 +301,9 @@ impl Renderer {
         timer: &mut Option<crate::gpu_timer::GpuTimer>,
     ) -> Option<(wgpu::BindGroup, f32)> {
         let levels = self.bloom_levels([world.width(), world.height()]);
-        let scale = tone_scale(physical_weight(self.bloom.authored()), levels);
+        // A pack's bloom_scale (`pack_look.rs`) moves the map's weight.
+        let weight = physical_weight(self.bloom.authored()) * self.pack_look.bloom_scale;
+        let scale = tone_scale(weight, levels);
         if scale <= 0.0 {
             return None;
         }
@@ -334,6 +336,7 @@ impl Renderer {
                 self.world_scale.layout(),
                 self.format,
             ));
+            self.upload_pack_grade();
         }
         let source = crate::resources::texture_2d(
             &self.device,

@@ -119,6 +119,7 @@ impl Renderer {
                 Some(e) => Some(format!("tone map: {e}")),
                 None => {
                     self.tonemap = Some(state);
+                    self.upload_pack_grade();
                     None
                 }
             }
@@ -175,8 +176,9 @@ impl Renderer {
         let own_key = own.key;
         self.world_sets.insert(own_key, own);
         let (sun, sky) = (self.lighting.sun_color, self.lighting.ambient_sky);
+        let stops = self.pack_look.exposure_stops;
         if let Some(t) = &mut self.tonemap {
-            t.set_light(&self.queue, sun, sky);
+            t.set_light(&self.queue, sun, sky, stops);
         }
         Some(own_key)
     }
@@ -228,9 +230,10 @@ impl Renderer {
         }
     }
 
-    /// The exposure the tone map uses for the current lighting.
+    /// The exposure the tone map uses for the current lighting and pack look.
     pub fn hdr_exposure(&self) -> f32 {
         crate::tonemap::exposure_for(self.lighting.sun_color, self.lighting.ambient_sky)
+            * self.pack_look.exposure_stops.exp2()
     }
 
     /// Tests only: the last HDR world target, read back as linear RGBA.
@@ -263,6 +266,7 @@ impl Renderer {
                 self.world_scale.layout(),
                 self.format,
             ));
+            self.upload_pack_grade();
         }
         let source = crate::resources::texture_2d(
             &self.device,

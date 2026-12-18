@@ -6,6 +6,7 @@
 //! `game` runtime (with `--features runtime` enabled).
 
 pub mod digest;
+pub mod look;
 pub mod mods;
 pub mod profile;
 pub mod registry;

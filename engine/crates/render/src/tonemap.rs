@@ -18,8 +18,8 @@
 //! adaptation in this step.
 //!
 //! The grade is a 32^3 LUT of linear residuals over the display cube, so
-//! the identity grade (all there is until the Sci-fi grade is made) adds
-//! exactly zero and costs one fetch.
+//! the identity grade adds exactly zero and costs one fetch. A visual pack
+//! may give a grade and a per-map exposure offset (`pack_look.rs`).
 //!
 //! At Physical bloom (`bloom_physical.rs`) the pass adds the chain's half-size
 //! level to the world before the curve, scaled by the params' second word; at
@@ -126,8 +126,8 @@ pub(crate) struct TonemapState {
     params: wgpu::Buffer,
     lut: wgpu::Texture,
     group: wgpu::BindGroup,
-    /// The exposure last written, and the light it came from.
-    exposure: Option<([f32; 6], f32)>,
+    /// The exposure last written, and the light and pack stops it came from.
+    exposure: Option<([f32; 7], f32)>,
     /// The exposure and the bloom scale in the params now.
     words: [f32; 2],
     /// Group 2's layout: the physical bloom's half-size level (`bloom_physical.rs`).
@@ -321,15 +321,22 @@ impl TonemapState {
         );
     }
 
-    /// Write the exposure for `lighting` when it changed.
-    pub fn set_light(&mut self, queue: &wgpu::Queue, sun: [f32; 3], sky: [f32; 3]) -> f32 {
-        let light = [sun[0], sun[1], sun[2], sky[0], sky[1], sky[2]];
+    /// Write the exposure for `lighting`, moved by a pack's `stops`
+    /// (`pack_look.rs`), when it changed.
+    pub fn set_light(
+        &mut self,
+        queue: &wgpu::Queue,
+        sun: [f32; 3],
+        sky: [f32; 3],
+        stops: f32,
+    ) -> f32 {
+        let light = [sun[0], sun[1], sun[2], sky[0], sky[1], sky[2], stops];
         if let Some((l, e)) = self.exposure {
             if l == light {
                 return e;
             }
         }
-        let e = exposure_for(sun, sky);
+        let e = exposure_for(sun, sky) * stops.exp2();
         self.set_exposure(queue, e);
         self.exposure = Some((light, e));
         e

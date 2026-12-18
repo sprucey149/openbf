@@ -166,6 +166,11 @@ pub struct TierEntry {
 #[serde(deny_unknown_fields)]
 pub struct TierTable {
     pub tiers: Vec<TierEntry>,
+    /// Stops added to a map's High and Ultra exposure, by map folder name
+    /// (`bf2_kas2`): the hook for the per-map tuning pass. A visual pack's
+    /// exposure adds to it (`pack_look.rs`). Empty: every map as solved.
+    #[serde(default)]
+    pub map_exposure: std::collections::BTreeMap<String, f32>,
 }
 
 /// The table compiled into the game.
@@ -337,6 +342,10 @@ pub const SHIPPED: &str = r#"
             ],
         ),
     ],
+    // Per-map exposure at High and Ultra, in stops, by map folder name, for
+    // the tuning pass: for example "bf1_hot1": -0.25. Empty: each map's
+    // exposure as solved from its key light (render::tonemap::exposure_for).
+    map_exposure: {},
 )
 "#;
 
@@ -344,6 +353,11 @@ impl TierTable {
     /// Parse a table; it must list Medium (every unlisted tier draws as it).
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         let t: TierTable = ron::from_str(text)?;
+        for (map, stops) in &t.map_exposure {
+            extensions::look::check_map(map)?;
+            extensions::look::check_stops(*stops)
+                .map_err(|e| anyhow::anyhow!("map_exposure for {map}: {e}"))?;
+        }
         anyhow::ensure!(
             t.entry(GraphicsTier::Medium).is_some(),
             "the graphics tier table lists no Medium tier"

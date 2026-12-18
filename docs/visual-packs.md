@@ -1,9 +1,10 @@
 # Optional visual packs
 
 Visual packs are optional texture and mesh swaps that you supply yourself.
-They are never part of the base game, and OpenBF ships none. The launcher
-calls them texture packs. Pack authors: the manifest and the file rules are
-below, from [Pack manifest v1](#pack-manifest-v1) on.
+They are never part of the base game, and OpenBF ships none. A pack can also
+carry [look data](#look-data): a colour grade and per-map brightness for the
+High and Ultra graphics tiers. The launcher calls them texture packs. Pack
+authors: the manifest and the file rules are below, from [Pack manifest v1](#pack-manifest-v1) on.
 
 ## In the launcher
 
@@ -158,6 +159,48 @@ Unknown fields, empty replacement/target/hash lists and malformed JSON fail.
 Absolute paths, traversal, Windows drives or stream names, reserved device names,
 directories and links outside the pack root fail. Pack directory symlinks are
 ignored. Only files explicitly named in the manifest are installed.
+
+## Look data
+
+A pack may also carry a `look` object, with or without `replacements`. It
+changes how the High and Ultra graphics tiers colour and light the picture,
+and nothing else:
+
+```json
+{
+  "version": 1,
+  "look": {
+    "grade": "grades/warm.cube",
+    "exposure": { "bf2_kas2": -0.25, "bf1_hot1": 0.5 },
+    "bloom_scale": { "bf2_mus1": 0.75 }
+  }
+}
+```
+
+- `grade` is a colour grade: a `.cube` file in the pack, the 3D LUT format
+  image editors and grading tools export. It works on ordinary sRGB display
+  colours, after tone mapping, so a grade made on a screenshot applies the
+  same way in the game. The file must be UTF-8 text with `LUT_3D_SIZE` from 2
+  to 64 and exactly that size cubed data rows of three numbers, red changing
+  fastest. `TITLE`, comment lines starting with `#`, and a `DOMAIN_MIN` of
+  `0 0 0` and `DOMAIN_MAX` of `1 1 1` are accepted. 1D LUTs, other domains
+  and other keywords are refused. The game resamples it to 32 by 32 by 32.
+- `exposure` makes a map brighter or darker, in stops (+1 is twice as
+  bright), from -4 to 4.
+- `bloom_scale` multiplies the strength of the glow around bright light on a
+  map, from 0 to 4.
+
+Maps are named by their baked folder name, such as `bf2_kas2`. At least one of
+the three must be given, and unknown fields fail like the rest of the
+manifest. Two enabled packs that both give a grade, or both give a value for
+the same map, conflict: switch one off.
+
+Look data only adjusts effects the chosen graphics tier already draws. Low and
+Medium ignore it, and so does High when the automatic quality setting has
+turned its HDR off. A pack cannot turn on an effect. It is never part of the
+multiplayer check: players with different look packs, or none, can play
+together. The launcher stores it in the game archive beside the game data,
+and switching the pack off and applying removes it.
 
 ## Texture author requirements
 

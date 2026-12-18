@@ -233,6 +233,9 @@ pub(crate) fn row_counts(row: &PackRow, game_built: bool) -> String {
     if row.invalid > 0 {
         parts.push(format!("{} invalid", row.invalid));
     }
+    if row.look {
+        parts.push("look data".to_owned());
+    }
     parts.join(" · ")
 }
 

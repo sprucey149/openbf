@@ -280,3 +280,66 @@ fn dump(sim: &Sim) -> Vec<(&'static str, String)> {
     out.push(("terrain", s));
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Issue #198 step 9: a visual pack's look data is draw-only. With a
+    /// look installed (a grade and an exposure and bloom scale for this very
+    /// map), the round every LAN peer builds has the same static digest by
+    /// group and the same tick-0 hash, and the content manifest a guest sends
+    /// is the same. Reads the local bake; skipped without it.
+    #[test]
+    fn a_pack_look_leaves_the_content_digest_alone() {
+        let map = "bf2_kas2";
+        let a = Args {
+            assets: "../../assets_baked".into(),
+            missions: "../../missions".into(),
+            maps: vec![map.into()],
+            modes: None,
+            teams: None,
+            dump: None,
+            out: None,
+        };
+        if !a.assets.join(map).is_dir() || !a.missions.is_dir() {
+            eprintln!("skipped: {map} is not baked here");
+            return;
+        }
+        let content = || game::netplay::content::ContentManifest::scan(&a.assets);
+        game::pack_look::set_installed(None);
+        let without = one(&a, map, "con").unwrap();
+        let manifest_without = content();
+
+        let mut cube = extensions::look::Cube::identity(4);
+        for v in &mut cube.table {
+            v.swap(0, 2);
+        }
+        let cube = cube.to_text();
+        let mut look = extensions::look::InstalledLook {
+            grade: Some(extensions::digest::sha256_hex(cube.as_bytes())),
+            ..Default::default()
+        };
+        look.exposure.insert(map.into(), 1.5);
+        look.bloom_scale.insert(map.into(), 3.0);
+        let files = std::collections::BTreeMap::from([
+            (extensions::look::LOOK_ENTRY, look.to_text().into_bytes()),
+            (extensions::look::GRADE_ENTRY, cube.into_bytes()),
+        ]);
+        let installed = game::pack_look::load_from(&|e: &str| files.get(e).cloned())
+            .unwrap()
+            .unwrap();
+        game::pack_look::set_installed(Some(installed));
+        let drawn = game::pack_look::for_map("bf2", "kas2");
+        assert!(drawn.grade.is_some() && drawn.exposure_stops == 1.5 && drawn.bloom_scale == 3.0);
+
+        let with = one(&a, map, "con").unwrap();
+        game::pack_look::set_installed(None);
+        println!(
+            "static digest without and with a pack look: {} {}",
+            without["digest"], with["digest"]
+        );
+        assert_eq!(with, without);
+        assert_eq!(content(), manifest_without);
+    }
+}

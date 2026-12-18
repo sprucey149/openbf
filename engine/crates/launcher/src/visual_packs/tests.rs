@@ -55,7 +55,7 @@ fn texture_with(w: u32, h: u32, color: u8, alpha: u8) -> Vec<u8> {
     out
 }
 
-fn texture() -> Vec<u8> {
+pub(super) fn texture() -> Vec<u8> {
     texture_with(2, 2, 60, 255)
 }
 
@@ -115,7 +115,7 @@ fn mesh() -> Vec<u8> {
     mesh_with(|_| {})
 }
 
-fn sha(raw: &[u8]) -> String {
+pub(super) fn sha(raw: &[u8]) -> String {
     digest_bytes(raw)
 }
 

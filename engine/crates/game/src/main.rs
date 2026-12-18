@@ -454,6 +454,8 @@ fn main() -> Result<()> {
     // own file when they are not directories here; a dev checkout reads them.
     pak::mount(std::path::Path::new("assets_baked"), "assets_baked");
     pak::mount(std::path::Path::new("missions"), "missions");
+    // Visual pack look data (game::pack_look), outside the game data.
+    pak::mount(std::path::Path::new("visual_stock"), "visual_stock");
     // Session stats (on with dev mode) and a packed build's match logs:
     // files over 7 days old go at launch.
     game::session_stats::prune_at_launch();

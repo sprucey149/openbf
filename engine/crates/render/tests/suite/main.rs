@@ -22,6 +22,7 @@ mod light_path;
 mod lod_switch;
 mod msaa;
 mod normal_matrix;
+mod pack_look;
 mod particle_blend;
 mod pass_keys;
 mod pc_bump;

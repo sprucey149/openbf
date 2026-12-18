@@ -11,6 +11,9 @@
 pub mod apply;
 pub mod formats;
 pub mod hd;
+pub mod look;
+#[cfg(test)]
+mod look_tests;
 #[cfg(test)]
 mod tests;
 
@@ -81,6 +84,8 @@ pub struct Pack {
     pub name: String,
     pub root: PathBuf,
     pub replacements: Vec<Replacement>,
+    /// The pack.json look section (look.rs), if any.
+    pub look: Option<look::PackLook>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -156,6 +161,9 @@ pub struct Report {
     /// Survey only: errors that would stop an apply, by pack.
     pub errors: Vec<(String, String)>,
     pub counts: Counts,
+    /// The merged look data of every pack (look.rs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub look: Option<look::LookPlan>,
 }
 
 /// The archive name and payload file of every installed target, sorted.
@@ -393,9 +401,22 @@ impl Discovery<'_> {
         let text = String::from_utf8(std::fs::read(&manifest)?)
             .map_err(|_| anyhow!("pack.json is not UTF-8"))?;
         let doc = formats::json_text(&text)?;
-        fields(&doc, &["version", "replacements"], "manifest")?;
+        // version, then replacements, a look section (look.rs) or both.
+        let keys_ok = doc.as_object().is_some_and(|o| {
+            o.contains_key("version")
+                && (o.contains_key("replacements") || o.contains_key("look"))
+                && o.keys()
+                    .all(|k| ["version", "replacements", "look"].contains(&k.as_str()))
+        });
+        if !keys_ok {
+            bail!("manifest: expected only version, replacements, look");
+        }
         let version_ok = formats::strict_int(&doc["version"]) == Some(1);
-        let rows = doc["replacements"].as_array().filter(|r| !r.is_empty());
+        let empty = Vec::new();
+        let rows = match doc.get("replacements") {
+            None => Some(&empty),
+            Some(r) => r.as_array().filter(|r| !r.is_empty()),
+        };
         let Some(rows) = rows.filter(|_| version_ok) else {
             bail!("expected version 1 and a nonempty replacements array");
         };
@@ -404,8 +425,16 @@ impl Discovery<'_> {
             name: self.label(folder),
             root: folder.to_path_buf(),
             replacements: Vec::new(),
+            look: None,
         };
         let mut used: BTreeSet<String> = BTreeSet::from(["pack.json".to_owned()]);
+        if let Some(section) = doc.get("look") {
+            let look = look::read_section(folder, section)?;
+            if let Some(g) = &look.grade {
+                used.insert(g.file.clone());
+            }
+            pack.look = Some(look);
+        }
         for (index, row) in rows.iter().enumerate() {
             let at = format!("replacements[{index}]");
             fields(row, &["file", "targets"], &at)?;
@@ -753,7 +782,8 @@ pub fn resolve(
             .targets
             .iter()
             .any(|t| t.pack == pack.name && t.status == Status::Installed);
-        if !any {
+        // A look-only pack replaces no files.
+        if !any && !pack.replacements.is_empty() {
             report.warnings.push(format!("visual pack '{}' matched no baked originals; check source profile, paths and accepted hashes", pack.name));
         }
     }
@@ -768,6 +798,7 @@ pub fn resolve(
         originals_hashed: hashes.values().filter(|h| h.is_some()).count(),
         ignored: report.ignored.len(),
     };
+    look::merge(packs, report, strict)?;
     mapping.sort();
     Ok(mapping)
 }

@@ -733,6 +733,9 @@ pub fn apply_lighting(r: &mut Renderer, scene: &Scene) {
         _ => None,
     });
     r.set_bloom(m.hdr.map(|h| bloom_from(h, tune)));
+    // Visual pack look data and the tier table's per-map exposure; only the
+    // High and Ultra tone map and physical bloom read it.
+    r.set_pack_look(crate::pack_look::for_map(&m.source_game, &m.map));
     r.set_character_light_regions(if m.source_game == "bf2" {
         m.regions
             .iter()

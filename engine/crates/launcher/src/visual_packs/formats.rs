@@ -735,3 +735,13 @@ pub fn compatible_mesh(stock: &Glb, replacement: &Glb) -> Result<()> {
     }
     Ok(())
 }
+
+// ---------- colour grades ----------
+
+/// A pack's grade: UTF-8 .cube text, a 3D LUT of side 2 to 64, read
+/// strictly (extensions::look::parse_cube).
+pub fn cube(raw: &[u8]) -> Result<extensions::look::Cube> {
+    let raw = raw.strip_prefix(b"\xef\xbb\xbf").unwrap_or(raw);
+    let text = std::str::from_utf8(raw).map_err(|_| anyhow!("a .cube file must be UTF-8 text"))?;
+    extensions::look::parse_cube(text)
+}

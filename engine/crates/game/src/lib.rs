@@ -69,6 +69,7 @@ pub mod native_teams;
 pub mod netplay;
 pub mod normalize;
 pub mod objective_census;
+pub mod pack_look;
 pub mod pause;
 pub mod player_names;
 pub mod point_light;

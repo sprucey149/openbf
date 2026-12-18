@@ -104,6 +104,7 @@ mod sun_cascades;
 mod sun_flare;
 mod sun_shadow;
 pub use shadow::ShadowMesh;
+mod pack_look;
 mod reticle;
 mod sky;
 mod specular;
@@ -147,6 +148,7 @@ pub use look::{Aa, Ao, BloomStyle, Look, Water};
 pub use mesh::{
     MeshData, MeshHandle, SkinnedMeshData, SkinnedMeshHandle, SkinnedVertex, Vertex, MAX_JOINTS,
 };
+pub use pack_look::{grade_residuals, PackLook};
 pub use particles::{ParticleDraw, ParticleShape};
 pub use pass_key::{pass_supported, PassKey};
 pub use point_light::{point_sum, LitSphere, PointLight, SpotCone, MAX_POINT_LIGHTS};
@@ -501,6 +503,8 @@ pub struct Renderer {
     /// The tone map of the HDR world (`tonemap.rs`), made when a look first
     /// asks for HDR and the adapter can (`hdr.rs`).
     tonemap: Option<tonemap::TonemapState>,
+    /// The current map's pack look data (`pack_look.rs`).
+    pack_look: pack_look::PackLook,
     /// The physical bloom's chain (`bloom_physical.rs`), made on its first frame.
     physical_bloom: Option<bloom_physical::PhysicalBloom>,
     /// The adapter could not draw the HDR world; said once, not tried again.
