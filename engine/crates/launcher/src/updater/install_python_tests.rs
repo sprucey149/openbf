@@ -25,7 +25,7 @@ fn update_from_v020_to_a_release_without_python() {
     .unwrap();
     let url = |f: &str| {
         Some(
-            format!("https://github.com/sprucey149/openbf/releases/download/v0.3.0/{f}").leak()
+            format!("https://github.com/sprucey149/openbf/releases/download/v99.0.0/{f}").leak()
                 as &str,
         )
     };
@@ -46,7 +46,7 @@ fn update_from_v020_to_a_release_without_python() {
     let fetch = fake_fetch(vec![("/l", b"v3-launcher"), ("/e", b"v3-engine")]);
     let outcome = apply_delta_with_fetcher(
         &paths,
-        "v0.3.0",
+        "v99.0.0",
         &files,
         None,
         &std::env::temp_dir(),
@@ -57,8 +57,8 @@ fn update_from_v020_to_a_release_without_python() {
         &fetch,
     )
     .unwrap();
-    assert_eq!(outcome, Some(UpdateOutcome::Updated("v0.3.0".into())));
-    let new = dir.join("versions").join("v0.3.0");
+    assert_eq!(outcome, Some(UpdateOutcome::Updated("v99.0.0".into())));
+    let new = dir.join("versions").join("v99.0.0");
     assert_eq!(std::fs::read(new.join("OpenBF")).unwrap(), b"v3-launcher");
     assert_eq!(
         std::fs::read(new.join("bin/ffmpeg")).unwrap(),
@@ -72,7 +72,7 @@ fn update_from_v020_to_a_release_without_python() {
     let ptr = VersionPointer::load(&dir).unwrap();
     assert_eq!(
         (ptr.current.as_str(), ptr.previous.as_deref()),
-        ("v0.3.0", Some("v0.2.0"))
+        ("v99.0.0", Some("v0.2.0"))
     );
     assert_eq!(
         std::fs::read(old.join("bin/python/bin/python3")).unwrap(),
@@ -100,7 +100,7 @@ fn update_from_v020_to_a_release_without_python() {
             ("bin/ffmpeg", b"same-ffmpeg", true),
         ],
     );
-    install_version_from_payload(&paths, "v0.3.0", &payload).unwrap();
+    install_version_from_payload(&paths, "v99.0.0", &payload).unwrap();
     assert!(new.join("bin/ffmpeg").is_file());
     assert!(!new.join("bin/python").exists());
     let _ = std::fs::remove_dir_all(&dir);
@@ -118,7 +118,7 @@ fn update_from_a_plain_v020_unpack_ignores_its_python() {
     assert!(read_active_version(&dir).is_none());
     let url = |f: &str| {
         Some(
-            format!("https://github.com/sprucey149/openbf/releases/download/v0.3.0/{f}").leak()
+            format!("https://github.com/sprucey149/openbf/releases/download/v99.0.0/{f}").leak()
                 as &str,
         )
     };
@@ -138,7 +138,7 @@ fn update_from_a_plain_v020_unpack_ignores_its_python() {
     let fetch = fake_fetch(vec![("/l", b"v3-launcher"), ("/e", b"v3-engine")]);
     let outcome = apply_delta_with_fetcher(
         &paths,
-        "v0.3.0",
+        "v99.0.0",
         &files,
         None,
         &std::env::temp_dir(),
@@ -149,15 +149,15 @@ fn update_from_a_plain_v020_unpack_ignores_its_python() {
         &fetch,
     )
     .unwrap();
-    assert_eq!(outcome, Some(UpdateOutcome::Updated("v0.3.0".into())));
-    let new = dir.join("versions").join("v0.3.0");
+    assert_eq!(outcome, Some(UpdateOutcome::Updated("v99.0.0".into())));
+    let new = dir.join("versions").join("v99.0.0");
     // Unchanged files came from the plain unpack; python did not.
     assert_eq!(
         std::fs::read(new.join("bin/openbf-bake")).unwrap(),
         b"same-bake"
     );
     assert!(!new.join("bin/python").exists());
-    assert_eq!(read_active_version(&dir).as_deref(), Some("v0.3.0"));
+    assert_eq!(read_active_version(&dir).as_deref(), Some("v99.0.0"));
     // The new launcher finds its own runtime, never the old python.
     let new_paths = LauncherPaths::from_exe(&new.join("OpenBF"), None);
     assert_eq!(new_paths.install_root(), dir);
@@ -173,7 +173,7 @@ fn stale_v020_version_with_python_is_swept() {
     let dir = std::env::temp_dir().join(format!("openbf_sweep_nopy_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     write_tree(&dir.join("versions/v0.2.0"), &linux_tree_v1());
-    for v in ["v0.3.0", "v0.4.0"] {
+    for v in ["v99.0.0", "v0.4.0"] {
         write_tree(
             &dir.join("versions").join(v),
             &[("OpenBF", b"launcher", true), ("bin/ffmpeg", b"ff", true)],
@@ -181,7 +181,7 @@ fn stale_v020_version_with_python_is_swept() {
     }
     VersionPointer {
         current: "v0.4.0".to_owned(),
-        previous: Some("v0.3.0".to_owned()),
+        previous: Some("v99.0.0".to_owned()),
         pending_health: false,
         boot_attempts: 0,
     }
@@ -192,7 +192,7 @@ fn stale_v020_version_with_python_is_swept() {
         !dir.join("versions/v0.2.0").exists(),
         "the python tree is gone"
     );
-    assert!(dir.join("versions/v0.3.0/OpenBF").is_file());
+    assert!(dir.join("versions/v99.0.0/OpenBF").is_file());
     assert!(dir.join("versions/v0.4.0/OpenBF").is_file());
     let _ = std::fs::remove_dir_all(&dir);
 }
