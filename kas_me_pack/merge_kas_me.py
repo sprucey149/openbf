@@ -67,37 +67,35 @@ def check_inputs(spec, root):
 
 # ---------------------------------------------------------------- stages ----
 
-def stage_a_terrain(spec, root, out):
-    """[STUB] Merge both heightfields into ONE grid in BF2's frame."""
-    raise Stub(
-        "Stage A (terrain merge): needs the heightfield tooling — resample BF1 grid "
-        "into BF2's frame (rotate -45deg about the BF1 instance centroid, translate "
-        "per GAP=70 rule, recompute from local bakes), blend terrain layers in the "
-        "overlap band x[657,803], union cutters, rebuild lowres LOD. See plan file "
-        "section 3 / README stage table. Will be a Rust tool (crates reuse)."
-    )
+def _tool_exe():
+    tool_dir = os.path.join(HERE, "tools", "kas_me_tools")
+    for n in ("kas_me_tools.exe", "kas_me_tools"):
+        cand = os.path.join(tool_dir, "target", "release", n)
+        if os.path.isfile(cand):
+            return cand
+    return None
 
-def stage_b_manifest(spec, root, out):
-    """Merge instances/paths/regions via the Rust helper (tools/kas_me_tools)."""
+def _build_tool():
     import subprocess
     tool_dir = os.path.join(HERE, "tools", "kas_me_tools")
-    rel = os.path.join("target", "release")
-    exe = None
-    for n in ("kas_me_tools.exe", "kas_me_tools"):
-        cand = os.path.join(tool_dir, rel, n)
-        if os.path.isfile(cand):
-            exe = cand
-            break
-    if exe is None:
-        print("  kas_me_tools not built — running cargo build --release (first time takes a few minutes)...")
-        r = subprocess.run(["cargo", "build", "--release"], cwd=tool_dir)
-        if r.returncode != 0:
-            raise Stub("kas_me_tools failed to build — see cargo output above.")
-        for n in ("kas_me_tools.exe", "kas_me_tools"):
-            cand = os.path.join(tool_dir, rel, n)
-            if os.path.isfile(cand):
-                exe = cand
-                break
+    print("  kas_me_tools not built — running cargo build --release (first time takes a few minutes)...")
+    r = subprocess.run(["cargo", "build", "--release"], cwd=tool_dir)
+    if r.returncode != 0:
+        raise Stub("kas_me_tools failed to build — see cargo output above.")
+    return _tool_exe()
+
+def stage_a_terrain(spec, root, out):
+    """Merge both heightfields into ONE grid in BF2's frame + rebuild water.
+
+    kas_me_tools performs the WHOLE merge in a single Rust pass: entity/manifest
+    merge (stage B), nav graphs + route/plnp binaries (stage C), and the merged
+    heightfield + water mesh + wet mask (stage A). This stage runs that tool and
+    verifies the terrain/water outputs landed. All game-derived numbers (BF1 -45deg
+    rotation, GAP placement, seabed/water levels) are recomputed from local bakes
+    per spec.json — nothing hand-copied.
+    """
+    import subprocess, glob
+    exe = _tool_exe() or _build_tool()
     if exe is None:
         raise Stub("kas_me_tools built but executable not found — check target/release/.")
     baked = os.path.join(root, "engine", "assets_baked")
@@ -105,7 +103,6 @@ def stage_b_manifest(spec, root, out):
            "--spec", os.path.join(HERE, "spec.json")]
     # scene verification is optional: only machines that dumped the accepted
     # Blender scene (dump_scene.py) can pass it
-    import glob
     cands = ([os.environ["OPENBF_SCENE"]] if os.environ.get("OPENBF_SCENE") else []) + \
             glob.glob(os.path.join(root, "..", "blender", "kashyyyk", "scene_new.json"))
     for cand in cands:
@@ -115,6 +112,25 @@ def stage_b_manifest(spec, root, out):
     r = subprocess.run(cmd)
     if r.returncode != 0:
         raise Stub("kas_me_tools exited with %d — see output above." % r.returncode)
+    for f in ("terrain_kas2.glb", "water.glb", "manifest.ron"):
+        p = os.path.join(out, f)
+        if not os.path.isfile(p):
+            raise Stub("expected output missing after merge: %s" % f)
+        print("  %-18s %9d bytes" % (f, os.path.getsize(p)))
+    print("  stage A: terrain + water merged (one-pass tool also did B entities + C nav)")
+
+def stage_b_manifest(spec, root, out):
+    """Manifest/entity merge is performed by kas_me_tools during the stage-A pass
+    (one Rust run does B+C+A together). This stage is a checkpoint: confirm
+    manifest.ron round-trips and the copied asset directories landed."""
+    man = os.path.join(out, "manifest.ron")
+    if not os.path.isfile(man):
+        raise Stub("manifest.ron missing — re-run stage A (kas_me_tools)")
+    for d in ("models", "textures", "classes", "geometries"):
+        p = os.path.join(out, d)
+        n = len(os.listdir(p)) if os.path.isdir(p) else 0
+        print("  %-12s %d files" % (d + "/", n))
+    print("  stage B: manifest + asset dirs verified (merge done by kas_me_tools in stage A)")
 
 def stage_c_nav(spec, root, out):
     """Nav merge runs inside kas_me_tools during the stage-B manifest pass (one

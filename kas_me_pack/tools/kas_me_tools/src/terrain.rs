@@ -1,0 +1,900 @@
+// Stage A — merged terrain + water for "Kashyyyk MEGA" (kas_me).
+//
+// Builds ONE heightfield grid covering both source bakes in the pinned world
+// frame, plus a merged water surface. Everything is recomputed from the
+// builder's own bf1_kas2 / bf2_kas2 bakes (no shipped game data).
+//
+// Frame: world blender (x, y horizontal, z = height). glTF storage is Y-up:
+//   blender = (gltf_x, -gltf_z, gltf_y)   [M]
+// Pinned transforms (spec.json frame.pinned_transform):
+//   BF1: world_bl = Rz(-45)*p_bl + (551.0008, 99.1205, 0)
+//   BF2: world_bl = p_bl + (883, 0, -6)
+//
+// Merge rule (validated against the accepted Blender scene, where the two
+// terrain meshes intersect and the visible surface is the upper envelope):
+//   * BF2 footprint  -> BF2 height exactly (its grid is phase-aligned to the
+//                       merged grid: world x == 371 (mod 8), y == 0 (mod 8)).
+//   * elsewhere      -> BF1 height, bilinear-resampled from its ROTATED 256x256
+//                       grid, but only west of TRIM_X (the scene's cut line):
+//                       BF1's flat east filler plain (~-0.2, above water) is
+//                       replaced by seabed so it cannot float over BF2's ocean.
+//   * overlap        -> max(BF1_eff, BF2)  == the scene's visible surface.
+//   * outside both   -> seabed filler.
+// Water: every merged cell whose height < WATER_Z gets a flat quad at WATER_Z
+// (the rendered surface follows the merged terrain exactly); the manifest wet
+// mask is recomputed on the same rule so sim and render agree.
+
+use std::fs;
+use std::path::Path;
+
+use manifest::{Manifest, ManifestWater, ManifestWetMask};
+
+// ---- merged grid geometry ----
+pub const GRID_N: usize = 384;
+pub const GRID_UNIT: f32 = 8.0;
+pub const GRID_X0: f32 = -781.0; // == 371 (mod 8): BF2 phase
+pub const GRID_Y0: f32 = -1024.0; // == 0 (mod 8): BF2 phase (blender y)
+pub const SEABED: f32 = -6.35;
+pub const WATER_Z: f32 = -5.0;
+pub const TRIM_X: f32 = 1124.0; // scene CUT_X: drop BF1 east of this
+
+// BF1 pinned transform (blender), stored-space conjugate.
+const BF1_ROT_DEG: f32 = -45.0;
+const BF1_T: [f32; 3] = [551.0008, 99.1205, 0.0];
+const BF2_OFF: [f32; 3] = [883.0, 0.0, -6.0];
+
+type V3 = [f32; 3];
+type M3 = [[f32; 3]; 3];
+
+fn mat3_mul(a: &M3, b: &M3) -> M3 {
+    let mut r = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    r
+}
+fn mat3_t(a: &M3) -> M3 {
+    [[a[0][0], a[1][0], a[2][0]], [a[0][1], a[1][1], a[2][1]], [a[0][2], a[1][2], a[2][2]]]
+}
+fn mat3_vec(a: &M3, v: V3) -> V3 {
+    [
+        a[0][0] * v[0] + a[0][1] * v[1] + a[0][2] * v[2],
+        a[1][0] * v[0] + a[1][1] * v[1] + a[1][2] * v[2],
+        a[2][0] * v[0] + a[2][1] * v[1] + a[2][2] * v[2],
+    ]
+}
+// M: stored(glTF) -> blender.  blender = (sx, -sz, sy)
+fn mat_m() -> M3 {
+    [[1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]]
+}
+
+/// Parsed baked terrain GLB: the n*n heightfield grid + UVs + material name.
+pub struct TerrainGlb {
+    pub n: usize,
+    pub unit: f32,
+    /// grid vertex (j*n+i) stored position (x, height, z), glTF frame
+    pub pos: Vec<V3>,
+    pub uv: Vec<[f32; 2]>,
+    pub material: String,
+}
+
+fn read_glb_chunks(path: &Path) -> Result<(serde_json_glb::Value, Vec<u8>), String> {
+    let b = fs::read(path).map_err(|e| format!("read {}: {}", path.display(), e))?;
+    if b.len() < 12 || &b[0..4] != b"glTF" {
+        return Err(format!("{}: not a GLB", path.display()));
+    }
+    let mut at = 12usize;
+    let mut js: Option<serde_json_glb::Value> = None;
+    let mut bin: Vec<u8> = Vec::new();
+    while at + 8 <= b.len() {
+        let ln = u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+        let typ = u32::from_le_bytes([b[at + 4], b[at + 5], b[at + 6], b[at + 7]]);
+        at += 8;
+        if at + ln > b.len() {
+            return Err(format!("{}: truncated chunk", path.display()));
+        }
+        match typ {
+            0x4E4F534A => js = Some(serde_json_glb::parse(&b[at..at + ln])?),
+            0x004E4942 => bin = b[at..at + ln].to_vec(),
+            _ => {}
+        }
+        at += ln;
+    }
+    Ok((js.ok_or("no JSON chunk")?, bin))
+}
+
+/// Minimal JSON value enum (avoids pulling serde_json into the tool's deps for
+/// this one parse; the bake GLBs are small and well-formed).
+pub mod serde_json_glb {
+    #[derive(Debug, Clone)]
+    pub enum Value {
+        Null,
+        Bool(bool),
+        Num(f64),
+        Str(String),
+        Arr(Vec<Value>),
+        Obj(Vec<(String, Value)>),
+    }
+    impl Value {
+        pub fn get(&self, key: &str) -> Option<&Value> {
+            match self {
+                Value::Obj(p) => p.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+                _ => None,
+            }
+        }
+        pub fn as_u64(&self) -> Option<u64> {
+            match self {
+                Value::Num(n) => Some(*n as u64),
+                _ => None,
+            }
+        }
+        pub fn as_f64(&self) -> Option<f64> {
+            match self {
+                Value::Num(n) => Some(*n),
+                _ => None,
+            }
+        }
+        pub fn as_str(&self) -> Option<&str> {
+            match self {
+                Value::Str(s) => Some(s),
+                _ => None,
+            }
+        }
+        pub fn arr(&self) -> Option<&Vec<Value>> {
+            match self {
+                Value::Arr(a) => Some(a),
+                _ => None,
+            }
+        }
+    }
+
+    pub fn parse(s: &[u8]) -> Result<Value, String> {
+        let s = std::str::from_utf8(s).map_err(|e| e.to_string())?;
+        let mut p = Parser { b: s.as_bytes(), i: 0 };
+        p.ws();
+        let v = p.value()?;
+        Ok(v)
+    }
+
+    struct Parser<'a> { b: &'a [u8], i: usize }
+    impl<'a> Parser<'a> {
+        fn ws(&mut self) {
+            while self.i < self.b.len() && (self.b[self.i] as char).is_whitespace() {
+                self.i += 1;
+            }
+        }
+        fn value(&mut self) -> Result<Value, String> {
+            self.ws();
+            if self.i >= self.b.len() {
+                return Err("unexpected end".into());
+            }
+            match self.b[self.i] {
+                b'{' => self.obj(),
+                b'[' => self.arr(),
+                b'"' => Ok(Value::Str(self.string()?)),
+                b't' => { self.lit("true")?; Ok(Value::Bool(true)) }
+                b'f' => { self.lit("false")?; Ok(Value::Bool(false)) }
+                b'n' => { self.lit("null")?; Ok(Value::Null) }
+                _ => self.num(),
+            }
+        }
+        fn lit(&mut self, w: &str) -> Result<(), String> {
+            if self.b[self.i..].starts_with(w.as_bytes()) {
+                self.i += w.len();
+                Ok(())
+            } else {
+                Err(format!("expected {}", w))
+            }
+        }
+        fn obj(&mut self) -> Result<Value, String> {
+            self.i += 1;
+            let mut out = Vec::new();
+            loop {
+                self.ws();
+                if self.b[self.i] == b'}' { self.i += 1; break; }
+                let k = self.string()?;
+                self.ws();
+                if self.b[self.i] != b':' { return Err("expected :".into()); }
+                self.i += 1;
+                let v = self.value()?;
+                out.push((k, v));
+                self.ws();
+                if self.b[self.i] == b',' { self.i += 1; }
+            }
+            Ok(Value::Obj(out))
+        }
+        fn arr(&mut self) -> Result<Value, String> {
+            self.i += 1;
+            let mut out = Vec::new();
+            loop {
+                self.ws();
+                if self.b[self.i] == b']' { self.i += 1; break; }
+                out.push(self.value()?);
+                self.ws();
+                if self.b[self.i] == b',' { self.i += 1; }
+            }
+            Ok(Value::Arr(out))
+        }
+        fn string(&mut self) -> Result<String, String> {
+            if self.b[self.i] != b'"' { return Err("expected string".into()); }
+            self.i += 1;
+            let mut s = String::new();
+            loop {
+                let c = self.b[self.i];
+                self.i += 1;
+                match c {
+                    b'"' => break,
+                    b'\\' => {
+                        let e = self.b[self.i];
+                        self.i += 1;
+                        match e {
+                            b'n' => s.push('\n'),
+                            b't' => s.push('\t'),
+                            b'r' => s.push('\r'),
+                            b'"' => s.push('"'),
+                            b'\\' => s.push('\\'),
+                            b'u' => {
+                                let h = std::str::from_utf8(&self.b[self.i..self.i + 4]).unwrap();
+                                s.push(char::from_u32(u32::from_str_radix(h, 16).unwrap()).unwrap());
+                                self.i += 4;
+                            }
+                            _ => return Err("bad escape".into()),
+                        }
+                    }
+                    _ => s.push(c as char),
+                }
+            }
+            Ok(s)
+        }
+        fn num(&mut self) -> Result<Value, String> {
+            let start = self.i;
+            while self.i < self.b.len()
+                && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9')
+            {
+                self.i += 1;
+            }
+            let s = std::str::from_utf8(&self.b[start..self.i]).unwrap();
+            s.parse::<f64>().map(Value::Num).map_err(|e| e.to_string())
+        }
+    }
+}
+
+/// Parse a baked terrain GLB into a heightfield grid.
+pub fn parse_terrain_glb(path: &Path) -> Result<TerrainGlb, String> {
+    let (js, bin) = read_glb_chunks(path)?;
+    let meshes = js.get("meshes").and_then(|v| v.arr()).ok_or("no meshes")?;
+    let prim = meshes[0].get("primitives").and_then(|v| v.arr())
+        .and_then(|a| a.first()).ok_or("no primitives")?;
+    let attrs = prim.get("attributes").ok_or("no attributes")?;
+
+    fn acc_index(_js: &serde_json_glb::Value, attrs: &serde_json_glb::Value, name: &str) -> Option<usize> {
+        let ai = attrs.get(name)?.as_u64()? as usize;
+        Some(ai)
+    }
+    let pos_i = acc_index(&js, attrs, "POSITION").ok_or("no POSITION")?;
+    let uv_i = acc_index(&js, attrs, "TEXCOORD_0");
+
+    let accessors = js.get("accessors").and_then(|v| v.arr()).ok_or("no accessors")?;
+    let buffer_views = js.get("bufferViews").and_then(|v| v.arr()).ok_or("no bufferViews")?;
+
+    fn f32_slice<'a>(_js: &serde_json_glb::Value, bin: &'a [u8], accessors: &[serde_json_glb::Value],
+                      buffer_views: &[serde_json_glb::Value], idx: usize, comp: usize)
+        -> Result<Vec<f32>, String> {
+        let acc = &accessors[idx];
+        let count = acc.get("count").and_then(|v| v.as_u64()).ok_or("acc count")? as usize;
+        let bv_i = acc.get("bufferView").and_then(|v| v.as_u64()).ok_or("acc bufferView")? as usize;
+        let bv = &buffer_views[bv_i];
+        let off = bv.get("byteOffset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        let data = &bin[off..off + count * comp * 4];
+        let mut out = Vec::with_capacity(count * comp);
+        for k in 0..count * comp {
+            out.push(f32::from_le_bytes([data[k * 4], data[k * 4 + 1], data[k * 4 + 2], data[k * 4 + 3]]));
+        }
+        Ok(out)
+    }
+
+    let pos_f = f32_slice(&js, &bin, accessors, buffer_views, pos_i, 3)?;
+    let n = ((pos_f.len() / 3) as f32).sqrt() as usize;
+    if n * n * 3 != pos_f.len() {
+        return Err(format!("{}: position count {} not a square grid", path.display(), pos_f.len() / 3));
+    }
+    let mut pos = Vec::with_capacity(n * n);
+    for i in 0..n * n {
+        pos.push([pos_f[i * 3], pos_f[i * 3 + 1], pos_f[i * 3 + 2]]);
+    }
+    let uv = match uv_i {
+        Some(u) => {
+            let uv_f = f32_slice(&js, &bin, accessors, buffer_views, u, 2)?;
+            uv_f.chunks(2).map(|c| [c[0], c[1]]).collect()
+        }
+        None => vec![[0.0; 2]; n * n],
+    };
+    // unit from the first row
+    let unit = pos[1][0] - pos[0][0];
+    // material name
+    let material = {
+        let mats = js.get("materials").and_then(|v| v.arr()).and_then(|a| a.first());
+        mats.and_then(|m| m.get("name")).and_then(|v| v.as_str()).unwrap_or("terrain").to_string()
+    };
+    Ok(TerrainGlb { n, unit, pos, uv, material })
+}
+
+// ---- BF1 / BF2 world samplers ----
+
+/// BF1 stored-space rotation A = M^T * Rz(-45) * M and translation d = M^T * t.
+fn bf1_xform() -> (M3, V3, M3) {
+    let m = mat_m();
+    let mt = mat3_t(&m);
+    let r = BF1_ROT_DEG.to_radians();
+    let (c, s) = (r.cos(), r.sin());
+    // Rz in blender about Z
+    let rb: M3 = [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]];
+    let a = mat3_mul(&mt, &mat3_mul(&rb, &m));
+    let d = mat3_vec(&mt, BF1_T);
+    (a, d, mt)
+}
+
+struct Bf1Sampler<'a> { g: &'a TerrainGlb, a_t: M3, d: V3 }
+impl<'a> Bf1Sampler<'a> {
+    fn new(g: &'a TerrainGlb) -> Self {
+        let (a, d, _mt) = bf1_xform();
+        Bf1Sampler { g, a_t: mat3_t(&a), d }
+    }
+    /// world blender (wx, wy) -> bilinear height, or None outside the footprint
+    fn height(&self, wx: f32, wy: f32) -> Option<f32> {
+        // stored world of a point at blender height 0: M^T * (wx, wy, 0) = (wx, 0, -wy)
+        let sw: V3 = [wx, 0.0, -wy];
+        let rel = [sw[0] - self.d[0], sw[1] - self.d[1], sw[2] - self.d[2]];
+        let sl = mat3_vec(&self.a_t, rel); // stored local
+        let n = self.g.n as f32;
+        // local grid spans [-(n/2)*unit, (n/2-1)*unit]; recover min from pos[0]
+        let minx = self.g.pos[0][0];
+        let minz = self.g.pos[0][2];
+        let gi = (sl[0] - minx) / self.g.unit;
+        let gj = (sl[2] - minz) / self.g.unit;
+        if gi < 0.0 || gj < 0.0 || gi > n - 1.0 || gj > n - 1.0 {
+            return None;
+        }
+        let i0 = (gi.floor() as usize).min(self.g.n - 2);
+        let j0 = (gj.floor() as usize).min(self.g.n - 2);
+        let fx = gi - i0 as f32;
+        let fz = gj - j0 as f32;
+        let g = |i: usize, j: usize| self.g.pos[j * self.g.n + i][1];
+        Some((g(i0, j0) * (1.0 - fx) + g(i0 + 1, j0) * fx) * (1.0 - fz)
+            + (g(i0, j0 + 1) * (1.0 - fx) + g(i0 + 1, j0 + 1) * fx) * fz)
+    }
+    /// bilinear UV at world blender (wx, wy)
+    fn uv(&self, wx: f32, wy: f32) -> [f32; 2] {
+        let sw: V3 = [wx, 0.0, -wy];
+        let rel = [sw[0] - self.d[0], sw[1] - self.d[1], sw[2] - self.d[2]];
+        let sl = mat3_vec(&self.a_t, rel);
+        let n = self.g.n as f32;
+        let minx = self.g.pos[0][0];
+        let minz = self.g.pos[0][2];
+        let gi = ((sl[0] - minx) / self.g.unit).clamp(0.0, n - 1.0);
+        let gj = ((sl[2] - minz) / self.g.unit).clamp(0.0, n - 1.0);
+        let i0 = (gi.floor() as usize).min(self.g.n - 2);
+        let j0 = (gj.floor() as usize).min(self.g.n - 2);
+        let fx = gi - i0 as f32;
+        let fz = gj - j0 as f32;
+        let u = |i: usize, j: usize| self.g.uv[j * self.g.n + i];
+        let a = u(i0, j0); let b = u(i0 + 1, j0); let c = u(i0, j0 + 1); let d = u(i0 + 1, j0 + 1);
+        [
+            (a[0] * (1.0 - fx) + b[0] * fx) * (1.0 - fz) + (c[0] * (1.0 - fx) + d[0] * fx) * fz,
+            (a[1] * (1.0 - fx) + b[1] * fx) * (1.0 - fz) + (c[1] * (1.0 - fx) + d[1] * fx) * fz,
+        ]
+    }
+}
+
+struct Bf2Sampler<'a> { g: &'a TerrainGlb }
+impl<'a> Bf2Sampler<'a> {
+    fn new(g: &'a TerrainGlb) -> Self { Bf2Sampler { g } }
+    /// world blender (wx, wy) -> (height, grid i, grid j) or None outside footprint
+    fn sample(&self, wx: f32, wy: f32) -> Option<(f32, usize, usize)> {
+        let n = self.g.n as f32;
+        // world_bl = (px + 883, -pz, py - 6)  =>  px = wx-883, pz = -wy, py = world_z + 6
+        let px = wx - BF2_OFF[0];
+        let pz = -wy;
+        let minx = self.g.pos[0][0];
+        let minz = self.g.pos[0][2];
+        let gi = (px - minx) / self.g.unit;
+        let gj = (pz - minz) / self.g.unit;
+        if gi < -0.5 || gj < -0.5 || gi > n - 0.5 || gj > n - 0.5 {
+            return None;
+        }
+        let i = (gi.round() as usize).min(self.g.n - 1);
+        let j = (gj.round() as usize).min(self.g.n - 1);
+        if (gi - i as f32).abs() > 0.02 || (gj - j as f32).abs() > 0.02 {
+            return None; // not on the BF2 lattice (shouldn't happen on the merged grid)
+        }
+        Some((self.g.pos[j * self.g.n + i][1] + BF2_OFF[2], i, j))
+    }
+    fn uv_at(&self, i: usize, j: usize) -> [f32; 2] {
+        self.g.uv[j * self.g.n + i]
+    }
+}
+
+// ---- merged grid ----
+
+/// side flags for UV/lightmap selection
+const SIDE_BF1: u8 = 0;
+const SIDE_BF2: u8 = 1;
+const SIDE_FILL: u8 = 2;
+
+pub struct MergedGrid {
+    pub h: Vec<f32>,   // [j*n+i] height (blender z == glTF y)
+    pub side: Vec<u8>, // which source won, per vertex
+}
+
+impl MergedGrid {
+    #[inline]
+    fn at(&self, i: usize, j: usize) -> f32 {
+        self.h[j * GRID_N + i]
+    }
+    /// bilinear height at world blender coords
+    pub fn sample(&self, wx: f32, wy: f32) -> f32 {
+        let fi = ((wx - GRID_X0) / GRID_UNIT).clamp(0.0, GRID_N as f32 - 1.0);
+        let fj = ((wy - GRID_Y0) / GRID_UNIT).clamp(0.0, GRID_N as f32 - 1.0);
+        let i0 = (fi.floor() as usize).min(GRID_N - 2);
+        let j0 = (fj.floor() as usize).min(GRID_N - 2);
+        let fx = fi - i0 as f32;
+        let fz = fj - j0 as f32;
+        (self.at(i0, j0) * (1.0 - fx) + self.at(i0 + 1, j0) * fx) * (1.0 - fz)
+            + (self.at(i0, j0 + 1) * (1.0 - fx) + self.at(i0 + 1, j0 + 1) * fx) * fz
+    }
+}
+
+pub fn build_merged(b1: &TerrainGlb, b2: &TerrainGlb) -> MergedGrid {
+    let s1 = Bf1Sampler::new(b1);
+    let s2 = Bf2Sampler::new(b2);
+    let mut h = vec![0.0f32; GRID_N * GRID_N];
+    let mut side = vec![SIDE_FILL; GRID_N * GRID_N];
+    for j in 0..GRID_N {
+        let wy = GRID_Y0 + GRID_UNIT * j as f32;
+        for i in 0..GRID_N {
+            let wx = GRID_X0 + GRID_UNIT * i as f32;
+            // BF2 exact (phase-aligned)
+            let h2 = s2.sample(wx, wy).map(|(h, _, _)| h);
+            // BF1 resampled, trimmed east of TRIM_X
+            let h1 = if wx <= TRIM_X { s1.height(wx, wy) } else { None };
+            let merged = match (h1, h2) {
+                (Some(a), Some(b)) => {
+                    if b >= a { side[j * GRID_N + i] = SIDE_BF2; b } else { side[j * GRID_N + i] = SIDE_BF1; a }
+                }
+                (Some(a), None) => { side[j * GRID_N + i] = SIDE_BF1; a }
+                (None, Some(b)) => { side[j * GRID_N + i] = SIDE_BF2; b }
+                (None, None) => { side[j * GRID_N + i] = SIDE_FILL; SEABED }
+            };
+            h[j * GRID_N + i] = merged;
+        }
+    }
+    MergedGrid { h, side }
+}
+
+// ---- GLB writing ----
+
+struct GlbBuilder {
+    json: String,
+    bin: Vec<u8>,
+    views: Vec<(usize, usize, u32)>, // (byteOffset, byteLength, target)
+    accs: String,
+}
+
+impl GlbBuilder {
+    fn new() -> Self {
+        GlbBuilder { json: String::new(), bin: Vec::new(), views: Vec::new(), accs: String::new() }
+    }
+    fn add_f32(&mut self, target: u32, data: &[f32]) -> usize {
+        let off = self.bin.len();
+        for v in data {
+            self.bin.extend_from_slice(&v.to_le_bytes());
+        }
+        self.views.push((off, data.len() * 4, target));
+        self.views.len() - 1
+    }
+    fn add_u32(&mut self, target: u32, data: &[u32]) -> usize {
+        let off = self.bin.len();
+        for v in data {
+            self.bin.extend_from_slice(&v.to_le_bytes());
+        }
+        self.views.push((off, data.len() * 4, target));
+        self.views.len() - 1
+    }
+    fn add_u8(&mut self, target: u32, data: &[u8]) -> usize {
+        let off = self.bin.len();
+        self.bin.extend_from_slice(data);
+        self.views.push((off, data.len(), target));
+        self.views.len() - 1
+    }
+    fn finish(&self, path: &Path, node_name: &str, mat_name: &str,
+              attrs: &[(u32, &str)], // (accessor index, glTF attribute name)
+              indices: usize) -> Result<(), String> {
+        let views_json: Vec<String> = self.views.iter().enumerate().map(|(_, (o, l, t))| {
+            format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":{}}}", o, l, t)
+        }).collect();
+        let attrs_json: Vec<String> = attrs.iter().map(|(a, n)| format!("\"{}\":{}", n, a)).collect();
+        let doc = format!(
+            concat!(
+                "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"kas_me_tools stage A\"}},",
+                "\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0,\"name\":\"{}\"}}],",
+                "\"meshes\":[{{\"name\":\"{}\",\"primitives\":[{{\"attributes\":{{{}}},\"indices\":{},\"material\":0,\"mode\":4}}]}}],",
+                "\"materials\":[{{\"name\":\"{}\"}}],",
+                "\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}"),
+            node_name, node_name, attrs_json.join(","), indices, mat_name,
+            self.accs, views_json.join(","), self.bin.len());
+        // pad JSON to 4
+        let mut json_bytes = doc.into_bytes();
+        while json_bytes.len() % 4 != 0 {
+            json_bytes.push(b' ');
+        }
+        let mut bin = self.bin.clone();
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out: Vec<u8> = Vec::with_capacity(total);
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        out.extend_from_slice(&bin);
+        fs::write(path, &out).map_err(|e| format!("write {}: {}", path.display(), e))?;
+        Ok(())
+    }
+}
+
+/// Write the merged terrain GLB (POSITION + NORMAL + TEXCOORD_0 + COLOR_0 white).
+pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &TerrainGlb, mat_name: &str)
+    -> Result<usize, String> {
+    let s1 = Bf1Sampler::new(b1);
+    let s2 = Bf2Sampler::new(b2);
+    let n = GRID_N;
+    let nv = n * n;
+
+    let mut pos = vec![0.0f32; nv * 3];
+    let mut nor = vec![0.0f32; nv * 3];
+    let mut uv = vec![0.0f32; nv * 2];
+    // COLOR_0: neutral GS lightmap (RGB=128 -> shader decodes 128*255/128 = 1.0),
+    // alpha 255 (opaque). No per-vertex COLR in v1 — flat neutral lighting.
+    let mut col = vec![0u8; nv * 4];
+    for c in col.chunks_exact_mut(4) {
+        c[0] = 128;
+        c[1] = 128;
+        c[2] = 128;
+        c[3] = 255;
+    }
+    let mut pmin = [f32::MAX; 3];
+    let mut pmax = [f32::MIN; 3];
+
+    for j in 0..n {
+        let wy = GRID_Y0 + GRID_UNIT * j as f32;
+        for i in 0..n {
+            let wx = GRID_X0 + GRID_UNIT * i as f32;
+            let k = j * n + i;
+            let hgt = grid.at(i, j);
+            // glTF position: (blender_x, height, -blender_y)
+            pos[k * 3] = wx;
+            pos[k * 3 + 1] = hgt;
+            pos[k * 3 + 2] = -wy;
+            for c in 0..3 {
+                pmin[c] = pmin[c].min(pos[k * 3 + c]);
+                pmax[c] = pmax[c].max(pos[k * 3 + c]);
+            }
+            // normal: central differences in blender (x, y), height = z
+            let im = i.saturating_sub(1);
+            let ip = (i + 1).min(n - 1);
+            let jm = j.saturating_sub(1);
+            let jp = (j + 1).min(n - 1);
+            let dhdx = (grid.at(ip, j) - grid.at(im, j)) / ((ip - im) as f32 * GRID_UNIT);
+            let dhdy = (grid.at(i, jp) - grid.at(i, jm)) / ((jp - jm) as f32 * GRID_UNIT);
+            // blender normal (-dhdx, -dhdy, 1) -> glTF (nx, nz, -ny)
+            let mut nx = -dhdx;
+            let mut ny = 1.0f32;
+            let mut nz = dhdy;
+            let len = (nx * nx + ny * ny + nz * nz).sqrt();
+            nx /= len; ny /= len; nz /= len;
+            nor[k * 3] = nx;
+            nor[k * 3 + 1] = ny;
+            nor[k * 3 + 2] = nz;
+            // UV from the winning side
+            match grid.side[k] {
+                SIDE_BF2 => {
+                    if let Some((_, gi, gj)) = s2.sample(wx, wy) {
+                        let u = s2.uv_at(gi, gj);
+                        uv[k * 2] = u[0]; uv[k * 2 + 1] = u[1];
+                    }
+                }
+                SIDE_BF1 => {
+                    let u = s1.uv(wx, wy);
+                    uv[k * 2] = u[0]; uv[k * 2 + 1] = u[1];
+                }
+                _ => { uv[k * 2] = 0.0; uv[k * 2 + 1] = 0.0; }
+            }
+        }
+    }
+
+    // indices: PS2 quad split
+    let mut idx: Vec<u32> = Vec::with_capacity((n - 1) * (n - 1) * 6);
+    for j in 0..n - 1 {
+        for i in 0..n - 1 {
+            let a = (j * n + i) as u32;
+            let b = (j * n + i + 1) as u32;
+            let c = ((j + 1) * n + i) as u32;
+            let d = ((j + 1) * n + i + 1) as u32;
+            if j % 2 == 0 {
+                idx.extend_from_slice(&[a, c, d, a, d, b]);
+            } else {
+                idx.extend_from_slice(&[a, c, b, b, c, d]);
+            }
+        }
+    }
+
+    let mut gb = GlbBuilder::new();
+    let a_pos = gb.add_f32(34962, &pos);
+    let a_nor = gb.add_f32(34962, &nor);
+    let a_uv = gb.add_f32(34962, &uv);
+    let a_col = gb.add_u8(34962, &col);
+    let a_idx = gb.add_u32(34963, &idx);
+    gb.accs = format!(
+        concat!(
+            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}}",
+            ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\"}}",
+            ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC2\"}}",
+            ",{{\"bufferView\":{},\"componentType\":5121,\"count\":{},\"type\":\"VEC4\",\"normalized\":true}}",
+            ",{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}"),
+        a_pos, nv, pmin[0], pmin[1], pmin[2], pmax[0], pmax[1], pmax[2],
+        a_nor, nv, a_uv, nv, a_col, nv, a_idx, idx.len());
+    gb.finish(path, "kas2", mat_name,
+             &[(a_pos as u32, "POSITION"), (a_nor as u32, "NORMAL"),
+               (a_uv as u32, "TEXCOORD_0"), (a_col as u32, "COLOR_0")],
+             a_idx)?;
+    Ok(idx.len() / 3)
+}
+
+/// Write the merged water GLB — a faithful replica of the engine's
+/// `water_glb::water_to_glb` + `diffuse_lattice` (crates/bake/src/water_glb.rs).
+///
+/// BF2 KAS2 water params: patch_divisions=(4,4), unknown_5=4 -> divisions=(16,16);
+/// min/max_diffuse=(30,70); metres_per_repeat=(32,32); ocean=false, patches=0
+/// -> vertex_diffuse=true (diffuse lattice). Grid 32 @ 144 m, half-extent 2304
+/// (covers the merged map and matches the wet mask). Every wet cell becomes a
+/// 17x17 sub-lattice; each sub-quad gets a pseudo-random diffuse tint from the
+/// engine-identical LCG template ((low|high)%11)/5 lerped min..max.
+pub fn write_water_glb(path: &Path, grid: &MergedGrid, mat_name: &str, mpr: f32,
+                       min_rgb: [f32; 3], max_rgb: [f32; 3])
+    -> Result<(usize, usize), String> {
+    const G: u32 = 32;
+    const CELL: f32 = 144.0; // 2 * HALF / G
+    const HALF: f32 = 2304.0;
+    const DIV: usize = 16; // patch_divisions(4) * unknown_5(4)
+    let (MIN, MAX) = (min_rgb, max_rgb);
+
+    // wet cells on the water grid: terrain height below WATER_Z at the cell centre
+    let mut wet = vec![false; (G * G) as usize];
+    let mut wet_count = 0usize;
+    for j in 0..G {
+        for i in 0..G {
+            let gx = -HALF + (i as f32 + 0.5) * CELL; // glTF x
+            let gz = -HALF + (j as f32 + 0.5) * CELL; // glTF z
+            if grid.sample(gx, -gz) < WATER_Z {
+                //^ blender (x, y = -z)
+                wet[(j * G + i) as usize] = true;
+                wet_count += 1;
+            }
+        }
+    }
+    if wet_count == 0 {
+        return Err("water: no wet cells on the merged grid".into());
+    }
+
+    // engine-identical diffuse template (LCG: *1664525 + 1013904223, seed 0x97331547)
+    let mut rng = 0x9733_1547u32;
+    let mut next = || {
+        rng = rng.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        rng
+    };
+    let template: Vec<f32> = (0..DIV * DIV)
+        .map(|_| {
+            let low = next() >> 16;
+            let high = next() & 0xffff_0000;
+            next();
+            next();
+            ((low | high) % 11) as f32 / 5.0
+        })
+        .collect();
+
+    let [nx, nz] = [DIV, DIV];
+    let mut pos: Vec<f32> = Vec::new();
+    let mut nor: Vec<f32> = Vec::new();
+    let mut uvs: Vec<f32> = Vec::new();
+    let mut col: Vec<f32> = Vec::new();
+    let mut idx: Vec<u32> = Vec::new();
+    for j in 0..G {
+        for i in 0..G {
+            if !wet[(j * G + i) as usize] {
+                continue;
+            }
+            let base = (pos.len() / 3) as u32;
+            for iz in 0..=nz {
+                for ix in 0..=nx {
+                    let wx = (i as f32 + ix as f32 / nx as f32) * CELL - HALF;
+                    let wz = (j as f32 + iz as f32 / nz as f32) * CELL - HALF;
+                    pos.extend_from_slice(&[wx, WATER_Z, wz]);
+                    nor.extend_from_slice(&[0.0, 1.0, 0.0]);
+                    uvs.extend_from_slice(&[wx / mpr, wz / mpr]);
+                    let t = template[(ix % nx) * nz + iz % nz];
+                    col.extend_from_slice(&[
+                        ((MIN[0] + (MAX[0] - MIN[0]) * t) / 255.0).clamp(0.0, 1.0),
+                        ((MIN[1] + (MAX[1] - MIN[1]) * t) / 255.0).clamp(0.0, 1.0),
+                        ((MIN[2] + (MAX[2] - MIN[2]) * t) / 255.0).clamp(0.0, 1.0),
+                        1.0,
+                    ]);
+                }
+            }
+            for iz in 0..nz {
+                for ix in 0..nx {
+                    let a = base + (iz as u32 * (nx as u32 + 1) + ix as u32);
+                    let (b, c, d) = (a + 1, a + (nx as u32 + 1), a + (nx as u32 + 2));
+                    idx.extend_from_slice(&[a, c, b, b, c, d]);
+                }
+            }
+        }
+    }
+
+    let nv = pos.len() / 3;
+    let mut pmin = [f32::MAX; 3];
+    let mut pmax = [f32::MIN; 3];
+    for k in 0..nv {
+        for c in 0..3 {
+            pmin[c] = pmin[c].min(pos[k * 3 + c]);
+            pmax[c] = pmax[c].max(pos[k * 3 + c]);
+        }
+    }
+
+    let mut gb = GlbBuilder::new();
+    let a_pos = gb.add_f32(34962, &pos);
+    let a_nor = gb.add_f32(34962, &nor);
+    let a_uv = gb.add_f32(34962, &uvs);
+    let a_col = gb.add_f32(34962, &col); // COLOR_0 f32 VEC4
+    let a_idx = gb.add_u32(34963, &idx);
+    gb.accs = format!(
+        concat!(
+            "{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}}",
+            ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\"}}",
+            ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC2\"}}",
+            ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC4\"}}",
+            ",{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}"),
+        a_pos, nv, pmin[0], pmin[1], pmin[2], pmax[0], pmax[1], pmax[2],
+        a_nor, nv, a_uv, nv, a_col, nv, a_idx, idx.len());
+    gb.finish(path, "water", mat_name,
+             &[(a_pos as u32, "POSITION"), (a_nor as u32, "NORMAL"),
+               (a_uv as u32, "TEXCOORD_0"), (a_col as u32, "COLOR_0")],
+             a_idx)?;
+    Ok((wet_count, idx.len() / 3))
+}
+// ---- wet mask + orchestration ----
+
+pub struct TerrainStats {
+    pub terrain_tris: usize,
+    pub wet_cells: usize,
+    pub water_tris: usize,
+    pub bf1_cells: usize,
+    pub bf2_cells: usize,
+    pub fill_cells: usize,
+    pub hmin: f32,
+    pub hmax: f32,
+}
+
+/// Recompute the wet mask on the merged grid: a mask cell is wet when its
+/// centre height is below WATER_Z. Origin-centred world (x, z) == glTF frame.
+fn compute_wet_mask(grid: &MergedGrid) -> ManifestWetMask {
+    const G: u32 = 32;
+    const HALF: f32 = 2304.0;
+    const CELL: f32 = 2.0 * HALF / G as f32; // 144
+    let mut cells = vec![0u8; (G * G) as usize];
+    for mj in 0..G {
+        for mi in 0..G {
+            let gx = -HALF + (mi as f32 + 0.5) * CELL; // glTF x
+            let gz = -HALF + (mj as f32 + 0.5) * CELL; // glTF z
+            let h = grid.sample(gx, -gz); // blender (x, y=-z)
+            if h < WATER_Z {
+                cells[(mj * G + mi) as usize] = 1;
+            }
+        }
+    }
+    ManifestWetMask::from_nibbles(G, CELL, [HALF, HALF], &cells)
+}
+
+/// Stage A entry point: parse both bakes, build the merged heightfield + water,
+/// write terrain_kas2.glb / water.glb into `out`, and patch the manifest.
+pub fn merge_terrain(
+    b1: &Path,
+    b2: &Path,
+    out: &Path,
+    m: &mut Manifest,
+    water_src: Option<&ManifestWater>,
+) -> Result<TerrainStats, String> {
+    let t1 = parse_terrain_glb(&b1.join("terrain_kas2.glb"))?;
+    let t2 = parse_terrain_glb(&b2.join("terrain_kas2.glb"))?;
+    if (t1.unit - 8.0).abs() > 0.01 || (t2.unit - 8.0).abs() > 0.01 {
+        return Err(format!("terrain grid unit must be 8m (bf1 {} bf2 {})", t1.unit, t2.unit));
+    }
+    if t1.n != 256 || t2.n != 128 {
+        return Err(format!("unexpected grid sizes bf1 {} bf2 {}", t1.n, t2.n));
+    }
+
+    let grid = build_merged(&t1, &t2);
+
+    // base material = BF2's kas2_main_1 (stage B renamed the collision to _b2)
+    let base_mat = "kas2_main_1_b2".to_string();
+    let terrain_tris = write_terrain_glb(&out.join("terrain_kas2.glb"), &grid, &t1, &t2, &base_mat)?;
+
+    // water = the BF1 block (spec.json locks the user-approved look to BF1's water):
+    // texture kas2_water_b1, greenish diffuse lattice, repeat 16. Pull the lattice
+    // params (min/max diffuse RGB + metres_per_repeat) out of its config.
+    let mut water = water_src.cloned().ok_or("source manifest has no water block")?;
+    let (min_rgb, max_rgb, mpr) = match water.config.as_ref() {
+        Some(cfg) => {
+            let mn = cfg.min_diffuse.map(|c| [c[0], c[1], c[2]]).unwrap_or([32.0, 40.0, 32.0]);
+            let mx = cfg.max_diffuse.map(|c| [c[0], c[1], c[2]]).unwrap_or([128.0, 130.0, 128.0]);
+            let r = cfg.metres_per_repeat.map(|r| r[0]).unwrap_or(16.0);
+            (mn, mx, r)
+        }
+        None => ([32.0, 40.0, 32.0], [128.0, 130.0, 128.0], 16.0),
+    };
+    let (wet_cells, water_tris) =
+        write_water_glb(&out.join("water.glb"), &grid, "kas2_water_b1", mpr, min_rgb, max_rgb)?;
+    let mask = compute_wet_mask(&grid);
+
+    let (mut bf1c, mut bf2c, mut fillc) = (0usize, 0usize, 0usize);
+    let (mut hmin, mut hmax) = (f32::MAX, f32::MIN);
+    for (k, &s) in grid.side.iter().enumerate() {
+        match s {
+            SIDE_BF1 => bf1c += 1,
+            SIDE_BF2 => bf2c += 1,
+            _ => fillc += 1,
+        }
+        hmin = hmin.min(grid.h[k]);
+        hmax = hmax.max(grid.h[k]);
+    }
+
+    // manifest: terrain pointers + water block
+    m.terrain_name = Some("kas2".to_string());
+    m.terrain_glb = Some("terrain_kas2.glb".to_string());
+    m.terrain_layers_glb = None; // stage A v1: base surface only
+    m.lowres_glb = None;         // far LOD sheet gated off by default anyway
+    m.terrain_detail = None;
+    m.terrain_query_size = None; // sim heightfield = whole grid
+    m.terrain_cutters = vec![];  // KAS2 ships no cutters
+
+    water.glb = "water.glb".to_string();
+    water.texture = Some("kas2_water_b1".to_string());
+    water.height = WATER_Z;
+    water.wet_cells = wet_cells;
+    water.patches = 0;
+    water.triangles = water_tris;
+    water.vertex_diffuse = true; // diffuse-lattice COLOR_0 baked into water.glb
+    water.wet = Some(mask);
+    if let Some(cfg) = water.config.as_mut() {
+        cfg.main_texture = Some("kas2_water_b1".to_string());
+        // metres_per_repeat stays as sourced (BF1: 16)
+    }
+    m.water = Some(water);
+
+    Ok(TerrainStats {
+        terrain_tris,
+        wet_cells,
+        water_tris,
+        bf1_cells: bf1c,
+        bf2_cells: bf2c,
+        fill_cells: fillc,
+        hmin,
+        hmax,
+    })
+}

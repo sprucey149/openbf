@@ -1,10 +1,10 @@
 # Kashyyyk MEGA — OpenBF merge pack (recipe only, no assets)
 
-**Status: READY FOR TOOLING.** Map hand-editing is DONE (2026-12-18): all changes are
-recorded in `spec.json` → `additions` (39 added instances + 8 transform nudges, original
-assets only, exact matrices captured from the scene diff). Remaining work is implementing
-stages A–C tooling; then `--build` runs end to end. Stages below marked `[STUB]` are
-planned, not implemented.
+**Status: STAGES A–C DONE (2026-12-18).** Map hand-editing was DONE first (all changes
+recorded in `spec.json` → `additions`: 39 added instances + 8 transform nudges, original
+assets only). The merge tooling (`tools/kas_me_tools/`, one Rust pass) now does terrain +
+water (A), entities/manifest (B), and nav (C); `--build --only A,B,C` runs end to end and
+verifies. Remaining `[STUB]` stages: D (look tweaks), E (mission RON), F (registration).
 
 ## What this is
 
@@ -42,7 +42,7 @@ Output (all local, all gitignored by OpenBF's rules):
 
 | # | Stage | What it does | Status |
 |---|-------|--------------|--------|
-| A | Terrain merge | Resample BF1 + BF2 heightfields into ONE grid in BF2's frame (BF1 rotated/translated per spec), blend texture layers, union cutters, rebuild lowres LOD, bridge the seam band | `[STUB]` — needs the heightfield tooling (see plan file §3) |
+| A | Terrain merge | Resample BF1 + BF2 heightfields into ONE 384² grid in BF2's frame (BF1 rotated −45°/translated per spec, trimmed east of the scene cut; BF2 exact where it wins the max-envelope; BF1 flat east filler replaced by seabed), rebuild the water mesh + wet mask | **DONE** — `tools/kas_me_tools/src/terrain.rs`; merged `terrain_kas2.glb` (293,378 tris) + faithful `water.glb` (engine `diffuse_lattice` replica, 941 wet cells, level −5.0); base surface only in v1 (layer painting + lowres LOD deferred) |
 | B | Manifest merge | Combine both `manifest.ron`s: instances, paths, regions transformed + namespaced; BF2 roster/colors as the identity layer; additions from spec applied | **DONE** — `tools/kas_me_tools/` (Rust, reuses `crates/manifest`); verified against the accepted Blender scene (354/354 props within 0.5u) |
 | C | Nav merge | Merge `plnp`/`routes` so bots cross the seam; rename arc blocks | **DONE** — runs inside `kas_me_tools` with stage B: 208 hubs / 273 arcs (3 seam arcs), route tables rebuilt, plnp records rebuilt; verified (tiles exactly, rows exist, graph connected) |
 | D | Water / sky / lighting | BF1 water texture + BF1 sky/lighting (user-accepted look); merged water meshes at the common level (z=−5, seabed −6.35) | partially spec'd |

@@ -19,6 +19,7 @@
 //     until stage A/D produce merged surfaces.
 
 use manifest::*;
+mod terrain;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1143,6 +1144,7 @@ fn main() {
     }
 
     // ---- merge: BF2 base + BF1 ----
+    let water_src = s1.water.clone(); // stage A rebuilds water from BF1's block (user-approved look)
     let mut m: Manifest = s2;
     m.map = "kas_me".to_string();
     m.source_game = "bf2".to_string();
@@ -1294,6 +1296,14 @@ fn main() {
     if let Some(pb) = &plnp_bin {
         fs::write(out.join("nav").join("plnp_base.bin"), pb).expect("write plnp_base.bin");
     }
+    // ---- stage A: merged terrain + water (replaces BF1 placeholders) ----
+    let tstats = terrain::merge_terrain(&b1, &b2, &out, &mut m, water_src.as_ref())
+        .expect("stage A terrain merge");
+    println!(
+        "terrain: {} tris | water {} cells/{} tris | sides bf1={} bf2={} fill={} | h[{:.1},{:.1}]",
+        tstats.terrain_tris, tstats.wet_cells, tstats.water_tris,
+        tstats.bf1_cells, tstats.bf2_cells, tstats.fill_cells, tstats.hmin, tstats.hmax
+    );
     fs::write(out.join("manifest.ron"), ron_str(&m)).expect("write manifest.ron");
     fs::write(out.join("classes.ron"), ron_str(&classdefs1)).expect("write classes");
 
@@ -1362,11 +1372,10 @@ fn main() {
             }
         }
     }
-    // terrain placeholders (BF1 set, untransformed until stage A) + water + bf2 extras
-    for f in ["terrain_kas2.glb", "terrain_layers_kas2.glb", "lowres_kas2.glb", "water.glb"] {
-        if b1.join(f).exists() {
-            fs::copy(b1.join(f), out.join(f)).ok();
-        }
+    // stage A wrote merged terrain_kas2.glb + water.glb; drop stale layer/lowres
+    // placeholders (the manifest points them at None now).
+    for f in ["terrain_layers_kas2.glb", "lowres_kas2.glb"] {
+        let _ = fs::remove_file(out.join(f));
     }
     for f in ["effects.ron", "world_anims.ron", "load_order", "foliage.bin"] {
         if b2.join(f).exists() {
