@@ -149,6 +149,7 @@ mod vehicle_pairs;
 mod walls;
 mod world;
 
+pub use ceilings::{ROOF_GAP_DEPTH, ROOF_GAP_FLOOR, ROOF_GAP_REACH};
 pub use prim_contact::{bounding_radius, clearance_extents, PrimContact};
 pub use rays::{
     is_cut_by, lead_point, ray_heightfield, ray_heightfield_front, ray_terrain_ps2, RayHit,

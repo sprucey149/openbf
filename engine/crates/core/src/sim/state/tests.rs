@@ -873,6 +873,134 @@ fn tunnel_under_uncut_terrain_still_walks() {
     assert!((y - 2.0).abs() < 0.05, "still in the base: {y}");
 }
 
+/// Issue #182 B3, roof gaps: a flat sheet at height sheet over SOLDIER
+/// boxes (centre, half, map instance).
+fn gap_under_sheet(sheet: f32, boxes: &[(Vec3, Vec3, u32)]) -> Sim {
+    use crate::collision::{Body, Layers, Shape};
+    let mut s = under_sheet(sheet, &[], false);
+    let bodies = boxes
+        .iter()
+        .map(|&(c, half, i)| {
+            let mut b = Body::with_layers(
+                glam::Mat4::from_translation(c),
+                Shape::Box { half },
+                Layers::SOLDIER,
+            );
+            b.instance = Some(i);
+            b
+        })
+        .collect();
+    s.collision = crate::collision::CollisionWorld::new(bodies, Vec::new());
+    s
+}
+
+/// A tunnel 6 m wide along z under a sheet at 40: floor at y 0, walls,
+/// and a roof at y 6 with a gap from z = -gap/2 to gap/2. far gives the
+/// roof past the gap (z > 0) a map instance; None leaves it off (a mouth).
+fn tunnel_with_gap(gap: f32, far: Option<u32>) -> Sim {
+    let floor = (Vec3::new(0.0, -0.25, 0.0), Vec3::new(3.0, 0.25, 30.0), 1);
+    let wall = |x: f32| (Vec3::new(x, 3.0, 0.0), Vec3::new(0.25, 3.0, 30.0), 1);
+    let half = (30.0 - gap * 0.5) * 0.5;
+    let roof = |z: f32, i| (Vec3::new(0.0, 6.25, z), Vec3::new(3.0, 0.25, half), i);
+    let mut boxes = vec![floor, wall(-3.25), wall(3.25), roof(-30.0 + half, 1)];
+    if let Some(i) = far {
+        boxes.push(roof(30.0 - half, i));
+    }
+    gap_under_sheet(40.0, &boxes)
+}
+
+/// A soldier walks at 2 m/s along +z from z = -10 for the given ticks:
+/// his feet's highest y on the way, and where he ends.
+fn walk_the_tunnel(s: &mut Sim, ticks: u32) -> (f32, Vec3) {
+    let h = s
+        .spawn(&UnitSpec {
+            controller: Controller::Pacer {
+                vel: Vec3::new(0.0, 0.0, 2.0),
+                period: 0,
+            },
+            ..UnitSpec::trooper(1, Vec3::new(0.0, 0.0, -10.0))
+        })
+        .expect("spawned");
+    let mut top = f32::MIN;
+    for _ in 0..ticks {
+        s.step(&[PadState::default()]);
+        top = top.max(s.units[h.index as usize].soldier.pos.y);
+    }
+    (top, s.units[h.index as usize].soldier.pos)
+}
+
+/// Issue #182 B3: BF2 Hoth's main hangar dome has a hole about 3 m by 4 m
+/// in its collision, 40 m under the snow. A soldier on the floor under it
+/// keeps the floor (main lifted him onto the snow) and is not read as
+/// under the map.
+#[test]
+fn a_short_gap_in_a_hangar_roof_keeps_the_floor() {
+    let floor = (Vec3::new(0.0, -0.25, 0.0), Vec3::new(20.0, 0.25, 20.0), 1);
+    // The roof at y 12, open over x -1.5..1.5 and z -2..2.
+    let roof = |c: Vec3, h: Vec3| (c, h, 1);
+    let s = gap_under_sheet(
+        50.0,
+        &[
+            floor,
+            roof(Vec3::new(-10.75, 12.0, 0.0), Vec3::new(9.25, 0.25, 20.0)),
+            roof(Vec3::new(10.75, 12.0, 0.0), Vec3::new(9.25, 0.25, 20.0)),
+            roof(Vec3::new(0.0, 12.0, -11.0), Vec3::new(1.5, 0.25, 9.0)),
+            roof(Vec3::new(0.0, 12.0, 11.0), Vec3::new(1.5, 0.25, 9.0)),
+        ],
+    );
+    for (x, z) in [(0.0, 0.0), (1.2, 0.0), (-1.2, 1.7), (0.5, -1.8)] {
+        let feet = Vec3::new(x, 0.0, z);
+        let g = s.ground_under(feet, false);
+        assert!(g.abs() < 1e-3, "the hangar floor at ({x}, {z}): {g}");
+        assert_eq!(
+            s.embed_at(feet, crate::soldier::Stance::Stand),
+            crate::sim::Embed::None
+        );
+    }
+}
+
+/// Issue #182 B3: a tunnel under the snow whose roof has a 2.8 m gap. A
+/// soldier walks the length of it on the floor; main lifted him 40 m up at
+/// the gap.
+#[test]
+fn a_soldier_walks_under_a_tunnel_roof_gap() {
+    let mut s = tunnel_with_gap(2.8, Some(1));
+    let (top, end) = walk_the_tunnel(&mut s, 300);
+    assert!(top < 0.05, "lifted on the way: {top}");
+    assert!(end.z > 5.0 && end.y.abs() < 0.05, "through the gap: {end}");
+}
+
+/// Issue #182 B3: what is not a gap still lifts him. Past a tunnel mouth
+/// (roof on one side only), under a gap between two different map
+/// instances' roofs, under a gap wider than the bridge, falling with no
+/// floor near under him, and in a gap just under the surface.
+#[test]
+fn an_open_edge_or_a_wide_gap_still_lifts_the_soldier() {
+    let mut s = tunnel_with_gap(3.0, None);
+    let past = Vec3::new(0.0, 0.0, -1.0);
+    assert_eq!(s.ground_under(past, false), 40.0, "just past the mouth");
+    let (top, _) = walk_the_tunnel(&mut s, 300);
+    assert!((top - 40.0).abs() < 0.05, "out of the mouth: {top}");
+    let s = tunnel_with_gap(3.0, Some(2));
+    assert_eq!(s.ground_under(Vec3::ZERO, false), 40.0, "two instances");
+    let s = tunnel_with_gap(7.0, Some(1));
+    assert_eq!(s.ground_under(Vec3::ZERO, false), 40.0, "a 7 m gap");
+    let s = tunnel_with_gap(3.0, Some(1));
+    let air = Vec3::new(0.0, crate::collision::ROOF_GAP_FLOOR + 0.5, 0.0);
+    assert_eq!(s.ground_under(air, false), 40.0, "no floor near");
+    // Just under the surface: a model meeting the terrain, not a room.
+    let mut s = tunnel_with_gap(3.0, Some(1));
+    let shallow = crate::collision::ROOF_GAP_DEPTH - 0.5;
+    if let Some(h) = s.heightfield.as_mut() {
+        h.heights.iter_mut().for_each(|y| *y = shallow);
+    }
+    assert_eq!(
+        s.ground_under(Vec3::ZERO, false),
+        shallow,
+        "near the surface"
+    );
+}
+
 /// `SetAIDifficulty(a, b, level)` (FUN_002a2988 / FUN_002a29d8): a
 /// campaign's per-level pair moves the human team's bots by `a` and every
 /// other team's by `b`, clamped 1..20, at the port tier mapped to that

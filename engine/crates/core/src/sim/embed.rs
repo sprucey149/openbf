@@ -16,7 +16,8 @@
 //!   watertight or not;
 //! - [`Embed::UnderTerrain`]: the feet more than [`EMBED_UNDER`] under an
 //!   UNCUT terrain with no SOLDIER face between them and the sheet (a real
-//!   tunnel or base, such as BF2 Polis Massa's, has one);
+//!   tunnel or base, such as BF2 Polis Massa's, has one; a short gap in
+//!   such a roof counts as roof, Sim::roofed_under);
 //! - [`Embed::Overlap`]: the stance's STEPPED capsule (the shape the wall pass
 //!   resolves) penetrates a map body by more than [`EMBED_OVERLAP`];
 //! - [`Embed::OffLevel`]: [`Sim::level_at`] says off.
@@ -202,18 +203,24 @@ impl Sim {
     fn under_terrain(&self, feet: Vec3) -> Option<f32> {
         let hf = self.heightfield.as_ref()?;
         let depth = hf.height_at(feet.x, feet.z) - feet.y;
-        (depth > EMBED_UNDER
-            && !self.collision.is_cut(feet)
-            && self
-                .collision
-                .ray(
-                    feet + Vec3::Y * 0.05,
-                    Vec3::Y,
-                    depth,
-                    crate::collision::Layers::SOLDIER,
-                )
-                .is_none())
-        .then_some(depth)
+        (depth > EMBED_UNDER && !self.collision.is_cut(feet) && !self.roofed_under(feet, depth))
+            .then_some(depth)
+    }
+
+    /// Issue #182 B3: is there a roof over the feet, depth m under the
+    /// sheet? A SOLDIER face straight up, or a short gap in one
+    /// (CollisionWorld::roof_gap_bridged). The ground query and this oracle
+    /// share it, so a soldier kept on a floor under a bridged gap is not
+    /// read as under the map.
+    pub(crate) fn roofed_under(&self, feet: Vec3, depth: f32) -> bool {
+        let layers = crate::collision::Layers::SOLDIER;
+        self.collision
+            .ray(feet + Vec3::Y * 0.05, Vec3::Y, depth, layers)
+            .is_some()
+            || self
+                .heightfield
+                .as_ref()
+                .is_some_and(|h| self.collision.roof_gap_bridged(feet, h))
     }
 
     /// The capsule unit `u` stands in: its stance's, a droideka's its

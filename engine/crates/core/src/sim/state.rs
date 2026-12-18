@@ -1651,8 +1651,10 @@ impl Sim {
     /// between the feet and the sheet (a base or tunnel under an UNCUT
     /// heightfield — BF2 Polis Massa's `cp5con`/`cp6con`), or when the sheet
     /// itself is cut at that x z (a pit he fell out the bottom of); then the
-    /// model floor under them is the ground. With the sky over him (issue #182
-    /// B3) the sheet stays his ground and lifts him back onto the surface.
+    /// model floor under them is the ground. A short gap in such a roof
+    /// counts as roof (CollisionWorld::roof_gap_bridged).
+    /// With the sky over him (issue #182 B3) the sheet stays his ground and
+    /// lifts him back onto the surface.
     ///
     /// PROVISIONAL: `STEP_HEIGHT`, `TERRAIN_BURY`, `WALKABLE_MIN_NY` and using
     /// −300.0 as a no-terrain floor are all ours (`core::collision`).
@@ -1852,21 +1854,14 @@ impl Sim {
         // Buried: the sheet is above the feet by more than a bank climb -
         // and (issue #182 B3, ours) a SOLDIER face lies between them and it:
         // a real tunnel or base under an uncut sheet (BF2 Polis Massa's
-        // cp5con slab). With the sky over him he is under the map, not in a
+        // cp5con slab), or a short gap in such a roof (BF2 Hoth's hangar
+        // dome). With the sky over him he is under the map, not in a
         // base, and the sheet stays his ground: it lifts him back out
         // instead of letting him walk on underneath (the census's
         // `underterrain` sites). measure: the census's underterrain and
         // float counts on bf1_hot1 / bf2_hot1 / bf2_pol1.
         if let Some(t) = terrain.filter(|t| *t > feet.y + TERRAIN_BURY) {
-            let roofed = self
-                .collision
-                .ray(
-                    feet + Vec3::Y * 0.05,
-                    Vec3::Y,
-                    t - feet.y,
-                    crate::collision::Layers::SOLDIER,
-                )
-                .is_some();
+            let roofed = self.roofed_under(feet, t - feet.y);
             // A hole the sheet has at this x z (a pit's cutter whose
             // bottom plane he fell past): no sheet to lift him onto, he
             // falls on as before. Lifting him there bounced him in the

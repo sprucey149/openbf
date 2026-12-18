@@ -2,6 +2,7 @@ use super::{
     point, vector, Aabb, Capsule, CollisionWorld, HullFilter, Layers, Shape, WALKABLE_MIN_NY,
 };
 use crate::fmath::FloatExt;
+use crate::heightfield::Heightfield;
 use glam::Vec3;
 
 impl CollisionWorld {
@@ -90,6 +91,78 @@ impl CollisionWorld {
             },
         );
         best
+    }
+}
+
+/// OURS (issue #182 B3): how far to each side a roof gap is bridged (m).
+/// A gap up to twice this wide, with the soldier near its middle, is still a
+/// roofed room. BF2 Hoth's main hangar roof has a hole about 3 m by 4 m over
+/// its floor, at the apex of the dome and over the parked transport.
+/// measure: the leak census wall and cutter passes on BF1 and BF2 Hoth.
+pub const ROOF_GAP_REACH: f32 = 3.0;
+/// OURS: the spacing of the roof probes beside the soldier (m).
+const ROOF_GAP_STEP: f32 = 0.5;
+/// OURS: how far short of a wall in the way the last probe stays (m).
+const ROOF_GAP_WALL: f32 = 0.25;
+/// OURS: a gap is bridged only over a floor this near under the feet (m),
+/// a jump's height. With no floor there he is falling, and the sheet still
+/// lifts him (a BF1 Hoth chasm under a tunnel exit's overhang).
+/// measure: the leak census, as ROOF_GAP_REACH.
+pub const ROOF_GAP_FLOOR: f32 = 4.0;
+/// OURS: a gap is bridged only this far under the sheet or deeper (m). A
+/// gap nearer the surface is where a model meets the terrain (a rock on BF2
+/// Felucia, a log on Dagobah, a ramp in BF1 Yavin's arena, 3 to 6 m down),
+/// and lifting him there was right. The Hoth hangars are 40 to 50 m down.
+/// measure: the leak census, as ROOF_GAP_REACH.
+pub const ROOF_GAP_DEPTH: f32 = 10.0;
+/// The four axes the gap is crossed along (both ways each).
+const ROOF_GAP_AXES: [(f32, f32); 4] = [
+    (1.0, 0.0),
+    (0.707_106_77, 0.707_106_77),
+    (0.0, 1.0),
+    (-0.707_106_77, 0.707_106_77),
+];
+
+impl CollisionWorld {
+    /// Issue #182 B3: are the feet in a short gap of a roof? Asked only when
+    /// no SOLDIER face lies straight up between the feet and the sheet.
+    /// Along one of four axes, both ways, within ROOF_GAP_REACH and in sight
+    /// at chest height (short of any wall), a SOLDIER face of the same map
+    /// instance lies over a probe point below the sheet, a floor lies
+    /// within ROOF_GAP_FLOOR under the feet, and the feet are at least
+    /// ROOF_GAP_DEPTH under the sheet. An open edge, a doorway or a tunnel mouth has roof on
+    /// one side only and is not bridged.
+    pub fn roof_gap_bridged(&self, feet: Vec3, sheet: &Heightfield) -> bool {
+        let hulls = HullFilter::Static;
+        if sheet.height_at(feet.x, feet.z) - feet.y < ROOF_GAP_DEPTH
+            || self
+                .ray_down_with(feet + Vec3::Y * 0.5, 0.5 + ROOF_GAP_FLOOR, hulls)
+                .is_none()
+        {
+            return false;
+        }
+        let chest = feet + Vec3::Y;
+        // The map instance whose roof is nearest along d, if any.
+        let roof = |d: Vec3| {
+            // Short of a wall: a probe in it would find the wall's own top.
+            let open = self
+                .ray_with(chest, d, ROOF_GAP_REACH, Layers::SOLDIER, hulls)
+                .map_or(ROOF_GAP_REACH, |h| h.t - ROOF_GAP_WALL);
+            let mut o = ROOF_GAP_STEP;
+            while o <= open {
+                let q = chest + d * o;
+                let up = sheet.height_at(q.x, q.z) - q.y;
+                if let Some(h) = self.ray_with(q, Vec3::Y, up, Layers::SOLDIER, hulls) {
+                    return h.instance;
+                }
+                o += ROOF_GAP_STEP;
+            }
+            None
+        };
+        ROOF_GAP_AXES.iter().any(|&(x, z)| {
+            let d = Vec3::new(x, 0.0, z);
+            roof(d).is_some_and(|a| roof(-d) == Some(a))
+        })
     }
 }
 
