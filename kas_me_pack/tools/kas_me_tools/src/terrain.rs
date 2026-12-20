@@ -570,6 +570,79 @@ fn merge_terrain_layers(
         }
     }
 
+    // Layer filtering. The merged ground renders as the base heightfield
+    // material PLUS painted layer decals from BOTH source maps composited on
+    // top. Left unfiltered the layers cause three visible defects:
+    //   * BF1 inland renders as BF2 seabed — BF2's wide seabed/silt layers
+    //     (kas2_main_3_b2 / kas2_main_2_b2) spread across BF1's land and bury
+    //     the kas2_main_1_b1 grass base (the two-material terrain fix was
+    //     invisible underneath them).
+    //   * BF1's beach is a 3-texture patchwork — BF2 seabed/silt leak over
+    //     BF1's own sand layers instead of the clean original BF1 shoreline.
+    //   * BF2's hillside just below the seam wears the rippled seabed texture,
+    //     which belongs underwater, not on dry land.
+    // Per-triangle rules (centroid -> grid cell):
+    //   side==BF1, h>=0     : drop ALL layers       -> grass base shows (inland)
+    //   side==BF1, h< 0     : drop BF2 layers only  -> BF1's own sand beach
+    //   side==BF2, h>water  : drop BF2 seabed only  -> white stone-dirt / base
+    //   underwater / fill   : keep everything
+    let mut cut_tris = 0usize;
+    for p in l1.iter_mut() {
+        let mat = p.material.as_str();
+        let is_bf2_layer = mat.ends_with("_b2");     // kas2_main_2_b2 / _3_b2
+        let is_bf2_seabed = mat == "kas2_main_3_b2"; // the rippled seabed decal
+        let pos = &p.pos;
+        let mut keep: Vec<u32> = Vec::with_capacity(p.idx.len());
+        let mut t = 0usize;
+        while t + 2 < p.idx.len() {
+            let a = p.idx[t] as usize;
+            let b = p.idx[t + 1] as usize;
+            let c = p.idx[t + 2] as usize;
+            let wx = (pos[a][0] + pos[b][0] + pos[c][0]) / 3.0;
+            let wz = (pos[a][2] + pos[b][2] + pos[c][2]) / 3.0;
+            // layer glTF is (x, y=height, z=-blender_y); grid wants blender (x, y)
+            let wy = -wz;
+            let fi = (wx - GRID_X0) / GRID_UNIT;
+            let fj = (wy - GRID_Y0) / GRID_UNIT;
+            let cut = fi >= 0.0
+                && fj >= 0.0
+                && {
+                    let i = fi.floor() as usize;
+                    let j = fj.floor() as usize;
+                    if i >= GRID_N || j >= GRID_N {
+                        false
+                    } else {
+                        let cell = j * GRID_N + i;
+                        let h = grid.h[cell];
+                        match grid.side[cell] {
+                            SIDE_BF1 => {
+                                if h >= 0.0 {
+                                    true // inland: expose the grass base
+                                } else {
+                                    is_bf2_layer // beach: keep BF1's own sand only
+                                }
+                            }
+                            SIDE_BF2 => h > WATER_Z && is_bf2_seabed, // land: strip seabed
+                            _ => false, // seabed fill / underwater: untouched
+                        }
+                    }
+                };
+            if cut {
+                cut_tris += 1;
+            } else {
+                keep.push(p.idx[t]);
+                keep.push(p.idx[t + 1]);
+                keep.push(p.idx[t + 2]);
+            }
+            t += 3;
+        }
+        p.idx = keep;
+    }
+    eprintln!(
+        "kas_me: layer filter dropped {} triangles (BF1 inland + BF1-beach BF2-leak + BF2 seabed-on-land)",
+        cut_tris
+    );
+
     let tris = write_layers_glb(out, &l1)?;
     Ok((l1.len(), tris))
 }
@@ -882,7 +955,12 @@ impl GlbBuilder {
 }
 
 /// Write the merged terrain GLB (POSITION + NORMAL + TEXCOORD_0 + COLOR_0 white).
-pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &TerrainGlb, mat_name: &str)
+/// Two primitives share the one vertex buffer: `mat_bf1` draws the BF1-side quads
+/// (grass), `mat_other` the BF2/seabed quads (rock), so each half of the merged
+/// heightfield uses its own source map's base texture — exactly as bf1_kas2 and
+/// bf2_kas2 each used their own `kas2_main_1`.
+pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &TerrainGlb,
+                         mat_bf1: &str, mat_other: &str)
     -> Result<usize, String> {
     let s1 = Bf1Sampler::new(b1);
     let s2 = Bf2Sampler::new(b2);
@@ -962,45 +1040,98 @@ pub fn write_terrain_glb(path: &Path, grid: &MergedGrid, b1: &TerrainGlb, b2: &T
         }
     }
 
-    // indices: PS2 quad split. Same blender quads as before, but the four corners
-    // are remapped into the row-flipped vertex layout from the position loop above
-    // (blender row jj lives at output row n-1-jj), so triangle connectivity and
-    // winding are identical — only the vertex indices move.
-    let mut idx: Vec<u32> = Vec::with_capacity((n - 1) * (n - 1) * 6);
+    // indices: PS2 quad split, split into TWO primitives by side. The BF1 half
+    // of the heightfield renders BF1's kas2_main_1 (grass); the BF2 half and the
+    // seabed fill render BF2's (rock) — mirroring how each source map used its
+    // own kas2_main_1 as the base. A quad goes to the grass primitive when more
+    // of its four corners are SIDE_BF1 than SIDE_BF2 (all-fill seabed quads,
+    // which have neither, go to rock). Both primitives share the one vertex
+    // buffer, so Scene::heightfield (collision) and the layer chunking are
+    // unaffected. Corner cells use the row-flipped vertex layout from the
+    // position loop above (blender row jj lives at output row n-1-jj), so
+    // triangle connectivity and winding are identical — only the grouping moves.
+    let mut idx_bf1: Vec<u32> = Vec::new();
+    let mut idx_other: Vec<u32> = Vec::new();
     for j in 0..n - 1 {
         for i in 0..n - 1 {
             let a = ((n - 1 - j) * n + i) as u32;
             let b = ((n - 1 - j) * n + i + 1) as u32;
             let c = ((n - 2 - j) * n + i) as u32;
             let d = ((n - 2 - j) * n + i + 1) as u32;
+            let mut n_bf1 = 0u8;
+            let mut n_bf2 = 0u8;
+            for &(ci, cj) in &[(i, j), (i + 1, j), (i, j + 1), (i + 1, j + 1)] {
+                match grid.side[cj * n + ci] {
+                    SIDE_BF1 => n_bf1 += 1,
+                    SIDE_BF2 => n_bf2 += 1,
+                    _ => {}
+                }
+            }
+            let target = if n_bf1 > n_bf2 { &mut idx_bf1 } else { &mut idx_other };
             if j % 2 == 0 {
-                idx.extend_from_slice(&[a, c, d, a, d, b]);
+                target.extend_from_slice(&[a, c, d, a, d, b]);
             } else {
-                idx.extend_from_slice(&[a, c, b, b, c, d]);
+                target.extend_from_slice(&[a, c, b, b, c, d]);
             }
         }
     }
 
+    // glTF assembly: one shared vertex buffer (POSITION/NORMAL/TEXCOORD_0 +
+    // neutral lightmap COLOR_0) and two index buffers + two materials.
     let mut gb = GlbBuilder::new();
     let a_pos = gb.add_f32(34962, &pos);
     let a_nor = gb.add_f32(34962, &nor);
     let a_uv = gb.add_f32(34962, &uv);
     let a_col = gb.add_u8(34962, &col);
-    let a_idx = gb.add_u32(34963, &idx);
     gb.accs = format!(
         concat!(
             "{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\",\"min\":[{},{},{}],\"max\":[{},{},{}]}}",
             ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC3\"}}",
             ",{{\"bufferView\":{},\"componentType\":5126,\"count\":{},\"type\":\"VEC2\"}}",
-            ",{{\"bufferView\":{},\"componentType\":5121,\"count\":{},\"type\":\"VEC4\",\"normalized\":true}}",
-            ",{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}"),
+            ",{{\"bufferView\":{},\"componentType\":5121,\"count\":{},\"type\":\"VEC4\",\"normalized\":true}}"),
         a_pos, nv, pmin[0], pmin[1], pmin[2], pmax[0], pmax[1], pmax[2],
-        a_nor, nv, a_uv, nv, a_col, nv, a_idx, idx.len());
-    gb.finish(path, "kas2", mat_name,
-             &[(a_pos as u32, "POSITION"), (a_nor as u32, "NORMAL"),
-               (a_uv as u32, "TEXCOORD_0"), (a_col as u32, "COLOR_0")],
-             a_idx)?;
-    Ok(idx.len() / 3)
+        a_nor, nv, a_uv, nv, a_col, nv);
+
+    let attrs_json = format!(
+        "\"POSITION\":{},\"NORMAL\":{},\"TEXCOORD_0\":{},\"COLOR_0\":{}",
+        a_pos, a_nor, a_uv, a_col);
+    let mut prim_json: Vec<String> = Vec::new();
+    let mut mat_json: Vec<String> = Vec::new();
+    let mut idx_acc_json: Vec<String> = Vec::new();
+    for (idc, mname) in [(idx_bf1.as_slice(), mat_bf1), (idx_other.as_slice(), mat_other)] {
+        if idc.is_empty() {
+            continue;
+        }
+        let view = gb.add_u32(34963, idc); // bufferView index; accessors follow in order
+        let acc = 4 + idx_acc_json.len();
+        idx_acc_json.push(format!(
+            "{{\"bufferView\":{},\"componentType\":5125,\"count\":{},\"type\":\"SCALAR\"}}",
+            view, idc.len()));
+        let mi = mat_json.len();
+        mat_json.push(format!("{{\"name\":\"{}\"}}", mname));
+        prim_json.push(format!(
+            "{{\"attributes\":{{{}}},\"indices\":{},\"material\":{},\"mode\":4}}",
+            attrs_json, acc, mi));
+    }
+    let all_accs = if idx_acc_json.is_empty() {
+        gb.accs.clone()
+    } else {
+        format!("{},{}", gb.accs, idx_acc_json.join(","))
+    };
+    let views_json: Vec<String> = gb.views.iter()
+        .map(|(o, l, t)| format!("{{\"buffer\":0,\"byteOffset\":{},\"byteLength\":{},\"target\":{}}}", o, l, t))
+        .collect();
+    let doc = format!(
+        concat!(
+            "{{\"asset\":{{\"version\":\"2.0\",\"generator\":\"kas_me_tools stage A\"}},",
+            "\"scene\":0,\"scenes\":[{{\"nodes\":[0]}}],\"nodes\":[{{\"mesh\":0,\"name\":\"kas2\"}}],",
+            "\"meshes\":[{{\"name\":\"kas2\",\"primitives\":[{}]}}],",
+            "\"materials\":[{}],",
+            "\"accessors\":[{}],\"bufferViews\":[{}],\"buffers\":[{{\"byteLength\":{}}}]}}"),
+        prim_json.join(","), mat_json.join(","), all_accs,
+        views_json.join(","), gb.bin.len());
+    gb.write_glb_file(path, &doc)?;
+    Ok((idx_bf1.len() + idx_other.len()) / 3)
 }
 
 /// Write the merged water GLB — a faithful replica of the engine's
@@ -1021,15 +1152,31 @@ pub fn write_water_glb(path: &Path, grid: &MergedGrid, mat_name: &str, mpr: f32,
     const DIV: usize = 16; // patch_divisions(4) * unknown_5(4)
     let (MIN, MAX) = (min_rgb, max_rgb);
 
-    // wet cells on the water grid: terrain height below WATER_Z at the cell centre
+    // Wet cells on the water grid: a cell is wet when ANY terrain point under it
+    // (sampled on a lattice at terrain resolution) is below WATER_Z. A centre-only
+    // test missed the underwater terrain ringing the coast, leaving bare-seabed
+    // gaps where the water stopped short of the shoreline. Over-extension onto land
+    // is harmless: land above WATER_Z occludes the flat water quads (the water
+    // already relies on this where a wet cell's edges run over dry ground).
+    const WET_STEPS: usize = 18; // 144 m cell / 18 = 8 m == terrain grid resolution
     let mut wet = vec![false; (G * G) as usize];
     let mut wet_count = 0usize;
     for j in 0..G {
         for i in 0..G {
-            let gx = -HALF + (i as f32 + 0.5) * CELL; // glTF x
-            let gz = -HALF + (j as f32 + 0.5) * CELL; // glTF z
-            if grid.sample(gx, -gz) < WATER_Z {
-                //^ blender (x, y = -z)
+            let x0 = -HALF + i as f32 * CELL;
+            let z0 = -HALF + j as f32 * CELL;
+            let mut min_h = f32::MAX;
+            for sj in 0..=WET_STEPS {
+                let sz = z0 + CELL * sj as f32 / WET_STEPS as f32;
+                for si in 0..=WET_STEPS {
+                    let sx = x0 + CELL * si as f32 / WET_STEPS as f32;
+                    let v = grid.sample(sx, -sz); //^ blender (x, y = -z)
+                    if v < min_h {
+                        min_h = v;
+                    }
+                }
+            }
+            if min_h < WATER_Z {
                 wet[(j * G + i) as usize] = true;
                 wet_count += 1;
             }
@@ -1194,9 +1341,14 @@ pub fn merge_terrain(
         build_merged(&t1, &t2)
     };
 
-    // base material = BF2's kas2_main_1 (stage B renamed the collision to _b2)
-    let base_mat = "kas2_main_1_b2".to_string();
-    let terrain_tris = write_terrain_glb(&out.join("terrain_kas2.glb"), &grid, &t1, &t2, &base_mat)?;
+    // base materials, per side: the BF1 half of the heightfield renders BF1's
+    // kas2_main_1 (grass), the BF2/seabed half BF2's (rock) — two primitives
+    // sharing one vertex buffer, mirroring how each source map used its own
+    // kas2_main_1. (Stage B renamed the collision textures to _b1/_b2.)
+    let base_mat_bf1 = "kas2_main_1_b1".to_string();
+    let base_mat_bf2 = "kas2_main_1_b2".to_string();
+    let terrain_tris = write_terrain_glb(&out.join("terrain_kas2.glb"), &grid, &t1, &t2,
+                                         &base_mat_bf1, &base_mat_bf2)?;
 
     // water = the BF1 block (spec.json locks the user-approved look to BF1's water):
     // texture kas2_water_b1, greenish diffuse lattice, repeat 16. Pull the lattice

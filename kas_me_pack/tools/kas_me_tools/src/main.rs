@@ -1231,6 +1231,72 @@ fn main() {
     seen.clear();
     classdefs1.retain(|c| seen.insert(c.name.clone()));
 
+    // ---- BF1 turret carryover ----
+    // All 16 com_weap_gunturret instances in the merged map come from BF1,
+    // but the turret family lives only in BF1's shared class file and COMMON
+    // bake, which the engine loads for source_game=bf1 maps only. This map
+    // is bf2, so BOTH paths fail without help:
+    //  * ClassDb cannot resolve com_weap_gunturret or its seat weapons, so
+    //    vehicle_pads::add_turrets skips every instance (pure scenery);
+    //  * the scene's class table has no com_weap_gunturret row, so every
+    //    instance is skipped as "no drawable model" (card SKIPC) — turrets
+    //    are COMMON-level classes and common_bf2 carries none.
+    // Carry both from the BF1 bakes at build time: the five ClassDefs (the
+    // turret, its cannon/bolt/explosion weapon chain and the holo marker)
+    // into classes.ron, and the manifest class row (collision layers,
+    // hardpoints, turret rig) into the merged manifest. Build-zone references
+    // are stripped/cleared so turrets spawn PRE-BUILT, not as repairable
+    // pads (the bf2 unbuilt_zones rule), and BF1's rename map is applied to
+    // the class defs so any collision-renamed references follow.
+    {
+        let common_path = baked.join("classes").join("bf1_common.ron");
+        let common: Vec<ClassDef> =
+            ron::from_str(&fs::read_to_string(&common_path).expect("read bf1_common.ron"))
+                .expect("parse bf1_common.ron");
+        const BUILD_ZONE_PROP: u32 = 0x97C9_31C5;
+        const TURRET_FAMILY: [&str; 5] = [
+            "com_weap_gunturret",
+            "com_weap_bldg_gunturret",
+            "com_weap_bldg_gunturret_ord",
+            "com_weap_bldg_gunturret_exp",
+            "com_holo_turret",
+        ];
+        for name in TURRET_FAMILY {
+            if classdefs1.iter().any(|c| c.name == name) {
+                continue;
+            }
+            let mut cd = common
+                .iter()
+                .find(|c| c.name == name)
+                .unwrap_or_else(|| panic!("bf1_common.ron defines {name}"))
+                .clone();
+            rewrite_names_classdef(&mut cd, &ren.bf1);
+            cd.props.retain(|(h, _)| *h != BUILD_ZONE_PROP);
+            println!("turret carryover: class def {name}");
+            classdefs1.push(cd);
+        }
+    }
+    if !m.classes
+        .iter()
+        .any(|c| c.name.eq_ignore_ascii_case("com_weap_gunturret"))
+    {
+        let common_path = baked.join("common_bf1").join("common.ron");
+        let common: CommonManifest =
+            ron::from_str(&fs::read_to_string(&common_path).expect("read common_bf1/common.ron"))
+                .expect("parse common_bf1/common.ron");
+        let mut row = common
+            .classes
+            .iter()
+            .find(|c| c.name.eq_ignore_ascii_case("com_weap_gunturret"))
+            .expect("common_bf1/common.ron has a com_weap_gunturret class row")
+            .clone();
+        // Pre-built: no build-zone stand-in drawn in its place (card VTUR2),
+        // matching the stripped BUILD_ZONE_PROP on the class def.
+        row.build_zone = None;
+        println!("turret carryover: manifest class row com_weap_gunturret (build_zone cleared)");
+        m.classes.push(row);
+    }
+
     // ---- additions from spec ----
     let spec_txt = fs::read_to_string(&spec_path).expect("read spec");
     let spec: serde_json::Value = serde_json::from_str(&spec_txt).expect("parse spec");
@@ -1287,6 +1353,295 @@ fn main() {
     }
     println!("additions: {} instances added, {} edits applied", added, edited);
 
+    // ---- CW aircraft (Geonosis) + dual-team pad completion ----
+    // Two asks, one pass over the merged manifest:
+    //
+    //  1. Every CP pad must serve the team that owns its CP. A pad column key
+    //     fires for exactly one team slot (class_key_team: <Side>Atk -> the
+    //     attacking team, <Side>Def -> the defending one, <Side> -> the
+    //     side's first slot), so a pad authored with a single column (the
+    //     BF1-side pads key ClassCisAtk/ClassHisAtk only) spawns NOTHING
+    //     when that side is the defending team -- and nothing at all in the
+    //     other era's battle. Mirror each authored value into the pad's
+    //     missing column and fill the factions it never keyed with the map's
+    //     standing defaults, so any owner of the CP spawns its vehicles
+    //     (the CON pads' 8-key pattern). The dead His/Expire keys are left
+    //     alone; HisAtk/HisDef values serve as completion hints.
+    //
+    //  2. Each CW team gets the Geonosis BF1 aircraft on two new dedicated
+    //     pads: Republic rep_fly_gunship (LAAT) and CIS cis_fly_geofighter,
+    //     anchored on the CP2 and CP1CON pad clusters. Both pads key both
+    //     sides, so whoever owns the CP spawns their flyer; in the GCW
+    //     (all/imp) battle the rep/cis keys are skipped and the pads stay
+    //     inert, as BF1-authored content should.
+    //
+    // The gunship is already wired in side_bf2 (model REP_LA_AT_Gunship,
+    // hardpoints, chunks) -- only its BF1 ClassDef (7800 HP, BF1 flight
+    // model, BF1 weapon chain) is carried so the Geonosis behaviour wins
+    // over bf2_rep.ron's reworked one. The geofighter exists only in BF1's
+    // CIS side bake (bf2_cis.ron and side_bf2 carry none, and a bf2-identity
+    // map never reads side_bf1 at runtime), so its family goes map-local on
+    // the TAT1-skiff precedent: 5 ClassDefs -> classes.ron, the manifest
+    // class row + geometry -> manifest, model/texture files copied from
+    // side_bf1 into the map bake.
+    {
+        // prop hashes (lowercase FNV1a, as stored)
+        const H_TEAM: u32 = 2734521612;          // Team
+        const H_CZ: u32 = 1149005232;            // ControlZone
+        const H_SPAWN_COUNT: u32 = 2291286007;   // SpawnCount
+        const H_SPAWN_TIME: u32 = 1318695793;    // SpawnTime
+        const H_DECAY_TIME: u32 = 470387516;     // DecayTime
+        const H_EXPIRE_ENEMY: u32 = 2566703465;  // ExpireTimeEnemy
+        const H_EXPIRE_FIELD: u32 = 2474535549;  // ExpireTimeField
+        // per-faction class columns: side-name, Atk, Def
+        const H_ALL: u32 = 1779970578; const H_ALL_ATK: u32 = 3710512604; const H_ALL_DEF: u32 = 709192545;
+        const H_IMP: u32 = 2119726107; const H_IMP_ATK: u32 = 1423113355; const H_IMP_DEF: u32 = 129466118;
+        const H_REP: u32 = 3841221202; const H_REP_ATK: u32 = 620187652; const H_REP_DEF: u32 = 1640170105;
+        const H_CIS: u32 = 1199018460; const H_CIS_ATK: u32 = 2731084230; const H_CIS_DEF: u32 = 2660709123;
+        // dead His columns: the engine has no His team row, but their values
+        // are the authored vehicles and serve as completion hints
+        const H_HIS_ATK: u32 = 3804527225; const H_HIS_DEF: u32 = 2553736620;
+        const BUILD_ZONE_PROP: u32 = 0x97C9_31C5;
+        const PAD_CLASS: &str = "com_item_vehicle_spawn";
+
+        fn prop_val(props: &[(u32, String)], h: u32) -> Option<String> {
+            props.iter().find(|(k, _)| *k == h).map(|(_, v)| v.clone())
+        }
+
+        // (1) aircraft ClassDefs: geofighter family (bf1_cis) + gunship family (bf1_rep)
+        let cis_defs: Vec<ClassDef> = ron::from_str(
+            &fs::read_to_string(baked.join("classes").join("bf1_cis.ron")).expect("read bf1_cis.ron"))
+            .expect("parse bf1_cis.ron");
+        let rep_defs: Vec<ClassDef> = ron::from_str(
+            &fs::read_to_string(baked.join("classes").join("bf1_rep.ron")).expect("read bf1_rep.ron"))
+            .expect("parse bf1_rep.ron");
+        const GEOFIGHTER_FAMILY: [&str; 5] = [
+            "cis_fly_geofighter", "cis_fly_geofighter_exp",
+            "cis_weap_fly_geofighter_cannon", "cis_weap_fly_geofighter_cannon_exp",
+            "cis_weap_fly_geofighter_cannon_ord",
+        ];
+        const GUNSHIP_FAMILY: [&str; 12] = [
+            "rep_fly_gunship", "rep_fly_gunship_exp",
+            "rep_weap_fly_gunship_ball", "rep_weap_fly_gunship_ball_ord",
+            "rep_weap_fly_gunship_cannon", "rep_weap_fly_gunship_cannon_exp",
+            "rep_weap_fly_gunship_cannon_ord", "rep_weap_fly_gunship_missile",
+            "rep_weap_fly_gunship_missile_exp", "rep_weap_fly_gunship_missile_ord",
+            "rep_weap_fly_gunship_wing", "rep_weap_fly_gunship_wing_ord",
+        ];
+        for (family, src, which) in [
+            (GEOFIGHTER_FAMILY.as_slice(), &cis_defs, "bf1_cis"),
+            (GUNSHIP_FAMILY.as_slice(), &rep_defs, "bf1_rep"),
+        ] {
+            for &name in family {
+                if classdefs1.iter().any(|c| c.name == name) {
+                    continue;
+                }
+                let mut cd = src.iter().find(|c| c.name == name)
+                    .unwrap_or_else(|| panic!("{which}.ron defines {name}")).clone();
+                rewrite_names_classdef(&mut cd, &ren.bf1);
+                cd.props.retain(|(h, _)| *h != BUILD_ZONE_PROP);
+                println!("aircraft carryover: class def {name}");
+                classdefs1.push(cd);
+            }
+        }
+
+        // (2) geofighter map-local wiring: manifest class row + geometry + lists + files
+        let cis_veh: VehicleManifest = ron::from_str(
+            &fs::read_to_string(baked.join("side_bf1").join("vehicles").join("cis").join("vehicles.ron"))
+                .expect("read side_bf1 cis vehicles.ron"))
+            .expect("parse side_bf1 cis vehicles.ron");
+        if !m.classes.iter().any(|c| c.name.eq_ignore_ascii_case("cis_fly_geofighter")) {
+            let mv = cis_veh.vehicles.iter()
+                .find(|v| v.class.name.eq_ignore_ascii_case("cis_fly_geofighter"))
+                .expect("side_bf1 cis bake defines cis_fly_geofighter");
+            let mut row = mv.class.clone();
+            row.build_zone = None; // pad-spawned, never a build-zone stand-in
+            println!("aircraft carryover: manifest class row cis_fly_geofighter (build_zone cleared)");
+            m.classes.push(row);
+        }
+        if !m.geometries.iter().any(|g| g.name.eq_ignore_ascii_case("cis_fly_geofighter")) {
+            m.geometries.push(ManifestGeometry {
+                name: "cis_fly_geofighter".into(),
+                model: "cis_fly_geofighter".into(),
+                lods: vec![
+                    ("LOD0".to_string(), "cis_fly_geofighter".to_string()),
+                    ("LOWD".to_string(), "cis_fly_geofighterLOWD".to_string()),
+                ],
+                far: None,
+                hardpoints: vec![],
+            });
+            println!("aircraft carryover: geometry cis_fly_geofighter (LOD0 + LOWD)");
+        }
+        for mdl in ["cis_fly_geofighter", "cis_fly_geofighterLOWD"] {
+            if !m.models.iter().any(|x| x == mdl) {
+                m.models.push(mdl.to_string());
+            }
+        }
+        for tex in ["cis_fly_fighter", "cis_fly_fighter_canopy"] {
+            if !m.textures.iter().any(|x| x == tex) {
+                m.textures.push(tex.to_string());
+            }
+        }
+        // copy the BF1-only files into the map bake; the generic copy loops
+        // below only know b1/b2, and a bf2-identity map never reads side_bf1
+        let cis_side = baked.join("side_bf1").join("vehicles").join("cis");
+        for rel in [
+            "models/cis_fly_geofighter.glb",
+            "models/cis_fly_geofighterLOWD.glb",
+            "textures/cis_fly_fighter.ktx2",
+            "textures/cis_fly_fighter.dtl.ktx2",
+            "textures/cis_fly_fighter_canopy.ktx2",
+        ] {
+            let src = cis_side.join(rel);
+            let dst = out.join(rel);
+            fs::create_dir_all(dst.parent().unwrap()).ok();
+            fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {} -> {}: {e}", src.display(), dst.display()));
+        }
+        println!("aircraft carryover: 2 models + 3 textures copied from side_bf1");
+
+        // (3) dual-team pad completion (all pads, flat list + every layer)
+        let factions: [(&str, u32, u32, u32, &str); 4] = [
+            ("all", H_ALL, H_ALL_ATK, H_ALL_DEF, "all_hover_combatspeeder"),
+            ("imp", H_IMP, H_IMP_ATK, H_IMP_DEF, "imp_walk_atst"),
+            ("rep", H_REP, H_REP_ATK, H_REP_DEF, "rep_hover_fightertank"),
+            ("cis", H_CIS, H_CIS_ATK, H_CIS_DEF, "cis_tread_snailtank"),
+        ];
+        let mut completed = 0;
+        for inst in m.instances.iter_mut().chain(m.layers.iter_mut().flat_map(|l| l.instances.iter_mut())) {
+            // a pad with ANY class key (side columns or His hints) must serve
+            // all four factions: mirror the authored value where the pad keyed
+            // the faction, stand in the map default where it did not. Pads with
+            // no class at all (the inert CP4/CP5 pair) are left alone.
+            let keyed = factions.iter().any(|(_, n, a, d, _)| {
+                    prop_val(&inst.props, *n).is_some()
+                        || prop_val(&inst.props, *a).is_some()
+                        || prop_val(&inst.props, *d).is_some()
+                })
+                || prop_val(&inst.props, H_HIS_ATK).is_some()
+                || prop_val(&inst.props, H_HIS_DEF).is_some();
+            if !keyed {
+                continue;
+            }
+            // decide first (immutable reads), then apply -- no borrow overlap
+            let mut todo: Vec<(u32, String)> = vec![];
+            let mut note: Vec<String> = vec![];
+            for (fname, h_name, h_atk, h_def, default) in factions {
+                let cur = prop_val(&inst.props, h_name)
+                    .or_else(|| prop_val(&inst.props, h_atk))
+                    .or_else(|| prop_val(&inst.props, h_def));
+                let hint = if fname == "cis" {
+                    prop_val(&inst.props, H_HIS_ATK).or_else(|| prop_val(&inst.props, H_HIS_DEF))
+                } else {
+                    None
+                };
+                let value = cur.or(hint).unwrap_or_else(|| default.to_string());
+                let before = todo.len();
+                if prop_val(&inst.props, h_atk).is_none() {
+                    todo.push((h_atk, value.clone()));
+                }
+                if prop_val(&inst.props, h_def).is_none() {
+                    todo.push((h_def, value.clone()));
+                }
+                if todo.len() > before {
+                    note.push(format!("{fname}={value}"));
+                }
+            }
+            if !todo.is_empty() {
+                println!("pad completion: {} (+{})", inst.name, note.join(", "));
+                inst.props.extend(todo);
+                completed += 1;
+            }
+        }
+        println!("pad completion: {completed} pads now serve every faction");
+
+        // (4) aircraft pad anchors + obstacle sets (one immutable pass)
+        // CP2 anchors on the FLAT pads only: the named CP2 pads live in the
+        // campaign layer on the other landmass and would drag the anchor
+        // into mid-map. CP1CON pads exist only in the conquest layer.
+        let mut pads: Vec<(f32, f32)> = vec![];
+        let mut bldgs: Vec<(f32, f32)> = vec![];
+        let mut acc = [(0.0f32, 0.0f32, 0.0f32, 0usize); 2]; // [cp2(flat), cp1con]
+        let all_lists: Vec<&Vec<ManifestInstance>> = std::iter::once(&m.instances)
+            .chain(m.layers.iter().map(|l| &l.instances))
+            .collect();
+        for (li, insts) in all_lists.into_iter().enumerate() {
+            for inst in insts.iter() {
+                let (x, z) = (inst.translation[0], inst.translation[2]);
+                if inst.class == PAD_CLASS {
+                    pads.push((x, z));
+                    if let Some(cz) = prop_val(&inst.props, H_CZ) {
+                        let czl = cz.to_ascii_uppercase();
+                        if czl == "CP2" && li == 0 {
+                            acc[0].0 += x; acc[0].1 += inst.translation[1]; acc[0].2 += z; acc[0].3 += 1;
+                        }
+                        if czl == "CP1CON" {
+                            acc[1].0 += x; acc[1].1 += inst.translation[1]; acc[1].2 += z; acc[1].3 += 1;
+                        }
+                    }
+                }
+                if inst.class.starts_with("com_bldg") {
+                    bldgs.push((x, z));
+                }
+            }
+        }
+        let find_spot = |cx: f32, cz: f32| -> Option<(f32, f32)> {
+            const DIRS: [(f32, f32); 8] = [
+                (0.0, 1.0), (0.7071, 0.7071), (1.0, 0.0), (0.7071, -0.7071),
+                (0.0, -1.0), (-0.7071, -0.7071), (-1.0, 0.0), (-0.7071, 0.7071),
+            ];
+            for r in [16.0f32, 20.0, 24.0, 28.0] {
+                for d in DIRS {
+                    let (x, z) = (cx + d.0 * r, cz + d.1 * r);
+                    if pads.iter().any(|(p, q)| (p - x).powi(2) + (q - z).powi(2) < 64.0) {
+                        continue; // 8 m from any pad
+                    }
+                    if bldgs.iter().any(|(p, q)| (p - x).powi(2) + (q - z).powi(2) < 49.0) {
+                        continue; // 7 m from any building
+                    }
+                    return Some((x, z));
+                }
+            }
+            None
+        };
+
+        // (5) the two aircraft pads
+        let mk_pad = |name: &str, zone: &str, pos: (f32, f32), y: f32| -> ManifestInstance {
+            ManifestInstance {
+                class: PAD_CLASS.to_string(),
+                name: name.to_string(),
+                rotation: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                translation: [pos.0, y, pos.1],
+                props: vec![
+                    (H_TEAM, "0".to_string()),
+                    (H_CZ, zone.to_string()),
+                    (H_SPAWN_COUNT, "1".to_string()),
+                    (H_SPAWN_TIME, "45.0".to_string()),
+                    (H_EXPIRE_ENEMY, "20.0".to_string()),
+                    (H_EXPIRE_FIELD, "40.0".to_string()),
+                    (H_DECAY_TIME, "10.0".to_string()),
+                    (H_REP_ATK, "rep_fly_gunship".to_string()),
+                    (H_REP_DEF, "rep_fly_gunship".to_string()),
+                    (H_CIS_ATK, "cis_fly_geofighter".to_string()),
+                    (H_CIS_DEF, "cis_fly_geofighter".to_string()),
+                ],
+            }
+        };
+        let cp2 = acc[0];
+        let cp1con = acc[1];
+        assert!(cp2.3 > 0 && cp1con.3 > 0, "aircraft pad anchors: no CP2/CP1CON pads found");
+        // acc holds SUMS -- divide by the pad count for the cluster centre
+        let n2 = cp2.3.max(1) as f32;
+        let n5 = cp1con.3.max(1) as f32;
+        let cp2_c = (cp2.0 / n2, cp2.1 / n2, cp2.2 / n2);
+        let cp1con_c = (cp1con.0 / n5, cp1con.1 / n5, cp1con.2 / n5);
+        let (x1, z1) = find_spot(cp2_c.0, cp2_c.2).unwrap_or((cp2_c.0 + 18.0, cp2_c.2));
+        let (x2, z2) = find_spot(cp1con_c.0, cp1con_c.2).unwrap_or((cp1con_c.0 + 18.0, cp1con_c.2));
+        m.instances.push(mk_pad("airpad1", "CP2", (x1, z1), cp2_c.1));
+        m.instances.push(mk_pad("airpad2", "CP1CON", (x2, z2), cp1con_c.1));
+        println!("aircraft pad airpad1 @ CP2: ({:.1}, {:.1}, {:.1})", x1, cp2_c.1, z1);
+        println!("aircraft pad airpad2 @ CP1CON: ({:.1}, {:.1}, {:.1})", x2, cp1con_c.1, z2);
+    }
+
     // ---- stage C: nav merge ----
     let (merged_nav, routes_bin, plnp_bin, seams) = match merge_nav(&nav1, &nav2, &x1, &x2, &b1, &b2) {
         Ok(v) => v,
@@ -1333,6 +1688,56 @@ fn main() {
         tstats.terrain_tris, tstats.wet_cells, tstats.water_tris,
         tstats.bf1_cells, tstats.bf2_cells, tstats.fill_cells, tstats.hmin, tstats.hmax
     );
+    // ---- mapbounds: rescale the HUD square to the merged world ----
+    // The merged manifest inherited BF2's mapbounds (shifted into place),
+    // which covers only the BF2 half: the 7 BF1 CPs fall outside the square,
+    // so the spawn / CP-select map (and the Large view) come up mis-scaled
+    // and off-centre. Rewrite it to the bounding square of every instance
+    // plus a 100 m margin (the engine's own no-mapbounds fallback margin,
+    // minimap.rs post_bounds). Plain diag(-1,1,-1) rotation, so bounds_of
+    // reads size.x/z as the SIGNED HALF sides directly.
+    {
+        const MARGIN: f32 = 100.0;
+        let mut lo = [f32::MAX; 2];
+        let mut hi = [f32::MIN; 2];
+        for i in &m.instances {
+            lo[0] = lo[0].min(i.translation[0]);
+            hi[0] = hi[0].max(i.translation[0]);
+            lo[1] = lo[1].min(i.translation[2]);
+            hi[1] = hi[1].max(i.translation[2]);
+        }
+        let centre = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0];
+        let half = ((hi[0] - lo[0]).max(hi[1] - lo[1]) / 2.0 + MARGIN).max(1.0);
+        let region = ManifestRegion {
+            shape: "box".into(),
+            name: "mapbounds".into(),
+            rotation: [[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]],
+            translation: [centre[0], 0.0, centre[1]],
+            size: [half, 10.0, half],
+            props: vec![(2369371622, "Region0".to_string())],
+        };
+        match m
+            .regions
+            .iter_mut()
+            .find(|r| r.name.eq_ignore_ascii_case("mapbounds") && r.shape == "box")
+        {
+            Some(r) => {
+                *r = region;
+                println!(
+                    "mapbounds: rescaled to centre ({:.1}, {:.1}), half-side {:.1} (covers all {} instances)",
+                    centre[0], centre[1], half, m.instances.len()
+                );
+            }
+            None => {
+                println!(
+                    "mapbounds: none present; added, centre ({:.1}, {:.1}), half-side {:.1}",
+                    centre[0], centre[1], half
+                );
+                m.regions.push(region);
+            }
+        }
+    }
+
     fs::write(out.join("manifest.ron"), ron_str(&m)).expect("write manifest.ron");
     fs::write(out.join("classes.ron"), ron_str(&classdefs1)).expect("write classes");
 
@@ -1349,17 +1754,54 @@ fn main() {
             }
         }
     }
-    // textures (base + tier2 + lowrez variants)
+    // textures (base + tier2 + lowrez variants). Side-aware: a name renamed
+    // to <x>_b1 must come from BF1's bake and <x>_b2 from BF2's. The old
+    // "BF2 first, BF1 fallback" copied BF2's bytes into every _b1 slot
+    // whenever both sides shared the name, silently dropping BF1's distinct
+    // kas2_main_1 (grass) / main_2 / main_3 textures — the merged map then
+    // rendered the BF1 half with BF2's rock/seabed ground. Deduped textures
+    // (byte-identical on both sides) are absent from the rename map and keep
+    // the BF2-first fallback.
+    let mut tex_rev: HashMap<String, (bool, String)> = HashMap::new();
+    for (k, v) in ren.bf1.iter() {
+        if let Some(orig) = k.strip_prefix("textures:") {
+            tex_rev.insert(v.clone(), (true, orig.to_string()));
+        }
+    }
+    for (k, v) in ren.bf2.iter() {
+        if let Some(orig) = k.strip_prefix("textures:") {
+            tex_rev.insert(v.clone(), (false, orig.to_string()));
+        }
+    }
     let mut copied_tex = 0;
     for name in &m.textures {
         for var_base in [name.clone(), format!("{}.tier2", name), format!("{}_lowrez", name)] {
-            for stem in src_stems(&var_base) {
-                let src = b2.join("textures").join(format!("{}.ktx2", stem));
-                let src = if src.exists() { src } else { b1.join("textures").join(format!("{}.ktx2", stem)) };
-                if src.exists() {
-                    fs::copy(&src, out.join("textures").join(format!("{}.ktx2", var_base))).ok();
+            // split a trailing variant suffix off so the renamed base can be looked up
+            let (base, variant) = if let Some(p) = var_base.find(".tier2") {
+                (&var_base[..p], &var_base[p..])
+            } else if let Some(p) = var_base.find("_lowrez") {
+                (&var_base[..p], &var_base[p..])
+            } else {
+                (var_base.as_str(), "")
+            };
+            if let Some((is_bf1, orig)) = tex_rev.get(base) {
+                // renamed: take this side's file only; never cross sides
+                let dir = if *is_bf1 { &b1 } else { &b2 };
+                let cand = dir.join("textures").join(format!("{}{}.ktx2", orig, variant));
+                if cand.exists() {
+                    fs::copy(&cand, out.join("textures").join(format!("{}.ktx2", var_base))).ok();
                     copied_tex += 1;
-                    break;
+                }
+            } else {
+                // deduped / single-side: BF2-first fallback (unchanged)
+                for stem in src_stems(&var_base) {
+                    let src = b2.join("textures").join(format!("{}.ktx2", stem));
+                    let src = if src.exists() { src } else { b1.join("textures").join(format!("{}.ktx2", stem)) };
+                    if src.exists() {
+                        fs::copy(&src, out.join("textures").join(format!("{}.ktx2", var_base))).ok();
+                        copied_tex += 1;
+                        break;
+                    }
                 }
             }
         }
