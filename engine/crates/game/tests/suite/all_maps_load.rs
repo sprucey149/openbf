@@ -280,14 +280,19 @@ fn baked_map_missions_parse() {
     }
     let mut found = 0;
     for (key, game_name, _) in &maps {
-        let p = missions.join(format!("{key}_con.ron"));
-        if !p.exists() {
-            continue;
+        // Default conquest mission plus its Clone Wars twin (`_con_cw`): the
+        // merged kas_me recipe ships both eras, and stock CW maps ship a twin
+        // too. Each must parse and name its map + source game.
+        for suffix in ["_con", "_con_cw"] {
+            let p = missions.join(format!("{key}{suffix}.ron"));
+            if !p.exists() {
+                continue;
+            }
+            let m = game::mission::MissionDef::load(&p).unwrap_or_else(|e| panic!("{key}{suffix}: {e:#}"));
+            assert_eq!(&m.map, key, "mission {key}{suffix} names a different map");
+            assert_eq!(&m.source_game, game_name, "{key}{suffix}: source game mismatch");
+            found += 1;
         }
-        let m = game::mission::MissionDef::load(&p).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        assert_eq!(&m.map, key, "mission {key} names a different map");
-        assert_eq!(&m.source_game, game_name, "{key}: source game mismatch");
-        found += 1;
     }
     assert!(found >= 2, "expected mission files for the baked maps");
     println!("{found} map missions parsed");
