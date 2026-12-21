@@ -576,6 +576,12 @@ pub const CHARGE_MIN: f32 = 0.15;
 /// Card WAI2: the PS2's bots come 8-71 m for a walker, once 146 m
 /// (re-walker-ai §13); 40 m left BF1 Geonosis's AT-TEs unclaimed.
 pub const BOARD_SEEK: f32 = 75.0;
+/// OURS (maintainer 2026-12-21, kas_me's mission opt-in `ai_vehicle_drive`):
+/// the claim radius for maps whose pads sit AT the command posts and whose
+/// units spread thin across a big merged map — 75 m left kas_me's pad craft
+/// to decay unclaimed while the nearest bots stood 100-200 m off. Still
+/// bounded: the claim routes over the graph and the give-up timer retires it.
+pub const BOARD_SEEK_DRIVE: f32 = 240.0;
 pub const VEHICLE_NOTIFY_RADIUS: f32 = 50.0;
 /// ...and only when its objective is farther than this (XZ, m).
 pub const BOARD_TRIP: f32 = 80.0;

@@ -33,6 +33,11 @@ pub struct TeamDef {
     pub units: u32,
     /// SetReinforcementCount.
     pub tickets: u32,
+    /// Per-team alive-bot cap (NumBots) override. `None` -> the mission-wide
+    /// `ai_alive_cap`. Lets one map tune the two armies asymmetrically
+    /// (kas_me: Rebels/Republic 37, Empire/CIS 42 — maintainer 2026-12-20).
+    #[serde(default)]
+    pub ai_cap: Option<u32>,
     /// The team's class MIX, in the order the mission script names it — BF1
     /// `AddUnitClass(team, class, count)` in call order, BF2 `SetupTeams`
     /// slot-table order (soldier, assault, engineer, sniper, officer,
@@ -173,6 +178,20 @@ pub struct MissionDef {
     /// there is no cap below the member pool, so this is the larger of the
     /// two unit counts and `initial_ai` clamps each team to its own pool.
     pub ai_alive_cap: u32,
+    /// OURS (maintainer 2026-12-21, kas_me): the AI actively works to man
+    /// every spawned vehicle instead of leaving them to decay on the pad.
+    /// Opt-in per mission (default off, stock maps unaffected): the claim
+    /// scan radius grows to [`core::ai::BOARD_SEEK_DRIVE`] and the near-post
+    /// exemption is lifted, so units near their post or on the march board
+    /// passing craft. `ride::claim` is the only reader.
+    #[serde(default)]
+    pub ai_vehicle_drive: bool,
+    /// OURS (kas_me, maintainer 2026-12-21): let AI bots fly the map's aircraft
+    /// free-flight (BF1 model) with no authored `entitypath` routes. BF2 maps
+    /// otherwise gate bot flyers on those paths (`flyer_drive::can_fly`); the
+    /// carried BF1 gunship/geofighter on kas_me have none.
+    #[serde(default)]
+    pub ai_flyers_free: bool,
     pub spawn_delay: f32,
     pub spawn_interval: f32,
 

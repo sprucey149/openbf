@@ -155,6 +155,9 @@ impl Sim {
             time_limit,
             respawn_delay,
             ai_alive_cap,
+            ai_alive_caps,
+            ai_vehicle_drive,
+            ai_flyers_free,
             team_combatants,
             friendly_fire_scale,
             mission_ai,
@@ -256,7 +259,7 @@ impl Sim {
             out.push((name, f.finish()));
         };
         group("mission", &mut |f| {
-            f.debug(&(time_limit, respawn_delay, ai_alive_cap, team_combatants));
+            f.debug(&(time_limit, respawn_delay, ai_alive_cap, ai_alive_caps, ai_vehicle_drive, ai_flyers_free, team_combatants));
             f.debug(&(friendly_fire_scale, mission_ai, omni_radius, ground_rules));
             f.debug(&(extra_humans, kill_floor, item_pool, flyer_bots));
             f.debug(&(ground_flyer_map, ally_spawns, team_relations));

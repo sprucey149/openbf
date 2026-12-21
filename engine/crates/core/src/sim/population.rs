@@ -40,6 +40,13 @@ impl Sim {
         if team > 1 {
             return self.ai_alive_cap;
         }
+        // Mission per-team bot cap (kas_me asymmetric tuning) unless the
+        // Instant Action menu / conquest defaults set combatant limits.
+        if self.team_combatants.is_none() {
+            if let Some(caps) = self.ai_alive_caps {
+                return caps[usize::from(team)];
+            }
+        }
         self.team_combatants.map_or(self.ai_alive_cap, |counts| {
             let humans = self
                 .players

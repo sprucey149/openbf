@@ -535,6 +535,22 @@ pub(super) fn make_walk_with_counts(
     sim.time_limit = (b.time_limit > 0).then(|| b.time_limit * 60);
     if let Some(m) = &b.mission {
         sim.ai_alive_cap = m.ai_alive_cap;
+        // OURS (kas_me, maintainer 2026-12-21): mission opt-in for the
+        // aggressive vehicle-manning AI; stock missions keep the default off.
+        sim.ai_vehicle_drive = m.ai_vehicle_drive;
+        // OURS (kas_me): let AI free-fly the carried BF1 aircraft (no authored
+        // flight paths); stock missions keep the default off.
+        sim.ai_flyers_free = m.ai_flyers_free;
+        // Per-team alive-bot caps (mission team rows): when both main armies
+        // author one, it overrides the shared cap (kas_me: Rebels/Republic 37,
+        // Empire/CIS 42 — maintainer 2026-12-20). XL sets team_combatants and
+        // keeps its own per-side sizes; ai_limit gives those precedence.
+        if let [Some(c0), Some(c1)] = [
+            m.teams.first().and_then(|t| t.ai_cap),
+            m.teams.get(1).and_then(|t| t.ai_cap),
+        ] {
+            sim.ai_alive_caps = Some([c0, c1]);
+        }
         if m.is_hunt() {
             let tier = usize::from(b.difficulty.bytes()[0]);
             anyhow::ensure!(m.teams.len() == 2, "Hunt requires two teams");
@@ -575,6 +591,7 @@ pub(super) fn make_walk_with_counts(
     // --ai-cap wins over the mission, and applies with or without one.
     if let Some(cap) = b.ai_cap {
         sim.ai_alive_cap = cap;
+        sim.ai_alive_caps = None; // the explicit CLI cap beats per-team mission caps
     }
     if let Some(d) = resolved {
         sim.team_combatants = Some(d.combatants);
