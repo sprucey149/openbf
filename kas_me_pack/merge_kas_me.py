@@ -233,6 +233,85 @@ def _double_conquest_population(text, key):
     return text
 
 
+# Maintainer tuning (2026-12-20/21), on top of the doubling. The maintainer's
+# numbers, in order: first "+5 active Rebels/Republic, +10 active Empire/CIS,
+# +50 reserve Empire/CIS"; then "+10 more active each side" plus a
+# clarification that the "reserve" was the CIS/Empire team total (tickets)
+# 300 -> 350, not the member pool. So: ai_cap (per-team NumBots alive cap;
+# TeamDef.ai_cap -> Sim.ai_alive_caps) = 47 rep/all, 52 imp/cis; imp/cis
+# tickets = 350. The member pool (units) is raised only as far as it must to
+# cover each team's alive cap -- the engine cannot field more bots alive than
+# the pool holds -- and nothing beyond that.
+# Maintainer 2026-12-21 (post value-normalization testing): +10 active and
+# +50 tickets on EVERY side -> caps 57/62, tickets 350 (all/rep) / 400 (imp/cis).
+KAS_ME_TEAM_AI_CAP = {"all": 57, "rep": 57, "imp": 62, "cis": 62}
+KAS_ME_TEAM_TICKETS = {"all": 350, "rep": 350, "imp": 400, "cis": 400}  # absolute, +50 each
+
+
+def _apply_asymmetric_tuning(text, key):
+    """Stamp per-team active caps + the CIS/Empire ticket bump onto a RON.
+
+    Runs after _double_conquest_population (which doubles the shared cap and
+    the pools). Rewrites exactly the two faction team lines; local_teams use
+    `team:` not `faction:` so the Wookiee garrison is untouched.
+    """
+    def tune(m):
+        fac, units, tickets = m.group(1), int(m.group(2)), int(m.group(3))
+        cap = KAS_ME_TEAM_AI_CAP.get(fac)
+        if cap is None:
+            raise Stub("stage E (%s): unknown faction %r in team line" % (key, fac))
+        units = max(units, cap)  # the pool must cover the alive cap
+        tickets = KAS_ME_TEAM_TICKETS.get(fac, tickets)
+        return '(faction: "%s", units: %d, tickets: %d, ai_cap: Some(%d),' % (
+            fac, units, tickets, cap)
+    text, n = re.subn(
+        r'\(faction: "([^"]+)", units: (\d+), tickets: (\d+),', tune, text)
+    if n != 2:
+        raise Stub("stage E (%s): expected 2 faction team lines, found %d" % (key, n))
+    return text
+
+
+def _stamp_vehicle_drive(text):
+    """Stamp kas_me's AI vehicle-manning flag onto a mission RON.
+
+    MissionDef.ai_vehicle_drive (engine, maintainer 2026-12-21): widens the
+    AI's vehicle claim radius to BOARD_SEEK_DRIVE (240 m), lifts the near-post
+    exemption, and scales the claim give-up clock with distance, so the pads'
+    craft are boarded instead of decaying idle. Stock missions keep the
+    default false; only kas_me opts in.
+    """
+    if "ai_vehicle_drive:" in text:
+        return text  # idempotent re-run
+    def ins(m):
+        indent, line = m.group(1), m.group(2)
+        return "%s%s\n%sai_vehicle_drive: true," % (indent, line, indent)
+    text, n = re.subn(r"([ \t]*)(ai_alive_cap: \d+,)", ins, text, count=1)
+    if n != 1:
+        raise Stub("stage E: no ai_alive_cap line to stamp ai_vehicle_drive after")
+    return text
+
+
+def _stamp_flyers_free(text):
+    """Stamp kas_me's AI free-flyer flag onto a mission RON.
+
+    MissionDef.ai_flyers_free (engine, maintainer 2026-12-21): build the map's
+    flyer params with the BF1 flight model so AI bots fly the carried
+    gunship/geofighter free-flight. BF2 maps otherwise gate bot flyers on
+    authored `entitypath` routes the carried craft don't have. Only kas_me
+    opts in; stock missions keep the default false.
+    """
+    if "ai_flyers_free:" in text:
+        return text  # idempotent re-run
+    marker = "ai_vehicle_drive: true,"
+    pos = text.find(marker)
+    if pos < 0:
+        raise Stub("stage E: no ai_vehicle_drive line to stamp ai_flyers_free after")
+    nl = chr(10)
+    indent = text[text.rfind(nl, 0, pos) + 1 : pos]
+    at = pos + len(marker)
+    return text[:at] + nl + indent + "ai_flyers_free: true," + text[at:]
+
+
 # User annotation (2026-12-19, map screenshot): Conquest starting CP ownership —
 # exactly two CPs per team, every other post neutral at round start.
 #   circled  cp2 (bottom-left) + cp1con (bottom-right)  -> Empire / CIS
@@ -327,6 +406,12 @@ def stage_e_mission(spec, root, out):
 
     # kas_me population override: double active (ai_alive_cap) + reserve (tickets).
     text = _double_conquest_population(text, key)
+    # Maintainer tuning: per-team active caps + all-team ticket bump.
+    text = _apply_asymmetric_tuning(text, key)
+    # OURS (maintainer 2026-12-21): kas_me-only AI vehicle-manning opt-in.
+    text = _stamp_vehicle_drive(text)
+    # OURS (maintainer 2026-12-21): kas_me-only AI free-flyer opt-in.
+    text = _stamp_flyers_free(text)
 
     # Replace the "do not hand-edit / PS2 bytecode" header with recipe provenance.
     header_end = text.index("(\n")
@@ -409,6 +494,12 @@ def _gen_cw_conquest(spec, root, key, label):
 
     # kas_me population override: double active (ai_alive_cap) + reserve (tickets).
     text = _double_conquest_population(text, key)
+    # Maintainer tuning: per-team active caps + all-team ticket bump.
+    text = _apply_asymmetric_tuning(text, key)
+    # OURS (maintainer 2026-12-21): kas_me-only AI vehicle-manning opt-in.
+    text = _stamp_vehicle_drive(text)
+    # OURS (maintainer 2026-12-21): kas_me-only AI free-flyer opt-in.
+    text = _stamp_flyers_free(text)
 
     # Replace the "do not hand-edit / PS2 bytecode" header with recipe provenance.
     header_end = text.index("(\n")

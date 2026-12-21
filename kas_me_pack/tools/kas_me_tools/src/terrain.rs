@@ -582,8 +582,12 @@ fn merge_terrain_layers(
     //   * BF2's hillside just below the seam wears the rippled seabed texture,
     //     which belongs underwater, not on dry land.
     // Per-triangle rules (centroid -> grid cell):
-    //   side==BF1, h>=0     : drop ALL layers       -> grass base shows (inland)
-    //   side==BF1, h< 0     : drop BF2 layers only  -> BF1's own sand beach
+    //   side==BF1, any h    : drop BF2 layers only -> BF1's own ground shows
+    //                        (inland dirt/cobbles/silt AND beach sand — the
+    //                        old "drop ALL inland" rule exposed the bare grass
+    //                        base but also erased BF1's dirt around the huts
+    //                        and the cobblestone village ground; maintainer
+    //                        report 2026-12-20)
     //   side==BF2, h>water  : drop BF2 seabed only  -> white stone-dirt / base
     //   underwater / fill   : keep everything
     let mut cut_tris = 0usize;
@@ -615,13 +619,7 @@ fn merge_terrain_layers(
                         let cell = j * GRID_N + i;
                         let h = grid.h[cell];
                         match grid.side[cell] {
-                            SIDE_BF1 => {
-                                if h >= 0.0 {
-                                    true // inland: expose the grass base
-                                } else {
-                                    is_bf2_layer // beach: keep BF1's own sand only
-                                }
-                            }
+                            SIDE_BF1 => is_bf2_layer, // BF1 land: own ground stays, BF2 leak goes
                             SIDE_BF2 => h > WATER_Z && is_bf2_seabed, // land: strip seabed
                             _ => false, // seabed fill / underwater: untouched
                         }
@@ -1313,7 +1311,7 @@ pub fn merge_terrain(
     m: &mut Manifest,
     water_src: Option<&ManifestWater>,
     scene_terrain: Option<&Path>,
-) -> Result<TerrainStats, String> {
+) -> Result<(TerrainStats, MergedGrid), String> {
     let t1 = parse_terrain_glb(&b1.join("terrain_kas2.glb"))?;
     let t2 = parse_terrain_glb(&b2.join("terrain_kas2.glb"))?;
     if (t1.unit - 8.0).abs() > 0.01 || (t2.unit - 8.0).abs() > 0.01 {
@@ -1410,14 +1408,17 @@ pub fn merge_terrain(
     }
     m.water = Some(water);
 
-    Ok(TerrainStats {
-        terrain_tris,
-        wet_cells,
-        water_tris,
-        bf1_cells: bf1c,
-        bf2_cells: bf2c,
-        fill_cells: fillc,
-        hmin,
-        hmax,
-    })
+    Ok((
+        TerrainStats {
+            terrain_tris,
+            wet_cells,
+            water_tris,
+            bf1_cells: bf1c,
+            bf2_cells: bf2c,
+            fill_cells: fillc,
+            hmin,
+            hmax,
+        },
+        grid,
+    ))
 }

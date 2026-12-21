@@ -1499,6 +1499,29 @@ fn main() {
         }
         println!("aircraft carryover: 2 models + 3 textures copied from side_bf1");
 
+        // (2b) geofighter COLLISION carryover: the class renders (model +
+        // texture above) but a bf2-identity map never reads side_bf1 at
+        // runtime, so its collision never resolves -> hull_parts = None ->
+        // sync_hull removes the body -> the vehicle is walk-through and takes
+        // no damage. Copy the collision entry + coll glb map-local so path-1
+        // (the map's own manifest) resolution finds it, same precedent as the
+        // model above.
+        if !m.collision.iter().any(|c| c.geometry.eq_ignore_ascii_case("cis_fly_geofighter")) {
+            let entry = cis_veh.collision.iter()
+                .find(|c| c.geometry.eq_ignore_ascii_case("cis_fly_geofighter"))
+                .expect("side_bf1 cis bake defines a cis_fly_geofighter collision entry");
+            m.collision.push(entry.clone());
+            println!("aircraft carryover: collision entry cis_fly_geofighter");
+        }
+        {
+            let rel = "collision/cis_fly_geofighter.glb";
+            let src = cis_side.join(rel);
+            let dst = out.join(rel);
+            fs::create_dir_all(dst.parent().unwrap()).ok();
+            fs::copy(&src, &dst).unwrap_or_else(|e| panic!("copy {} -> {}: {e}", src.display(), dst.display()));
+            println!("aircraft carryover: 1 collision glb copied from side_bf1");
+        }
+
         // (3) dual-team pad completion (all pads, flat list + every layer)
         let factions: [(&str, u32, u32, u32, &str); 4] = [
             ("all", H_ALL, H_ALL_ATK, H_ALL_DEF, "all_hover_combatspeeder"),
@@ -1554,12 +1577,98 @@ fn main() {
         }
         println!("pad completion: {completed} pads now serve every faction");
 
+        // (3b) south-island cp2 team alignment. The BF1 south-island cp2 (the
+        // flat com_bldg_major_controlzone at ~411,170) carries BF1's authored
+        // Team=*** but the mission re-owns cp2 to CIS. A vehicle pad's initial
+        // team is read from the control zone's Team prop (vehicle_pads.rs
+        // port_team(post)), so Team=*** (port 0) != the CIS owner (port 1) makes
+        // VehiclePad::follow() reload SpawnTime (45s) on the very first tick --
+        // the reported "tanks take ~a minute to spawn on the south island."
+        // Align the CP's Team with the mission owner so the first spawn is
+        // immediate. Stock maps already agree; the merge broke the agreement by
+        // pairing BF1's cp2 with a mission that re-owns it. The conquest-layer
+        // mainland cp2 already authors Team=***
+        {
+            let mut aligned = 0;
+            for inst in m.instances.iter_mut()
+                .chain(m.layers.iter_mut().flat_map(|l| l.instances.iter_mut()))
+            {
+                if inst.class.to_ascii_lowercase().contains("controlzone")
+                    && inst.name.eq_ignore_ascii_case("cp2")
+                {
+                    if let Some((_, v)) = inst.props.iter_mut().find(|(k, _)| *k == H_TEAM) {
+                        if v != "2" {
+                            println!("cp2 team align: Team {v} -> 2");
+                            *v = "2".to_string();
+                            aligned += 1;
+                        }
+                    }
+                }
+            }
+            println!("cp2 team align: {aligned} control zone(s) set to CIS");
+        }
+
+        // (3c) conquest post value normalization. Retail bf2_kas2 tuned the
+        // per-faction post values for ITS spawn/ownership layout: cp1con
+        // CIS=100 and cp3con CIS=300 (every other row 10). The commander
+        // draws attack targets by these values with no distance term
+        // (core commander.rs draw_post: hostile weighs Value_ATK, neutral
+        // the ATK/DEF mean), so in the merged map -- CIS spawns on the WEST
+        // island, ~850 m of nav path from cp3con -- ~79% of every CIS draw
+        // (300 of 380 total weight) sent units to attack far-east cp3con:
+        // the reported "units run off in a poor strategic direction". The
+        // BF1-side posts all carry the baseline 10; normalize every
+        // conquest post's faction values to 10 so the draw is uniform and
+        // posts near a team's spawn compete fairly. Ticket bleed uses the
+        // separate ValueBleed props, which are untouched here.
+        {
+            const CONQUEST_CPS: [&str; 11] = [
+                "cp1", "cp2", "cp3", "cp4", "cp5", "cp10", "cp11",
+                "cp1con", "cp3con", "cp4con", "cp5con",
+            ];
+            // Value_ATK_{Alliance,Empire,Republic,CIS,Locals}, Value_DEF_*
+            // (layout.rs PROP_VALUE_ATK / PROP_VALUE_DEF, raw disc hashes).
+            const VALUE_KEYS: [u32; 10] = [
+                0xA340_D6B5, 0x4DB4_4670, 0x9E78_B410, 0x00E7_3245, 0x573C_98A4,
+                0x44A2_C4A6, 0xA867_9457, 0x8F55_40CB, 0x5BF8_5AE8, 0xE689_EF93,
+            ];
+            let mut normalized = 0;
+            for inst in m.instances.iter_mut()
+                .chain(m.layers.iter_mut().flat_map(|l| l.instances.iter_mut()))
+            {
+                if !CONQUEST_CPS.iter().any(|n| inst.name.eq_ignore_ascii_case(n)) {
+                    continue;
+                }
+                for key in VALUE_KEYS {
+                    match inst.props.iter_mut().find(|(k, _)| *k == key) {
+                        Some((_, v)) if v != "10" => {
+                            println!("cp value norm: {} prop {key:#X} {v} -> 10", inst.name);
+                            *v = "10".to_string();
+                            normalized += 1;
+                        }
+                        Some(_) => {}
+                        None => {
+                            inst.props.push((key, "10".to_string()));
+                            normalized += 1;
+                        }
+                    }
+                }
+            }
+            println!("cp value norm: {normalized} value prop(s) set to baseline 10");
+        }
+
         // (4) aircraft pad anchors + obstacle sets (one immutable pass)
         // CP2 anchors on the FLAT pads only: the named CP2 pads live in the
         // campaign layer on the other landmass and would drag the anchor
         // into mid-map. CP1CON pads exist only in the conquest layer.
         let mut pads: Vec<(f32, f32)> = vec![];
         let mut bldgs: Vec<(f32, f32)> = vec![];
+        // Control-zone building heights (x, y, z): the authoritative ground
+        // level at each CP. The ground-pad cluster averages can sit in a low
+        // spot (fine for ground vehicles, which raycast to the surface, fatal
+        // for aircraft, which spawn at pad.y + landed_height), so the aircraft
+        // pads anchor on these instead of the pad-cluster Y.
+        let mut cz_bldgs: Vec<(f32, f32, f32)> = vec![];
         let mut acc = [(0.0f32, 0.0f32, 0.0f32, 0usize); 2]; // [cp2(flat), cp1con]
         let all_lists: Vec<&Vec<ManifestInstance>> = std::iter::once(&m.instances)
             .chain(m.layers.iter().map(|l| &l.instances))
@@ -1581,6 +1690,9 @@ fn main() {
                 }
                 if inst.class.starts_with("com_bldg") {
                     bldgs.push((x, z));
+                }
+                if inst.class == "com_bldg_controlzone" || inst.class == "com_bldg_major_controlzone" {
+                    cz_bldgs.push((x, inst.translation[1], z));
                 }
             }
         }
@@ -1636,10 +1748,28 @@ fn main() {
         let cp1con_c = (cp1con.0 / n5, cp1con.1 / n5, cp1con.2 / n5);
         let (x1, z1) = find_spot(cp2_c.0, cp2_c.2).unwrap_or((cp2_c.0 + 18.0, cp2_c.2));
         let (x2, z2) = find_spot(cp1con_c.0, cp1con_c.2).unwrap_or((cp1con_c.0 + 18.0, cp1con_c.2));
-        m.instances.push(mk_pad("airpad1", "CP2", (x1, z1), cp2_c.1));
-        m.instances.push(mk_pad("airpad2", "CP1CON", (x2, z2), cp1con_c.1));
-        println!("aircraft pad airpad1 @ CP2: ({:.1}, {:.1}, {:.1})", x1, cp2_c.1, z1);
-        println!("aircraft pad airpad2 @ CP1CON: ({:.1}, {:.1}, {:.1})", x2, cp1con_c.1, z2);
+        // Air-pad Y = nearest control-zone building's Y + 2 m clearance. The
+        // ground-pad cluster average (cp*_c.1) can sit in a low spot; ground
+        // vehicles raycast to the surface but aircraft spawn at pad.y +
+        // landed_height with no raycast, so a low pad buries them partially
+        // underground. The pad class has no drawable model, so raising it is
+        // purely functional -- nothing floats visibly.
+        let air_y = |ax: f32, az: f32| -> f32 {
+            cz_bldgs.iter()
+                .min_by(|a, b| {
+                    let da = (a.0 - ax).powi(2) + (a.2 - az).powi(2);
+                    let db = (b.0 - ax).powi(2) + (b.2 - az).powi(2);
+                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .map(|b| b.1 + 2.0)
+                .unwrap_or(2.0)
+        };
+        let y1 = air_y(x1, z1);
+        let y2 = air_y(x2, z2);
+        m.instances.push(mk_pad("airpad1", "CP2", (x1, z1), y1));
+        m.instances.push(mk_pad("airpad2", "CP1CON", (x2, z2), y2));
+        println!("aircraft pad airpad1 @ CP2: ({:.1}, {:.1}, {:.1})", x1, y1, z1);
+        println!("aircraft pad airpad2 @ CP1CON: ({:.1}, {:.1}, {:.1})", x2, y2, z2);
     }
 
     // ---- stage C: nav merge ----
@@ -1681,13 +1811,29 @@ fn main() {
     let st_path = scene_path
         .as_deref()
         .map(|sp| sp.parent().unwrap_or(Path::new("")).join("scene_terrain.json"));
-    let tstats = terrain::merge_terrain(&b1, &b2, &out, &mut m, water_src.as_ref(), st_path.as_deref())
+    let (tstats, merged_grid) = terrain::merge_terrain(&b1, &b2, &out, &mut m, water_src.as_ref(), st_path.as_deref())
         .expect("stage A terrain merge");
     println!(
         "terrain: {} tris | water {} cells/{} tris | sides bf1={} bf2={} fill={} | h[{:.1},{:.1}]",
         tstats.terrain_tris, tstats.wet_cells, tstats.water_tris,
         tstats.bf1_cells, tstats.bf2_cells, tstats.fill_cells, tstats.hmin, tstats.hmax
     );
+    // Re-ground the two aircraft pads on the REAL terrain height. The engine
+    // snaps a flyer pad to the ground only when the ground is within PAD_RAY
+    // (1.0 m) of the pad's Y (pad_flyer_spawn_pos); a pad authored above/below
+    // that window spawns the craft AT the pad's own Y -- floating (too high) or
+    // buried (too low). The CP-building-height anchor above can sit many metres
+    // off the ground (buildings perch on hills). Sample the merged heightfield
+    // at each pad's (x, z) -- grid convention sample(wx, -wz), since blender
+    // y = -world z -- and set Y to the ground so the craft rests at
+    // landed-height above it.
+    for name in ["airpad1", "airpad2"] {
+        if let Some(inst) = m.instances.iter_mut().find(|i| i.name == name) {
+            let g = merged_grid.sample(inst.translation[0], -inst.translation[2]);
+            println!("airpad re-ground {name}: y {:.2} -> {:.2}", inst.translation[1], g);
+            inst.translation[1] = g;
+        }
+    }
     // ---- mapbounds: rescale the HUD square to the merged world ----
     // The merged manifest inherited BF2's mapbounds (shifted into place),
     // which covers only the BF2 half: the 7 BF1 CPs fall outside the square,
