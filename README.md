@@ -50,8 +50,8 @@ The game has four graphics settings: Low, Medium, High and Ultra.
 - **Medium** is mostly the original game's look.
 - **Low** is lighter, for old or slow computers.
 - **High** and **Ultra** are not finished. They add modern lighting and
-  effects, and they have known visible bugs, such as lights and glows that
-  look wrong on some maps. Later versions will fix these.
+  effects, and they have known visible bugs, such as colors that are off on
+  some maps. Later versions will fix these.
 
 **These settings will change.** High and Ultra will be reworked in later
 versions of the game, so they will not look the way they do today.
