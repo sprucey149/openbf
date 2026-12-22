@@ -411,6 +411,14 @@ mod tests {
         std::fs::write(&stub, b"not a program").unwrap();
         let entry = ("assets_baked/a".to_owned(), stub.clone());
         pak::write_pack(&stub, &paths.game_out, &[entry]).unwrap();
+        // macOS hands a file it cannot read as a program to the shell, so
+        // only a file that may not be run fails to start on every system.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&paths.game_out, mode).unwrap();
+        }
         assert!(paths.is_game_ready());
         let config = LauncherConfig::default();
         let profile = ExtensionProfile::default();
