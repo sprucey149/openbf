@@ -293,9 +293,13 @@ fn fs_spec(in: VsSpecOut) -> @location(0) vec4<f32> {
     }
     let before = clamp(base.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
     let after = srgb_to_linear(min(linear_to_srgb(before) + add, vec3<f32>(1.0)));
-    let stored = clamp(apply_fog(base.rgb, in.fog_depth), vec3<f32>(0.0), vec3<f32>(1.0));
+    let shown = clamp(apply_fog(base.rgb, in.fog_depth), vec3<f32>(0.0), vec3<f32>(1.0));
     let wanted = clamp(apply_fog(after, in.fog_depth), vec3<f32>(0.0), vec3<f32>(1.0));
-    let delta = max(wanted - stored, vec3<f32>(0.0));
+    if HDR {
+        let d = max(linear_to_srgb(wanted) - linear_to_srgb(shown), vec3<f32>(0.0));
+        return vec4<f32>(d * far_fade(in.fog_depth), 0.0);
+    }
+    let delta = max(wanted - shown, vec3<f32>(0.0));
     return vec4<f32>(delta * far_fade(in.fog_depth), 0.0);
 }
 

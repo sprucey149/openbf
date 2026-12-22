@@ -65,6 +65,8 @@ pub const EVENTS: &[(u8, &str)] = &[
 
 pub const ACQUIRED_TARGET: u8 = 1;
 pub const FRIENDLY_FIRE: u8 = 2;
+/// Authored on BF2's soldiers, never asked by the original ([`Vo::missile_warning`]).
+pub const MISSILE_INCOMING: u8 = 5;
 pub const PATH_FOLLOW_WAIT: u8 = 6;
 pub const HEADSHOT_KILL: u8 = 9;
 pub const GRENADE: u8 = 0xa;
@@ -87,12 +89,15 @@ pub const SC_GET_IN: u8 = 0x1c;
 pub const SC_GET_OUT: u8 = 0x1f;
 
 /// The events the port's triggers ask (`Vo::tick`): the PS2's call sites
-/// that have a line and a port event. Never 0 (the `...VO` requests) or
-/// MissileIncoming (5): no PS2 site passes them [receipt:e6dfb8fe].
+/// that have a line and a port event, and MISSILE_INCOMING, which is
+/// OURS, measure: the shouts a player hears in a round
+/// ([`Vo::missile_warning`]). Never 0 (the `...VO` requests): no PS2 site
+/// passes it, nor 5 [receipt:e6dfb8fe].
 /// PathFollowWait and RebelsShootDeadBody wait for their port triggers (the
 /// latter needs an Alliance corpse-shooting AI step the port does not
 /// have). The squad orders ask the SC_ lines ([`Vo::orders`]).
-pub const ASKED: [u8; 23] = [
+pub const ASKED: [u8; 24] = [
+    MISSILE_INCOMING,
     ACQUIRED_TARGET,
     FRIENDLY_FIRE,
     HEADSHOT_KILL,
@@ -181,6 +186,16 @@ pub const ACQUIRED_KEPT: u32 = 71;
 /// A human's kills each within this many seconds of the last are a spree
 /// (`lui 0x4080` at 0x362948).
 pub const SPREE_GAP: f32 = 4.0;
+/// OURS, PROVISIONAL: a soldier warns of a rocket when he stands within
+/// WARN_BESIDE metres of its line and WARN_AHEAD metres of its launch. The
+/// first is the grenade call's own reach.
+/// measure: Kashyyyk and Utapau rounds: a few calls a round, none for a
+/// rocket nobody nearby is under.
+const WARN_BESIDE: f32 = 7.5;
+const WARN_AHEAD: f32 = 80.0;
+/// And one warning in this many seconds, whoever says it: volleys on
+/// Utapau would have one every half minute.
+const WARN_GAP: f32 = 60.0;
 /// The slaughter counters: a human player within this many metres of a
 /// death counts it, and four of one kind inside [`SLAUGHTER_WINDOW`]
 /// seconds ask for the line (B2 `FUN_002b5240` 237348, which walks the
@@ -585,6 +600,8 @@ pub struct Vo {
     /// Per local player slot, the time before which his held trigger asks
     /// no NotShootingCriticalHit (the original's 5 s gate).
     crit_next: std::collections::BTreeMap<u8, f32>,
+    /// The time before which nobody warns of a rocket ([`WARN_GAP`]).
+    warn_next: f32,
     /// Per unit (index, gen), the fix claim seen last tick: a new claim is
     /// its RepairStart, one that ends on a whole target its RepairEnd.
     fixing: std::collections::BTreeMap<(u32, u32), core::ai::fix::FixTarget>,
@@ -900,6 +917,27 @@ impl Vo {
                     victim: core::projectile::Target::Unit(v),
                     ..
                 } => heads.push((shooter, v)),
+                Event::Shot {
+                    unit,
+                    weapon_class,
+                    origin,
+                    dir,
+                } if sim
+                    .weapon_classes
+                    .get(weapon_class as usize)
+                    .is_some_and(|w| w.ordnance.missile.is_some()) =>
+                {
+                    if let Some(s) = idx(unit) {
+                        out.extend(self.missile_warning(
+                            sim,
+                            units,
+                            &players,
+                            s,
+                            (origin, dir),
+                            now,
+                        ));
+                    }
+                }
                 Event::Hit {
                     shooter,
                     victim,
@@ -997,6 +1035,57 @@ impl Vo {
         out.extend(self.aid_lines(sim, units, &players, vehicle_types));
         out.extend(self.crit_hints(sim, units, &locals, &players, now, vehicle_types));
         out
+    }
+
+    /// `[ours]` MissileIncoming: BF2's soldiers have the lines, but the original
+    /// never asks for them. The first AI soldier on foot under an enemy
+    /// rocket's line says it, once a rocket, with the shooter the object.
+    fn missile_warning(
+        &mut self,
+        sim: &Sim,
+        units: &[Who],
+        players: &[usize],
+        shooter: usize,
+        (origin, dir): (Vec3, Vec3),
+        now: f32,
+    ) -> Option<Said> {
+        if now < self.warn_next {
+            return None;
+        }
+        let dir = dir.normalize_or_zero();
+        let near_player = |i: usize| {
+            players.iter().any(|&p| {
+                units[p].alive
+                    && (units[p].body.pos - units[i].body.pos).length() <= units[i].lines.radius
+            })
+        };
+        let (speaker, _) = (0..units.len())
+            .filter(|&i| {
+                let u = &sim.units[i];
+                units[i].alive
+                    && u.controller == core::unit::Controller::Ai
+                    && u.mount.is_none()
+                    && self.is_hostile(units[i].team, units[shooter].team)
+            })
+            .filter_map(|i| {
+                let to = units[i].body.pos - origin;
+                let along = to.dot(dir);
+                let beside = (to - dir * along).length();
+                (along > 0.0 && along <= WARN_AHEAD && beside <= WARN_BESIDE).then_some((i, along))
+            })
+            .filter(|&(i, _)| near_player(i))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        let object = Some(shooter);
+        let said = self.ask(
+            units,
+            players,
+            MISSILE_INCOMING,
+            Some(speaker),
+            None,
+            object,
+        )?;
+        self.warn_next = now + WARN_GAP;
+        Some(said)
     }
 
     /// The fixers' and suppliers' lines (finding 14), read from the AI's own
@@ -1831,20 +1920,75 @@ mod tests {
     }
 
     #[test]
-    fn a_vo_request_name_and_missile_incoming_are_never_asked() {
-        // Entries authored under the eight request names sit at index 0 and
-        // MissileIncoming at 5: no trigger of the port passes either.
-        let l = lines(&["s SpottedVO", "m MissileIncoming", "f FriendlyFire"]);
+    fn a_vo_request_name_is_never_asked() {
+        // Entries authored under the eight request names sit at index 0: no
+        // trigger of the port passes it.
+        let l = lines(&["s SpottedVO", "f FriendlyFire"]);
         assert_eq!(l.entries[0].event, 0);
-        assert_eq!(l.entries[1].event, 5);
         let units = [who(&l, 0, 0.0), who(&l, 0, 10.0)];
         let mut vo = Vo::new(3);
-        for event in [0, 5] {
-            assert!(vo.ask(&units, &[0], event, Some(1), None, None).is_none());
-            assert!(!ASKED.contains(&event));
-        }
+        assert!(vo.ask(&units, &[0], 0, Some(1), None, None).is_none());
+        assert!(!ASKED.contains(&0));
         assert!(vo
             .ask(&units, &[0], FRIENDLY_FIRE, Some(1), None, None)
             .is_some());
+    }
+
+    #[test]
+    fn a_rocket_at_a_soldier_is_called_once_and_nothing_else_is() {
+        let l = lines(&["m MissileIncoming"]);
+        assert_eq!(l.entries[0].event, MISSILE_INCOMING);
+        // The player, two team-mates down the line, an enemy past them, and a
+        // team-mate too far from the player to matter.
+        let (mut sim, h) = sim_of(&[
+            (0, true, 0.0),
+            (0, false, 10.0),
+            (0, false, 20.0),
+            (1, false, 45.0),
+            (0, false, 75.0),
+        ]);
+        let mut rocket = sim.weapon_classes[0].clone();
+        rocket.ordnance.missile = Some(Default::default());
+        let rocket = {
+            sim.weapon_classes.push(rocket);
+            sim.weapon_classes.len() as u32 - 1
+        };
+        let mut said = |unit, weapon_class, dir: Vec3, beside: f32| {
+            let at = sim.unit(unit).expect("shooter").soldier.pos;
+            sim.events = vec![Event::Shot {
+                unit,
+                weapon_class,
+                origin: at + Vec3::Z * beside,
+                dir,
+            }];
+            let who = whos(&sim, &l);
+            let me = [Local { slot: 0, unit: 0 }];
+            let said = Vo::new(1).tick(&sim, &who, &me, &[]);
+            said.iter().map(|s| s.speaker).collect::<Vec<_>>()
+        };
+        // The first under the line speaks, and only he.
+        assert_eq!(said(h[3], rocket, Vec3::NEG_X, 0.0), [2]);
+        assert_eq!(said(h[3], rocket, Vec3::NEG_X, 7.0), [2]);
+        // Wide of them all, flying away, a friend's, or no rocket.
+        assert!(said(h[3], rocket, Vec3::NEG_X, 9.0).is_empty());
+        assert!(said(h[3], rocket, Vec3::X, 0.0).is_empty());
+        assert!(said(h[4], rocket, Vec3::NEG_X, 0.0).iter().all(|&s| s == 3));
+        assert!(said(h[3], 0, Vec3::NEG_X, 0.0).is_empty());
+
+        // One warning a minute.
+        let mut vo = Vo::new(1);
+        sim.events = vec![Event::Shot {
+            unit: h[3],
+            weapon_class: rocket,
+            origin: sim.unit(h[3]).expect("shooter").soldier.pos,
+            dir: Vec3::NEG_X,
+        }];
+        let mut at = |s: f32| {
+            sim.tick = (s * core::TICK_HZ as f32).round() as u64;
+            let who = whos(&sim, &l);
+            let me = [Local { slot: 0, unit: 0 }];
+            vo.tick(&sim, &who, &me, &[]).len()
+        };
+        assert_eq!([10.0, 10.5, 69.0, 71.0].map(&mut at), [1, 0, 0, 1]);
     }
 }

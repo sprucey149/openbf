@@ -1410,3 +1410,199 @@ fn only_blend_parts_with_the_additive_bit_add() {
     assert!(!weapon_part_additive(L::Mask, 0x47));
     assert!(!weapon_part_additive(L::Opaque, 0x41));
 }
+
+/// A body with one bone, no mesh and no animation sets.
+fn bare_body(name: &str) -> SoldierAsset {
+    SoldierAsset {
+        low: None,
+        lod: None,
+        asset: SkinnedAsset {
+            name: name.into(),
+            skeleton: crate::skin::Skeleton::new(
+                vec!["root".into()],
+                vec![None],
+                vec![Mat4::IDENTITY],
+            ),
+            mesh: crate::assets::CpuSkinnedMesh {
+                positions: vec![],
+                normals: vec![],
+                uvs: vec![],
+                colors: vec![],
+                joints: vec![],
+                weights: vec![],
+                indices: vec![],
+                submeshes: vec![],
+                spec: vec![],
+            },
+            clips: vec![],
+        },
+        meshes: vec![],
+        rig: None,
+        hp_weapons: None,
+        groups: vec![],
+        cloths: vec![],
+    }
+}
+
+/// A dead soldier's body stays though he was never posed (no animation sets),
+/// and a burst droid's when his class has no pieces to throw; one with pieces
+/// leaves none.
+#[test]
+fn a_death_with_nothing_to_show_for_it_keeps_the_body() {
+    for (burst, pieces, drawn) in [
+        (false, true, true),
+        (true, true, false),
+        (true, false, true),
+    ] {
+        let mut walk = crate::walk::WalkSim::new(1, glam::Vec3::ZERO, None);
+        let h = walk
+            .sim
+            .spawn(&core::unit::UnitSpec::trooper(1, Vec3::ZERO))
+            .unwrap();
+        let i = h.index as usize;
+        let mut vis = SoldierVisuals::default();
+        vis.assets.push(bare_body("a"));
+        vis.per_class[1] = vec![ClassDraw {
+            body: Some(0),
+            weapon: None,
+        }];
+        vis.update(&walk, core::TICK_DT);
+        assert!(vis.pose_unit(&walk, i, false).is_some(), "alive");
+        let u = &mut walk.sim.units[i];
+        u.alive = false;
+        u.body = !burst;
+        u.burst = burst;
+        let (team, class) = (u.team, u.spec.class);
+        walk.sim.events.clear();
+        if burst {
+            walk.sim.events.push(core::sim::Event::DroidBurst {
+                unit: h,
+                pos: Vec3::ZERO,
+                team,
+                class,
+                scale: 1.0,
+            });
+        }
+        vis.keep_whole(&walk, |_| pieces);
+        vis.update(&walk, core::TICK_DT);
+        let seen = vis.pose_unit(&walk, i, false).is_some();
+        assert_eq!(seen, drawn, "burst {burst}, pieces {pieces}");
+        vis.units[i].dead_for = CORPSE_SECS + 0.1;
+        assert!(
+            vis.pose_unit(&walk, i, false).is_none(),
+            "gone after its time"
+        );
+    }
+}
+
+/// The opening bots start dead, wait their turn and enter with the generation
+/// they had (`Sim::stagger_opening_ai`): the wait, longer than a body lies, is
+/// no part of their first death, nor is a leave of the field before it.
+#[test]
+fn a_bot_who_waited_to_enter_leaves_a_body_at_his_first_death() {
+    let mut walk = crate::walk::WalkSim::new(1, glam::Vec3::ZERO, None);
+    let h = walk
+        .sim
+        .spawn(&core::unit::UnitSpec::trooper(1, Vec3::ZERO))
+        .unwrap();
+    let i = h.index as usize;
+    let mut vis = SoldierVisuals::default();
+    vis.assets.push(bare_body("a"));
+    vis.per_class[1] = vec![ClassDraw {
+        body: Some(0),
+        weapon: None,
+    }];
+    walk.sim.units[i].alive = false;
+    walk.sim.events = vec![core::sim::Event::Despawn { unit: h }];
+    vis.update(&walk, core::TICK_DT);
+    walk.sim.events.clear();
+    for _ in 0..200 {
+        vis.update(&walk, core::TICK_DT);
+    }
+    assert!(vis.pose_unit(&walk, i, false).is_none(), "still waiting");
+    walk.sim.units[i].alive = true;
+    vis.update(&walk, core::TICK_DT);
+    walk.sim.units[i].alive = false;
+    walk.sim.units[i].body = true;
+    let mut ticks = 0;
+    while ticks < 300 {
+        vis.update(&walk, core::TICK_DT);
+        if vis.pose_unit(&walk, i, false).is_none() {
+            break;
+        }
+        ticks += 1;
+    }
+    let lies = (CORPSE_SECS / core::TICK_DT) as i32;
+    assert!((ticks - lies).abs() <= 1, "drawn {ticks} ticks of {lies}");
+}
+
+/// A bot still waiting for his opening entrance is off the field with no event
+/// to say so (`Sim::stagger_opening_ai` runs before the visuals load): he is
+/// not drawn. One who already lay dead then is.
+#[test]
+fn a_bot_not_yet_entered_is_not_drawn() {
+    let mut walk = crate::walk::WalkSim::new(1, glam::Vec3::ZERO, None);
+    let h = walk
+        .sim
+        .spawn(&core::unit::UnitSpec::trooper(1, Vec3::ZERO))
+        .unwrap();
+    let i = h.index as usize;
+    walk.sim.units[i].alive = false;
+    walk.sim.events.clear();
+    let mut vis = SoldierVisuals::default();
+    vis.assets.push(bare_body("a"));
+    vis.per_class[1] = vec![ClassDraw {
+        body: Some(0),
+        weapon: None,
+    }];
+    vis.update(&walk, core::TICK_DT);
+    let clip = crate::skin::Clip {
+        name: "stand".into(),
+        fps: 30.0,
+        frames: 1,
+        tracks: vec![None],
+    };
+    let skeleton = &vis.assets[0].asset.skeleton;
+    vis.units[i]
+        .animator
+        .seat(&[clip], skeleton, 0, None, core::TICK_DT);
+    assert!(vis.units[i].animator.posed());
+    assert!(vis.pose_unit(&walk, i, false).is_none(), "waiting");
+    walk.sim.units[i].body = true;
+    assert!(vis.pose_unit(&walk, i, false).is_some(), "a corpse");
+}
+
+/// A class with no model takes the first body its team did load, whichever
+/// class that is; a team with none keeps no body.
+#[test]
+fn a_class_without_a_model_borrows_any_team_body() {
+    let drawn = |loaded: [bool; 3]| {
+        let t = team(&[
+            ("a", Some("body_a"), None),
+            ("b", Some("body_b"), None),
+            ("c", Some("body_c"), None),
+        ]);
+        let none = team(&[("d", Some("body_d"), None)]);
+        let teams = [t, none];
+        let plan = DrawPlan::of(&teams);
+        let bodies = plan
+            .bodies
+            .iter()
+            .enumerate()
+            .map(|(k, n)| (loaded.get(k) == Some(&true)).then(|| bare_body(n)))
+            .collect();
+        let vis = SoldierVisuals::assemble(plan, &teams, bodies, vec![], None);
+        assert!(vis.asset_for(1, 0).is_none(), "nothing from the other team");
+        [0, 1, 2].map(|c| vis.asset_for(0, c).map(|a| a.asset.name.clone()))
+    };
+    let names = |n: [&str; 3]| n.map(|n| Some(n.to_owned()));
+    assert_eq!(
+        drawn([true, false, true]),
+        names(["body_a", "body_a", "body_c"])
+    );
+    assert_eq!(
+        drawn([false, true, true]),
+        names(["body_b", "body_b", "body_c"])
+    );
+    assert_eq!(drawn([false; 3]), [None, None, None]);
+}

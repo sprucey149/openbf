@@ -46,9 +46,9 @@ fn aimer_overrides_keep_defaults_sort_limits_and_set_rates_independently() {
 #[test]
 fn duplicate_side_classes_select_each_fields_first_present_value() {
     let vm = |vehicles: &str| {
-        ron::from_str::<manifest::VehicleManifest>(&format!(r#"(
+        std::sync::Arc::new(ron::from_str::<manifest::VehicleManifest>(&format!(r#"(
         source: "test", vehicles: [{vehicles}], geometries: [], models: [], textures: [], collision: []
-    )"#)).unwrap()
+    )"#)).unwrap())
     };
     let row = |name: &str, sphere: &str, floor: &str| {
         format!(

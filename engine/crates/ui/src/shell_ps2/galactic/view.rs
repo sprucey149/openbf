@@ -86,9 +86,13 @@ pub(crate) fn body_window(count: usize) -> [f32; 4] {
 /// Context-sensitive actions available on `GcScreen::BodyView`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum BodyAction {
+    /// Attack the selected site by fleet.
     Attack,
-    Land,
+    /// Attack the selected site over the ground, from an own site beside it.
     Push(String),
+    /// Move onto the enemy fleet here (a space battle, no landing).
+    AttackFleet,
+    /// Move a fleet here with nothing to fight.
     MoveFleet,
     BuildFleet,
 }
@@ -96,9 +100,8 @@ pub enum BodyAction {
 impl BodyAction {
     pub fn label(&self) -> &'static str {
         match self {
-            Self::Attack => "Attack",
-            Self::Land => "Land",
-            Self::Push(_) => "Push",
+            Self::Attack | Self::AttackFleet => "Attack",
+            Self::Push(_) => "Ground Attack",
             Self::MoveFleet => "Move Fleet",
             Self::BuildFleet => "Build Fleet",
         }
@@ -174,12 +177,16 @@ pub(crate) fn sides_half(side: u8) -> [f32; 2] {
     [x0, x0 + SIDES_HALF_W]
 }
 
-/// The side names' line: screen-relative y 0.2.
-pub(crate) const SIDES_NAME_Y: f32 = SAFE_TOP + 0.2 * SAFE_H;
+/// The seals' centre line: screen-relative y 0.2 (102.7 in a PS2
+/// splitscreen capture, 2026-12-13; so are the two lines below).
+pub(crate) const SIDES_SEAL_Y: f32 = SAFE_TOP + 0.2 * SAFE_H;
 
-/// The player rows: the first at screen-relative y 0.35, one 0.1h apart,
-/// at most four (one per pad on the PS2).
-pub(crate) const SIDES_ROW_Y: f32 = SAFE_TOP + 0.35 * SAFE_H;
+/// The side names' top, centred on their seals.
+pub(crate) const SIDES_NAME_Y: f32 = SIDES_SEAL_Y - 10.5;
+
+/// The player rows: the first name's top 172.7 down the screen, one row
+/// 0.1h apart, at most four (one per pad on the PS2).
+pub(crate) const SIDES_ROW_Y: f32 = SAFE_TOP + 0.35 * SAFE_H + 5.7;
 pub(crate) const SIDES_ROW_PITCH: f32 = 0.1 * SAFE_H;
 pub(crate) const SIDES_SHOWN: usize = 4;
 

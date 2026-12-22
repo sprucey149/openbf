@@ -6,7 +6,7 @@ use std::sync::Arc;
 use core::droideka::{ClipInfo, DroidekaClass, Sphere, CLIP_FRAMES, STATES};
 use core::weapon::floats;
 use glam::Vec3;
-use manifest::{ManifestDroideka, ManifestHardpoint, ManifestWalker, VehicleManifest};
+use manifest::{ManifestDroideka, ManifestHardpoint, ManifestWalker};
 
 pub const GUNS: [&str; 2] = ["hp_gun_1", "hp_gun_2"];
 pub const ORDNANCE_TAG: &str = "-o-";
@@ -18,7 +18,7 @@ pub struct DroidekaBake {
     pub hardpoints: Vec<ManifestHardpoint>,
 }
 
-pub fn bakes_in(sides: &[(std::path::PathBuf, VehicleManifest)]) -> HashMap<String, DroidekaBake> {
+pub fn bakes_in(sides: &[crate::vehicle_pads::SideVehicles]) -> HashMap<String, DroidekaBake> {
     let mut out = HashMap::new();
     for (_, vm) in sides {
         for d in &vm.droidekas {

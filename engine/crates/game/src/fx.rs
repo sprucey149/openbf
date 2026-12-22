@@ -78,7 +78,7 @@ use emitter::{Era, Frame, Instance, Lcg, Variant};
 use glam::{Mat4, Vec3};
 use manifest::{FxEmitter, FxSet};
 use render::{Camera, DrawCmd, MeshHandle, ParticleDraw, Renderer, TextureHandle};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -435,6 +435,27 @@ impl Library {
             lib.texture_dirs.push(d.join("textures"));
         }
         lib
+    }
+
+    /// Keep only what `classes` name, themselves or through the classes they
+    /// name (weapons, ordnance, explosions).
+    fn keep_named(&mut self, db: &crate::classdb::ClassDb, classes: &[String]) {
+        use crate::classdb::fnv1a_lowercase as hash;
+        let by_hash: HashMap<u32, &str> = db.names().map(|n| (hash(n), n)).collect();
+        let mut named: HashSet<u32> = classes.iter().map(|c| hash(c)).collect();
+        let mut todo: Vec<u32> = named.iter().copied().collect();
+        while let Some(class) = todo.pop().and_then(|h| by_hash.get(&h)) {
+            for (_, value) in db.chain(class).iter().flat_map(|def| &def.props) {
+                let h = hash(value.trim());
+                if named.insert(h) && by_hash.contains_key(&h) {
+                    todo.push(h);
+                }
+            }
+        }
+        self.effects.retain(|h, _| named.contains(h));
+        self.beams.retain(|h, _| named.contains(h));
+        self.lightning.retain(|h, _| named.contains(h));
+        self.shields.retain(|h, _| named.contains(h));
     }
 
     pub fn get(&self, name: &str) -> Option<&Arc<EffectDef>> {
@@ -944,6 +965,17 @@ fn sheet(
     t
 }
 
+/// A flag per unit, set for each of `handles` (one past `units` is left out).
+fn unit_marks(units: usize, handles: impl Iterator<Item = UnitHandle>) -> Vec<bool> {
+    let mut marks = vec![false; units];
+    for h in handles {
+        if let Some(mark) = marks.get_mut(h.index as usize) {
+            *mark = true;
+        }
+    }
+    marks
+}
+
 fn splash_at(pos: Vec3, level: f32) -> Vec3 {
     Vec3::new(pos.x, level + SPLASH_LIFT, pos.z)
 }
@@ -1024,7 +1056,30 @@ impl std::fmt::Debug for Fx {
 
 impl Fx {
     pub fn extend_test_classes(&mut self, root: &Path, map_dir: &Path, game: &str, walk: &WalkSim) {
-        let added = Library::load(root, map_dir, game, &crate::roster::FACTION_ORDER);
+        self.extend_library(Library::load(
+            root,
+            map_dir,
+            game,
+            &crate::roster::FACTION_ORDER,
+        ));
+        if let Ok(db) =
+            crate::roster::load_classdb(&root.join("classes"), game, &crate::roster::FACTION_ORDER)
+        {
+            self.force.extend(&db, &walk.sim);
+            self.water_contact.load(&db);
+            if let Some(lib) = self.library.as_ref() {
+                let names: Vec<_> = walk
+                    .teams
+                    .iter()
+                    .flat_map(|t| t.classes.iter().map(|c| c.name.clone()))
+                    .collect();
+                self.chunks.extend(&db, &names, &lib.model_dirs, lib.era);
+            }
+        }
+    }
+
+    /// Add what the library does not have yet; its own definitions stay.
+    fn extend_library(&mut self, added: Library) {
         if let Some(lib) = self.library.as_mut() {
             for (key, value) in added.effects {
                 lib.effects.entry(key).or_insert(value);
@@ -1056,19 +1111,35 @@ impl Fx {
         }
         self.textures.retain(|_, texture| texture.is_some());
         self.models.retain(|_, model| model.is_some());
-        if let Ok(db) =
-            crate::roster::load_classdb(&root.join("classes"), game, &crate::roster::FACTION_ORDER)
-        {
-            self.force.extend(&db, &walk.sim);
-            self.water_contact.load(&db);
-            if let Some(lib) = self.library.as_ref() {
-                let names: Vec<_> = walk
-                    .teams
-                    .iter()
-                    .flat_map(|t| t.classes.iter().map(|c| c.name.clone()))
-                    .collect();
-                self.chunks.extend(&db, &names, &lib.model_dirs, lib.era);
+    }
+
+    /// The effects and burst pieces of the classes a BF1 map fields from BF2
+    /// (Hunt's MagnaGuard). Only what those classes and their weapons name: the
+    /// map's own classes, blasts and effects keep their BF1 definitions, and
+    /// the engine's own effects (a flyer's sparks) stay BF1's.
+    fn borrow_bf2_classes(&mut self, root: &Path, map_dir: &Path, walk: &WalkSim) {
+        let names: Vec<String> = walk
+            .teams
+            .iter()
+            .flat_map(|t| &t.classes)
+            .filter(|c| c.asset_game("bf1") == "bf2")
+            .map(|c| c.name.clone())
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        let sides = [&*walk.teams[0].faction, &*walk.teams[1].faction];
+        match crate::roster::load_classdb(&root.join("classes"), "bf2", &sides) {
+            Ok(db) => {
+                let mut added = Library::load(root, map_dir, "bf2", &sides);
+                added.keep_named(&db, &names);
+                self.extend_library(added);
+                if let Some(lib) = self.library.as_ref() {
+                    self.chunks
+                        .extend_pieces(&db, &names, &lib.model_dirs, lib.era);
+                }
             }
+            Err(e) => eprintln!("borrowed BF2 classes: {e:#}"),
         }
     }
 
@@ -1142,6 +1213,9 @@ impl Fx {
             );
             fx.force = force::State::load(&db, &walk.sim);
             fx.water_contact.load(&db);
+        }
+        if game.eq_ignore_ascii_case("bf1") && !bf1_heroes {
+            fx.borrow_bf2_classes(assets_dir, map_dir, walk);
         }
         fx
     }
@@ -1509,13 +1583,15 @@ impl Fx {
     }
 
     /// Ingest the tick using the last drawn soldier pose for chunk launch bones.
+    /// A droid that burst with no pieces to throw keeps his body in `vis`.
     pub fn ingest_posed(
         &mut self,
         walk: &WalkSim,
-        vis: Option<&crate::soldier_vis::SoldierVisuals>,
+        mut vis: Option<&mut crate::soldier_vis::SoldierVisuals>,
     ) {
-        if let Some(vis) = vis {
+        if let Some(vis) = vis.as_deref_mut() {
             self.chunks.pose_bursts(walk, vis);
+            vis.keep_whole(walk, |class| self.chunks.has_pieces(class));
         }
         self.ingest(walk);
         if walk.sim.water_level.is_some() {
@@ -1654,6 +1730,11 @@ impl Fx {
             + self.chunks.len()
             + self.force_bolts()
             + self.attached.iter().filter(|a| a.live.is_some()).count()
+    }
+
+    /// Live destruction pieces.
+    pub fn chunk_count(&self) -> usize {
+        self.chunks.len()
     }
 
     pub fn is_empty(&self) -> bool {

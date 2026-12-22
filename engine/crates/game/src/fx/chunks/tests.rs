@@ -401,23 +401,73 @@ fn static_chunks_never_move_and_rest_fifty_three_seconds() {
 }
 
 #[test]
-fn the_pool_holds_eight_clusters_and_clear_removes_every_piece() {
+fn the_pool_holds_24_clusters_and_clear_removes_every_piece() {
     let mut c = chunks(spec(Prim::Sphere(0.2)));
-    for _ in 0..12 {
-        c.launch(
-            "fixture",
-            Vec3::ZERO,
-            Vec3::ZERO,
-            Quat::IDENTITY,
-            1.0,
-            1.0,
-            None,
-        );
+    for (launched, kept) in [(9, 9), (24, 24), (25, 24)] {
+        c.clear();
+        for i in 0..launched {
+            c.launch(
+                "fixture",
+                Vec3::X * i as f32,
+                Vec3::ZERO,
+                Quat::IDENTITY,
+                1.0,
+                1.0,
+                None,
+            );
+        }
+        assert_eq!(c.live.len(), kept);
+        assert_eq!(c.len(), kept);
+        let first = (launched - kept) as f32;
+        assert_eq!(c.live[0][0].pos.x, first, "the oldest goes first");
     }
-    assert_eq!(c.live.len(), 8);
-    assert_eq!(c.len(), 8);
     c.clear();
     assert_eq!(c.len(), 0);
+}
+
+/// What [`Chunks::tick`] costs with every cluster full (10 boxes) and none at
+/// rest, among a real map's collision; prints the PS2's 8 clusters beside it.
+#[test]
+#[ignore = "a timing run: release build, needs the bf2_kas2 bake"]
+fn the_full_pool_is_cheap_to_step() {
+    let map = crate::assets::baked_root().join("bf2_kas2");
+    let (scene, _) = crate::assets::load_battle_scene(&map, "con").unwrap();
+    let mut walk = WalkSim::new(1, Vec3::ZERO, scene.heightfield());
+    scene.install_collision(&mut walk.sim);
+    let layout = crate::layout::MapLayout::from_manifest(&scene.manifest);
+    let posts: Vec<Vec3> = layout.cps.iter().map(|p| p.pos).collect();
+    let piece = Arc::new(Spec {
+        budget: 0xfe,
+        ..spec(Prim::Box(Vec3::new(0.4, 0.2, 0.3)))
+    });
+    let mut mean = [0.0; 2];
+    for (k, clusters) in [8, CLUSTERS].into_iter().enumerate() {
+        let mut c = chunks(spec(Prim::Sphere(0.2)));
+        c.defs.insert("fixture".into(), vec![piece.clone(); 10]);
+        for i in 0..clusters {
+            let at = posts[i % posts.len()] + Vec3::new((i / posts.len()) as f32, 1.5, 0.0);
+            drop(&mut c, at, Vec3::new(3.0, 5.0, 2.0));
+            for (j, p) in c.live.back_mut().unwrap().iter_mut().enumerate() {
+                p.vel = Vec3::new((j % 5) as f32 - 2.0, 5.0, (j / 5) as f32 * 4.0 - 2.0);
+            }
+        }
+        let mut ms = Vec::new();
+        for _ in 0..90 {
+            c.live.iter_mut().flatten().for_each(|p| p.count = 0);
+            let start = std::time::Instant::now();
+            c.tick(&walk, None);
+            ms.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        let moving = c.live.iter().flatten().filter(|p| p.moving).count();
+        assert!(moving * 10 >= clusters * 90, "{moving} pieces still move");
+        mean[k] = ms.iter().sum::<f64>() / ms.len() as f64;
+        ms.sort_by(f64::total_cmp);
+        println!(
+            "{clusters} clusters: mean {:.3} ms, p95 {:.3} ms, worst {:.3} ms",
+            mean[k], ms[85], ms[89]
+        );
+    }
+    assert!(mean[1] < 1.0, "a full pool costs {:.3} ms a tick", mean[1]);
 }
 
 #[test]

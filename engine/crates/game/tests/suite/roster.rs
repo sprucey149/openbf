@@ -3009,6 +3009,14 @@ fn charge_stages_are_the_discs() {
     assert_eq!(th, [0.15, 0.35, 0.65, 0.95]);
     let shots: Vec<u32> = (0..5).map(|k| bow.stage(k).shots_per_salvo).collect();
     assert_eq!(shots, [1, 1, 3, 5, 7]);
+    // Issue #218: every stage is heard, not the last alone.
+    for k in 0..5 {
+        assert_eq!(
+            bow.stage(k).fire_sound.as_deref(),
+            Some("all_weap_inf_bowcaster_fire"),
+            "stage {k}"
+        );
+    }
     assert_eq!(yaws(bow.stage(2)), [0, -8, 8]);
     assert_eq!(yaws(bow.stage(4)), [0, -8, 8, -16, 16, -24, 24]);
     assert_eq!(

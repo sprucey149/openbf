@@ -751,6 +751,17 @@ impl Sim {
                     fixed: fixed_guns,
                 }
                 .line(k, w, turn);
+                // OURS, measure: mouse pilots' hit share against a pad's. A mouse
+                // pilot's shot near a lead point goes to it.
+                let bend = driver
+                    .filter(|_| fixed_guns && p.mouse_aim())
+                    .map(|i| self.handle(i))
+                    .and_then(|h| {
+                        let c = &self.weapon_classes[w.class];
+                        self.flyer_shot_assist(m.vehicle, h, c, (origin, fwd))
+                    })
+                    .map_or(Quat::IDENTITY, |to| super::flyer_assist::turn_onto(fwd, to));
+                let (fwd, right, up) = (bend * fwd, bend * right, bend * up);
                 let beam_seat = super::beam::SeatBeam {
                     mount: m,
                     weapon: k as u8,

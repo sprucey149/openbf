@@ -10,10 +10,11 @@
 // True for the first down pass: it reads the world and keeps light above 1.
 override PREFILTER: bool = false;
 
-// The world's display white; only light above it blooms.
-const THRESHOLD: f32 = 1.0;
-// The soft knee: light from 0.9 to 1.1 fades in. OURS, PROVISIONAL, measure:
-// by eye on a bright map (bf1_hot1 snow) at High.
+// The world stores display values; only the part above white (1.0) blooms, so
+// nothing Medium shows unclipped adds any. It fades in over a soft knee from
+// 1.0 to 1.2 round this threshold. OURS, PROVISIONAL, measure: by eye on a
+// bright map (bf1_hot1 snow) at High.
+const THRESHOLD: f32 = 1.1;
 const KNEE: f32 = 0.1;
 // One texel's most: a single very bright texel would flicker as it moves.
 const CAP: f32 = 64.0;

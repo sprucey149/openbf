@@ -155,7 +155,8 @@ The launcher checks GitHub for a new release each time it starts.
      reads your game files again and keeps your profiles, saves, mods and
      texture packs. It bakes again only the parts of the game data that the
      update changed and reuses the rest. A game built by v0.2.0 or older has
-     no record of its parts, so the update to v0.3.0 rebuilds all of it once.
+     no record of its parts, so its first update to a newer version rebuilds
+     all of it once.
 
 Every update is signed and checked before it is installed. If a new version
 fails to start, the launcher goes back to the previous one on its own and

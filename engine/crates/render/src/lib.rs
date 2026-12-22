@@ -97,12 +97,14 @@ mod pixel_lights;
 mod point_light;
 mod rand;
 mod resources;
+mod scene_state;
 mod shadow;
 mod soft_particles;
 mod ssao;
 mod sun_cascades;
 mod sun_flare;
 mod sun_shadow;
+pub use scene_state::SceneState;
 pub use shadow::ShadowMesh;
 mod pack_look;
 mod reticle;
@@ -344,11 +346,16 @@ pub struct Renderer {
     /// CPU ms the last present waited to acquire the window's frame (the vsync /
     /// frame-latency wait), measured by its first view only; 0 headless.
     acquire_ms: f64,
+    acquire_timeouts: frame::AcquireTimeouts,
     /// Tests only: a wait added to each present's acquire, as a window's vsync would (the
     /// headless tests of [`Renderer::acquire_ms`]; the `test-support` feature only).
     #[doc(hidden)]
     #[cfg(feature = "test-support")]
     pub acquire_delay: Option<std::time::Duration>,
+    /// Tests only: frames are skipped as when the window gives no image.
+    #[doc(hidden)]
+    #[cfg(feature = "test-support")]
+    pub skip_frames: bool,
     /// Frustum culling on/off. On by default; `--no-cull` in the bench turns
     /// it off so the two can be compared on the same scene.
     pub cull: bool,
@@ -556,7 +563,8 @@ impl Renderer {
     /// Drop the map's look: everything drawn without a draw command (the
     /// sky, stars, grass, leaves, lights, effects, filter) and its lighting.
     /// A frame after this is the clear colour plus its draws, as before any
-    /// map was loaded (the shell after a battle).
+    /// map was loaded (the shell after a battle). What it clears is also what
+    /// `take_scene` lifts out (`scene_state.rs`): keep the two in step.
     pub fn clear_scene(&mut self) {
         self.sun_shadow = None;
         self.atmosphere_time = None;

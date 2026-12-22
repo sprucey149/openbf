@@ -247,7 +247,7 @@ pub(crate) fn purchase_chrome(gc: &GcUiState, icons: Icons, back: &str) -> GcChr
         Some(GcTab {
             label: shoulder_label(to).into(),
             pad: if right { PadButton::R1 } else { PadButton::L1 },
-            kb_key: if right { "PgDn" } else { "PgUp" },
+            kb_key: if right { "E" } else { "Q" },
         })
     };
     GcChrome {

@@ -1266,50 +1266,5 @@ pub fn draw_status(ctx: &egui::Context, text: &str) {
         });
 }
 
-/// The Player name text box over the Game Options page: returns
-/// `Some(true)` when Enter accepts it, `Some(false)` when Escape cancels.
-pub fn draw_name_box(ctx: &egui::Context, name: &mut String, error: Option<&str>) -> Option<bool> {
-    let mut out = None;
-    egui::Area::new(egui::Id::new("lan_name_box"))
-        .anchor(Align2::CENTER_CENTER, Vec2::ZERO)
-        .order(egui::Order::Foreground)
-        .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(Color32::from_black_alpha(230))
-                .inner_margin(egui::Margin::same(18))
-                .corner_radius(6.0)
-                .show(ui, |ui| {
-                    ui.label(egui_text(ctx, &TITLE, tint::TITLE, "Player Name"));
-                    let r = ui.add(
-                        egui::TextEdit::singleline(name)
-                            .font(egui_font(ctx, &ITEM))
-                            .char_limit(crate::lobby::NAME_CHARS)
-                            .desired_width(egui_units(ctx, 240.0)),
-                    );
-                    if !r.has_focus() && !r.lost_focus() {
-                        r.request_focus();
-                    }
-                    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                        out = Some(false);
-                    } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                        out = Some(true);
-                    }
-                    if let Some(e) = error {
-                        ui.label(egui_text(ctx, &BODY, tint::WARNING, e));
-                    }
-                    ui.label(egui_text(
-                        ctx,
-                        &BODY,
-                        tint::HELP,
-                        "Enter keeps it, Escape cancels. Other players see this name.",
-                    ));
-                });
-        });
-    out
-}
-
-/// The longest player name (the net crate's limit, `net::msg::MAX_NAME_CHARS`).
-pub const NAME_CHARS: usize = 24;
-
 #[cfg(test)]
 mod tests;

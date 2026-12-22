@@ -68,6 +68,9 @@ pub struct Look {
     pub foliage_density: f32,
     /// Added to the map's particle LOD bias (applied by the game's effects).
     pub particle_lod_bias: f32,
+    /// How many soldiers and bodies past the near scene one view draws, the
+    /// nearest first (applied by the game's soldiers). `u16::MAX` = all.
+    pub far_bodies: u16,
     /// The largest world render scale (applied by the game's render scale and
     /// automatic quality). 1 = the window's size.
     pub world_cap: f32,
@@ -125,9 +128,10 @@ pub enum BloomStyle {
     /// The map's authored selective bloom of emissive draws (BF2's).
     #[default]
     Authored,
-    /// Everything above 1.0 in the HDR world, blurred down a mip chain and
-    /// added in the tone map, scaled by the map's authored bloom weight;
-    /// the chain's mip levels, 2 to 8 (the first at half size).
+    /// The authored bloom, and what is above white in the HDR world blurred
+    /// down a mip chain and added in the tone map, scaled by the map's
+    /// authored bloom weight; the chain's mip levels, 2 to 8 (the first at
+    /// half size).
     Physical(u8),
 }
 
@@ -169,6 +173,7 @@ impl Default for Look {
             draw_distance: 1.0,
             foliage_density: 1.0,
             particle_lod_bias: 0.0,
+            far_bodies: u16::MAX,
             world_cap: 1.0,
             // OURS, PROVISIONAL, measure: Medium's cost on the couch PC (780M)
             // with OPENBF_FRAMEAB=tier:medium,tier:medium~aniso:1 or the like.

@@ -375,12 +375,28 @@ fn main() -> Result<()> {
     };
     event_loop.run_app(&mut host).context("running launcher")?;
     if host.launch_on_exit {
-        let _ = launcher::runner::launch_game(
+        let failed = launcher::runner::launch_or_report(
             &host.app.paths,
             &host.app.config,
             host.app.launch_force_desktop,
             &host.app.extension_profile,
         );
+        if let Some(why) = failed {
+            eprintln!("launcher: {why}");
+            let shown = rfd::MessageDialog::new()
+                .set_level(rfd::MessageLevel::Error)
+                .set_title("OpenBF could not start")
+                .set_description(why)
+                .show();
+            // Linux draws the box with zenity. Without it nothing was shown,
+            // so the launcher opens again, with the reason in its banner.
+            if shown != rfd::MessageDialogResult::Ok {
+                let exe = std::env::current_exe().context("finding the launcher")?;
+                std::process::Command::new(exe)
+                    .spawn()
+                    .context("opening the launcher again")?;
+            }
+        }
     }
     Ok(())
 }

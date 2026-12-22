@@ -60,12 +60,11 @@ impl Fx {
             .any(|e| e.repair.is_some() || e.charge.is_some())
     }
 
-    pub fn needs_repair_origin(&self, unit: usize) -> bool {
-        self.live.iter().any(|e| {
-            e.repair
-                .or(e.charge)
-                .is_some_and(|(h, _)| h.index as usize == unit)
-        })
+    /// Which of `units` units have a repair pulse or a charge glow on their
+    /// weapon tip, by unit index.
+    pub fn repair_origin_units(&self, units: usize) -> Vec<bool> {
+        let riders = self.live.iter().filter_map(|e| e.repair.or(e.charge));
+        super::unit_marks(units, riders.map(|(h, _)| h))
     }
 
     /// Put the repair pulses and the charge glows (`fx/charge.rs`) on the

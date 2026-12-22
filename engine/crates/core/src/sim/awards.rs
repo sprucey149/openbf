@@ -323,8 +323,8 @@ impl Sim {
             .filter(move |c| c.life == life)
     }
 
-    // A living hero accept changes the body, but does not end the medal life.
-    pub(super) fn carry_medals_into_hero(&mut self, life: UnitHandle) {
+    // A living hero accept or a class change gives a new body, but does not end the medal life.
+    pub(super) fn keep_medal_life(&mut self, life: UnitHandle) {
         for career in self.careers_of_life(life) {
             career.preserve_on_respawn = true;
         }

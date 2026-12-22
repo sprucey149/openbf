@@ -20,6 +20,7 @@
 mod bloom_gather;
 mod output;
 mod submit;
+pub(crate) use output::AcquireTimeouts;
 pub use output::{Frame, FrameTarget, ViewFov, ViewProjection};
 
 use crate::gpu_timer::GpuTimer;
@@ -150,7 +151,7 @@ impl Renderer {
     /// palette and its instance, both of which sit at the SUBMISSION index.
     /// The pipeline, the globals and the skinned instance buffer are the
     /// caller's to bind.
-    fn draw_sky_slot(
+    pub(crate) fn draw_sky_slot(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
         slot: usize,
@@ -163,6 +164,29 @@ impl Renderer {
         pass.set_pipeline(pipeline);
         pass.set_bind_group(1, self.tex_bg(shell.texture), &[]);
         draw_mesh(pass, mesh, slot as u32..slot as u32 + 1);
+        1
+    }
+
+    /// This view's star quads (`stars.rs`); the caller binds its own
+    /// instances again after. Returns the draw calls.
+    pub(crate) fn draw_stars(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        pipeline: &wgpu::RenderPipeline,
+        count: u32,
+    ) -> u32 {
+        let (Some((vbuf, _)), Some((ibuf, _))) = (&self.stars.vertex_buf, &self.stars.instance_buf)
+        else {
+            return 0;
+        };
+        if count == 0 {
+            return 0;
+        }
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(1, self.tex_bg(None), &[]);
+        pass.set_vertex_buffer(0, vbuf.slice(..));
+        pass.set_vertex_buffer(1, ibuf.slice(..));
+        pass.draw(0..count, 0..1);
         1
     }
 

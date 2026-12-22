@@ -520,6 +520,22 @@ impl Renderer {
         }
     }
 
+    /// The window gave no image, so this view is not drawn: its far maps are
+    /// due again, and the uploads queued for it are flushed, or a hidden
+    /// window would pile them up.
+    pub(crate) fn skip_view(&mut self, plan: &FarPlan) {
+        if let Some(v) = self
+            .sun_shadow
+            .as_mut()
+            .and_then(|s| s.cascades.views.get_mut(plan.view))
+        {
+            for job in &plan.jobs {
+                v.kept[job.cascade] = None;
+            }
+        }
+        self.queue.submit([]);
+    }
+
     /// This view's cascade work: count the view, and when the look draws
     /// cascades, write their uniforms and list the far maps due a redraw.
     /// `first` is a present's first view; `cell` draws the split cells' near map.

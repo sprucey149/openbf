@@ -21,7 +21,7 @@
 use super::look::far_cull;
 use super::scene::{draw_in, spec_cull};
 use super::upload::{upload_cpu_texture, upload_submeshes, upload_texture_file};
-use super::walker_pose::{skin, WalkerRig};
+use super::walker_pose::{skin, skin_one, WalkerRig};
 use crate::assets::{load_glb, load_glb_joints, load_skinned_glb, CpuMesh, Scene, SkinnedAsset};
 use crate::vehicle_class::tread::Tread;
 use anyhow::Result;
@@ -261,8 +261,9 @@ impl VehicleSides {
         let mut out: Vec<Side> = dirs
             .into_iter()
             .filter_map(|dir| {
-                let text = pak::read_to_string(dir.join("vehicles.ron")).ok()?;
-                match ron::from_str::<manifest::VehicleManifest>(&text) {
+                let path = dir.join("vehicles.ron");
+                let text = pak::read_to_string(&path).ok()?;
+                match crate::classdb::parsed::vehicles(&path, text) {
                     Ok(m) => {
                         let mut db = crate::classdb::ClassDb::default();
                         let side_classes = assets_dir
@@ -889,6 +890,62 @@ pub(super) struct PosedMeshes<K> {
     key: K,
     meshes: Vec<MeshHandle>,
     palette: Vec<Mat4>,
+    /// Each part's vertices as uploaded, once the palette has moved.
+    verts: Vec<Vec<Vertex>>,
+}
+
+impl<K> PosedMeshes<K> {
+    /// Move the vertices to `palette`. Only the bones that turned have
+    /// theirs skinned again: a ship's guns track a target while its hull,
+    /// nearly all of the model, keeps its place in model space.
+    fn follow(
+        &mut self,
+        r: &mut Renderer,
+        class: &ClassVis,
+        sk: &Skin,
+        palette: &[Mat4],
+    ) -> Result<()> {
+        let all = self.verts.is_empty();
+        self.verts.resize_with(class.parts.len(), Vec::new);
+        let bits = |m: &Mat4| m.to_cols_array().map(f32::to_bits);
+        let moved: Vec<bool> = (0..=usize::from(u8::MAX))
+            .map(|b| all || self.palette.get(b).map(bits) != palette.get(b).map(bits))
+            .collect();
+        for (k, p) in class.parts.iter().enumerate() {
+            let Some((sources, _)) = &p.skin else {
+                continue;
+            };
+            let held = &mut self.verts[k];
+            if all {
+                held.extend(sources.iter().map(|&i| Vertex {
+                    position: [0.0; 3],
+                    normal: [0.0; 3],
+                    uv: sk.uvs[i as usize],
+                    color: sk.colors[i as usize],
+                }));
+            }
+            let mut changed = false;
+            for (v, &i) in held.iter_mut().zip(sources) {
+                let i = i as usize;
+                let bone = sk.joints[i][0];
+                if moved[usize::from(bone)] {
+                    let m = palette.get(usize::from(bone));
+                    (v.position, v.normal) = skin_one(m, sk.positions[i], sk.normals[i]);
+                    changed = true;
+                }
+            }
+            if changed {
+                if let Err(e) = r.update_vertices(self.meshes[k], held) {
+                    // The next frame starts over from the rest pose.
+                    self.verts.clear();
+                    anyhow::bail!("part {k}: {e}");
+                }
+            }
+        }
+        self.palette.clear();
+        self.palette.extend_from_slice(palette);
+        Ok(())
+    }
 }
 
 /// How often a CPU-skinned model's vertices follow its pose, in ticks, by its
@@ -938,11 +995,12 @@ fn pose_skinned<K: Copy + PartialEq>(
     sk: &Skin,
     palette: &[Mat4],
 ) -> Result<Vec<MeshHandle>> {
-    let last = posed.get(&slot).filter(|p| p.key == key);
-    if let Some(last) = last.filter(|p| p.palette == palette) {
+    if let Some(last) = posed.get_mut(&slot).filter(|p| p.key == key) {
+        if last.palette != palette {
+            last.follow(r, class, sk, palette)?;
+        }
         return Ok(last.meshes.clone());
     }
-    let fresh = last.is_none();
     let (pos, nrm) = skin(palette, &sk.positions, &sk.normals, &sk.joints);
     let mut handles = Vec::with_capacity(class.parts.len());
     for (k, p) in class.parts.iter().enumerate() {
@@ -951,36 +1009,20 @@ fn pose_skinned<K: Copy + PartialEq>(
             continue;
         };
         let at = |i: &u32| *i as usize;
-        if fresh {
-            let positions: Vec<[f32; 3]> = verts.iter().map(|i| pos[at(i)]).collect();
-            let normals: Vec<[f32; 3]> = verts.iter().map(|i| nrm[at(i)]).collect();
-            let uvs: Vec<[f32; 2]> = verts.iter().map(|i| sk.uvs[at(i)]).collect();
-            let colors: Vec<[u8; 4]> = verts.iter().map(|i| sk.colors[at(i)]).collect();
-            let h = r
-                .add_dynamic_mesh(&MeshData {
-                    positions: &positions,
-                    normals: &normals,
-                    uvs: &uvs,
-                    colors: Some(&colors),
-                    indices,
-                })
-                .map_err(|e| anyhow::anyhow!("part {k}: {e}"))?;
-            handles.push(h);
-        } else {
-            let h = posed[&slot].meshes[k];
-            let vs: Vec<Vertex> = verts
-                .iter()
-                .map(|i| Vertex {
-                    position: pos[at(i)],
-                    normal: nrm[at(i)],
-                    uv: sk.uvs[at(i)],
-                    color: sk.colors[at(i)],
-                })
-                .collect();
-            r.update_vertices(h, &vs)
-                .map_err(|e| anyhow::anyhow!("part {k}: {e}"))?;
-            handles.push(h);
-        }
+        let positions: Vec<[f32; 3]> = verts.iter().map(|i| pos[at(i)]).collect();
+        let normals: Vec<[f32; 3]> = verts.iter().map(|i| nrm[at(i)]).collect();
+        let uvs: Vec<[f32; 2]> = verts.iter().map(|i| sk.uvs[at(i)]).collect();
+        let colors: Vec<[u8; 4]> = verts.iter().map(|i| sk.colors[at(i)]).collect();
+        let h = r
+            .add_dynamic_mesh(&MeshData {
+                positions: &positions,
+                normals: &normals,
+                uvs: &uvs,
+                colors: Some(&colors),
+                indices,
+            })
+            .map_err(|e| anyhow::anyhow!("part {k}: {e}"))?;
+        handles.push(h);
     }
     posed.insert(
         slot,
@@ -988,6 +1030,7 @@ fn pose_skinned<K: Copy + PartialEq>(
             key,
             meshes: handles.clone(),
             palette: palette.to_vec(),
+            verts: Vec::new(),
         },
     );
     Ok(handles)
@@ -1614,6 +1657,88 @@ mod local_light_tests {
             .unwrap();
         let flying = r.capture_rgba().unwrap().0;
         assert_ne!(landed, flying);
+    }
+
+    /// Bones that turn one at a time, together, back again or not at all
+    /// leave the kept vertices as a full skin of the last palette makes them.
+    #[test]
+    fn a_followed_pose_holds_what_a_full_skin_makes() {
+        let mut r = Renderer::new_headless(16, 16).unwrap();
+        let positions: Vec<[f32; 3]> = (0..12)
+            .map(|i| [i as f32 * 0.3, (i % 4) as f32, (i % 5) as f32 - 2.0])
+            .collect();
+        let normals = vec![[0.0, 0.6, 0.8]; 12];
+        let uvs: Vec<[f32; 2]> = (0..12).map(|i| [i as f32, 0.5]).collect();
+        // Bone 3 is past the palette: its vertices keep the bind pose.
+        let joints: Vec<[u8; 4]> = (0..12).map(|i| [i % 4, 0, 0, 0]).collect();
+        let sources = [vec![0, 4, 8, 1, 5, 9], vec![2, 6, 10, 3, 7, 11, 1, 2, 3]];
+        let mesh = r
+            .add_mesh(&MeshData {
+                positions: &positions[..3],
+                normals: &normals[..3],
+                uvs: &uvs[..3],
+                colors: None,
+                indices: &[0, 1, 2],
+            })
+            .unwrap();
+        let part = |verts: &Vec<u32>| Part {
+            mesh,
+            texture: None,
+            layer: DrawLayer::Opaque,
+            spec: None,
+            light: LightPath::Lit,
+            skin: Some((verts.clone(), (0..verts.len() as u32).collect())),
+            group: None,
+        };
+        let class = ClassVis {
+            parts: sources.iter().map(part).collect(),
+            skin: None,
+            shadows: Vec::new(),
+        };
+        let bones =
+            crate::skin::Skeleton::new(vec!["root".into()], vec![None], vec![Mat4::IDENTITY]);
+        let sk = Skin {
+            rig: WalkerRig::new_flyer(bones, Vec::new(), None),
+            positions,
+            normals,
+            uvs,
+            colors: vec![[255; 4]; 12],
+            joints,
+            anim: None,
+        };
+        let turned = |a: [f32; 3]| {
+            a.map(|a| Mat4::from_rotation_y(a) * Mat4::from_scale(Vec3::splat(1.0 + a)))
+        };
+        let mut posed = HashMap::new();
+        for (step, angles) in [
+            [0.0, 0.0, 0.0],
+            [0.0, 0.4, 0.0],
+            [0.0, 0.4, 0.7],
+            [0.0, 0.4, 0.7],
+            [0.2, 0.4, 0.1],
+            [0.2, 0.0, 0.1],
+            [0.0, 0.0, 0.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let palette = turned(angles);
+            pose_skinned(&mut r, &mut posed, 0, 1u32, &class, &sk, &palette).unwrap();
+            let kept = &posed[&0].verts;
+            assert_eq!(kept.is_empty(), step == 0);
+            let (pos, nrm) = skin(&palette, &sk.positions, &sk.normals, &sk.joints);
+            for (held, sources) in kept.iter().zip(&sources) {
+                assert_eq!(held.len(), sources.len());
+                for (v, &i) in held.iter().zip(sources) {
+                    let i = i as usize;
+                    assert_eq!(
+                        (v.position, v.normal, v.uv),
+                        (pos[i], nrm[i], sk.uvs[i]),
+                        "step {step}, vertex {i}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

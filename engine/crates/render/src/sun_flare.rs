@@ -118,7 +118,7 @@ impl State {
 }
 
 impl State {
-    /// `fs_main` into the HDR world, with the shader's `HDR` constant on.
+    /// `fs_main` into the HDR world, which holds display values too.
     fn hdr_pipeline(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -138,14 +138,7 @@ impl State {
             depth_write: false,
             depth_compare: None,
         }
-        .build_with_stencil(
-            device,
-            &self.source.1,
-            crate::tonemap::HDR_FORMAT,
-            &[("HDR", 1.0)],
-            crate::pipelines::FRAME_WRITES,
-            wgpu::StencilState::default(),
-        )
+        .build(device, &self.source.1, crate::tonemap::HDR_FORMAT)
     }
 }
 

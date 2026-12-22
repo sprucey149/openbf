@@ -99,7 +99,7 @@ struct HalfPipelines {
 /// The pass's per-renderer state.
 pub(crate) struct FilterState {
     pub filter: Option<FrameFilter>,
-    softness: f32,
+    pub(crate) softness: f32,
     rows_pipeline: wgpu::RenderPipeline,
     pipeline: wgpu::RenderPipeline,
     rows_bgl: wgpu::BindGroupLayout,

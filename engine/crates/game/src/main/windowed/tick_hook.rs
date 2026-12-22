@@ -164,7 +164,7 @@ impl TickHook<'_> {
         if let Some(vis) = self.soldier_vis.as_deref_mut() {
             vis.mute_shots(walk.sim.tick, &muted);
         }
-        self.fx.ingest_posed(walk, self.soldier_vis.as_deref());
+        self.fx.ingest_posed(walk, self.soldier_vis.as_deref_mut());
         let effect_sounds = self.fx.take_sounds();
         let buff_loops = self.fx.buff_loops(&walk.sim);
         if let Some(vis) = self.soldier_vis.as_deref_mut() {

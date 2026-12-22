@@ -16,6 +16,30 @@ fn tutorial_followup_modal_discards_mouse_preview_and_resume_turn() {
 }
 
 #[test]
+fn wasd_and_q_e_drive_the_shell_menus() {
+    let bits = |code| letter_menu_bits(menu_key(code));
+    for (code, bit) in [
+        (KeyCode::KeyW, 1),
+        (KeyCode::KeyS, 2),
+        (KeyCode::KeyA, 4),
+        (KeyCode::KeyD, 8),
+        (KeyCode::KeyQ, MENU_L1),
+        (KeyCode::KeyE, MENU_R1),
+    ] {
+        assert_eq!(bits(code), bit, "{code:?}");
+        // Without the letters (a battle, a text box) none is an arrow or a tab.
+        let plain = menu_bits(menu_key(code), false);
+        assert_eq!(plain & (15 | MENU_L1 | MENU_R1), 0, "{code:?}");
+    }
+    assert_eq!(bits(KeyCode::KeyP), 0);
+    // The pause menu reads W's and S's fresh presses.
+    let held = menu_bits(menu_key(KeyCode::KeyW), false);
+    assert_eq!(nav_edges(menu_edges(held, 0, 0, false)), 1);
+    assert_eq!(nav_edges(menu_edges(held, held, 0, false)), 0);
+    assert_eq!(nav_edges(MENU_NAV_DOWN), 2);
+}
+
+#[test]
 fn p_is_the_galactic_conquest_shop_key() {
     assert_eq!(menu_key(KeyCode::KeyP), MENU_SHOP);
     let held = menu_bits(menu_key(KeyCode::KeyP), true);

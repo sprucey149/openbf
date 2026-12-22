@@ -153,9 +153,6 @@ struct ShadowBuild<'a> {
     format: wgpu::TextureFormat,
     display_format: wgpu::TextureFormat,
     unclipped_depth: bool,
-    /// The target blends in linear light (the HDR world): the darkening
-    /// takes the linear fallback's opacity.
-    linear: bool,
 }
 
 impl ShadowBuild<'_> {
@@ -169,7 +166,6 @@ impl ShadowBuild<'_> {
             format,
             display_format,
             unclipped_depth,
-            linear,
         } = *self;
         let face = |op| wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Always,
@@ -263,7 +259,7 @@ impl ShadowBuild<'_> {
                     module: shader,
                     entry_point: Some(if !shade {
                         "fs_volume"
-                    } else if linear || display_format.is_srgb() {
+                    } else if display_format.is_srgb() {
                         "fs_linear_fallback"
                     } else {
                         "fs_black"
@@ -348,7 +344,6 @@ impl ShadowState {
             format,
             display_format,
             unclipped_depth,
-            linear: false,
         }
         .pipes(1);
         Self {
@@ -389,7 +384,6 @@ impl ShadowState {
                 format: self.format,
                 display_format: self.display_format,
                 unclipped_depth: self.unclipped_depth,
-                linear: false,
             }
             .pipes(samples)
         })
@@ -444,7 +438,7 @@ impl ShadowState {
         if self.vertices.is_empty() {
             return 0;
         }
-        // The HDR world has no display view; it darkens in linear light.
+        // The HDR world's plain view holds display values already.
         let display = match texture.format() == crate::tonemap::HDR_FORMAT {
             true => view.clone(),
             false => texture.create_view(&wgpu::TextureViewDescriptor {
@@ -525,7 +519,6 @@ impl ShadowState {
                     format: hdr,
                     display_format: hdr,
                     unclipped_depth: self.unclipped_depth,
-                    linear: true,
                 }
                 .pipes(samples)
             }),

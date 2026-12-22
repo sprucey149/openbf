@@ -759,6 +759,7 @@ pub(super) fn make_walk_with_counts(
             space.as_ref().map(|(def, limit)| (def, *limit)),
             b.mission.as_ref().map_or(&[][..], |m| &m.class_load_order),
             b.mission.as_ref().and_then(|m| m.attacking_team),
+            b.mission.as_ref().map(|m| m.factions()).as_ref(),
         ) {
             Ok(p) => {
                 println!(
@@ -1234,7 +1235,7 @@ pub(super) fn hud_model_for_view(
     let spawn = spawn_model(walk, feed).and_then(|s| s.page);
     let slot = me.spec.player_slot.map_or(0, usize::from);
     // On foot the soldier's rows; flying, the droid's.
-    let [weapon, weapon2] = game::hud_feed::weapon_rows(walk).map(|row| {
+    let [mut weapon, weapon2] = game::hud_feed::weapon_rows(walk).map(|row| {
         row.map(|mut weapon| {
             weapon.name = feed
                 .weapon_name(&weapon.class)
@@ -1243,6 +1244,17 @@ pub(super) fn hud_model_for_view(
             weapon
         })
     });
+    // An award in the hands is named by its own class: a BF1 class's keeps the
+    // HUD row (the mesh) of the weapon it replaces, as on the spawn page.
+    if let Some((row, award)) = weapon.as_mut().filter(|_| on_foot).zip(
+        walk.sim
+            .weapon_classes
+            .get(me.weapon_class)
+            .filter(|c| c.unlock_medal().is_some()),
+    ) {
+        let class = award.name.to_ascii_lowercase();
+        row.name = feed.weapon_name(&class).unwrap_or(class);
+    }
     let gauge = game::hud_feed::weapon_gauge(walk);
     let leaving = walk
         .sim

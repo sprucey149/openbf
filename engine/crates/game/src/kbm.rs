@@ -111,6 +111,15 @@ pub const MENU_ZOOM_IN: u32 = 524_288;
 /// Escape itself, beside the Back or Start it also gives: Galactic Conquest's
 /// galaxy screens pause on it, while Backspace stays Back there.
 pub const MENU_ESCAPE: u32 = 1 << 20;
+/// `[ours]` W and S, the menus' Up and Down beside the arrows (the original PC
+/// menus took WASD too). Key bits and menu edge bits alike: a battle reads them
+/// only while its pause menu is open, so walking never moves a cursor.
+pub const MENU_NAV_UP: u32 = 1 << 21;
+pub const MENU_NAV_DOWN: u32 = 1 << 22;
+/// `[ours]` Q and E, the shell's L1 / R1 beside Page Up / Page Down, which
+/// small keyboards lack ([`letter_menu_bits`]).
+pub const KEY_TAB_LEFT: u32 = 1 << 23;
+pub const KEY_TAB_RIGHT: u32 = 1 << 24;
 
 /// A frame's menu edges from the held bits. With `north_backs` (the ground
 /// pause menu, as BF2's ifs_pausemenu) North's own fresh press is Back (32).
@@ -141,7 +150,10 @@ pub fn menu_key(code: KeyCode) -> u32 {
     match code {
         KeyCode::ArrowUp => 1,
         KeyCode::Tab => MENU_MAP,
-        KeyCode::KeyE => MENU_DETAILS,
+        KeyCode::KeyW => MENU_NAV_UP,
+        KeyCode::KeyS => MENU_NAV_DOWN,
+        KeyCode::KeyQ => KEY_TAB_LEFT,
+        KeyCode::KeyE => MENU_DETAILS | KEY_TAB_RIGHT,
         KeyCode::KeyR => MENU_HINTS,
         KeyCode::KeyP => MENU_SHOP,
         KeyCode::Minus | KeyCode::NumpadSubtract => MENU_ZOOM_OUT,
@@ -161,9 +173,38 @@ pub fn menu_key(code: KeyCode) -> u32 {
     }
 }
 
+/// The arrows and L1 / R1 the letter keys stand for on the shell's and the
+/// lobby's screens: WASD and Q / E. Not while a text box has the keyboard.
+pub fn letter_menu_bits(keys: u32) -> u32 {
+    [
+        (MENU_NAV_UP, 1),
+        (MENU_NAV_DOWN, 2),
+        (KEY_ADJUST_LEFT, 4),
+        (KEY_ADJUST_RIGHT, 8),
+        (KEY_TAB_LEFT, MENU_L1),
+        (KEY_TAB_RIGHT, MENU_R1),
+    ]
+    .into_iter()
+    .filter(|(key, _)| keys & key != 0)
+    .fold(0, |bits, (_, bit)| bits | bit)
+}
+
+/// The pause menu's Up and Down edges from W's and S's.
+pub fn nav_edges(edges: u32) -> u32 {
+    u32::from(edges & MENU_NAV_UP != 0) | (u32::from(edges & MENU_NAV_DOWN != 0) << 1)
+}
+
 pub fn menu_bits(keys: u32, shell: bool) -> u32 {
     let mut bits = keys
-        & (63 | MENU_MAP | MENU_DETAILS | MENU_HINTS | MENU_SHOP | MENU_ZOOM_OUT | MENU_ZOOM_IN);
+        & (63
+            | MENU_MAP
+            | MENU_DETAILS
+            | MENU_HINTS
+            | MENU_SHOP
+            | MENU_ZOOM_OUT
+            | MENU_ZOOM_IN
+            | MENU_NAV_UP
+            | MENU_NAV_DOWN);
     if keys & KEY_ESCAPE != 0 {
         bits |= MENU_ESCAPE | if shell { 32 } else { 64 };
     }

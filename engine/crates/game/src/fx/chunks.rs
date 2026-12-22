@@ -16,7 +16,10 @@ use std::sync::Arc;
 
 const MASS: f32 = 40.0;
 const SPACE_LIFE: f32 = 8.0;
-const CLUSTERS: usize = 8;
+/// OURS: how many clusters lie about before a new one clears the oldest (the
+/// PS2's pool is 8, which a busy fight fills). measure: `Chunks::tick` with
+/// the pool full and moving (`the_full_pool_is_cheap_to_step`).
+const CLUSTERS: usize = 24;
 /// An explosion's debris rests 5 s whatever its life: settling starts its
 /// timer 5 s short of it (B2 FUN_001d6608 B2:83830-83835, 3.0 of BF2's 8 s;
 /// BF1 −2.0 of 3 s, `re-vehicle-death.md` §6.2).
@@ -476,7 +479,7 @@ impl SideData {
             let Ok(text) = pak::read_to_string(&file) else {
                 continue;
             };
-            let Ok(vm) = ron::from_str::<manifest::VehicleManifest>(&text) else {
+            let Ok(vm) = crate::classdb::parsed::vehicles(&file, text) else {
                 eprintln!("chunks: {} unreadable", file.display());
                 continue;
             };
@@ -578,6 +581,8 @@ pub struct Chunks {
     bf1: bool,
     posed_nodes: HashMap<u32, Vec<(String, Mat4)>>,
     lit: HashSet<String>,
+    /// The bursting classes already logged for having no pieces.
+    no_pieces: HashSet<String>,
     /// Each explosion class's debris, by its lowercase name.
     blasts: HashMap<String, Blast>,
     /// Space rules: the pieces' floor rays see vehicle hulls and rest 8 s.
@@ -693,6 +698,21 @@ impl Chunks {
         }
     }
 
+    /// [`Chunks::extend`] without `db`'s explosion debris: the map's own
+    /// blasts stay as they are.
+    pub(super) fn extend_pieces(
+        &mut self,
+        db: &ClassDb,
+        names: &[String],
+        dirs: &[std::path::PathBuf],
+        era: Era,
+    ) {
+        let more = Self::load_for(db, names, dirs, era, self.space);
+        for (name, pieces) in more.defs {
+            self.defs.entry(name).or_insert(pieces);
+        }
+    }
+
     /// The pieces under space rules ([`Chunks::load_for`]).
     pub fn load(db: &ClassDb, names: &[String], dirs: &[std::path::PathBuf], era: Era) -> Self {
         Self::load_for(db, names, dirs, era, true)
@@ -742,6 +762,11 @@ impl Chunks {
             }
         }
         out
+    }
+
+    /// Has the class any pieces to throw?
+    pub fn has_pieces(&self, class: &str) -> bool {
+        self.defs.contains_key(class)
     }
 
     pub fn pose_bursts(&mut self, walk: &WalkSim, vis: &crate::soldier_vis::SoldierVisuals) {
@@ -799,6 +824,11 @@ impl Chunks {
                     scale,
                 } => {
                     let name = &walk.team_template(*team).class(*class).name;
+                    // A class with no baked pieces keeps its body
+                    // (`SoldierVisuals::keep_whole`); the log names it (once).
+                    if !self.has_pieces(name) && self.no_pieces.insert(name.clone()) {
+                        eprintln!("chunks: {name} burst with no baked pieces to throw");
+                    }
                     let u = &walk.sim.units[unit.index as usize];
                     let nodes = self.posed_nodes.remove(&unit.index);
                     self.launch_posed(

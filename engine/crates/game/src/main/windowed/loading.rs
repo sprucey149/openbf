@@ -913,6 +913,9 @@ pub(super) struct Loading {
     /// The heartbeat line, the frames drawn, and when this loading was
     /// last drawn or stepped unpainted.
     pub beat: Heartbeat,
+    /// The class files the worker and the install share, dropped with the
+    /// loading however it ends. Last: the worker is joined first.
+    pub _parsed: game::classdb::parsed::Keep,
 }
 
 /// Use the input layer's existing unified/raw HID filtering on loading too:

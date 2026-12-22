@@ -219,7 +219,7 @@ fn pad_only_navigation_through_full_gc_screen_flow() {
         None
     );
     assert_eq!(m.galactic.screen, GcScreen::BodyView);
-    assert!(m.galactic.body_actions().len() > 1);
+    assert_eq!(m.galactic.body_actions(), [BodyAction::Attack]);
     m.galactic.set_screen(GcScreen::GalaxyOverview);
     m.galactic.shop_units = vec![GcShopItem {
         id: "sniper".into(),

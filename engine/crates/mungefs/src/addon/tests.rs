@@ -660,6 +660,145 @@ fn modes_added_to_a_stock_entry_join_that_maps_menu_row() {
     assert!(parsed.legacy_ids.is_empty());
 }
 
+/// A pack that lists missions only another mod carries says so; one that has
+/// any mission of its own, or replaces stock files, does not.
+#[test]
+fn a_menu_with_no_mission_of_its_own_names_another_mod() {
+    const K: u32 = 250;
+    // sp_missionselect_listbox_contents[1] = { mapluafile = "URA%s_%s", era_c = 1, mode_con_c = 1 }
+    let addme = lua50_chunk(
+        &[
+            ("sp_missionselect_listbox_contents", None), // 0
+            ("mapluafile", None),                        // 1
+            ("URA%s_%s", None),                          // 2
+            ("era_c", None),                             // 3
+            ("", Some(1.0)),                             // 4
+            ("mode_con_c", None),                        // 5
+        ],
+        &[
+            op_abx(5, 0, 0),
+            op_abc(10, 1, 0, 0),
+            op_abc(9, 1, K + 1, K + 2),
+            op_abc(9, 1, K + 3, K + 4),
+            op_abc(9, 1, K + 5, K + 4),
+            op_abc(9, 0, K + 4, 1),
+            op_abc(27, 0, 1, 0),
+        ],
+    );
+    let addme = lua_ucfb(&[("addme", addme)]);
+    let world = || reading_script(&[("dc:URA\\sky.lvl", "ura_conquest")]);
+    let warned = |name: &str, addme: Option<&[u8]>, scripts: &[(&str, Vec<u8>)]| {
+        let dir = make_temp_dir(name);
+        let pc = dir.join("data/_LVL_PC");
+        fs::create_dir_all(&pc).unwrap();
+        if let Some(addme) = addme {
+            fs::write(dir.join("addme.script"), addme).unwrap();
+        }
+        fs::write(pc.join("mission.lvl"), lua_ucfb(scripts)).unwrap();
+        fs::write(pc.join("stray.lvl"), b"ucfb\x00\x00\x00\x00").unwrap();
+        let inspection = inspect_addon_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        inspection
+            .warnings
+            .into_iter()
+            .find(|w| w.contains("another mod"))
+    };
+    let said = warned("ura_missing", Some(&addme), &[]).expect("a warning");
+    assert!(said.contains("menu lists urac_con, but"), "{said}");
+    assert_eq!(
+        warned("ura_whole", Some(&addme), &[("URAc_con", world())]),
+        None
+    );
+    assert_eq!(warned("ura_replaces", None, &[]), None);
+
+    // More than three are counted, and the game's own missions are not listed.
+    let mut menu = AddmeSummary::default();
+    for (script, era) in [
+        ("a_con", "x"),
+        ("b_con", "cw"),
+        ("c_con", "gcw"),
+        ("d_con", "x"),
+        ("cor1c_con", "cw"),
+    ] {
+        menu.script_eras.insert(script.into(), era.into());
+    }
+    menu.stock_row_scripts
+        .insert("cor1c_con".into(), "cor1".into());
+    let mut pack = inspect_addon_dir(Path::new("/nonexistent"));
+    pack.errors.clear();
+    pack.foreign_scripts = foreign_scripts(&menu);
+    warn_missions_elsewhere(&mut pack);
+    let said = pack.warnings.pop().unwrap();
+    assert!(said.contains("a_con, b_con, c_con and 1 more,"), "{said}");
+    menu.script_eras.retain(|script, _| script == "cor1c_con");
+    pack.foreign_scripts = foreign_scripts(&menu);
+    warn_missions_elsewhere(&mut pack);
+    assert!(pack.warnings.is_empty());
+}
+
+/// In a game folder the add-ons are one pack: a menu entry whose mission a
+/// sibling carries, or that the folder's own files may carry, is not missing.
+#[test]
+fn a_game_folders_addons_carry_each_others_missions() {
+    const K: u32 = 250;
+    // sp_missionselect_listbox_contents[1] = { mapluafile = "URA%s_%s", era_c = 1, mode_con_c = 1 }
+    let addme = lua50_chunk(
+        &[
+            ("sp_missionselect_listbox_contents", None), // 0
+            ("mapluafile", None),                        // 1
+            ("URA%s_%s", None),                          // 2
+            ("era_c", None),                             // 3
+            ("", Some(1.0)),                             // 4
+            ("mode_con_c", None),                        // 5
+        ],
+        &[
+            op_abx(5, 0, 0),
+            op_abc(10, 1, 0, 0),
+            op_abc(9, 1, K + 1, K + 2),
+            op_abc(9, 1, K + 3, K + 4),
+            op_abc(9, 1, K + 5, K + 4),
+            op_abc(9, 0, K + 4, 1),
+            op_abc(27, 0, 1, 0),
+        ],
+    );
+    let addme = lua_ucfb(&[("addme", addme)]);
+    let plain = lua_ucfb(&[("addme", lua50_chunk(&[], &[op_abc(27, 0, 1, 0)]))]);
+    let missions = lua_ucfb(&[(
+        "URAc_con",
+        reading_script(&[("dc:URA\\sky.lvl", "ura_conquest")]),
+    )]);
+    // Files of the folder besides the add-on with the menu.
+    let warned = |name: &str, files: &[(&str, &[u8])]| {
+        let dir = make_temp_dir(name);
+        for (rel, bytes) in [("addon/MENU/addme.script", &addme[..])]
+            .iter()
+            .chain(files)
+        {
+            let path = dir.join("GameData").join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let inspection = inspect_addon_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        inspection
+            .warnings
+            .iter()
+            .any(|w| w.contains("another mod"))
+    };
+    assert!(warned("ura_folder_alone", &[]));
+    assert!(!warned(
+        "ura_folder_sibling",
+        &[
+            ("addon/MAP/addme.script", &plain),
+            ("addon/MAP/data/_LVL_PC/mission.lvl", &missions),
+        ],
+    ));
+    assert!(!warned(
+        "ura_folder_replaces",
+        &[("data/_LVL_PC/mission.lvl", &missions)],
+    ));
+}
+
 /// The header walk answers as the whole-file `content_chunks` read did.
 #[test]
 fn worldless_header_walk_matches_content_chunks() {
@@ -713,4 +852,55 @@ fn worldless_header_walk_matches_content_chunks() {
             worldless_headers(std::io::Cursor::new(bytes), bytes.len() as u64).unwrap_or(false);
         assert_eq!(walked, by_content(bytes), "case {at}");
     }
+}
+
+/// One folder nested past the depth limit costs only what is inside it: the
+/// folders beside it are still read, and one warning says so.
+#[test]
+fn a_very_deep_folder_does_not_hide_the_rest_of_the_mod() {
+    let dir = make_temp_dir("deep");
+    fs::create_dir_all(dir.join("side")).unwrap();
+    fs::write(dir.join("side/imp.lvl"), b"ucfb\0\0\0\0").unwrap();
+    // Read before `side`.
+    let deep = dir.join(format!("zz{}", "/d".repeat(14)));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("lost.lvl"), b"ucfb\0\0\0\0").unwrap();
+    let res = inspect_addon_dir(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    let rels: Vec<&str> = res.lvl_files.iter().map(|(rel, _)| rel.as_str()).collect();
+    assert_eq!(rels, ["side/imp.lvl"]);
+    let cut = |w: &&String| w.contains("were not read");
+    assert_eq!(
+        res.warnings.iter().filter(cut).count(),
+        1,
+        "{:?}",
+        res.warnings
+    );
+}
+
+/// A mod with more files than the scan reads says so; a plain one does not.
+#[test]
+fn a_cut_scan_is_told_once() {
+    let dir = make_temp_dir("many");
+    fs::create_dir_all(dir.join("side")).unwrap();
+    fs::write(dir.join("side/imp.lvl"), b"ucfb\0\0\0\0").unwrap();
+    let cut = |w: &&String| w.contains("were not read");
+    let res = inspect_addon_dir(&dir);
+    assert_eq!(
+        res.warnings.iter().filter(cut).count(),
+        0,
+        "{:?}",
+        res.warnings
+    );
+    for i in 0..MAX_WALK_ENTRIES {
+        fs::write(dir.join(format!("side/{i}.txt")), b"").unwrap();
+    }
+    let res = inspect_addon_dir(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        res.warnings.iter().filter(cut).count(),
+        1,
+        "{:?}",
+        res.warnings
+    );
 }

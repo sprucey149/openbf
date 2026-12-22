@@ -48,7 +48,9 @@ pub const MAGIC: [u8; 4] = *b"OBF1";
 /// actions, galaxy reports and side picks.
 /// 14: Galactic Conquest seats carry their sides-screen ready, and a guest's
 /// side pick says whether that seat is ready.
-pub const PROTOCOL: u16 = 14;
+/// 15: simulation changes after v0.3.0 (mouse pilots' aim assist, droidekas
+/// bursting on environment deaths, vehicles for armies a map was not made for).
+pub const PROTOCOL: u16 = 15;
 /// The largest datagram either side sends or accepts.
 pub const MAX_DATAGRAM: usize = 1200;
 pub const HEADER_LEN: usize = 18;

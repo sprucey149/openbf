@@ -471,3 +471,107 @@ fn hero_assault_still_refuses_a_class_change_at_a_post() {
     tap(&mut s, buttons::ACTION);
     assert_eq!(s.spawn_stage[0], SpawnStage::Accepted);
 }
+
+/// A class change is the same life: an award in use and partial progress go
+/// on with the new body. The testing picker starts a new life instead.
+#[test]
+fn a_class_change_keeps_awards_and_medal_progress() {
+    use crate::sim::buffs::WAR_HERO_MEDAL;
+
+    let award = usize::from(WAR_HERO_MEDAL);
+    let start = || {
+        let mut s = change_sim(GroundRules::Bf2);
+        let player = s.players[0].unwrap();
+        let mut counts = s.medal_counts().unwrap_or_default();
+        counts[award] = 3;
+        s.install_medal_career(player, counts);
+        (s, player)
+    };
+
+    // Earned before the change: still held after it.
+    let (mut s, player) = start();
+    s.score_medal_points(player, 36);
+    assert!(s.medal_effect(me(&s), WAR_HERO_MEDAL));
+    change_to(&mut s, 1);
+    assert_ne!(s.players[0].unwrap(), player);
+    assert!(s.medal_effect(me(&s), WAR_HERO_MEDAL));
+
+    // Half earned before, half after.
+    let (mut s, player) = start();
+    s.score_medal_points(player, 20);
+    change_to(&mut s, 1);
+    let next = s.players[0].unwrap();
+    s.score_medal_points(next, 16);
+    assert_eq!(s.medal_counts().unwrap()[award], 4);
+
+    // A death after the change still ends the progress.
+    let (mut s, player) = start();
+    s.score_medal_points(player, 20);
+    change_to(&mut s, 1);
+    let next = s.players[0].unwrap();
+    s.unit_killed(next, None);
+    let i = next.index as usize;
+    s.replace_respawned_unit(i, s.units[i].spec.clone(), None);
+    s.score_medal_points(s.handle(i), 16);
+    assert_eq!(s.medal_counts().unwrap()[award], 3);
+
+    let (mut s, player) = start();
+    s.score_medal_points(player, 36);
+    assert!(s.test_change_class(0, 1, false));
+    assert!(!s.medal_effect(me(&s), WAR_HERO_MEDAL));
+}
+
+/// The flag belongs to the player, not to the body: a carrier who changes
+/// class still carries it, with the same carry time left, and can score.
+/// His death afterwards drops it.
+#[test]
+fn a_class_change_keeps_a_carried_flag() {
+    use crate::sim::ctf::{CtfState, FlagStatus};
+
+    for two_flag in [false, true] {
+        let mut s = change_sim(GroundRules::Bf2);
+        let far = Vec3::new(0.0, 0.0, 400.0);
+        let mut ctf = if two_flag {
+            CtfState::new_two_flag(5, far, far, far, -far)
+        } else {
+            CtfState::new_ground_one_flag(5, far, far, -far)
+        };
+        ctf.enable_ground_rules();
+        let f = usize::from(two_flag);
+        let old = s.players[0].unwrap();
+        ctf.flags[f].status = FlagStatus::Carried { carrier: old };
+        let g = ctf.flags[f].ground.as_mut().unwrap();
+        g.carry_left = g.carry_limit.unwrap_or(0.0);
+        s.install_ctf(ctf);
+
+        change_to(&mut s, 1);
+        let next = s.players[0].unwrap();
+        assert_ne!(next, old);
+        let flag = |s: &Sim| s.ctf.as_ref().unwrap().flags[f].clone();
+        let left = flag(&s).ground.unwrap().carry_left;
+        s.events.clear();
+        s.step(&[PadState::default()]);
+        assert_eq!(flag(&s).carrier(), Some(next));
+        assert!(s.carries_flag(next));
+        assert!(!s.events.iter().any(|e| matches!(
+            e,
+            Event::FlagDropped { .. } | Event::FlagReset { .. } | Event::FlagPickedUp { .. }
+        )));
+        if !two_flag {
+            let now = flag(&s).ground.unwrap().carry_left;
+            assert!(now < left && left < crate::sim::ctf::ONE_FLAG_CARRY_LIMIT);
+        }
+
+        // Scores as the new class.
+        let mut scored = s.clone();
+        let here = scored.units[next.index as usize].soldier.pos;
+        scored.ctf.as_mut().unwrap().capture_regions[0].pos = here;
+        scored.step(&[PadState::default()]);
+        assert_eq!(scored.ctf.as_ref().unwrap().team_points, [1, 0]);
+
+        // Dies as the new class.
+        s.units[next.index as usize].alive = false;
+        s.step(&[PadState::default()]);
+        assert!(matches!(flag(&s).status, FlagStatus::Dropped { .. }));
+    }
+}

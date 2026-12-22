@@ -175,5 +175,22 @@ fn shade(in: VsOut, soft: f32) -> vec4<f32> {
     ) * weight;
     let tint = mix(p.body.rgb, p.rim.rgb, clamp(fres + 0.6 * lines + front, 0.0, 1.0));
     let emissive = min(p.glow.x * (0.5 * fres + lines + 0.5 * lat.y + front), p.glow.y) * weight;
-    return vec4<f32>(tint * alpha + p.rim.rgb * emissive, alpha);
+    let add = tint * alpha + p.rim.rgb * emissive;
+    if HDR {
+        // As the world shader's `stored` draws a source-over blend.
+        let low = dome_encode(add + (1.0 - alpha) * 0.0100228);
+        let high = dome_encode(add + (1.0 - alpha) * 0.6038273);
+        let slope = dot(high - low, vec3<f32>(1.0 / 3.0)) / 0.7;
+        let base = mix(low - slope * 0.1, high - slope * 0.8, 0.25);
+        return vec4<f32>(max(base, vec3<f32>(0.0)), 1.0 - slope);
+    }
+    return vec4<f32>(add, alpha);
+}
+
+// The High tiers' HDR world (#198, `render::hdr`) stores display values and
+// has no hardware encoding.
+override HDR: bool = false;
+
+fn dome_encode(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }

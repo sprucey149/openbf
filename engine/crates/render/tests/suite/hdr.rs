@@ -1,12 +1,13 @@
 //! Headless GPU tests of High's HDR world and its tone map (`render::tonemap`,
 //! issue #198): the GPU pass matches its CPU twin, the identity grade is a
 //! no-op, an emissive texel keeps its value above white in the HDR target,
-//! and Medium after High is byte-exact. Ignored by default: needs a real
+//! sprites and translucent draws combine as at Medium, and Medium after High
+//! is byte-exact. Ignored by default: needs a real
 //! adapter (`scripts/gpu_tests.sh`).
 
 use crate::common::{capture_pixel, headless, upload_tex, view_quad, N};
 use glam::{Mat4, Vec3};
-use render::{Camera, DrawCmd, LightPath, Lighting, Look, Renderer};
+use render::{Camera, DrawCmd, LightPath, Lighting, Look, ParticleDraw, ParticleShape, Renderer};
 
 const BACK: [f64; 4] = [0.02, 0.03, 0.05, 1.0];
 
@@ -205,6 +206,137 @@ fn high_shows_medium_below_the_knee() {
     }
     assert!(checked > 1000, "only {checked} channels below the knee");
     println!("high_shows_medium_below_the_knee: {checked} channels, worst step {worst}");
+}
+
+/// The look bugs of 2026-12 (the Death Star reactor, the Hoth post beam, the
+/// Geonosis dust): High blended in linear light what Medium blends as display
+/// values. Two stacked sprites over dark to light scenes: High shows Medium's
+/// value wherever that is below the tone map's knee. A translucent world draw
+/// blends in linear light at Medium, and High's line through that blend stays
+/// within 20 steps of it.
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn high_blends_as_medium() {
+    if crate::common::skipped_without_display_blends("sprites in display values") {
+        return;
+    }
+    let mut r = headless();
+    crate::common::no_fxaa(&mut r);
+    set_hdr(&mut r, true);
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
+    let tex = upload_tex(&mut r, 1, 1, &[230, 180, 120, 255], "sprite");
+    let ghost = upload_tex(&mut r, 1, 1, &[150, 170, 200, 90], "ghost");
+    let quad = view_quad(&mut r, -4.0);
+    let sprite = |additive, z: f32| ParticleDraw {
+        shape: ParticleShape::Sprite {
+            pos: Vec3::new(0.0, 0.0, z),
+            half: 20.0,
+            angle: 0.0,
+            uv: [0.0, 0.0, 1.0, 1.0],
+        },
+        key: Vec3::new(0.0, 0.0, z),
+        color: [100, 110, 120, 60],
+        texture: Some(tex),
+        additive,
+    };
+    let mut shot = |hdr: bool, sprites: Option<bool>, additive_draw: bool, back: f64| {
+        set_hdr(&mut r, hdr);
+        let mut draws = Vec::new();
+        match sprites {
+            Some(add) => r.set_particles(vec![sprite(add, -3.5), sprite(add, -3.0)]),
+            None => {
+                r.set_particles(Vec::new());
+                let mut d = DrawCmd::textured_blended(quad, ghost, Mat4::IDENTITY)
+                    .with_light(LightPath::Unlit);
+                d.additive = additive_draw;
+                draws.push(d);
+            }
+        }
+        r.render(&Camera::default(), &draws, [back, back, back, 1.0])
+            .expect("frame");
+        capture_pixel(&mut r, N / 2, N / 2)
+    };
+    let (mut below, mut worst) = (0, 0);
+    for back in [0.0, 0.01, 0.05, 0.2, 0.45] {
+        for add in [false, true] {
+            let (m, h) = (
+                shot(false, Some(add), false, back),
+                shot(true, Some(add), false, back),
+            );
+            println!("sprites additive {add} over {back}: medium {m:?} high {h:?}");
+            for k in (0..3).filter(|&k| m[k] < 229) {
+                below += 1;
+                assert!(m[k].abs_diff(h[k]) <= 2, "medium {m:?} high {h:?}");
+            }
+            let (m, h) = (shot(false, None, add, back), shot(true, None, add, back));
+            println!("draw additive {add} over {back}: medium {m:?} high {h:?}");
+            for k in (0..3).filter(|&k| m[k] < 229) {
+                worst = worst.max(m[k].abs_diff(h[k]));
+            }
+        }
+    }
+    assert!(below >= 20, "only {below} channels below the knee");
+    println!("high_blends_as_medium: translucent draws' worst step {worst}");
+    assert!(worst <= 20, "a translucent draw strays {worst} steps");
+}
+
+/// A sky of stacked translucent shells shows as at Medium, which blends them
+/// in linear light, with and without MSAA; the clear shows through too. The
+/// Yavin clouds and the planet at space map 8 changed colour in patches.
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn high_stacks_the_sky_as_medium() {
+    let mut r = headless();
+    crate::common::no_fxaa(&mut r);
+    set_hdr(&mut r, true);
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
+    let layers = [
+        [90, 40, 160, 120],
+        [180, 190, 170, 128],
+        [40, 120, 200, 200],
+    ];
+    let shells: Vec<_> = layers
+        .iter()
+        .map(|rgba| render::SkyShell {
+            mesh: view_quad(&mut r, -3.0),
+            texture: Some(upload_tex(&mut r, 1, 1, rgba, "layer")),
+            color: [1.0; 4],
+            scale: 1.0,
+            placement: render::Placement::Object { offset: Vec3::ZERO },
+            yaw: 0.0,
+            mode: render::SkyMode::Blend,
+            lit: false,
+            depth: false,
+            emission: None,
+        })
+        .collect();
+    let mut shot = |hdr: bool, msaa: u32, n: usize, back: f64| {
+        r.set_look(&Look {
+            hdr,
+            msaa,
+            ..r.current_look()
+        });
+        r.set_sky(shells[..n].to_vec());
+        r.render(&Camera::default(), &[], [back, back, back, 1.0])
+            .expect("frame");
+        capture_pixel(&mut r, N / 2, N / 2)
+    };
+    for n in 1..=layers.len() {
+        for back in [0.0, 0.05, 0.6] {
+            let medium = shot(false, 1, n, back);
+            for msaa in [1, 4] {
+                let high = shot(true, msaa, n, back);
+                println!("{n} shells over {back}, {msaa}x: medium {medium:?} high {high:?}");
+                for k in 0..3 {
+                    assert!(medium[k].abs_diff(high[k]) <= 1, "{medium:?} {high:?}");
+                }
+            }
+        }
+    }
 }
 
 /// A horizontal quad at height `y` from z = -20 to `z_near`, or an upright

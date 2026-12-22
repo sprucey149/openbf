@@ -22,6 +22,19 @@ fn fs_upscale(in: VsOut) -> @location(0) vec4<f32> {
     return textureSample(world, world_sampler, in.uv);
 }
 
+// The sky's back layers, drawn as Medium draws them, into the HDR world as
+// display values (`WorldScale::sky_into`).
+@fragment
+fn fs_sky_back(in: VsOut) -> @location(0) vec4<f32> {
+    let c = textureLoad(world, vec2<i32>(in.pos.xy), 0).rgb;
+    // The pass was cleared to black: a write there under the terrain only costs time.
+    if all(c == vec3<f32>(0.0)) {
+        discard;
+    }
+    let e = select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
+    return vec4<f32>(e, 1.0);
+}
+
 // FXAA (look `aa`, issue #198): the upscale and a luma edge blend in one
 // pass. A console-style variant: four corner taps and the centre decide, and
 // two or four more taps along the edge blend it. Flat and faint areas return

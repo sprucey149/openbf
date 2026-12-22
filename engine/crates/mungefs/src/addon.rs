@@ -22,6 +22,7 @@ pub const MAX_LVL_BYTES: u64 = u32::MAX as u64 + 8;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_README_BYTES: u64 = 8 * 1024;
 const MAX_WALK_ENTRIES: usize = 4096;
+const MAX_WALK_DEPTH: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddonKind {
@@ -242,6 +243,10 @@ pub struct AddonInspection {
     pub lvl_files: Vec<(String, PathBuf)>,
     pub warnings: Vec<String>,
     pub errors: Vec<String>,
+    /// Lowercase names of the scripts in the pack's own mission LVLs.
+    carried_scripts: BTreeSet<String>,
+    /// Scripts the menu lists that may be another mod's ([`warn_missions_elsewhere`]).
+    foreign_scripts: BTreeSet<String>,
 }
 
 /// Whether `rel` names a PC Galactic Conquest entry slot, `custom_gc_<n>.lvl` in any folder.
@@ -812,6 +817,8 @@ struct TreeFacts {
     escaping_symlinks: Vec<String>,
     all_lvls: Vec<(String, PathBuf)>,
     readmes: Vec<PathBuf>,
+    /// A limit left part of the mod unread.
+    cut: bool,
 }
 
 fn scan_mod_tree(mod_root: &Path, root_canon: &Path) -> TreeFacts {
@@ -821,11 +828,18 @@ fn scan_mod_tree(mod_root: &Path, root_canon: &Path) -> TreeFacts {
         escaping_symlinks: Vec::new(),
         all_lvls: Vec::new(),
         readmes: Vec::new(),
+        cut: false,
     };
     let mut stack = vec![(mod_root.to_path_buf(), 0usize)];
     let mut seen = 0usize;
     while let Some((dir, depth)) = stack.pop() {
-        if depth > 10 || seen >= MAX_WALK_ENTRIES {
+        if depth > MAX_WALK_DEPTH {
+            // Only this folder: the ones beside it are still read.
+            facts.cut = true;
+            continue;
+        }
+        if seen >= MAX_WALK_ENTRIES {
+            facts.cut = true;
             break;
         }
         let Ok(rd) = fs::read_dir(&dir) else {
@@ -836,6 +850,7 @@ fn scan_mod_tree(mod_root: &Path, root_canon: &Path) -> TreeFacts {
         for p in children {
             seen += 1;
             if seen > MAX_WALK_ENTRIES {
+                facts.cut = true;
                 break;
             }
             let Ok(meta) = fs::symlink_metadata(&p) else {
@@ -993,7 +1008,7 @@ fn inspect_game_folder(
     let mut parts: Vec<(String, AddonInspection)> = game
         .addons
         .iter()
-        .map(|a| (rel(a), inspect_addon_dir(a)))
+        .map(|a| (rel(a), inspect_dir(a, false)))
         .collect();
     // The addon with the most missions names the package's `core.lvl`.
     parts.sort_by_key(|(_, p)| std::cmp::Reverse(p.missions.len()));
@@ -1041,6 +1056,8 @@ fn inspect_game_folder(
         }
         out.warnings.extend(part.warnings);
         out.errors.extend(part.errors);
+        out.carried_scripts.extend(part.carried_scripts);
+        out.foreign_scripts.extend(part.foreign_scripts);
         out.unused_lvls
             .extend(part.unused_lvls.iter().map(|lvl| format!("{prefix}/{lvl}")));
         out.stock_override_lvls
@@ -1120,6 +1137,7 @@ fn inspect_game_folder(
         }
     }
     out.content_root = Some(game.dir);
+    warn_missions_elsewhere(&mut out);
     classify(&mut out, true);
     out
 }
@@ -1551,8 +1569,50 @@ fn sanitize_fallback_title(folder: &str) -> String {
     folder.replace('_', " ").trim().to_owned()
 }
 
+/// The menu's scripts that cannot be the game's own: a stock era on one of
+/// the game's own rows can be, so it is no sign of another mod.
+fn foreign_scripts(addme: &AddmeSummary) -> BTreeSet<String> {
+    addme
+        .script_eras
+        .iter()
+        .filter(|(script, era)| {
+            !(matches!(era.as_str(), "cw" | "gcw") && addme.stock_row_scripts.contains_key(*script))
+        })
+        .map(|(script, _)| script.clone())
+        .collect()
+}
+
+/// Warn when a whole pack has no mission of its own, replaces nothing, and
+/// its menu lists missions it does not carry.
+fn warn_missions_elsewhere(out: &mut AddonInspection) {
+    if !out.missions.is_empty() || !out.stock_override_lvls.is_empty() || !out.errors.is_empty() {
+        return;
+    }
+    let missing: Vec<&str> = out
+        .foreign_scripts
+        .difference(&out.carried_scripts)
+        .map(String::as_str)
+        .collect();
+    let rest = match missing.len() {
+        0 => return,
+        n if n > 3 => format!(" and {} more", n - 3),
+        _ => String::new(),
+    };
+    let named = missing[..missing.len().min(3)].join(", ");
+    let warning = format!(
+        "This pack's menu lists {named}{rest}, but the pack has no such mission. It probably needs another mod, and openbf cannot combine the two yet."
+    );
+    out.warnings.push(warning);
+}
+
 /// Inspect a single directory inside `openbf_data/mods/` in read-only mode.
 pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
+    inspect_dir(mod_root, true)
+}
+
+/// `whole` is false for one addon of a game folder, which is judged with the
+/// rest of its folder.
+fn inspect_dir(mod_root: &Path, whole: bool) -> AddonInspection {
     let folder_name = mod_root
         .file_name()
         .and_then(|s| s.to_str())
@@ -1581,6 +1641,8 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
         lvl_files: Vec::new(),
         warnings: Vec::new(),
         errors: Vec::new(),
+        carried_scripts: BTreeSet::new(),
+        foreign_scripts: BTreeSet::new(),
     };
 
     let Some(root_canon) = canon_norm(mod_root) else {
@@ -1615,6 +1677,12 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
     for esc in &facts.escaping_symlinks {
         out.warnings.push(format!(
             "Ignored symlink pointing outside mod directory: {esc}"
+        ));
+    }
+
+    if facts.cut {
+        out.warnings.push(format!(
+            "The mod has more than {MAX_WALK_ENTRIES} files or folders nested more than {MAX_WALK_DEPTH} deep; some were not read."
         ));
     }
 
@@ -1859,6 +1927,8 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
                 })
                 .collect::<BTreeMap<_, _>>(),
         );
+        out.carried_scripts
+            .extend(scripts.iter().map(|s| s.name.to_ascii_lowercase()));
         for sc in &scripts {
             if is_helper_script_name(&sc.name) || !sc.body.starts_with(b"\x1bLua") {
                 continue;
@@ -2113,6 +2183,11 @@ pub fn inspect_addon_dir(mod_root: &Path) -> AddonInspection {
                 out.unused_lvls.join(", ")
             ));
         }
+    }
+
+    out.foreign_scripts = foreign_scripts(&addme_summary);
+    if whole {
+        warn_missions_elsewhere(&mut out);
     }
 
     // Pick a clean display name and description.

@@ -2,11 +2,37 @@
 
 use super::{
     campaign, galactic, galaxy, gc_save_name, hover, party_seated, profiles, setting_sound,
-    shell_click_sound, App, Camera, Controls, FrontShell, PausePage, Screen,
+    shell_click_sound,
+    stall::{self, Part},
+    App, Camera, Controls, FrontShell, PausePage, Screen,
 };
+use galaxy::visible::{galaxy_use, GalaxyUse};
 use ui::shell_feel::MenuSound;
 
 impl App {
+    /// Instant Action opens: built at its first Enter, then kept. The options
+    /// the profile also holds are the current profile's each time.
+    pub(super) fn open_instant_action(&mut self, front: &mut FrontShell) {
+        match front.ia.as_mut() {
+            Some(ia) => ia.enter(),
+            None => {
+                front.ia = Some(game::shell_ia::instant_action(
+                    &self.assets_dir,
+                    &self.missions_dir,
+                    self.profile.settings.difficulty,
+                    game::shell_ia::group_maps_setting(),
+                ))
+            }
+        }
+        if let Some(ia) = front.ia.as_mut() {
+            ia.options.num_bots = self.profile.settings.team_size_pct as i32;
+            ia.options.con_numbots = self.profile.settings.team_size_pct as i32;
+            ia.options.con_mult = self.profile.settings.reinforcement_pct as i32;
+            ia.options.difficulty = game::shell_ia::ia_level(self.profile.settings.difficulty);
+        }
+        front.ia_open = true;
+    }
+
     /// Shell frame: the PS2 front screens (card BSHLA), the Instant Action
     /// screen or the settings page; navigate, maybe launch, draw.
     pub fn redraw_shell(&mut self, dt: f32) {
@@ -112,10 +138,7 @@ impl App {
         let mut start = edges & 64 != 0;
         // A text box has the keyboard (issue #168): its Backspace is not
         // Back; Up and Down still move between the rows.
-        if front.name_edit.is_some() {
-            input = ui::menu::MenuInput::default();
-            start = false;
-        } else if front.text_focus {
+        if front.text_focus {
             input = ui::menu::MenuInput {
                 up: input.up,
                 down: input.down,
@@ -146,8 +169,7 @@ impl App {
         // Hover acts only on fresh pointer motion or a click (`Pointer`).
         let wheel = self.shell_pointer.take_wheel();
         let pointer = self.shell_pointer.take_frame();
-        let click =
-            pointer.is_some_and(|(_, c)| c) && front.name_edit.is_none() && loading.is_none();
+        let click = pointer.is_some_and(|(_, c)| c) && loading.is_none();
         if let (Some((point, _)), Some((w, h)), Some(view)) = (
             pointer,
             self.renderer.as_ref().map(|r| r.size()),
@@ -184,6 +206,31 @@ impl App {
                 input.back |= ui::shell_ps2::profiles::back_at(point, [w as f32, h as f32], picker);
             }
         }
+        // A click on a bottom button prompt presses the button it names. The LAN
+        // forms and the Players screen (each seat's own prompts) keep their own.
+        let on_gc_screen = front.menus.page == ui::shell_ps2::Page::GalacticConquest
+            && !front.ia_open
+            && front.settings.is_none()
+            && self.controls.is_none()
+            && front.picker.is_none()
+            && front.save_name.is_none();
+        let prompt = pointer
+            .filter(|_| {
+                click
+                    && front.mp.is_none()
+                    && front.cutscenes.is_empty()
+                    && (front.menus.page != ui::shell_ps2::Page::Players || front.picker.is_some())
+            })
+            .and_then(|(point, _)| front.view.as_ref()?.prompt_at(point));
+        if !on_gc_screen {
+            use ui::hud_draw::PromptPress;
+            match prompt {
+                Some(PromptPress::Accept) => input.confirm = true,
+                Some(PromptPress::Back) => input.back = true,
+                Some(PromptPress::Misc) => edges |= game::kbm::MENU_SQUARE,
+                Some(PromptPress::Help) | None => {}
+            }
+        }
         let mut launch = None;
         // Both branches of the movie step below assign it.
         let launch_campaign;
@@ -193,7 +240,7 @@ impl App {
         let mut controls_model = None;
         let stack_frame = !front.ia_open
             && self.controls.is_none()
-            && front.settings.is_none()
+            && (front.settings.is_none() || front.save_name.is_some())
             && front.mp.is_none()
             && front.cutscenes.is_empty();
         let mut mp_done = None;
@@ -253,7 +300,7 @@ impl App {
                 }
                 controls_model = self.controls_model(icons);
             }
-        } else if let Some((page, cursor)) = front.settings {
+        } else if let Some((page, cursor)) = front.settings.filter(|_| front.save_name.is_none()) {
             let icons = self.current_icons();
             let settings = &self.profile.settings;
             let mut model = ui::menu::MenuModel {
@@ -264,6 +311,7 @@ impl App {
                 fps_counter: ui::menu::FpsCounter::from_index(settings.fps_counter),
                 network_meter: settings.network_meter,
                 player_name: self.profile.name.clone(),
+                player_name_editable: self.can_rename_profile(&front),
                 team_size_pct: settings.team_size_pct,
                 reinforcements_pct: settings.reinforcement_pct,
                 population_note: game::conquest_defaults::menu_note(
@@ -451,6 +499,7 @@ impl App {
                 (true, Some((point, _)), Some(size), Some(view)) => {
                     front.menus.galactic.hover_body = None;
                     view.gc_target_at(&front.menus, &front.gc_anims, point, size)
+                        .or_else(|| prompt.filter(|_| on_gc_screen).map(Into::into))
                 }
                 _ => None,
             };
@@ -507,6 +556,9 @@ impl App {
                     a.back |= b.back;
                     start |= p.start;
                     extra.delete |= p.extra.delete;
+                    extra.end_turn |= p.extra.end_turn;
+                    extra.prev_fleet |= p.extra.prev_fleet;
+                    extra.next_fleet |= p.extra.next_fleet;
                     extra.help |= p.extra.help;
                     extra.select_body = extra.select_body.or(p.extra.select_body);
                 }
@@ -517,23 +569,7 @@ impl App {
             self.save_campaign_menu_state(&mut front);
             match cmd {
                 Some(ui::shell_ps2::ShellCommand::InstantAction) => {
-                    match front.ia.as_mut() {
-                        Some(ia) => ia.enter(),
-                        None => {
-                            front.ia = Some(game::shell_ia::instant_action(
-                                &self.assets_dir,
-                                &self.missions_dir,
-                                self.profile.settings.difficulty,
-                                game::shell_ia::group_maps_setting(),
-                            ))
-                        }
-                    }
-                    if let Some(ia) = front.ia.as_mut() {
-                        ia.options.num_bots = self.profile.settings.team_size_pct as i32;
-                        ia.options.con_numbots = self.profile.settings.team_size_pct as i32;
-                        ia.options.con_mult = self.profile.settings.reinforcement_pct as i32;
-                    }
-                    front.ia_open = true;
+                    self.open_instant_action(&mut front);
                 }
                 Some(
                     cmd @ (ui::shell_ps2::ShellCommand::StartCampaignNewGame
@@ -586,7 +622,8 @@ impl App {
         // The AI's turn playing out on the map (front/gc_replay.rs).
         if front.menus.page == ui::shell_ps2::Page::GalacticConquest && !front.menus.covered {
             if let Some(gc) = self.active_gc.as_mut() {
-                let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+                let save_dir =
+                    galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
                 launch_gc |= matches!(
                     gc.tick_replay(&mut front.menus.galactic, dt, &save_dir),
                     galactic::GcCommandResult::LaunchBattle
@@ -699,7 +736,6 @@ impl App {
         let mut control_clicked = None;
         let mut setting_clicked = Vec::new();
         let mut pending_mp = None;
-        let mut pending_name = None;
         let on_gc = front.menus.page == ui::shell_ps2::Page::GalacticConquest;
         if on_gc {
             // A new GC screen replays the shell's entrance as well as its stacks'.
@@ -712,10 +748,18 @@ impl App {
         {
             let (w, h) = r.size();
             let native_options = front.view.as_ref().is_some_and(|v| v.can_draw_pause());
+            let galaxy_use = galaxy_use(
+                front.menus.page,
+                front.menus.galactic.uses_galaxy_scene(),
+                front.menus.covered,
+            );
             if on_gc && !front.menus.covered {
                 // The galaxy's markers in the window's physical pixels, the HUD pass's own.
                 front.menus.galactic.overlay = match (
-                    front.galaxy_view.as_ref(),
+                    front
+                        .galaxy_view
+                        .as_ref()
+                        .filter(|_| galaxy_use == GalaxyUse::Show),
                     self.active_gc.as_ref().and_then(|gc| gc.shown_state()),
                 ) {
                     (Some(gv), Some(state)) => {
@@ -759,15 +803,10 @@ impl App {
             let warning = self.pad_warning.as_deref();
             let notice = &mut self.load_notice;
             let mp = &mut front.mp;
-            let name_edit = &mut front.name_edit;
             let mut mp_draw = None;
-            let mut name_done = None;
             let paint = overlay.begin(window, |ctx| {
                 if let Some(page) = mp.as_mut() {
                     mp_draw = Some(super::lobby::draw_mp(ctx, page));
-                }
-                if let Some((name, error)) = name_edit.as_mut() {
-                    name_done = ui::lobby::draw_name_box(ctx, name, error.as_deref());
                 }
                 ui::menu::draw_fps_counter(
                     ctx,
@@ -800,22 +839,20 @@ impl App {
             if let Some(d) = mp_draw {
                 pending_mp = Some(d);
             }
-            if let Some(keep) = name_done {
-                pending_name = Some(keep);
-            }
-            let (cam, planet_draws, planet_skinned) = if front.menus.page
-                == ui::shell_ps2::Page::GalacticConquest
-                && front.menus.galactic.uses_galaxy_scene()
-                && !front.menus.covered
-            {
+            let (cam, planet_draws, planet_skinned) = if galaxy_use == GalaxyUse::Show {
                 if front.gal.take().is_some() {
                     r.clear_scene();
                     r.set_particles(Vec::new());
                 }
                 front.gal_load_failed = false;
                 if front.galaxy_view.is_none() && !front.galaxy_load_failed {
-                    front.galaxy_view = galaxy::GalaxyView::load(&self.assets_dir, r);
+                    front.galaxy_view = stall::timed(Part::GalaxyLoad, || {
+                        galaxy::GalaxyView::load(&self.assets_dir, r)
+                    });
                     front.galaxy_load_failed = front.galaxy_view.is_none();
+                }
+                if let Some(gv) = front.galaxy_view.as_mut() {
+                    gv.show(r);
                 }
                 if let (Some(gv), Some(state)) = (
                     front.galaxy_view.as_mut(),
@@ -823,7 +860,7 @@ impl App {
                 ) {
                     let mode = galaxy::GalaxyView::mode_for_ui(&front.menus.galactic);
                     gv.set_camera_mode(mode);
-                    gv.preload_player_units(state, r);
+                    stall::timed(Part::GalaxyLoad, || gv.preload_player_units(state, r));
                     gv.set_showcase(
                         galaxy::GalaxyView::showcase_for_ui(&front.menus.galactic, state),
                         r,
@@ -846,7 +883,11 @@ impl App {
                 }
             } else {
                 front.galaxy_load_failed = false;
-                if front.galaxy_view.take().is_some() {
+                if galaxy_use == GalaxyUse::Hide {
+                    if let Some(gv) = front.galaxy_view.as_mut() {
+                        gv.hide(r);
+                    }
+                } else if front.galaxy_view.take().is_some() {
                     r.clear_scene();
                     r.set_particles(Vec::new());
                 }
@@ -854,18 +895,21 @@ impl App {
                 (cam, draws, Vec::new())
             };
             let view = &mut front.view;
-            if let Err(e) = r.render_frame(
-                &cam,
-                &planet_draws,
-                &planet_skinned,
-                [0.0, 0.0, 0.0, 1.0],
-                Some(&mut |dev, q, enc, target, size| {
-                    if let Some(v) = view.as_mut() {
-                        v.paint(dev, q, enc, target, size);
-                    }
-                    overlay.paint(&paint, dev, q, enc, target, size)
-                }),
-            ) {
+            let drawn = stall::timed(Part::Render, || {
+                r.render_frame(
+                    &cam,
+                    &planet_draws,
+                    &planet_skinned,
+                    [0.0, 0.0, 0.0, 1.0],
+                    Some(&mut |dev, q, enc, target, size| {
+                        if let Some(v) = view.as_mut() {
+                            v.paint(dev, q, enc, target, size);
+                        }
+                        overlay.paint(&paint, dev, q, enc, target, size)
+                    }),
+                )
+            });
+            if let Err(e) = drawn {
                 eprintln!("render: {e}");
                 self.request_close(super::CloseReason::Error);
             }
@@ -875,9 +919,6 @@ impl App {
         }
         if let Some(d) = pending_mp {
             mp_done = mp_done.or_else(|| self.after_mp_draw(&mut front, d));
-        }
-        if let Some(keep) = pending_name {
-            self.close_name_box(&mut front, keep);
         }
         for action in setting_clicked {
             if let Some(s) = shell_click_sound(action) {
@@ -949,7 +990,7 @@ impl App {
     /// Initialize Galactic Conquest session state when entering `Page::GalacticConquest`.
     pub fn open_galactic_conquest(&mut self, front: &mut FrontShell) {
         let from_split = front.menus.galactic.from_split;
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         match galactic::GcSession::load_from_assets(&self.assets_dir, from_split) {
             Ok(mut session) => {
                 if from_split {
@@ -1023,7 +1064,7 @@ impl App {
         let Some(gc) = self.active_gc.as_mut() else {
             return false;
         };
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         match gc.handle_command(
             cmd,
             &mut front.menus.galactic,
@@ -1130,32 +1171,6 @@ impl App {
         ia.step(ia_input, dt)
     }
 
-    /// Game Options' Player name box closed: `keep` saves a valid name
-    /// (`net::msg::valid_name`), else the box stays with why.
-    pub fn close_name_box(&mut self, front: &mut FrontShell, keep: bool) {
-        let Some((name, _)) = front.name_edit.take() else {
-            return;
-        };
-        if !keep {
-            front.cue(MenuSound::Exit);
-            return;
-        }
-        let name = name.trim().to_owned();
-        if !net::msg::valid_name(&name) {
-            front.name_edit = Some((
-                name,
-                Some("A name is 1 to 24 characters, not only spaces".into()),
-            ));
-            front.cue(MenuSound::Error);
-            return;
-        }
-        front.cue(MenuSound::Accept);
-        self.profile.name = name;
-        if let Err(e) = self.profile.save() {
-            eprintln!("profile autosave failed: {e:#}");
-        }
-    }
-
     /// One settings page action in the shell: the profile's value, saved;
     /// the music's level follows its slider.
     pub fn apply_shell_setting(&mut self, front: &mut FrontShell, a: ui::menu::MenuAction) {
@@ -1202,8 +1217,7 @@ impl App {
             }
             MenuAction::ToggleCheat(_) => return,
             MenuAction::EditPlayerName => {
-                front.name_edit =
-                    Some((game::netplay::lobby::player_name(&self.profile.name), None));
+                self.open_profile_rename(front);
                 return;
             }
             MenuAction::SetDifficulty(v) => {

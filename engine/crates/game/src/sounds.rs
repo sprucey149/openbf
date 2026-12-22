@@ -968,7 +968,10 @@ impl SoundLib {
     /// map's and the core bank and each segment their properties name, at
     /// load, so no shot, footstep or line reads a file in a frame. WAV effects
     /// decode here; Ogg voice-over stays packed until it plays ([`audio::load`]).
-    /// Returns the takes, the bytes held and the ms it took.
+    /// Returns the takes held, their bytes and the ms this call took. A second
+    /// call loads only what the bank has gained since the first, and drops the
+    /// takes it no longer names, so a call before [`SoundLib::for_walk`] and
+    /// one after it hold what the one after it alone would.
     pub fn preload(&mut self) -> (usize, u64, f32) {
         let t0 = std::time::Instant::now();
         let mut paths: Vec<PathBuf> = Vec::new();
@@ -980,14 +983,17 @@ impl SoundLib {
         }
         paths.sort();
         paths.dedup();
+        self.cache.retain(|p, _| paths.binary_search(p).is_ok());
         paths.retain(|p| !self.cache.contains_key(p));
-        let (mut n, mut bytes) = (0, 0u64);
-        for (path, data) in load_all(paths) {
-            n += 1;
-            bytes += data.bytes();
-            self.cache.insert(path, data);
-        }
+        self.cache.extend(load_all(paths));
+        let (n, bytes) = self.held();
         (n, bytes, t0.elapsed().as_secs_f32() * 1000.0)
+    }
+
+    /// The takes held now and their bytes.
+    pub fn held(&self) -> (usize, u64) {
+        let bytes = self.cache.values().map(audio::SoundData::bytes).sum();
+        (self.cache.len(), bytes)
     }
 
     /// `<map dir>/sounds/sounds.ron`, or None when the map has no sounds baked.
@@ -2074,8 +2080,10 @@ fn load_noted(path: &Path) -> anyhow::Result<audio::SoundData> {
     Ok(data)
 }
 /// Load `paths` ([`audio::load`]) on up to [`LOAD_THREADS`] threads, leaving
-/// a core for the window and one for the net thread (LAN §10.5). A take that
-/// will not load stays out, as at its first play. Only the sound cache reads the
+/// a core for the window and one for the net thread (LAN §10.5). Each thread
+/// takes the next path when it is free: a WAV effect costs many times a voice
+/// line, and the bank's effects sort next to each other. A take that will not
+/// load stays out, as at its first play. Only the sound cache reads the
 /// result; the order it is returned in does not matter.
 fn load_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, audio::SoundData)> {
     let threads = std::thread::available_parallelism()
@@ -2090,21 +2098,31 @@ fn load_all(paths: Vec<PathBuf>) -> Vec<(PathBuf, audio::SoundData)> {
     if threads == 1 || paths.len() < 2 {
         return decode(&paths);
     }
-    let size = paths.len().div_ceil(threads);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        let mut out = Vec::new();
+        while let Some(p) = paths.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) {
+            out.extend(decode(std::slice::from_ref(p)));
+        }
+        out
+    };
     std::thread::scope(|s| {
-        let handles: Vec<_> = paths
-            .chunks(size)
-            .map(|chunk| (chunk, s.spawn(move || decode(chunk))))
+        // This thread takes from the queue too, so a helper that does not
+        // start only makes the load slower.
+        let helpers: Vec<_> = (1..threads)
+            .filter_map(|_| std::thread::Builder::new().spawn_scoped(s, work).ok())
             .collect();
-        handles
-            .into_iter()
-            .flat_map(|(chunk, h)| h.join().unwrap_or_else(|_| decode(chunk)))
-            .collect()
+        let mut out = work();
+        for h in helpers {
+            // A lost helper's takes load at their first play.
+            out.extend(h.join().unwrap_or_default());
+        }
+        out
     })
 }
 
 /// The most threads [`SoundLib::preload`] loads on.
-const LOAD_THREADS: usize = 4;
+const LOAD_THREADS: usize = 8;
 
 #[cfg(test)]
 mod tests;

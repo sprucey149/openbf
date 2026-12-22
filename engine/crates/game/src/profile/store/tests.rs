@@ -293,3 +293,142 @@ fn splitscreen_settings_round_trip() {
     assert_eq!(store.select(id).unwrap().settings.splitscreen, chosen);
     assert_eq!(store.bind(id).unwrap().settings, p.settings);
 }
+
+/// A rename changes the name only: the same id, career, settings, campaign
+/// saves and Galactic Conquest folder, and `last` stays.
+#[test]
+fn rename_keeps_everything_but_the_name() {
+    let dir = Scratch::new();
+    let store = Store::new(dir.0.clone());
+    let mut ann = store.create("Ann", Difficulty::Hard).unwrap();
+    let id = ann.id().unwrap();
+    ann.career.kills = 9;
+    ann.settings.music_volume = 0.25;
+    ann.campaign.write_save(None, "Ann", 5, 100);
+    ann.save().unwrap();
+    let cy = store.create("Cy", Difficulty::Normal).unwrap();
+    assert_eq!(ann.gc_folder(), "Ann");
+
+    let before = ann.clone();
+    ann.rename(" Bob ").unwrap();
+    assert_eq!((ann.name.as_str(), ann.id()), ("Bob", Some(id)));
+    assert_eq!(ann.gc_folder(), "Ann");
+    assert_eq!(store.list().unwrap().last, cy.id());
+    let saved = store.bind(id).unwrap();
+    assert_eq!(saved.name, "Bob");
+    assert_eq!(saved.gc_folder(), "Ann");
+    assert_eq!(saved.career, before.career);
+    assert_eq!(saved.settings, before.settings);
+    assert_eq!(saved.campaign, before.campaign);
+
+    ann.rename("Dee").unwrap();
+    ann.rename("dee").unwrap();
+    assert_eq!(ann.name, "dee", "a change of case only");
+    assert_eq!(ann.gc_folder(), "Ann");
+    assert_eq!(store.bind(id).unwrap().gc_folder(), "Ann");
+}
+
+#[test]
+fn a_refused_rename_changes_nothing() {
+    let dir = Scratch::new();
+    let store = Store::new(dir.0.clone());
+    let mut ann = store.create("Ann", Difficulty::Normal).unwrap();
+    store.create("Bob", Difficulty::Normal).unwrap();
+    let file = dir.0.join("profiles.ron");
+    let before = fs::read(&file).unwrap();
+    for name in ["bob", " BOB ", "", "  ", "elevenchars", "Zo\u{e9}"] {
+        assert!(ann.rename(name).is_err(), "{name:?}");
+        assert_eq!(ann.name, "Ann");
+    }
+    assert_eq!(fs::read(&file).unwrap(), before);
+    store.delete(ann.id().unwrap()).unwrap();
+    assert!(ann.rename("Cy").is_err());
+    assert!(Profile::default().rename("Cy").is_err(), "no catalog slot");
+}
+
+/// Two profiles made now never share a Galactic Conquest folder, and none
+/// takes a reserved one.
+#[test]
+fn new_profiles_get_their_own_gc_folder() {
+    let dir = Scratch::new();
+    let store = Store::new(dir.0.clone());
+    let folder = |name: &str| store.create(name, Difficulty::Normal).unwrap().gc_folder();
+    let mut ann = store.create("Ann", Difficulty::Normal).unwrap();
+    ann.rename("Bob").unwrap();
+    assert_eq!(folder("Ann"), "Ann_2");
+    assert_eq!(folder("A B"), "A_B");
+    assert_eq!(folder("A_B"), "A_B_2");
+    assert_eq!(folder("a.b"), "a_b_3");
+    assert_eq!(folder("Overlays"), "Overlays_2");
+    assert_eq!(folder("CON"), "CON_2");
+    assert_eq!(folder("com1"), "com1_2");
+    assert_eq!(folder("Comet"), "Comet");
+    // Back to the first name: still its own folder.
+    let mut ann_2 = store.bind(1).unwrap();
+    ann_2.rename("Annie").unwrap();
+    ann.rename("Ann").unwrap();
+    assert_eq!(ann.gc_folder(), "Ann");
+    assert_eq!(ann_2.gc_folder(), "Ann_2");
+}
+
+/// Another copy of the profile, read before the rename, saves its progress
+/// without bringing the old name back.
+#[test]
+fn a_stale_copy_does_not_undo_a_rename() {
+    let dir = Scratch::new();
+    let store = Store::new(dir.0.clone());
+    let mut ann = store.create("Ann", Difficulty::Normal).unwrap();
+    let id = ann.id().unwrap();
+    let mut stale = store.select(id).unwrap();
+    ann.rename("Bob").unwrap();
+    stale.career.kills = 3;
+    stale.save().unwrap();
+    let saved = store.select(id).unwrap();
+    assert_eq!((saved.name.as_str(), saved.career.kills), ("Bob", 3));
+    assert_eq!(saved.gc_folder(), "Ann");
+}
+
+/// A catalog from before `gc_folder` loads, and a rename keeps the folder
+/// its name gave.
+#[test]
+fn an_older_catalog_keeps_its_gc_folder_on_rename() {
+    let dir = Scratch::new();
+    let text = catalog_text(&[(0, "Old Player 12", "()")]);
+    fs::write(dir.0.join("profiles.ron"), text).unwrap();
+    let store = Store::new(dir.0.clone());
+    let mut old = store.select(0).unwrap();
+    assert_eq!(old.gc_folder(), "Old_Player_12");
+    old.rename("New").unwrap();
+    assert_eq!(store.select(0).unwrap().gc_folder(), "Old_Player_12");
+}
+
+/// An older build writes the catalog without the folders. They stay.
+#[test]
+fn an_older_build_does_not_lose_the_gc_folders() {
+    let dir = Scratch::new();
+    let store = Store::new(dir.0.clone());
+    let mut bob = store.create("Ann", Difficulty::Normal).unwrap();
+    bob.rename("Bob").unwrap();
+    let ann = store.create("Ann", Difficulty::Normal).unwrap();
+    let file = dir.0.join("profiles.ron");
+    let text = fs::read_to_string(&file).unwrap();
+    // What an old build's rewrite keeps.
+    let old: Vec<&str> = text.lines().filter(|l| !l.contains("gc_folder")).collect();
+    fs::write(&file, old.join("\n")).unwrap();
+    let folder = |id: Option<u64>| store.select(id.unwrap()).unwrap().gc_folder();
+    assert_eq!(folder(bob.id()), "Ann");
+    assert_eq!(folder(ann.id()), "Ann_2");
+}
+
+/// With the catalog gone, the ids start again and take no old folder.
+#[test]
+fn a_new_catalog_takes_no_old_gc_folders() {
+    let dir = Scratch::new();
+    let store = Store::new(dir.0.clone());
+    let mut ann = store.create("Ann", Difficulty::Normal).unwrap();
+    ann.rename("Bob").unwrap();
+    fs::remove_file(dir.0.join("profiles.ron")).unwrap();
+    let zed = store.create("Zed", Difficulty::Normal).unwrap();
+    assert_eq!(zed.id(), ann.id());
+    assert_eq!(store.select(zed.id().unwrap()).unwrap().gc_folder(), "Zed");
+}

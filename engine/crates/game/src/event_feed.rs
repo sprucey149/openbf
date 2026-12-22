@@ -1402,6 +1402,7 @@ impl EventFeed {
         }
         let mut positive = 0;
         let my_team = sim.units[viewer.index as usize].team;
+        let my_slot = sim.units[viewer.index as usize].spec.player_slot;
         // A team as the viewer's team sees it (§1.2).
         let relation = |team: u8| {
             if sim.allied(my_team, team) {
@@ -1764,16 +1765,16 @@ impl EventFeed {
                         self.say(text, relation(loser), tick);
                     }
                 }
-                // The LOCAL player's own orders, and only theirs — slot 0 is
-                // the local player everywhere in this binary. The press shows
-                // the cross (card SQHUD); the PS2 prints no line.
-                Event::Command { slot: 0, kind, .. } => {
+                // The viewer's own orders, and only theirs: in splitscreen and
+                // over LAN every player has a feed of their own. The press
+                // shows the cross (card SQHUD); the PS2 prints no line.
+                Event::Command { slot, kind, .. } if my_slot == Some(slot) => {
                     // The seat it came from: the field orders are given on
                     // foot, the rest from the issuer's seat (a seated order
                     // whose seat is gone by now shows the driver's).
                     let seated = kind > core::squad::Order::MoveOut as u8;
                     let seat = seated.then(|| {
-                        sim.order_seat(0)
+                        sim.order_seat(slot)
                             .map_or(core::squad::OrderSeat::Driver, |(_, s)| s)
                     });
                     self.order = Some(Press {
@@ -1784,8 +1785,8 @@ impl EventFeed {
                     });
                 }
                 Event::OrderTaken {
-                    slot: 0, did: true, ..
-                } => {
+                    slot, did: true, ..
+                } if my_slot == Some(slot) => {
                     if let Some(o) = &mut self.order {
                         o.took += 1;
                     }

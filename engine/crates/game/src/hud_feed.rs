@@ -356,6 +356,10 @@ pub struct HudView {
     boxes: Vec<(usize, [f32; 4])>,
     /// The squad cross's parts of the last layout.
     squad: Vec<(ui::hud_squad::Part, [f32; 4], f32)>,
+    /// The bottom button prompts of the frame last laid out.
+    prompts: Vec<(ui::hud_draw::PromptPress, [f32; 4])>,
+    /// The Game Menu's, kept apart: other players' cells are laid out after it.
+    pause_prompts: Vec<(ui::hud_draw::PromptPress, [f32; 4])>,
     settled: bool,
     /// The reticle group's own layout, for [`HudView::paint_reticle`].
     reticle: ReticleLayout,
@@ -876,6 +880,17 @@ impl HudView {
         })
     }
 
+    /// The bottom button prompt under `point` (in the pixels of the frame last
+    /// laid out), so a click presses the button it names.
+    pub fn prompt_at(&self, point: [f32; 2]) -> Option<ui::hud_draw::PromptPress> {
+        ui::hud_draw::prompt_at(&self.prompts, point)
+    }
+
+    /// [`HudView::prompt_at`] for the Game Menu, in its own frame's pixels.
+    pub fn pause_prompt_at(&self, point: [f32; 2]) -> Option<ui::hud_draw::PromptPress> {
+        ui::hud_draw::prompt_at(&self.pause_prompts, point)
+    }
+
     /// Hit-test the title screen's rendered Start prompt.
     pub fn shell_prompt_at(
         &self,
@@ -1060,6 +1075,8 @@ impl HudView {
             batches: Vec::new(),
             boxes: Vec::new(),
             squad: Vec::new(),
+            prompts: Vec::new(),
+            pause_prompts: Vec::new(),
             settled: false,
             reticle: Default::default(),
             pause_art,
@@ -1299,6 +1316,7 @@ impl HudView {
             anim,
             size.map(|v| v as f32),
         ));
+        self.pause_prompts.clone_from(&self.prompts);
     }
 
     /// Lay the shell's page `menus` out for a `size` window (card BSHLA):
@@ -1390,6 +1408,7 @@ impl HudView {
         self.batches = frame.batches;
         self.boxes = frame.boxes;
         self.squad = frame.squad;
+        self.prompts = frame.prompts;
     }
 
     /// The round's end movie over black (`game::round_end::Phase::Movie`);

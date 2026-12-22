@@ -2225,3 +2225,29 @@ fn a_missing_era_is_filled_from_a_donor_bank() {
         assert_eq!(lib.import_missing_eras(&nab1, ["rep", "cis"], &wanted), 0);
     }
 }
+
+/// A preload before the teams' takes are known and one after hold what one
+/// late preload would: the added take comes in, a take no longer named goes.
+#[test]
+fn a_second_preload_holds_the_final_takes() {
+    let map = crate::assets::baked_root().join("bf1_nab1");
+    if !map.join("sounds/sounds.ron").is_file() {
+        return;
+    }
+    let mut lib = SoundLib::load(&map).expect("sound bank");
+    let mut ids: Vec<u32> = lib.map.sample_paths.keys().copied().collect();
+    ids.sort();
+    let late = lib.map.sample_paths.remove(&ids[0]).unwrap();
+    lib.preload();
+    lib.map.sample_paths.insert(ids[0], late);
+    lib.map.sample_paths.remove(&ids[1]);
+    let (n, bytes, _) = lib.preload();
+
+    let mut once = SoundLib::load(&map).expect("sound bank");
+    once.map.sample_paths.remove(&ids[1]);
+    assert_eq!((n, bytes), {
+        let (n, bytes, _) = once.preload();
+        (n, bytes)
+    });
+    assert!(lib.cache.keys().all(|p| once.cache.contains_key(p)));
+}

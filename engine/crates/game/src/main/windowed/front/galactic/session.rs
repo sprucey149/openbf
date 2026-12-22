@@ -16,6 +16,7 @@ use ui::shell_ps2::galactic::{
     GcScreen, GcShopItem, GcSiteSummary, GcUiState,
 };
 
+use super::super::stall::{self, Part};
 use super::seats::{seat_side, side_commander};
 use super::{
     active_mod_stamps_runtime, autosave_id, card_display_name, era_display_name, gather_mod_inputs,
@@ -202,6 +203,11 @@ impl GcSession {
 
     /// Refresh the cached list of `.gcs` saves from `save_dir`.
     pub(in crate::windowed) fn refresh_saves(&mut self, save_dir: &Path) {
+        stall::timed(Part::SaveList, || self.read_save_list(save_dir));
+        stall::note_saves(self.cached_saves.len());
+    }
+
+    fn read_save_list(&mut self, save_dir: &Path) {
         let paths = list_saves(save_dir).unwrap_or_default();
         let mut summaries = Vec::with_capacity(paths.len());
         for path in paths {
@@ -241,7 +247,7 @@ impl GcSession {
             return;
         };
         let path = save_dir.join(format!("{}.gcs", autosave_id(state)));
-        if let Err(e) = write_save(&path, state) {
+        if let Err(e) = stall::timed(Part::SaveWrite, || write_save(&path, state)) {
             eprintln!("galactic autosave failed ({}): {e}", path.display());
         }
     }

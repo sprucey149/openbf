@@ -13,10 +13,35 @@ use game::netplay::gc::{
 };
 use ui::shell_ps2::galactic::{GcCustomSetup, GcScreen, GcUiCommand, GcUiState};
 
+use super::super::stall::{self, Part};
 use super::{
     difficulty_from_tier, replay, victory_from_custom, GcCommandResult, GcDriver, GcSession,
     GcVoice, LanHostDriver, LanPeerDriver,
 };
+
+/// Remove a save file. One already gone counts as removed.
+fn remove_save(path: &Path) -> std::io::Result<()> {
+    match stall::timed(Part::SaveRemove, || std::fs::remove_file(path)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        done => done,
+    }
+}
+
+/// Whether two paths are one file. Names that differ only in case are one
+/// on Windows and macOS.
+pub(in crate::windowed) fn same_file(a: &Path, b: &Path) -> bool {
+    let real = |p: &Path| std::fs::canonicalize(p).ok();
+    real(a).is_some_and(|a| Some(a) == real(b))
+}
+
+/// Remove the save `old` that `new` was written in place of, unless they are
+/// one file.
+pub(super) fn remove_replaced(old: &Path, new: &Path) -> std::io::Result<()> {
+    if same_file(old, new) {
+        return Ok(());
+    }
+    remove_save(old)
+}
 
 impl GcSession {
     /// Handle one UI command, mutating `GcState`, running AI turns, autosaving, and syncing `ui`.
@@ -28,6 +53,7 @@ impl GcSession {
         save_dir: &Path,
         owner_profile: &str,
     ) -> GcCommandResult {
+        stall::note_command(&cmd);
         let lines = self.command_voice(&cmd, ui);
         let res = self.apply_command(cmd, ui, save_dir, owner_profile);
         self.voice.extend(lines.into_iter().map(GcVoice::Say));
@@ -261,7 +287,7 @@ impl GcSession {
                 self.sync_ui(ui);
                 GcCommandResult::Stay
             }
-            GcUiCommand::SaveGame { save_id } => {
+            GcUiCommand::SaveGame { save_id, replace } => {
                 let Some(state) = &self.state else {
                     ui.status_message = Some("No active campaign to save.".into());
                     return GcCommandResult::Stay;
@@ -279,11 +305,19 @@ impl GcSession {
                         .expect("an unused save name")
                 });
                 let path = save_dir.join(format!("{target_id}.gcs"));
-                match write_save(&path, state) {
+                match stall::timed(Part::SaveWrite, || write_save(&path, state)) {
                     Ok(_) => {
                         self.save_id = Some(target_id.clone());
-                        self.refresh_saves(save_dir);
                         ui.status_message = Some(format!("Saved {target_id}"));
+                        // Renamed: the old file goes only now that the new one is written.
+                        if let Some(old) = replace.filter(|old| *old != target_id) {
+                            let old_path = save_dir.join(format!("{old}.gcs"));
+                            if let Err(e) = remove_replaced(&old_path, &path) {
+                                ui.status_message =
+                                    Some(format!("Saved {target_id}, but {old} stays: {e}"));
+                            }
+                        }
+                        self.refresh_saves(save_dir);
                         if ui.screen == GcScreen::Saves {
                             ui.set_screen(GcScreen::GcPause);
                         }
@@ -350,14 +384,16 @@ impl GcSession {
             }
             GcUiCommand::DeleteSave { save_id } => {
                 let path = save_dir.join(format!("{save_id}.gcs"));
-                if let Err(e) = std::fs::remove_file(&path) {
+                if let Err(e) = remove_save(&path) {
                     ui.status_message = Some(format!("Delete failed: {e}"));
                 } else {
                     if self.save_id.as_deref() == Some(save_id.as_str()) {
                         self.save_id = None;
                     }
-                    self.refresh_saves(save_dir);
+                    // Only its row goes: the other saves are not read again.
+                    self.cached_saves.retain(|s| s.id != save_id);
                     self.sync_ui(ui);
+                    ui.clamp_saves_cursor();
                 }
                 GcCommandResult::Stay
             }

@@ -12,11 +12,22 @@
 Each player picks a profile. Your profiles and saves are kept in
 `openbf_data/` in your OpenBF folder (see [install.md](install.md#where-your-files-are)).
 
+To rename your profile, open **Options > Game Options > Rename Profile** from the
+main menu. Your saves, career and settings stay with it. If you resume a LAN
+Galactic Conquest campaign after a rename, pick your side again.
+
+Do not play in v0.3.0 or older after a rename. It looks for your Galactic
+Conquest saves under the new name, so they seem to be gone until you come back
+to the newer version. A profile made there with your old name can overwrite them.
+
 ## Controls
 
 The game is built around a controller and plays like the original, with its
 aim assist. Keyboard and mouse also work: click into the battle to capture the
-pointer, and Esc pauses and frees it again. Mouse aim gets no aim assist.
+pointer, and Esc pauses and frees it again. On foot and in ground vehicles the
+mouse gets no aim assist. In a starfighter, a shot that would pass very close to
+where a target is heading is bent to hit it. **Aim Assist Intensity** under
+Keyboard / Mouse sets how much.
 Sensitivity and invert-Y are in Options and in the pause menu. Infantry,
 vehicles and starfighters each have their own keyboard layout under
 **Controls (Keyboard / Mouse)**.
@@ -38,7 +49,7 @@ vehicles and starfighters each have their own keyboard layout under
 | First / third person | V |
 | Squad orders | F1 follow, F2 hold, F3 at ease, F4 move out (or the arrow keys) |
 | Spawn screen | W A S D or arrows to pick a post, Q / Tab or the wheel for the class, Space or Enter to spawn, Backspace back |
-| Menus | arrows, Enter, Esc or Backspace |
+| Menus | arrows or W A S D, Enter, Esc or Backspace; Q / E change tabs. You can also click the button prompts, except on the LAN pages and the Splitscreen player page |
 | Fullscreen or a window | F11 (Control+Command+F on macOS) |
 
 In a vehicle or a starfighter the right button is secondary fire, and the

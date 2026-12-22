@@ -63,6 +63,7 @@ mod emitter;
 mod fall_credit;
 mod fambaa;
 mod fatray;
+mod flyer_assist;
 mod flyer_contact;
 pub(crate) mod flyer_seek;
 mod flyers;

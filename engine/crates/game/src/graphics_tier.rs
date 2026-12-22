@@ -10,7 +10,7 @@
 //!   particles, point lights per pixel and far sun shadow cascades (one at
 //!   High, two at Ultra) with a wider shadow filter. They draw the world in HDR,
 //!   tone mapped (`render::tonemap`), with physical bloom (six levels
-//!   at High, seven at Ultra) and screen-space ambient occlusion (half size
+//!   at High, seven at Ultra) beside the authored one and screen-space ambient occlusion (half size
 //!   at High and Ultra). Their modern effects land one by one; the menu
 //!   says so.
 //! - The Graphics page's Hard shadows, Scene softness and Distant terrain
@@ -112,6 +112,7 @@ pub enum Step {
     FoliageDensity(f32),
     DrawDistance(f32),
     ParticleLodBias(f32),
+    FarBodies(u16),
     Anisotropy(u8),
     Aa(render::Aa),
     Msaa(u32),
@@ -134,6 +135,7 @@ impl Step {
             Step::FoliageDensity(v) => look.foliage_density = v,
             Step::DrawDistance(v) => look.draw_distance = v,
             Step::ParticleLodBias(v) => look.particle_lod_bias = v,
+            Step::FarBodies(n) => look.far_bodies = n,
             Step::Anisotropy(v) => look.anisotropy = v,
             Step::Aa(v) => look.aa = v,
             Step::Msaa(v) => look.msaa = v,
@@ -193,6 +195,9 @@ pub const SHIPPED: &str = r#"
                 draw_distance: 0.75,
                 foliage_density: 0.5,
                 particle_lod_bias: 1.0,
+                // OURS, measure: --bench-views 4 --xl on kas2 at Low, GPU ms
+                // with every far body against this many.
+                far_bodies: 32,
                 world_cap: 0.75,
                 // OURS, PROVISIONAL, measure: the Low budget with OPENBF_FRAMEAB
                 // (tier:low against tier:low~aniso:1) on the couch PC.
@@ -218,6 +223,7 @@ pub const SHIPPED: &str = r#"
                 FoliageDensity(0.5),
                 DrawDistance(0.75),
                 ParticleLodBias(1.0),
+                FarBodies(32),
             ],
         ),
         (
@@ -246,12 +252,10 @@ pub const SHIPPED: &str = r#"
                 // Sci-fi grade is made). OURS, PROVISIONAL, measure: tier:high
                 // against tier:high~hdr:off on the couch PC.
                 hdr: true,
-                // Physical bloom in place of the authored chain: everything above 1.0
+                // Physical bloom beside the authored chain: only what is above white
                 // blooms, six levels from half size, scaled by the map's authored
-                // weight. Cheaper than the authored chain on BF2 maps (iGPU 1080p
-                // bf2_mus1: chain 0.73 ms against 2.04, frame 1.76 ms less), about
-                // 0.76 ms more on a BF1 map that authors none. OURS, PROVISIONAL,
-                // measure: tier:high against tier:high~bloom:authored on the couch PC.
+                // weight. OURS, PROVISIONAL, measure: tier:high against
+                // tier:high~bloom:authored on the couch PC.
                 bloom: Physical(6),
                 // Screen-space ambient occlusion at half size on the ambient light of
                 // lit models and soldiers (render::ssao). OURS, PROVISIONAL, measure:
@@ -275,8 +279,7 @@ pub const SHIPPED: &str = r#"
             // any later step, and 5 to 13 ms at 4x MSAA (the Rgba16Float terrain
             // layers most of it), while with the identity grade they change the
             // look little; about 0.1 to 0.3 ms on the RTX.
-            // Physical bloom goes with HDR (it needs it); no step of its own, since
-            // the authored chain it would fall back to costs more on BF2 maps.
+            // Physical bloom goes with HDR (it needs it); no step of its own.
             ladder: [
                 Ao(Off),
                 Msaa(1),
@@ -294,6 +297,7 @@ pub const SHIPPED: &str = r#"
                 FoliageDensity(0.5),
                 DrawDistance(0.75),
                 ParticleLodBias(1.0),
+                FarBodies(32),
             ],
         ),
         (
@@ -339,6 +343,7 @@ pub const SHIPPED: &str = r#"
                 FoliageDensity(0.5),
                 DrawDistance(0.75),
                 ParticleLodBias(1.0),
+                FarBodies(32),
             ],
         ),
     ],
@@ -614,6 +619,7 @@ mod tests {
                 draw_distance: 0.75,
                 foliage_density: 0.5,
                 particle_lod_bias: 1.0,
+                far_bodies: 32,
                 world_cap: 0.75,
                 anisotropy: 4,
                 aa: render::Aa::Off,

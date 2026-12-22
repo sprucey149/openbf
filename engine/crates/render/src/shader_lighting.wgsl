@@ -400,7 +400,7 @@ fn fs_terrain_layer_display(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_fade(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
-    return vec4<f32>(shade(in).rgb, far_fade(in.fog_depth));
+    return stored(vec4<f32>(shade(in).rgb, far_fade(in.fog_depth)));
 }
 
 @fragment
@@ -408,7 +408,7 @@ fn fs_mask_fade(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
     mask_test(in);
-    return vec4<f32>(shade(in).rgb, far_fade(in.fog_depth));
+    return stored(vec4<f32>(shade(in).rgb, far_fade(in.fog_depth)));
 }
 
 @fragment
@@ -416,7 +416,7 @@ fn fs_blend_fade(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
     let c = shade(in);
-    return vec4<f32>(c.rgb, c.a * far_fade(in.fog_depth));
+    return stored(vec4<f32>(c.rgb, c.a * far_fade(in.fog_depth)));
 }
 
 // WATER draws (`render::DrawLayer::Water`): the map's surface, composited by
@@ -649,9 +649,9 @@ fn fs_sky(in: VsOut) -> @location(0) vec4<f32> {
     if in.light == LIGHT_GLOW || in.light == LIGHT_UNSCALED {
         let gain = emission_gain(texel.a, in);
         let rgb = srgb_to_linear(min(linear_to_srgb(base.rgb) * gain, vec3<f32>(1.0)));
-        return vec4<f32>(rgb, select(base.a, 1.0, in.light == LIGHT_GLOW));
+        return stored(vec4<f32>(rgb, select(base.a, 1.0, in.light == LIGHT_GLOW)));
     }
-    return base;
+    return stored(base);
 }
 
 @fragment
@@ -670,6 +670,6 @@ fn fs_sky_bloom(in: VsOut) -> @location(0) vec4<f32> {
 // (`analysis/re-bf2-geonosis-atmosphere.md`).
 @fragment
 fn fs_sky_lit(in: VsOut) -> @location(0) vec4<f32> {
-    return shade_unfogged(in);
+    return stored(shade_unfogged(in));
 }
 

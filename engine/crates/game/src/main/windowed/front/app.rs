@@ -92,6 +92,20 @@ impl App {
         }
     }
 
+    /// Close Options, the Controls editor and the name keyboard: left open
+    /// under a battle or the lobby they would take its keys unseen. A change
+    /// not finished with Back is dropped.
+    pub(in crate::windowed) fn close_overlays(&mut self) {
+        self.controls = None;
+        if let Some(front) = self.front.as_mut() {
+            front.settings = None;
+            front.save_name = None;
+            front.gc_naming = None;
+            front.renaming_profile = None;
+            front.name_input = Default::default();
+        }
+    }
+
     pub fn activate_control_row(&mut self, row: usize) -> Option<MenuSound> {
         let controls = self.controls.as_mut()?;
         if controls.capture.is_some() {

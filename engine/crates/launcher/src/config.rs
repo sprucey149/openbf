@@ -150,13 +150,14 @@ impl GraphicsApi {
         }
     }
 
-    /// Value for `WGPU_BACKEND`, or `None` for automatic selection.
+    /// Value for `WGPU_BACKEND`, or `None` for automatic selection, also for
+    /// a backend this system lacks (a data folder copied from another one).
     pub fn wgpu_backend(self) -> Option<&'static str> {
         match self {
             GraphicsApi::Auto => None,
             GraphicsApi::Vulkan => Some("vulkan"),
-            GraphicsApi::Dx12 => Some("dx12"),
-            GraphicsApi::Metal => Some("metal"),
+            GraphicsApi::Dx12 => cfg!(target_os = "windows").then_some("dx12"),
+            GraphicsApi::Metal => cfg!(target_os = "macos").then_some("metal"),
         }
     }
 }

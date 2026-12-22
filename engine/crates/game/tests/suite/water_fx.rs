@@ -266,7 +266,7 @@ fn dagobah_wading_uses_the_authored_effects_and_reaches_the_frame() {
         walk.sim.units[0].soldier.pos = Vec3::new(p.x, ground.height_at(p.x, p.z), p.z);
         vis.update(&walk, core::TICK_DT);
         feet_seen |= vis.water_feet(&walk)[0].is_some();
-        fx.ingest_posed(&walk, Some(&vis));
+        fx.ingest_posed(&walk, Some(&mut vis));
         fx.update(core::TICK_DT);
     }
     assert!(

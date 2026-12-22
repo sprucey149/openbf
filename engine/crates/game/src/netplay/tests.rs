@@ -2146,3 +2146,31 @@ fn netplay_a_guest_further_players_cheat_toggle_changes_only_their_slot() {
     v.run_until(500, |_| false);
     assert_eq!(bits(&v, 0, 0), 0);
 }
+
+/// A guest who joins once the round has ended has played no round here
+/// (id 0): its Ready counts, so nobody waits out the ready check for it.
+/// A Ready for some other round still does not.
+#[test]
+fn netplay_a_guest_who_joins_at_the_results_is_counted_ready() {
+    let (mut v, _) = playing_round(31, 1);
+    Link::host(&mut v.nodes[0].link, net::HostCommand::EndRound);
+    v.run_until(2_000, |_| false);
+    let g = v.join("Late", 90, seat(2).profile.encode(), 15.0);
+    assert!(v.run_until(5_000, |v| v.nodes[0].peer.guests().len() == 2));
+    v.run_until(500, |_| false);
+    let node = &mut v.nodes[g];
+    assert!(node.builds.is_empty(), "no round to join");
+    assert_eq!(node.peer.round_id(), 0);
+    let slot = node.peer.local_slot;
+    let ready = format!("PeerReady {{ slot: {slot} }}");
+    let profile = seat(slot).profile.encode();
+    let other = v.nodes[0].peer.round_id() + 1;
+    let client = v.nodes[g].link.client_mut().unwrap();
+    client.ready(other, profile.clone());
+    v.run_until(500, |_| false);
+    assert!(!logged(&v, 0, &ready), "another round's");
+    let client = v.nodes[g].link.client_mut().unwrap();
+    client.ready(0, profile);
+    v.run_until(500, |_| false);
+    assert!(logged(&v, 0, &ready), "{:?}", v.nodes[0].log);
+}

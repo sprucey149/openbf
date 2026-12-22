@@ -195,8 +195,8 @@ impl Ctx<'_> {
         // The tabs show only when their screens can open (main.f9 pc 102-131).
         let (left_tab, right_tab) = if gc.can_act {
             (
-                Some(tab("Bonus", PadButton::L1, "PgUp")),
-                Some(tab("Units", PadButton::R1, "PgDn")),
+                Some(tab("Bonus", PadButton::L1, "Q")),
+                Some(tab("Units", PadButton::R1, "E")),
             )
         } else {
             (None, None)
@@ -287,6 +287,7 @@ impl Ctx<'_> {
     /// its half, and the seats' rows from y 0.35, 0.1h apart, in the half of
     /// the side each seat picked.
     fn sides_page(&mut self, gc: &GcUiState, size: [f32; 2]) {
+        const WHITE: Tint = ([255.0; 3], 1.0);
         let px = pixel_screen(size);
         let full_w = (size[0] / px.scale[0]).max(512.0);
         let veil = color([0.0, 0.0, 0.0], 0.72);
@@ -304,11 +305,11 @@ impl Ctx<'_> {
                 .map(String::as_str)
                 .filter(|c| !c.is_empty())
                 .unwrap_or(if side == 0 { "rep" } else { "cis" });
-            // `[ours]` The seal's centre y (the script centres it in the
-            // half; its y is not traced). measure: a splitscreen capture.
+            // Behind the name (a PS2 splitscreen capture, 2026-12-13).
             let seal = seal_sheet(code).filter(|s| self.art.gc_sheets.contains(*s));
             if let Some(seal) = seal {
-                let r = [cx - 32.0, 224.0 - 32.0, cx + 32.0, 224.0 + 32.0];
+                let y = view::SIDES_SEAL_Y;
+                let r = [cx - 32.0, y - 32.0, cx + 32.0, y + 32.0];
                 self.sheet_tinted(&centre, r, [0.0, 0.0, 1.0, 1.0], seal, (rgb, 0.25));
             }
             let name = gc
@@ -317,7 +318,7 @@ impl Ctx<'_> {
                 .map_or("", String::as_str);
             let name = self.ellipsized(&TITLE, name, x1 - x0 - 16.0);
             let at = (cx, SIDES_NAME_Y);
-            self.text(&centre, &TITLE, &name, at, HAlign::Center, (rgb, 1.0));
+            self.text(&centre, &TITLE, &name, at, HAlign::Center, WHITE);
         }
 
         // Each seat's row in its side's half: colour 240 until ready, then the
@@ -370,7 +371,7 @@ impl Ctx<'_> {
         // The title in gamefont_large at the top centre, over the bar.
         let title = "Please select a side.";
         let at = (256.0, SAFE_TOP);
-        self.text(&centre, &TITLE, title, at, HAlign::Center, tint::TITLE);
+        self.text(&centre, &TITLE, title, at, HAlign::Center, WHITE);
     }
 
     /// The battle's results (`ifs_freeform_result` f0 pc 20-61, main pc

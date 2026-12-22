@@ -304,8 +304,11 @@ impl Renderer {
             time_every_view: false,
             held_frame: None,
             acquire_ms: 0.0,
+            acquire_timeouts: Default::default(),
             #[cfg(feature = "test-support")]
             acquire_delay: None,
+            #[cfg(feature = "test-support")]
+            skip_frames: false,
             cull: true,
             frame_ab: crate::FrameAb::default(),
             world_scale_now: 1.0,
@@ -512,6 +515,14 @@ impl<'a> PipelineDesc<'a> {
         };
         // An HDR key's pipelines keep light above white (`hdr.rs`); an AO
         // key's take the ambient occlusion (`ssao.rs`).
+        // A blend made in linear light elsewhere takes its HDR form.
+        let (blend, mode) = match key.hdr.then(|| crate::hdr::blend_mode(fs, self.blend)) {
+            Some(Some(mode)) => (
+                Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                Some(mode),
+            ),
+            _ => (self.blend, None),
+        };
         let extra = [("HDR", key.hdr), ("AO", key.ao)];
         let with_keys: Vec<(&str, f64)>;
         let constants = if key.hdr || key.ao {
@@ -519,6 +530,8 @@ impl<'a> PipelineDesc<'a> {
                 .iter()
                 .copied()
                 .chain(extra.into_iter().filter(|e| e.1).map(|e| (e.0, 1.0)))
+                .chain(mode.map(|m| ("HDR_BLEND", m)))
+                .chain((mode.is_some() && fs.starts_with("fs_sky")).then_some(("HDR_SKY", 1.0)))
                 .collect();
             &with_keys[..]
         } else {
@@ -540,7 +553,7 @@ impl<'a> PipelineDesc<'a> {
                     entry_point: Some(fs),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: key.color,
-                        blend: self.blend,
+                        blend,
                         write_mask,
                     })],
                     compilation_options: wgpu::PipelineCompilationOptions {

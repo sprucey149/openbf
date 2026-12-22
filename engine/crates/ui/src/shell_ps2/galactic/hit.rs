@@ -7,6 +7,7 @@ use super::chrome::{shoulder_tab_hit, INFO_WINDOW, LETTERBOX_BOTTOM, LETTERBOX_T
 use super::draw::{marker_ring_r, pixel_screen, GcAnimations, BEACON_R};
 use super::view::{self, GcPage, PURCHASE_FLEET_BAR};
 use super::{GcExtraInput, GcPurchaseTab, GcScreen, GcUiState};
+use crate::hud_draw::PromptPress;
 use crate::menu::MenuInput;
 use crate::pause_draw::{scroll_in, target_in, Target};
 use crate::shell_ps2::campaign_saves::{list_first, list_target_at, ListTarget, ListView};
@@ -69,6 +70,19 @@ pub enum GcTarget {
     Prompt {
         accept: bool,
     },
+    /// The third corner prompt (Skip, End Turn, Delete): the screen's own.
+    Misc,
+}
+
+impl From<PromptPress> for GcTarget {
+    fn from(press: PromptPress) -> GcTarget {
+        match press {
+            PromptPress::Accept => GcTarget::Prompt { accept: true },
+            PromptPress::Back => GcTarget::Prompt { accept: false },
+            PromptPress::Misc => GcTarget::Misc,
+            PromptPress::Help => GcTarget::Help,
+        }
+    }
 }
 
 /// The pointer's press for the step code: menu edges, GC extras and Start.
@@ -387,6 +401,10 @@ pub fn press_for(gc: &mut GcUiState, target: GcTarget, click: bool) -> GcPointer
         GcTarget::HelpPage { right } => {
             p.input.left = click && !right;
             p.input.right = click && right;
+        }
+        GcTarget::Misc => {
+            p.extra.delete = click;
+            p.extra.end_turn = click;
         }
         GcTarget::Prompt { accept } => {
             p.input.confirm = click && accept;

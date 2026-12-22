@@ -37,6 +37,45 @@ fn hud_reticle_colours_from_the_views_own_slot() {
     assert_eq!(host, Some(-1), "the host's reticle is red");
 }
 
+/// A BF1 class's award keeps the HUD row of the weapon it replaces; in the
+/// hands it is still called by its own name. Skips without the class bakes.
+#[test]
+fn an_award_in_the_hands_is_named_as_the_award() {
+    let dir = game::assets::baked_root().join("classes");
+    if !dir.join("bf1_all.ron").is_file() {
+        eprintln!("SKIP: class bakes absent");
+        return;
+    }
+    let db = game::roster::load_classdb(&dir, "bf1", &game::roster::FACTION_ORDER).unwrap();
+    let roster =
+        game::roster::ClassRoster::build(&db, "imp_inf_dark_trooper", 1, None).expect("class");
+    let mut w = WalkSim::new(1, glam::Vec3::ZERO, None);
+    let me = w.player.index as usize;
+    let team = usize::from(w.sim.units[me].team.min(1));
+    let kit = roster.register(&mut w.sim, &mut Vec::new());
+    let own = kit.weapon_class;
+    let (slot, award) = kit
+        .slots
+        .iter()
+        .map(|s| (s.slot, s.weapon_class))
+        .find(|(_, c)| w.sim.weapon_classes[*c].unlock_medal().is_some())
+        .expect("the class has an award");
+    w.sim.classes[team] = vec![kit];
+    w.teams[team].classes[0] = game::walk::ClassVisual::from_roster_with_held(&roster);
+    w.sim.units[me].spec.class = 0;
+    let mut feed = game::event_feed::EventFeed::default();
+    let hands = w.sim.units[me].weapon_slot;
+    let mut held = |class: usize, slot: u8| {
+        w.sim.units[me].weapon_class = class;
+        w.sim.units[me].weapon_slot = slot;
+        hud_model(&w, &mut feed, 16.0 / 9.0).weapon.unwrap().name
+    };
+    let normal = held(own, hands);
+    assert_eq!(normal, "imp_weap_inf_shotgun");
+    let named = held(award, slot);
+    assert!(named.to_ascii_lowercase().contains("award"), "{named}");
+}
+
 #[test]
 fn renamed_conquest_and_optional_mission_views_keep_existing_launch_paths() {
     let dir = std::env::temp_dir().join(format!("openbf-launch-alias-{}", std::process::id()));

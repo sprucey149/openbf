@@ -140,6 +140,7 @@ pub(in super::super) struct GcSession {
 
 #[path = "galactic/commands.rs"]
 mod commands;
+pub(super) use commands::same_file;
 
 #[path = "galactic/mods.rs"]
 mod mods;

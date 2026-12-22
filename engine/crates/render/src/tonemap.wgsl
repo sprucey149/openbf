@@ -1,6 +1,6 @@
 // The High tiers' tone map (#198, `tonemap.rs`), appended to world_scale.wgsl:
-// one full-screen pass reads the HDR world target (linear light, Rgba16Float)
-// and writes the frame. Per pixel: exposure, the shoulder, the colour grade
+// one full-screen pass reads the HDR world target (display values, maybe
+// above white, Rgba16Float) and writes the frame. Per pixel: exposure, the shoulder, the colour grade
 // LUT, then FXAA and the upscale, as fs_upscale and fs_fxaa do for the other
 // tiers.
 //
@@ -49,12 +49,17 @@ fn shoulder(d: vec3<f32>) -> vec3<f32> {
     return select(rolled, vec3<f32>(1.0), d >= vec3<f32>(2.0 - KNEE));
 }
 
-// Scene light to linear display light in 0..1.
+// The world's display value to the frame's, 0..1. The exposure scales light,
+// so it acts on the decoded value; at 1 it is skipped.
 fn curve(c: vec3<f32>) -> vec3<f32> {
-    return t_decode(shoulder(t_encode(c * tone.e.x)));
+    let d = max(c, vec3<f32>(0.0));
+    if tone.e.x == 1.0 {
+        return shoulder(d);
+    }
+    return shoulder(t_encode(t_decode(d) * tone.e.x));
 }
 
-// The world with the physical bloom added (scene light, before the curve).
+// The world with the physical bloom added (display values, before the curve).
 fn bloomed(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     if tone.e.y > 0.0 {
         return c + tone.e.y * textureSampleLevel(bloom_level, grade_sampler, uv, 0.0).rgb;
@@ -62,13 +67,15 @@ fn bloomed(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     return c;
 }
 
-// The grade, then the frame's encoding.
-fn finish(lin: vec3<f32>) -> vec4<f32> {
-    var out = lin;
+// The grade, then the frame's encoding, from display values.
+fn finish(d: vec3<f32>) -> vec4<f32> {
+    if !GRADE && !LINEAR_OUT {
+        return vec4<f32>(d, 1.0);
+    }
+    var out = t_decode(d);
     if GRADE {
-        let d = t_encode(lin);
         let at = d * ((LUT_SIZE - 1.0) / LUT_SIZE) + 0.5 / LUT_SIZE;
-        out = lin + textureSampleLevel(grade_lut, grade_sampler, at, 0.0).rgb;
+        out += textureSampleLevel(grade_lut, grade_sampler, at, 0.0).rgb;
     }
     if LINEAR_OUT {
         return vec4<f32>(out, 1.0);
@@ -81,12 +88,12 @@ fn fs_tonemap(in: VsOut) -> @location(0) vec4<f32> {
     return finish(curve(bloomed(world_at(in.uv).rgb, in.uv)));
 }
 
-// fs_fxaa on the tone-mapped frame: the edge test reads tl(), the curve of
-// the taps' luma alone (exact for grey, close for colour), and the blend
-// mixes the HDR taps and maps the mix once.
+// fs_fxaa on the tone-mapped frame: the edge test reads tl(), the taps' luma
+// clipped at white, and the blend mixes the taps and maps the mix once.
 fn tl(c: vec3<f32>) -> f32 {
-    // As luma() does: the square root of the linear display light.
-    return sqrt(curve(vec3<f32>(max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0))).x);
+    // luma() takes the square root of the linear light; a display value is
+    // already close to it.
+    return dot(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
 @fragment

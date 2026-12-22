@@ -447,16 +447,21 @@ pub fn skin(
         .iter()
         .zip(normals)
         .zip(joints)
-        .map(|((p, n), j)| match palette.get(usize::from(j[0])) {
-            Some(m) => (
-                m.transform_point3(Vec3::from(*p)).to_array(),
-                m.transform_vector3(Vec3::from(*n))
-                    .normalize_or_zero()
-                    .to_array(),
-            ),
-            None => (*p, *n),
-        })
+        .map(|((p, n), j)| skin_one(palette.get(usize::from(j[0])), *p, *n))
         .unzip()
+}
+
+/// One vertex's position and normal through its bone's joint matrix.
+pub(super) fn skin_one(bone: Option<&Mat4>, p: [f32; 3], n: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    match bone {
+        Some(m) => (
+            m.transform_point3(Vec3::from(p)).to_array(),
+            m.transform_vector3(Vec3::from(n))
+                .normalize_or_zero()
+                .to_array(),
+        ),
+        None => (p, n),
+    }
 }
 
 #[cfg(test)]

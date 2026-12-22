@@ -25,6 +25,8 @@ pub use core::hero_weapon::sound_hash as fnv1a_lowercase;
 pub use manifest::ClassDef;
 use manifest::DAMAGE_ORDER_DIR;
 
+pub mod parsed;
+
 /// A map's own classes file, beside its `manifest.ron` (`bake::map::bake_map`
 /// writes it).
 pub const MAP_CLASSES_FILE: &str = "classes.ron";
@@ -95,9 +97,8 @@ impl ClassDb {
 
     /// [`ClassDb::load`]; `bf1_map` marks a BF1 map's own class file.
     fn load_file(&mut self, path: &Path, bf1_map: bool) -> Result<usize> {
-        let mut defs: Vec<ClassDef> =
-            ron::from_str(&pak::read_to_string(path).with_context(|| path.display().to_string())?)
-                .context("parse classes.ron")?;
+        let text = pak::read_to_string(path).with_context(|| path.display().to_string())?;
+        let mut defs = parsed::classes(path, text).context("parse classes.ron")?;
         // A replacement mod's class changes ride beside the stock file
         // (`manifest::class_patch`), served only for the mod's own game
         // (`pak::set_overlay_scope`). Full replacements shadow lower-priority
@@ -112,14 +113,14 @@ impl ClassDb {
                     .with_context(|| format!("parse {}", patch_path.display()))?;
                 patches.push(patch);
             }
-            manifest::class_patch::apply_stack(&mut defs, &patches);
+            manifest::class_patch::apply_stack(std::sync::Arc::make_mut(&mut defs), &patches);
         } else if pak::is_file(&patch_path) {
             let patch: manifest::class_patch::ClassPatchFile = ron::from_str(
                 &pak::read_to_string(&patch_path)
                     .with_context(|| patch_path.display().to_string())?,
             )
             .with_context(|| format!("parse {}", patch_path.display()))?;
-            manifest::class_patch::apply(&mut defs, &patch);
+            manifest::class_patch::apply(std::sync::Arc::make_mut(&mut defs), &patch);
         }
         if self.assets_root.is_none() {
             self.assets_root = path.parent().and_then(Path::parent).map(Path::to_path_buf);
@@ -129,8 +130,9 @@ impl ClassDb {
         // BF1's soldiers and their weapons take the shared numbers here.
         let normalize = !self.disc && (bf1_map || crate::normalize::covers(file));
         let mut added = 0;
-        for mut d in defs {
+        for d in defs.iter() {
             if !self.classes.contains_key(&d.name) {
+                let mut d = d.clone();
                 if normalize {
                     if let Some(mut variant) = crate::normalize::vehicles::variant(&d) {
                         crate::normalize::apply(&mut variant);

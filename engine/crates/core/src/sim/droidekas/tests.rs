@@ -6,7 +6,7 @@ use glam::Vec3;
 
 use crate::droideka::{DroidekaClass, Order, IDLE, IDLE_TO_ROLL, ROLLING, ROLL_TO_IDLE};
 use crate::sim::tests::flat_ground;
-use crate::sim::{buttons, Event, PadState, Sim};
+use crate::sim::{buttons, DeathCause, Event, PadState, Sim};
 use crate::unit::{Controller, UnitHandle, UnitSpec};
 use crate::weapon::{ExplosionClass, HealthType};
 
@@ -196,6 +196,34 @@ fn a_dead_droideka_bursts_with_no_corpse_and_respawns_whole() {
     assert_eq!(d.state, IDLE);
     assert_eq!(d.shield.points, 3000.0);
     assert!(!d.shield.on);
+}
+
+/// A death with no shooter (water, a kill region, a fall) bursts it too: it has
+/// no corpse, so it used to blink out. A recycled bot still goes quietly.
+#[test]
+fn an_environment_death_bursts_the_droideka() {
+    for (cause, want) in [
+        (DeathCause::Water, 1),
+        (DeathCause::DeathRegion, 1),
+        (DeathCause::Stalled, 0),
+    ] {
+        let mut s = sim();
+        let h = s.spawn(&deka(UnitSpec::player(0, Vec3::ZERO))).unwrap();
+        s.kill_environment(h, cause);
+        let bursts = s
+            .events
+            .iter()
+            .filter(|e| matches!(e, Event::DroidBurst { unit, .. } if *unit == h))
+            .count();
+        assert_eq!(bursts, want, "{cause:?}");
+        assert!(!s.units[h.index as usize].alive);
+        s.step(&[]);
+        let again = s
+            .events
+            .iter()
+            .any(|e| matches!(e, Event::DroidBurst { .. }));
+        assert!(!again, "{cause:?}: one burst a death");
+    }
 }
 
 #[test]

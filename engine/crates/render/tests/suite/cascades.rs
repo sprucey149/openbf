@@ -248,3 +248,57 @@ fn a_flat_lit_plane_has_no_acne() {
         }
     }
 }
+
+/// A frame the window gave no image for draws no far map, so the next frame
+/// draws them all: it is the frame after a drawn one.
+#[test]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn a_skipped_frame_leaves_no_undrawn_far_map() {
+    let sun = Vec3::new(1.0, -1.0, 0.3);
+    for (count, at, ahead) in [(2, 60.0, 60.0), (3, 60.0, 60.0), (3, 150.0, 100.0)] {
+        let look = cascades(count, 3, 1);
+        // Both parities of the every-other-frame redraw.
+        for drawn in [0, 1] {
+            let shot = |skip: bool| {
+                let mut s = Scene::new(sun);
+                for _ in 0..drawn {
+                    s.shot_toward(&look, None, ahead, 0.0);
+                }
+                s.r.skip_frames = skip;
+                s.shot_toward(&look, Some(at), ahead, 40.0);
+                s.r.skip_frames = false;
+                s.shot_toward(&look, Some(at), ahead, 40.0)
+            };
+            let (want, got) = (shot(false), shot(true));
+            let off = ground_moved(&got, &want);
+            assert_eq!(off, 0, "{count} cascades, {at} m, {drawn} drawn before");
+        }
+    }
+}
+
+/// Frames skipped for a long time (a hidden window) do not pile up uploads.
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
+fn skipped_frames_do_not_queue_uploads() {
+    let mut s = Scene::new(Vec3::new(1.0, -1.0, 0.3));
+    let draws =
+        vec![DrawCmd::flat(s.ground, GROUND, Mat4::IDENTITY).with_light(LightPath::Unlit); 4_000];
+    s.r.cull = false;
+    let mut frames = |n: usize, skip: bool| {
+        s.r.skip_frames = skip;
+        for _ in 0..n {
+            s.r.render(&Camera::default(), &draws, [0.0; 4])
+                .expect("frame");
+        }
+        // The process's address space, MB: mapped staging buffers count here.
+        let statm = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: usize = statm.split(' ').next().unwrap().parse().unwrap();
+        pages * 4 / 1024
+    };
+    frames(5, false);
+    let before = frames(20, true);
+    let after = frames(300, true);
+    println!("{before} MB, then {after} MB after 300 more skipped frames");
+    assert!(after < before + 40, "{before} MB -> {after} MB");
+}

@@ -32,7 +32,7 @@
 //! Hor+: the stack and the panel keep their place relative to the centre,
 //! a left help line to the left edge, a right one to the right edge.
 
-use crate::hud_draw::{color, Ctx, Frame, Panel, Quad, Screen};
+use crate::hud_draw::{color, Ctx, Frame, Panel, PromptPress, Quad, Screen};
 use crate::hud_tree::{HAlign, FRAME_H, FRAME_W};
 use crate::input_icons::Prompt;
 use glam::{Mat4, Vec3};
@@ -337,6 +337,35 @@ impl Ctx<'_> {
         s.origin[0] += at[0];
         s.origin[1] += at[1] + bottom - size[1];
         self.help_icon_on(&s, right, icon, text);
+        let press = match prompt {
+            Prompt::Accept | Prompt::SpawnAccept => PromptPress::Accept,
+            Prompt::Back | Prompt::SpawnBack => PromptPress::Back,
+            Prompt::Done => PromptPress::Misc,
+            Prompt::DPad | Prompt::DPadLr => return,
+        };
+        let w = ICON[0] + ICON_GAP + self.text_width(&HELP, text);
+        let x0 = if right { SAFE_X[1] - w } else { SAFE_X[0] };
+        self.note_prompt(&s, press, [x0, HELP_Y, x0 + w, HELP_Y], HELP_PAD);
+    }
+
+    /// Record a drawn prompt's box `rect` (in `s`), padded by `pad`, for the
+    /// pointer ([`crate::hud_draw::prompt_at`]).
+    pub(crate) fn note_prompt(
+        &mut self,
+        s: &Screen,
+        press: PromptPress,
+        [x0, y0, x1, y1]: [f32; 4],
+        pad: [f32; 2],
+    ) {
+        let x = |v: f32| s.origin[0] + v * s.scale[0];
+        let y = |v: f32| s.origin[1] + v * s.scale[1];
+        let rect = [
+            x(x0 - pad[0]),
+            y(y0 - pad[1]),
+            x(x1 + pad[0]),
+            y(y1 + pad[1]),
+        ];
+        self.out.prompts.push((press, rect));
     }
 
     /// A help line on the shell screen `s` itself (a Players screen region's box, issue #194):

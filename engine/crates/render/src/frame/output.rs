@@ -191,6 +191,7 @@ impl Renderer {
         let Target::Window { surface, .. } = &self.target else {
             return Err(RenderError::Surface("a window target is required".into()));
         };
+        let start = std::time::Instant::now();
         match surface.get_current_texture() {
             Ok(frame) => Ok(Some(frame)),
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
@@ -202,7 +203,16 @@ impl Renderer {
                 }
                 Ok(None)
             }
-            Err(wgpu::SurfaceError::Timeout) => Ok(None),
+            Err(wgpu::SurfaceError::Timeout) => {
+                let ms = start.elapsed().as_secs_f64() * 1000.0;
+                if let Some(missed) = self.acquire_timeouts.note(std::time::Instant::now()) {
+                    eprintln!(
+                        "render: no window image after {ms:.0} ms, frame skipped \
+                         ({missed} since the last such line)"
+                    );
+                }
+                Ok(None)
+            }
             Err(e) => Err(RenderError::Surface(e.to_string())),
         }
     }
@@ -221,6 +231,30 @@ impl Renderer {
                 self.reconfigure_window(w, h);
             }
         }
+    }
+}
+
+/// The frames skipped because the window gave no image in time, said at most
+/// once per [`TIMEOUT_LINE_EVERY`].
+#[derive(Debug, Default)]
+pub(crate) struct AcquireTimeouts {
+    said: Option<std::time::Instant>,
+    unsaid: u32,
+}
+
+/// [ours] The least time between two of the lines, so a window that never
+/// gives an image does not fill the log.
+const TIMEOUT_LINE_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
+
+impl AcquireTimeouts {
+    /// One more skipped frame: how many to report, when a line is due.
+    fn note(&mut self, now: std::time::Instant) -> Option<u32> {
+        self.unsaid += 1;
+        if self.said.is_some_and(|t| now - t < TIMEOUT_LINE_EVERY) {
+            return None;
+        }
+        self.said = Some(now);
+        Some(std::mem::take(&mut self.unsaid))
     }
 }
 
@@ -314,6 +348,17 @@ impl Drop for Frame<'_> {
 mod tests {
     use super::*;
     use glam::Vec3;
+
+    #[test]
+    fn a_window_without_images_is_said_once_a_while() {
+        let mut t = AcquireTimeouts::default();
+        let start = std::time::Instant::now();
+        let at = |s| start + std::time::Duration::from_secs(s);
+        assert_eq!(t.note(at(0)), Some(1));
+        assert_eq!(t.note(at(1)), None);
+        assert_eq!(t.note(at(9)), None);
+        assert_eq!(t.note(at(10)), Some(3));
+    }
 
     fn capture_target(r: &Renderer, target: &FrameTarget) -> Vec<u8> {
         let Target::Headless { view, .. } = &r.target else {

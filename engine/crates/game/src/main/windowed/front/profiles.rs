@@ -1,6 +1,6 @@
 //! Startup profile selection and the active save binding.
 
-use super::{App, FrontShell};
+use super::{App, FrontShell, Screen};
 use game::profile::{valid_name_char, Store, NAME_LIMIT};
 use ui::{
     menu::MenuInput,
@@ -99,6 +99,10 @@ pub(super) fn step_name_keyboard(
             pick.type_name(&typed.text, name_limit);
             menus.cues.play(MenuSound::Key);
         }
+        if typed.backspaces != 0 || !typed.text.is_empty() {
+            // After typing, Enter accepts the name.
+            pick.set_focus(Target::Accept);
+        }
         if frame.edges & game::kbm::MENU_EAST != 0 {
             pick.toggle_symbols();
             menus.cues.play(MenuSound::Key);
@@ -130,7 +134,12 @@ pub(super) fn step_name_keyboard(
         }
     }
     let mut action = if frame.start && (!list || editing) {
-        Some(Target::Accept)
+        // The keyboard's Enter is Start and Select at once: it presses the
+        // focused button. The pad's Start always accepts.
+        Some(match frame.menu.confirm {
+            true => pick.enter_target(),
+            false => Target::Accept,
+        })
     } else if frame.menu.confirm {
         Some(pick.focus)
     } else if list && matches!(pick.page, Page::List) && frame.edges & game::kbm::MENU_SQUARE != 0 {
@@ -180,7 +189,89 @@ pub(super) fn step_name_keyboard(
     }
 }
 
+impl FrontShell {
+    /// A name keyboard takes the typed letters, so they are no menu keys.
+    pub(in super::super) fn name_typing(&self) -> bool {
+        (self.menus.page == ShellPage::Players
+            && self.picker.is_none()
+            && self.party.keyboard_typing())
+            || self
+                .picker
+                .as_ref()
+                .or(self.save_name.as_ref())
+                .is_some_and(|p| matches!(p.page, Page::Name { .. }))
+    }
+
+    /// One key for the open name keyboard; whether it was used.
+    fn name_key(&mut self, key: &winit::keyboard::Key, text: Option<&str>, pressed: bool) -> bool {
+        if *key == winit::keyboard::Key::Named(winit::keyboard::NamedKey::Backspace) {
+            // Letters of this frame go on after its backspaces: take back one
+            // of those first.
+            if pressed && self.name_input.text.pop().is_none() {
+                self.name_input.backspaces = self.name_input.backspaces.saturating_add(1);
+            }
+            // The release still lets go of a Backspace held since before.
+            return pressed;
+        }
+        let before = self.name_input.text.len();
+        if pressed {
+            let typed = text.unwrap_or("").chars().filter(|&c| valid_name_char(c));
+            self.name_input.text.extend(typed);
+        }
+        self.name_input.text.len() != before
+    }
+}
+
 impl App {
+    /// The main menu's Options can rename the current profile: one saved in
+    /// the catalog, with no LAN session. Galactic Conquest opens the same
+    /// pages over its own page, where the name stays.
+    pub(super) fn can_rename_profile(&self, front: &FrontShell) -> bool {
+        front.menus.page == ShellPage::Options
+            && self.netplay.is_none()
+            && self.profile.id().is_some()
+    }
+
+    /// Open the name keyboard on the profile's name.
+    pub(super) fn open_profile_rename(&mut self, front: &mut FrontShell) {
+        if !self.can_rename_profile(front) {
+            return;
+        }
+        // An imported name can be longer than the keyboard allows.
+        let name: String = self
+            .profile
+            .name
+            .chars()
+            .filter(|&c| valid_name_char(c))
+            .take(NAME_LIMIT)
+            .collect();
+        let mut pick = Picker::new(Vec::new(), None);
+        pick.name_title = Some("Rename Profile".into());
+        pick.resume_name(name.clone());
+        front.name_input = NameInput::default();
+        front.save_name = Some(pick);
+        front.renaming_profile = Some(name);
+    }
+
+    /// The rename keyboard's Accept. A refused name keeps the keyboard up
+    /// with the reason; the name it opened with changes nothing.
+    pub(super) fn accept_profile_rename(&mut self, front: &mut FrontShell, name: &str) {
+        let same = front.renaming_profile.as_deref().map(str::trim) == Some(name.trim());
+        if !same || name.trim().is_empty() {
+            if let Err(error) = self.profile.rename(name) {
+                eprintln!("profile rename: {error:#}");
+                if let Some(pick) = front.save_name.as_mut() {
+                    pick.message = Some(error.to_string());
+                }
+                front.cue(MenuSound::Error);
+                return;
+            }
+        }
+        front.save_name = None;
+        front.renaming_profile = None;
+        front.cue(MenuSound::Accept);
+    }
+
     pub(super) fn step_profiles(&mut self, front: &mut FrontShell, frame: FrameInput) -> bool {
         let Some(store) = self.profile_store.as_ref() else {
             return false;
@@ -407,27 +498,20 @@ impl App {
             .set_campaign_unlocked(self.profile.campaign.unlocked);
     }
 
+    /// A name keyboard is open and on screen.
+    pub(super) fn name_keyboard_up(&self) -> bool {
+        matches!(self.screen, Screen::Shell)
+            && self.front.as_ref().is_some_and(FrontShell::name_typing)
+    }
+
     pub(in super::super) fn profile_keyboard(&mut self, event: &winit::event::WindowEvent) -> bool {
-        use winit::{
-            event::WindowEvent,
-            keyboard::{Key, NamedKey},
-        };
+        if !self.name_keyboard_up() {
+            return false;
+        }
         let Some(front) = self.front.as_mut() else {
             return false;
         };
-        let seat_typing = front.menus.page == ShellPage::Players
-            && front.picker.is_none()
-            && front.party.keyboard_typing();
-        if !seat_typing
-            && !front
-                .picker
-                .as_ref()
-                .or(front.save_name.as_ref())
-                .is_some_and(|p| matches!(p.page, Page::Name { .. }))
-        {
-            return false;
-        }
-        let WindowEvent::KeyboardInput {
+        let winit::event::WindowEvent::KeyboardInput {
             event,
             is_synthetic: false,
             ..
@@ -435,34 +519,21 @@ impl App {
         else {
             return false;
         };
-        if event.logical_key == Key::Named(NamedKey::Backspace) {
-            if event.state.is_pressed() {
-                front.name_input.backspaces = front.name_input.backspaces.saturating_add(1);
-            }
-            return true;
-        }
-        if event.state.is_pressed() {
-            let text: String = event
-                .text
-                .as_deref()
-                .unwrap_or("")
-                .chars()
-                .filter(|&c| valid_name_char(c))
-                .collect();
-            if !text.is_empty() {
-                front.name_input.text.push_str(&text);
-                return true;
-            }
-        }
-        false
+        front.name_key(
+            &event.logical_key,
+            event.text.as_deref(),
+            event.state.is_pressed(),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::{PausePage, Screen};
     use super::*;
     use core::skill::Difficulty;
     use std::path::PathBuf;
+    use winit::keyboard::{Key, KeyCode, NamedKey};
 
     #[test]
     fn profile_picker_routes_start_create_switch_and_delete() {
@@ -707,6 +778,368 @@ mod tests {
         assert_eq!(saved.settings.window_mode, WindowMode::Windowed);
         assert_eq!(saved.settings.last_fullscreen, WindowMode::Borderless);
         assert!(!dir.join("profile.ron").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// An app with the profiles "Ann" (selected) and "Bob", on Game Options'
+    /// name row over the main menu's Options page.
+    fn on_the_name_row(tag: &str) -> (App, Store, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("openbf-rename-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        let store = Store::new(dir.clone());
+        store.create("Bob", Difficulty::Normal).unwrap();
+        let mut app = App::new(
+            PathBuf::new(),
+            PathBuf::new(),
+            super::super::super::tests::setup(None),
+            None,
+            None,
+            None,
+            Default::default(),
+        );
+        app.profile_store = Some(store.clone());
+        app.profile = store.create("Ann", Difficulty::Normal).unwrap();
+        app.profile.career.kills = 7;
+        app.profile.save().unwrap();
+        let mut front = FrontShell::new(&dir);
+        front.menus.open_page(ShellPage::Options);
+        let game = PausePage::Settings(ui::menu::SettingsPage::Game);
+        let model = ui::menu::MenuModel {
+            page: Some(game),
+            in_shell: Some(String::new()),
+            ..Default::default()
+        };
+        let row = ui::menu::rows(&model)
+            .iter()
+            .position(|r| *r == ui::menu::Row::PlayerName)
+            .unwrap();
+        front.settings = Some((game, row));
+        front.settings_root = game;
+        app.front = Some(front);
+        app.screen = Screen::Shell;
+        (app, store, dir)
+    }
+
+    /// One shell frame with `key` pressed and released.
+    fn frame(app: &mut App, key: Option<KeyCode>) {
+        app.keys_tapped = key.map_or(0, game::kbm::menu_key);
+        app.redraw_shell(0.016);
+    }
+
+    fn typed(app: &App) -> Option<(String, Option<String>)> {
+        let pick = app.front.as_ref()?.save_name.as_ref()?;
+        match &pick.page {
+            Page::Name { text, .. } => Some((text.clone(), pick.message.clone())),
+            _ => None,
+        }
+    }
+
+    fn type_keys(app: &mut App, text: &str) {
+        for c in text.chars() {
+            let c = c.to_string();
+            let key = Key::Character(c.as_str().into());
+            assert!(app.front.as_mut().unwrap().name_key(&key, Some(&c), true));
+        }
+    }
+
+    fn backspace(app: &mut App) {
+        let front = app.front.as_mut().unwrap();
+        assert!(front.name_key(&Key::Named(NamedKey::Backspace), Some("\u{8}"), true));
+    }
+
+    /// The whole route through the shell's frames: the row, typing (WASD, Q
+    /// and E are letters there), Backspace, Enter.
+    #[test]
+    fn the_options_row_renames_the_profile() {
+        let (mut app, store, dir) = on_the_name_row("row");
+        let id = app.profile.id().unwrap();
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), Some(("Ann".into(), None)));
+        // A held letter moves nothing while the keyboard is up.
+        let focus = |app: &App| {
+            app.front
+                .as_ref()
+                .unwrap()
+                .save_name
+                .as_ref()
+                .unwrap()
+                .focus
+        };
+        for code in [
+            KeyCode::KeyW,
+            KeyCode::KeyA,
+            KeyCode::KeyS,
+            KeyCode::KeyD,
+            KeyCode::KeyQ,
+            KeyCode::KeyE,
+        ] {
+            app.keys_held = game::kbm::menu_key(code);
+            frame(&mut app, Some(code));
+            assert_eq!(focus(&app), Target::Accept, "{code:?}");
+        }
+        app.keys_held = 0;
+        for _ in 0..3 {
+            backspace(&mut app);
+        }
+        frame(&mut app, None);
+        assert_eq!(typed(&app).unwrap().0, "");
+        type_keys(&mut app, "wasdqe X");
+        backspace(&mut app);
+        frame(&mut app, None);
+        assert_eq!(typed(&app).unwrap().0, "wasdqe ");
+        type_keys(&mut app, "X");
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), None);
+        assert_eq!(app.profile.name, "wasdqe X");
+        let saved = store.select(id).unwrap();
+        assert_eq!((saved.name.as_str(), saved.career.kills), ("wasdqe X", 7));
+        assert_eq!(saved.gc_folder(), "Ann");
+        assert_eq!(app.profile.gc_folder(), "Ann");
+        // Back on the same row.
+        let front = app.front.as_ref().unwrap();
+        let game = PausePage::Settings(ui::menu::SettingsPage::Game);
+        assert!(matches!(front.settings, Some((page, row)) if page == game && row > 0));
+        assert!(front.renaming_profile.is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_taken_or_empty_name_keeps_the_rename_keyboard() {
+        let (mut app, store, dir) = on_the_name_row("taken");
+        frame(&mut app, Some(KeyCode::Enter));
+        for _ in 0..3 {
+            backspace(&mut app);
+        }
+        frame(&mut app, Some(KeyCode::Enter));
+        let (text, message) = typed(&app).unwrap();
+        assert_eq!(text, "");
+        assert_eq!(message.as_deref(), Some("Enter at least one character"));
+        type_keys(&mut app, "bob");
+        frame(&mut app, Some(KeyCode::Enter));
+        let (text, message) = typed(&app).unwrap();
+        assert_eq!(text, "bob");
+        assert_eq!(message.as_deref(), Some("That profile name already exists"));
+        assert_eq!(app.profile.name, "Ann");
+        type_keys(&mut app, "by");
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(app.profile.name, "bobby");
+        assert_eq!(store.list().unwrap().names.len(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_cancelled_or_unchanged_rename_changes_nothing() {
+        let (mut app, _, dir) = on_the_name_row("cancel");
+        let before = std::fs::read(dir.join("profiles.ron")).unwrap();
+        frame(&mut app, Some(KeyCode::Enter));
+        type_keys(&mut app, "ie");
+        frame(&mut app, None);
+        frame(&mut app, Some(KeyCode::Escape));
+        assert_eq!(typed(&app), None);
+        assert!(app.front.as_ref().unwrap().renaming_profile.is_none());
+        assert!(app.front.as_ref().unwrap().settings.is_some());
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), Some(("Ann".into(), None)));
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), None);
+        assert_eq!(app.profile.name, "Ann");
+        assert_eq!(std::fs::read(dir.join("profiles.ron")).unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Enter presses the button the arrows reached. Typing goes back to Accept.
+    #[test]
+    fn enter_presses_the_focused_button() {
+        let (mut app, _, dir) = on_the_name_row("focus");
+        frame(&mut app, Some(KeyCode::Enter));
+        type_keys(&mut app, "ie");
+        frame(&mut app, Some(KeyCode::ArrowLeft));
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app).unwrap().0, "Anni", "Backspace");
+        frame(&mut app, Some(KeyCode::ArrowUp));
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app).unwrap().0.len(), 5, "a letter");
+        frame(&mut app, Some(KeyCode::ArrowDown));
+        frame(&mut app, Some(KeyCode::ArrowLeft));
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), None, "Cancel");
+        assert_eq!(app.profile.name, "Ann");
+
+        frame(&mut app, Some(KeyCode::Enter));
+        frame(&mut app, Some(KeyCode::ArrowLeft));
+        type_keys(&mut app, "ie");
+        frame(&mut app, None);
+        // Letters clicked with the mouse: Enter still accepts.
+        let front = app.front.as_mut().unwrap();
+        front
+            .save_name
+            .as_mut()
+            .unwrap()
+            .point_focus(Target::Key(3));
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), None);
+        assert_eq!(app.profile.name, "Annie");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Galactic Conquest's Options and an unsaved profile keep the row locked.
+    #[test]
+    fn the_name_row_is_locked_off_the_main_menu() {
+        let (mut app, _, dir) = on_the_name_row("locked");
+        let front = app.front.as_mut().unwrap();
+        front.menus.open_page(ShellPage::GalacticConquest);
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), None);
+        let front = app.front.as_mut().unwrap();
+        front.menus.open_page(ShellPage::Options);
+        app.profile = Default::default();
+        frame(&mut app, Some(KeyCode::Enter));
+        assert_eq!(typed(&app), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The pad: East turns to the symbols, a focused key types, West deletes,
+    /// Start accepts.
+    #[test]
+    fn a_pad_renames_the_profile() {
+        let (mut app, _, dir) = on_the_name_row("pad");
+        let mut front = app.front.take().unwrap();
+        app.open_profile_rename(&mut front);
+        let step = |app: &mut App, front: &mut FrontShell, confirm, start, edges| {
+            let menu = MenuInput {
+                confirm,
+                ..Default::default()
+            };
+            app.step_save_name(
+                front,
+                FrameInput {
+                    menu,
+                    start,
+                    edges,
+                    ..Default::default()
+                },
+            );
+        };
+        step(&mut app, &mut front, false, false, game::kbm::MENU_SQUARE);
+        step(&mut app, &mut front, false, false, game::kbm::MENU_EAST);
+        front.save_name.as_mut().unwrap().set_focus(Target::Key(7));
+        step(&mut app, &mut front, true, false, 0);
+        step(&mut app, &mut front, false, true, 0);
+        assert!(front.save_name.is_none());
+        assert_eq!(app.profile.name, "An7");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The mouse: a click on the row, on the keys and on Accept. Draws each
+    /// step to RENAME_SHOTS_OUT when it is set.
+    #[test]
+    #[ignore = "GPU, RENAME_ASSETS bake with the HUD fonts"]
+    fn a_mouse_renames_the_profile() {
+        // The GPU runs' static TLS setting takes from a test thread's stack.
+        std::thread::Builder::new()
+            .stack_size(8 << 20)
+            .spawn(mouse_rename)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    fn mouse_rename() {
+        let assets = PathBuf::from(std::env::var_os("RENAME_ASSETS").expect("RENAME_ASSETS"));
+        let out = std::env::var_os("RENAME_SHOTS_OUT").map(PathBuf::from);
+        let (mut app, _, dir) = on_the_name_row("mouse");
+        let size = [1280.0, 720.0];
+        let renderer = render::Renderer::new_headless(1280, 720).unwrap();
+        app.assets_dir = assets.clone();
+        let front = app.front.as_mut().unwrap();
+        front.view = Some(game::hud_feed::HudView::for_renderer(&assets, &renderer).unwrap());
+        let (game, row) = front.settings.unwrap();
+        front.settings = Some((game, 0));
+        app.renderer = Some(renderer);
+        let model = |app: &App, cursor| ui::menu::MenuModel {
+            page: Some(game),
+            in_shell: Some(String::new()),
+            player_name: app.profile.name.clone(),
+            player_name_editable: true,
+            difficulty: 2,
+            cursor,
+            ..Default::default()
+        };
+        let find = |hit: &dyn Fn([f32; 2]) -> bool| {
+            (0..90)
+                .flat_map(|y| (0..160).map(move |x| [x as f32 * 8.0 + 4.0, y as f32 * 8.0 + 4.0]))
+                .find(|&p| hit(p))
+                .expect("a point on the target")
+        };
+        let click = |app: &mut App, point| {
+            app.shell_pointer.moved_to(point);
+            app.shell_pointer.click();
+            frame(app, None);
+        };
+        let shot = |app: &mut App, name: &str| {
+            let Some(out) = &out else { return };
+            let shown = model(app, row);
+            let front = app.front.as_mut().unwrap();
+            front.menus.on_page = 5.0;
+            let view = front.view.as_mut().unwrap();
+            match &front.save_name {
+                Some(pick) => view.update_shell_profiles(&front.menus, false, pick, [1280, 720]),
+                None => view.update_shell_options(
+                    &front.menus,
+                    false,
+                    &shown,
+                    &front.settings_animation,
+                    [1280, 720],
+                ),
+            }
+            let r = app.renderer.as_mut().unwrap();
+            r.render_frame(
+                &render::Camera::default(),
+                &[],
+                &[],
+                [0.0, 0.0, 0.0, 1.0],
+                Some(&mut |dev, q, enc, target, size| view.paint(dev, q, enc, target, size)),
+            )
+            .unwrap();
+            let (rgba, w, h) = r.capture_rgba().unwrap();
+            let png = render::encode_png(&rgba, w, h).unwrap();
+            std::fs::write(out.join(format!("{name}.png")), png).unwrap();
+        };
+        for _ in 0..120 {
+            frame(&mut app, None);
+        }
+        shot(&mut app, "1_row");
+        let point = find(&|p| {
+            let anim = &app.front.as_ref().unwrap().settings_animation;
+            ui::pause_draw::target(&model(&app, 0), anim, p, size)
+                == Some(ui::pause_draw::Target::Row(row))
+        });
+        click(&mut app, point);
+        assert_eq!(typed(&app), Some(("Ann".into(), None)));
+        let key = |app: &App, target| {
+            let pick = app.front.as_ref().unwrap().save_name.clone().unwrap();
+            find(&|p| pick.target(p, size) == Some(target))
+        };
+        let point = key(&app, Target::Key(26));
+        click(&mut app, point);
+        assert_eq!(typed(&app).unwrap().0, "Anna");
+        shot(&mut app, "2_keyboard");
+        let point = key(&app, Target::Accept);
+        click(&mut app, point);
+        assert_eq!(app.profile.name, "Anna");
+        assert_eq!(typed(&app), None);
+        // A taken name, for its message.
+        app.front.as_mut().unwrap().settings = Some((game, row));
+        frame(&mut app, Some(KeyCode::Enter));
+        for _ in 0..4 {
+            backspace(&mut app);
+        }
+        frame(&mut app, None);
+        type_keys(&mut app, "Bob");
+        frame(&mut app, Some(KeyCode::Enter));
+        assert!(typed(&app).unwrap().1.is_some());
+        shot(&mut app, "3_taken");
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

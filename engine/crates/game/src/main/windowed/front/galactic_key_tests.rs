@@ -248,15 +248,22 @@ fn a_new_fleet_can_move_with_the_keyboard() {
             .galactic
             .body_actions()
             .iter()
-            .position(|a| *a == BodyAction::MoveFleet)
+            .position(|a| matches!(a, BodyAction::MoveFleet | BodyAction::Attack))
         {
+            let attack = r.menus.galactic.body_actions()[k] == BodyAction::Attack;
             for _ in 0..k {
                 r.key(KeyCode::ArrowRight);
             }
-            assert!(matches!(
-                r.key(KeyCode::Enter),
-                Some(GcUiCommand::MoveFleet { .. })
-            ));
+            // Against an enemy the fleet moves by attacking, so only that is
+            // offered.
+            let cmd = r.key(KeyCode::Enter);
+            assert!(
+                match attack {
+                    true => matches!(cmd, Some(GcUiCommand::AttackSite { .. })),
+                    false => matches!(cmd, Some(GcUiCommand::MoveFleet { .. })),
+                },
+                "{cmd:?}"
+            );
             assert_ne!(r.screen(), GcScreen::GcPause);
             return;
         }

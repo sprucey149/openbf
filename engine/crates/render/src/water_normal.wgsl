@@ -14,15 +14,6 @@
 @group(3) @binding(4) var t_water_reflect: texture_2d<f32>;
 @group(3) @binding(5) var s_water_rt: sampler;
 
-// The HDR world's copies hold linear light (`render::hdr`): encode them to the
-// display values the sRGB copies give through their plain views.
-fn water_rt_display(c: vec3<f32>) -> vec3<f32> {
-    if HDR {
-        return linear_to_srgb(max(c, vec3<f32>(0.0)));
-    }
-    return c;
-}
-
 fn water_normal_color(in: VsOut) -> vec4<f32> {
     far_cull(in);
     let uv = in.uv * material.scroll.zw + material.scroll.xy * globals.time;
@@ -36,7 +27,7 @@ fn water_normal_color(in: VsOut) -> vec4<f32> {
     let dims = max(vec2<f32>(textureDimensions(t_water_scene)), vec2<f32>(1.0));
     let screen_uv = clamp(in.clip_pos.xy / dims, vec2<f32>(0.0), vec2<f32>(1.0));
 
-    let scene_g = water_rt_display(textureSample(t_water_scene, s_water_rt, screen_uv).rgb);
+    let scene_g = textureSample(t_water_scene, s_water_rt, screen_uv).rgb;
     let refracted_g = scene_g * in.color.rgb;
 
     let w_xz = vec2<f32>(globals.view_proj[0].w, globals.view_proj[2].w);
@@ -49,7 +40,7 @@ fn water_normal_color(in: VsOut) -> vec4<f32> {
         vec2<f32>(0.001),
         vec2<f32>(0.999),
     );
-    let refl_g = water_rt_display(textureSample(t_water_reflect, s_water_rt, reflect_uv).rgb);
+    let refl_g = textureSample(t_water_reflect, s_water_rt, reflect_uv).rgb;
     let l = normalize(-globals.sun_dir);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 8.0) * linear_to_srgb(globals.sun_color) * 0.35;

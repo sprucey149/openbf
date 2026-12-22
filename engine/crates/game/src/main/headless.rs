@@ -873,7 +873,7 @@ fn bench_camera(v: &ViewerArgs, scene: &game::assets::Scene, walk: &WalkSim) -> 
 pub(super) fn apply_forced_tier(
     r: &mut Renderer,
     gpu: &mut SceneGpu,
-    fx: Option<&mut game::fx::Fx>,
+    drawn: Option<(&mut game::fx::Fx, &mut game::soldier_vis::SoldierVisuals)>,
     keep_scale: bool,
 ) {
     let Some(tier) = game::graphics_tier::forced() else {
@@ -881,8 +881,9 @@ pub(super) fn apply_forced_tier(
     };
     let look = game::graphics_tier::table().look(tier, game::graphics_tier::Overrides::of(tier), 0);
     gpu.apply_look(r, &look);
-    if let Some(fx) = fx {
+    if let Some((fx, vis)) = drawn {
         fx.tier_lod_bias = look.particle_lod_bias;
+        vis.set_far_bodies(look.far_bodies);
     }
     if !keep_scale {
         r.set_world_scale(look.world_cap);
@@ -932,7 +933,8 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
             .parent()
             .map(std::path::Path::to_path_buf)
             .unwrap_or_default();
-        let vis = game::soldier_vis::SoldierVisuals::for_walk(&mut r, &assets_dir, &scene, &walk);
+        let mut vis =
+            game::soldier_vis::SoldierVisuals::for_walk(&mut r, &assets_dir, &scene, &walk);
         let mut vehicle_vis =
             game::viewer::VehicleVisuals::load(&mut r, &scene, &assets_dir, &walk.vehicle_geometry);
         if let Some(specs) =
@@ -954,7 +956,7 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
             game::fx::Fx::for_walk(&assets_dir, &scene.dir, &scene.manifest.source_game, &walk);
         fx.set_water(&scene.manifest);
         fx.set_scene_effects(&scene);
-        apply_forced_tier(&mut r, &mut gpu, Some(&mut fx), false);
+        apply_forced_tier(&mut r, &mut gpu, Some((&mut fx, &mut vis)), false);
         let lit_chunks = vehicle_vis.load_chunks(&mut r, &scene, &assets_dir, &fx.chunk_models());
         fx.set_lit_chunks(lit_chunks);
         let bolts = game::bolt_vis::BoltVis::new(&assets_dir, &scene.manifest.source_game);
@@ -1125,7 +1127,7 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
                 println!("state {} {:016x}", tick + 1, walk.sim.hash());
             }
             gpu.step_stations(&walk.sim);
-            frame.fx.ingest_posed(&walk, Some(&frame.vis));
+            frame.fx.ingest_posed(&walk, Some(&mut frame.vis));
             let effect_sounds = frame.fx.take_sounds();
             if let Some(sl) = sound_log.as_mut() {
                 sl.tick(tick, &walk, &effect_sounds);
@@ -1135,9 +1137,8 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
                 round.maybe_announce_bonuses(&mut walk);
             }
             frame.vis.update(&walk, core::TICK_DT);
-            let mut fire_points = frame
-                .vis
-                .tick_fire_points(&walk, |i| frame.fx.needs_repair_origin(i));
+            let wanted = frame.fx.repair_origin_units(walk.sim.units.len());
+            let mut fire_points = frame.vis.tick_fire_points(&walk, |i| wanted[i]);
             frame.deka_vis.fire_points(&walk.sim, &mut fire_points);
             frame.fx.set_repair_origins(&fire_points);
             frame.bolts.set_fire_points(fire_points);
@@ -1148,9 +1149,10 @@ pub(super) fn run_headless(v: &ViewerArgs) -> Result<()> {
                 .any(|u| u.alive && u.soldier.stance.jetting())
                 || !frame.fx.jets().is_empty()
             {
-                frame.vis.jet_frames_where(&walk, |i, u| {
-                    u.soldier.stance.jetting() || frame.fx.has_jet_for(i)
-                })
+                let riding = frame.fx.jet_units(walk.sim.units.len());
+                frame
+                    .vis
+                    .jet_frames_where(&walk, |i, u| u.soldier.stance.jetting() || riding[i])
             } else {
                 Vec::new()
             };

@@ -91,9 +91,52 @@ struct Globals {
 override CULLS: bool = true;
 
 // The High tiers' HDR world (#198, `render::hdr`): true only in the pipelines
-// of an Rgba16Float key. Light above display white is then kept for the tone
-// map; false leaves every clamp below as it was.
+// of an Rgba16Float key. Its target stores display values with room above
+// white: light above it is kept for the tone map, and every entry point that
+// hands linear light to an sRGB target encodes it itself (`stored`). False
+// leaves every clamp and output below as it was.
 override HDR: bool = false;
+
+// How an HDR pipeline that blends in linear light at Medium combines
+// (`render::hdr::blend_mode`): 0 paints, 1 is source over, 2 adds rgb times
+// alpha, 3 is source over premultiplied.
+override HDR_BLEND: i32 = 0;
+
+// A linear colour as the target stores it: the HDR world has no hardware
+// encoding, nor its linear blend. A blended draw (blend One, 1 - alpha) gives
+// a line fitted to what the linear blend makes of a dark scene (LOW) and of a
+// light one (HIGH): one slope for the three channels, TINT its lean to HIGH.
+// Against the linear blend, over covers and scenes of 0 to 1: a grey cover is
+// at most 15 of 255 off, 4 on average; a coloured one 8 on average, and over
+// a bright scene up to 60 in one channel.
+// OURS, PROVISIONAL, replace: dual-source blending, one slope a channel.
+fn stored(c: vec4<f32>) -> vec4<f32> {
+    if !HDR {
+        return c;
+    }
+    let rgb = max(c.rgb, vec3<f32>(0.0));
+    if HDR_BLEND == 0 {
+        return vec4<f32>(linear_to_srgb(rgb), c.a);
+    }
+    let a = clamp(c.a, 0.0, 1.0);
+    let add = select(rgb * a, rgb, HDR_BLEND == 3);
+    let keep = select(1.0 - a, 1.0, HDR_BLEND == 2);
+    let low = linear_to_srgb(add + keep * BLEND_LOW_LINEAR);
+    let high = linear_to_srgb(add + keep * BLEND_HIGH_LINEAR);
+    let slope = dot(high - low, vec3<f32>(1.0 / 3.0)) / (BLEND_HIGH - BLEND_LOW);
+    let base = mix(low - slope * BLEND_LOW, high - slope * BLEND_HIGH, BLEND_TINT);
+    return vec4<f32>(max(base, vec3<f32>(0.0)), 1.0 - slope);
+}
+// The sky's hulls and its water reflection stack up from black, so their line
+// starts darker (its back layers blend exactly, `Renderer::draw_sky_back`).
+override HDR_SKY: bool = false;
+override BLEND_LOW: f32 = select(0.1, 0.05, HDR_SKY);
+// srgb_to_linear of the same.
+override BLEND_LOW_LINEAR: f32 = select(0.0100228, 0.0039359, HDR_SKY);
+const BLEND_HIGH: f32 = 0.8;
+// srgb_to_linear of the same.
+const BLEND_HIGH_LINEAR: f32 = 0.6038273;
+const BLEND_TINT: f32 = 0.25;
 
 // The High tiers' ambient occlusion (#198, `render::ssao`): true only in the
 // map pass pipelines of a look with it. A Lit or Character pixel then loses
@@ -488,7 +531,7 @@ fn detail_factor(uv: vec2<f32>) -> f32 {
 fn fs_main(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
-    return shade(in);
+    return stored(shade(in));
 }
 
 // The far-scene cull: a draw carrying a cull distance is not drawn past it,
@@ -591,7 +634,7 @@ fn fs_mask(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
     mask_test(in);
-    return shade(in);
+    return stored(shade(in));
 }
 
 // The `LOWR` far-LOD sheet's alpha test (`render::DrawLayer::FarSheet`, queue
@@ -615,7 +658,7 @@ fn fs_far_sheet(in: VsOut) -> @location(0) vec4<f32> {
     if base.a < SHEET_CUTOFF {
         discard;
     }
-    return vec4<f32>(apply_fog(base.rgb, in.fog_depth), 1.0);
+    return stored(vec4<f32>(apply_fog(base.rgb, in.fog_depth), 1.0));
 }
 
 fn shade(in: VsOut) -> vec4<f32> {

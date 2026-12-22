@@ -315,6 +315,69 @@ fn bf1_hunt_classes_from_bf2s_side_keep_bf2s_kit_and_assets() {
     }
 }
 
+/// Pieces each fielded class throws when it bursts, on `key`'s map.
+fn burst_pieces(root: &Path, key: &str) -> Vec<(String, usize)> {
+    let assets = root.join("assets_baked");
+    let m = mission(root, key);
+    let mut walk = hunt_walk(root, key);
+    let start = std::time::Instant::now();
+    let mut fx = game::fx::Fx::for_walk(&assets, &assets.join(&m.map), &m.source_game, &walk);
+    println!("{key}: effects loaded in {:?}", start.elapsed());
+    let unit = walk.player;
+    let mut out = Vec::new();
+    for team in 0..2u8 {
+        for class in 0..walk.teams[usize::from(team)].classes.len() {
+            fx.clear();
+            walk.sim.events = vec![core::sim::Event::DroidBurst {
+                unit,
+                team,
+                class: class as u8,
+                pos: Vec3::ZERO,
+                scale: 1.0,
+            }];
+            fx.ingest(&walk);
+            let name = walk.teams[usize::from(team)].classes[class].name.clone();
+            out.push((name, fx.chunk_count()));
+        }
+    }
+    println!("{key}: {out:?}");
+    out
+}
+
+/// A MagnaGuard on BF1's Kashyyyk comes from BF2, and so do its pieces.
+#[test]
+fn a_borrowed_magnaguard_bursts_into_its_bf2_pieces() {
+    let Some(root) = root() else { return };
+    let of = |key: &str, class: &str| {
+        let all = burst_pieces(&root, key);
+        all.iter().find(|(n, _)| n == class).map(|(_, n)| *n)
+    };
+    let bf2 = of("bf2_kas2", "cis_inf_officer_hunt").expect("BF2's MagnaGuard");
+    assert!(bf2 > 0);
+    for key in ["bf1_kas1", "bf1_kas2"] {
+        assert_eq!(of(key, "cis_inf_officer_hunt"), Some(bf2), "{key}");
+    }
+}
+
+/// The borrowed class brings only the effects it and its weapons name. BF2's
+/// flyer spark is tried before BF1's, so with it loaded BF1 would lose its own.
+#[test]
+fn a_borrowed_magnaguard_brings_no_other_bf2_effect() {
+    let Some(root) = root() else { return };
+    let assets = root.join("assets_baked");
+    for key in ["bf1_kas1", "bf1_kas2"] {
+        let m = mission(&root, key);
+        let walk = hunt_walk(&root, key);
+        let mut fx = game::fx::Fx::for_walk(&assets, &assets.join(&m.map), &m.source_game, &walk);
+        let mut has = |name| fx.spawn(name, game::fx::emitter::Frame::at(Vec3::ZERO));
+        assert!(has("com_sfx_chargeup") && has("com_sfx_ord_exp"), "{key}");
+        assert!(has("vehiclespark"), "{key}");
+        for other in ["com_sfx_vehiclespark_sc", "com_sfx_powerup_green"] {
+            assert!(!has(other), "{key}: {other}");
+        }
+    }
+}
+
 /// A BF2 Hunt post reaches as far as its class's `SwitchClassRadius`; a BF2
 /// class without one keeps the original's no reach. Every BF1 post takes
 /// the `[ours]` 5 m (`HUNT_SWITCH_CLASS_RADIUS`).

@@ -33,6 +33,8 @@ pub(in crate::sim) struct TickScratch {
     pub(in crate::sim) jobs: Vec<usize>,
     /// Each unit's pad for this tick, by index.
     pub(in crate::sim) unit_pads: Vec<PadState>,
+    /// The separation pass's footprints.
+    pub(in crate::sim) prints: super::footprints::Footprints,
 }
 
 impl Sim {

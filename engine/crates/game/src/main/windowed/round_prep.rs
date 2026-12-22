@@ -8,8 +8,9 @@
 //!   change while the loading screen shows.
 //! - [`RoundJob::build`] runs on the loading worker after the scene parse:
 //!   the battle setup, the walk (`make_walk`, or every LAN peer's
-//!   `round_setup::build_round`), the sound library (loaded beside the walk
-//!   build, then decoded for the battle's levels), and the CPU-only battle
+//!   `round_setup::build_round`), the sound library (loaded and its takes
+//!   decoded beside the walk build, then completed for the battle's teams),
+//!   and the CPU-only battle
 //!   resources (foley, engine sounds, ambience, the feed, the effects
 //!   library and the weather), the last two groups side by side.
 //! - It is the same code the event thread ran before, on the same inputs,
@@ -223,6 +224,7 @@ impl RoundJob {
     /// The whole CPU side (module rules).
     pub fn build(self, scene: &game::assets::Scene) -> Result<PreparedRound> {
         let started = Instant::now();
+        let _parsed = game::classdb::parsed::keep();
         let dir = scene.dir.clone();
         let load_sounds = || {
             let t = Instant::now();
@@ -241,8 +243,14 @@ impl RoundJob {
             )
             .map(|p| p.mission.sound)
             .unwrap_or_default();
-            let lib = game::sounds::SoundLib::load_with_fallback(&dir, &banks);
-            (lib, ms(t))
+            let mut lib = game::sounds::SoundLib::load_with_fallback(&dir, &banks);
+            let load_ms = ms(t);
+            // The bank's own takes need nothing of the walk, so they load
+            // beside its build; `Extras::build` adds what the teams bring.
+            if let Some(l) = lib.as_mut() {
+                l.preload();
+            }
+            (lib, load_ms)
         };
         let (built, (sounds, sounds_load_ms)) = std::thread::scope(|s| {
             let loader = std::thread::Builder::new()
@@ -407,5 +415,88 @@ mod tests {
         let (_, serial) = job(map, None).walk(&prepared.scene).unwrap();
         assert_eq!(round.walk.sim.hash(), serial.sim.hash());
         assert_eq!(round.walk.sim.static_digest(), serial.sim.static_digest());
+    }
+
+    /// A Galactic Conquest battle for `map` in `era`.
+    fn gc(map: &str, era: &str, sides: [&str; 2]) -> RoundJob {
+        let kind = if map.starts_with("spa") {
+            galactic::BattleKind::Space
+        } else {
+            galactic::BattleKind::Ground
+        };
+        let units = std::collections::BTreeSet::from(["soldier".to_owned(), "sniper".to_owned()]);
+        let mut j = job(&format!("bf2_{map}"), None);
+        j.row_armies = sides.map(str::to_owned);
+        j.era = Some(era.into());
+        if kind == galactic::BattleKind::Space {
+            j.mode = "ass".into();
+        }
+        j.gc_battle = Some(galactic::GcBattle {
+            kind,
+            body: map.into(),
+            site: None,
+            map: manifest::galactic::MapRef {
+                game: "bf2".into(),
+                code: map.into(),
+            },
+            sky_world: "tat".into(),
+            era_id: era.into(),
+            era_sides: sides.map(str::to_owned),
+            attacker: 0,
+            per_side_units: [units.clone(), units],
+            per_side_card: [None, None],
+            per_side_bonus: [None, None],
+            difficulty: galactic::GcDifficulty::Hard,
+            seed: 7,
+        });
+        j
+    }
+
+    /// The takes the worker holds (decoded partly before the teams are
+    /// known) and its walk are those of a serial load, in Galactic Conquest
+    /// battles too. END1 has no Clone Wars voice: the teams bring another
+    /// map's.
+    #[test]
+    fn a_galactic_battles_worker_holds_the_serial_takes() {
+        let root = Path::new("../../assets_baked");
+        for (map, era, sides) in [
+            ("nab2", "gcw", ["all", "imp"]),
+            ("end1", "cw", ["rep", "cis"]),
+            ("spa1", "gcw", ["all", "imp"]),
+        ] {
+            let dir = root.join(format!("bf2_{map}"));
+            if !dir.is_dir() || !Path::new("../../missions").is_dir() {
+                eprintln!("skipped: {map} is not baked here");
+                continue;
+            }
+            let j = gc(map, era, sides);
+            same_as_serial(&j, &dir);
+        }
+    }
+
+    fn same_as_serial(j: &RoundJob, dir: &Path) {
+        let (scene, _) = game::assets::load_battle_scene(dir, &j.mode).unwrap();
+        let (_, walk) = j.walk(&scene).unwrap();
+        let worker = std::thread::scope(|s| {
+            let job = j.clone();
+            std::thread::Builder::new()
+                .stack_size(super::super::loading::WORKER_STACK)
+                .spawn_scoped(s, || job.build(&scene).unwrap())
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(worker.walk.sim.hash(), walk.sim.hash());
+        assert_eq!(worker.walk.sim.static_digest(), walk.sim.static_digest());
+        let pair = [j.row_armies[0].as_str(), j.row_armies[1].as_str()];
+        let banks =
+            game::mission::pick_for_era(&j.missions_dir, &j.name, &j.mode, pair, j.mission_era())
+                .map(|p| p.mission.sound)
+                .unwrap_or_default();
+        let mut serial = game::sounds::SoundLib::load_with_fallback(&scene.dir, &banks).unwrap();
+        serial.for_walk(&scene.dir, &walk);
+        serial.preload();
+        println!("{}: takes and bytes {:?}", j.name, serial.held());
+        assert_eq!(worker.extras.sounds.unwrap().held(), serial.held());
     }
 }

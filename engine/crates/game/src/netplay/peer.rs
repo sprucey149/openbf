@@ -1247,7 +1247,8 @@ impl Peer {
                 round_id,
                 profile,
             } => {
-                if round_id != self.round_id {
+                // Round 0: they joined after the round ended, so have none.
+                if round_id != self.round_id && round_id != 0 {
                     return;
                 }
                 if let Some(guest) = self.guests.get_mut(&slot) {

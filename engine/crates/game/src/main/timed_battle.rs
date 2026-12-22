@@ -221,6 +221,9 @@ pub(super) fn run(v: &ViewerArgs, seconds: u32) -> Result<()> {
     for line in objectives.report(&walk.sim, &format!("{map} s{}", v.seed)) {
         println!("{line}");
     }
+    if let Some(log) = &voice_log {
+        log.report();
+    }
     if let Some(path) = &v.events {
         std::fs::write(path, &events_csv).with_context(|| path.display().to_string())?;
     }

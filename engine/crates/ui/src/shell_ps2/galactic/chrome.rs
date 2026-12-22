@@ -12,9 +12,10 @@
 //! a PS2 galaxy capture at 640 x 480 ([M] below).
 
 use super::draw::pixel_screen;
+use super::summary::PROMPT_PAD;
 use super::view::{gc_credits, side_with_commander};
 use super::GcUiState;
-use crate::hud_draw::{color, Ctx, Screen};
+use crate::hud_draw::{color, Ctx, PromptPress, Screen};
 use crate::hud_tree::HAlign;
 use crate::input_icons::{pad_sheet, IconSet, PadButton};
 use crate::spawn_draw::{screen_at, Anchor, ICON, SAFE_X};
@@ -325,11 +326,13 @@ impl Ctx<'_> {
         for (i, prompt) in chrome.left_prompts.iter().enumerate() {
             if let Some(p) = prompt {
                 self.gc_corner_prompt(&left, p, SAFE_X[0], PROMPT_Y[i], false);
+                self.note_corner_prompt(&left, p, i, false);
             }
         }
         for (i, prompt) in chrome.right_prompts.iter().enumerate() {
             if let Some(p) = prompt {
                 self.gc_corner_prompt(&right, p, SAFE_X[1], PROMPT_Y[i], true);
+                self.note_corner_prompt(&right, p, i, true);
             }
         }
     }
@@ -369,7 +372,7 @@ impl Ctx<'_> {
     }
 
     /// `[ours]` A keyboard key drawn as a cap with its name, in the slot the
-    /// pad's L1 / R1 icon takes; the icon set has no PgUp / PgDn art.
+    /// pad's L1 / R1 icon takes; the icon set has no Q / E art.
     /// replace: key-cap sheets for those keys.
     fn gc_key_cap(&mut self, s: &Screen, key: &str, on_right: bool) {
         let h = 22.0;
@@ -386,6 +389,23 @@ impl Ctx<'_> {
         let ty = yc - LIST.size * 0.5;
         let at = ((r[0] + r[2]) * 0.5, ty);
         self.text(s, &LIST, key, at, HAlign::Center, ([235.0; 3], 1.0));
+    }
+
+    /// Record corner prompt `i`'s box for the pointer ([`GcChrome`]'s order:
+    /// Back then Help on the left, Accept then Misc on the right).
+    fn note_corner_prompt(&mut self, s: &Screen, prompt: &GcPrompt, i: usize, right: bool) {
+        let press = match (right, i) {
+            (false, 0) => PromptPress::Back,
+            (false, _) => PromptPress::Help,
+            (true, 0) => PromptPress::Accept,
+            (true, _) => PromptPress::Misc,
+        };
+        let icon = prompt.sheet.map_or(0.0, |_| ICON[0] + 4.0);
+        let w = icon + self.text_width(&HELP, &prompt.label);
+        let x0 = if right { SAFE_X[1] - w } else { SAFE_X[0] };
+        let half = ICON[1].max(HELP.size) * 0.5;
+        let rect = [x0, PROMPT_Y[i] - half, x0 + w, PROMPT_Y[i] + half];
+        self.note_prompt(s, press, rect, PROMPT_PAD);
     }
 
     /// A corner prompt centred on line `y`: the button icon at the safe

@@ -533,3 +533,57 @@ fn the_lobby_keeps_the_shell_music_going_for_twelve_minutes() {
         "{longest} s without music"
     );
 }
+
+/// A guest who joins once a round has ended, and one who joins again then,
+/// is ready at once: the host's ready check does not wait for them.
+#[test]
+fn a_guest_who_joins_at_the_results_does_not_hold_the_lobby() {
+    let port = free_port();
+    let mut host = app();
+    host.host_from_shell(4, port, 0, true).expect("hosting");
+    host.enter_lobby();
+    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    for round in 1..=2 {
+        {
+            let n = host.netplay.as_mut().unwrap();
+            let setup = n.host_setup("bf2", &host.session, &host.profile);
+            n.host_start(&setup).expect("a round");
+            assert_eq!(n.peer.round_id(), round);
+            n.link.host(net::HostCommand::StartRound);
+            n.round_decided();
+            n.lobby.ready.insert(0);
+        }
+        // The round's end goes out with its next tick.
+        for _ in 0..250 {
+            host.net_idle();
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let mut guest = app();
+        let mut args = guest.lan_args(false);
+        args.addr = Some(addr.to_string());
+        let n = NetplaySession::join(args, guest.lan_profile(), addr).expect("joining");
+        guest.netplay = Some(n);
+        guest.enter_lobby();
+        // The guest is in before the host's first look at the ready check.
+        let start = Instant::now();
+        while host.netplay.as_ref().unwrap().peer.guests().is_empty() {
+            assert!(start.elapsed().as_secs_f32() < 5.0, "never joined");
+            guest.redraw_lobby(1.0 / 60.0).expect("lobby frame");
+            host.net_idle();
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+        let id = guest.netplay.as_ref().unwrap().peer.round_id();
+        assert_eq!(id, 0, "joined after the round");
+        run(&mut host, &mut guest, |h, _| {
+            h.netplay.as_ref().unwrap().lobby.phase == LobbyPhase::Choosing
+        });
+        guest.netplay.take().unwrap().shutdown();
+        let start = Instant::now();
+        while !host.netplay.as_ref().unwrap().peer.guests().is_empty() {
+            assert!(start.elapsed().as_secs_f32() < 5.0, "never left");
+            host.net_idle();
+            std::thread::sleep(std::time::Duration::from_millis(4));
+        }
+    }
+    host.netplay.take().unwrap().shutdown();
+}

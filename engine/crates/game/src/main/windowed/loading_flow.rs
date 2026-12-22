@@ -470,6 +470,7 @@ impl App {
         // the CPU-only resources) overlap playback on the worker; the GPU
         // upload and the single-player installs stay here (LAN §10.5).
         let job = self.round_job(key, &mode, row.as_ref());
+        let parsed = game::classdb::parsed::keep();
         let worker = match loading::prepare_round(dir, mode.clone(), Some(job)) {
             Ok(worker) => worker,
             Err(e) => {
@@ -521,6 +522,7 @@ impl App {
             shown: false,
             cues,
             held: None,
+            _parsed: parsed,
         });
         self.screen = Screen::Loading;
         self.sync_grab();

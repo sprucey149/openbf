@@ -205,6 +205,7 @@ impl winit::application::ApplicationHandler for App {
             println!("loading: prefetch key={preload} decoded={n}");
         }
         let _preload = game::assets::prefetch::record(&preload);
+        let _parsed = game::classdb::parsed::keep();
         match super::super::battle::load_and_upload_with_layers(
             &mut renderer,
             &map,
@@ -423,7 +424,9 @@ impl winit::application::ApplicationHandler for App {
                     // confirm or a back; the shell repeats a held arrow at
                     // the PS2's rate itself (`ui::shell_feel::HoldRepeat`).
                     let shell = matches!(self.screen, Screen::Shell | Screen::Lobby);
-                    if !repeat || (bit < 16 && !shell) {
+                    let steps =
+                        bit < 16 || bit & (game::kbm::MENU_NAV_UP | game::kbm::MENU_NAV_DOWN) != 0;
+                    if !repeat || (steps && !shell) {
                         self.keys_tapped |= bit;
                     }
                 } else {
@@ -448,6 +451,7 @@ impl winit::application::ApplicationHandler for App {
                 let elapsed = self.last.elapsed().as_secs_f32();
                 let dt = elapsed.fmin(0.1);
                 self.last = std::time::Instant::now();
+                let last_shell_ms = self.last_shell_ms.take();
                 if matches!(self.screen, Screen::Loading) {
                     self.frame_seconds = 0.0;
                 } else if self.frame_seconds == 0.0 {
@@ -480,7 +484,7 @@ impl winit::application::ApplicationHandler for App {
                     idle.set(awake);
                 }
                 if matches!(self.screen, Screen::Shell) {
-                    self.redraw_shell_timed(dt);
+                    self.redraw_shell_timed(dt, elapsed, last_shell_ms);
                     self.finish_redraw(event_loop);
                     return;
                 }
@@ -737,15 +741,20 @@ impl winit::application::ApplicationHandler for App {
                 };
                 let mut binding_menu = self.controls.is_some();
                 if binding_menu {
+                    let pointer = self.shell_pointer.take_frame();
+                    // A click on a button prompt presses the button it names.
+                    let prompt = pointer
+                        .filter(|(_, click)| *click && native_pause)
+                        .and_then(|(point, _)| self.hud_view.as_ref()?.pause_prompt_at(point));
+                    let pressed = |p| prompt == Some(p);
                     let input = ui::menu::MenuInput {
                         up: edges & 1 != 0,
                         down: edges & 2 != 0,
-                        confirm: edges & 16 != 0,
-                        back: edges & 32 != 0,
+                        confirm: edges & 16 != 0 || pressed(ui::hud_draw::PromptPress::Accept),
+                        back: edges & 32 != 0 || pressed(ui::hud_draw::PromptPress::Back),
                         ..Default::default()
                     };
                     let mut sound = self.step_controls(input);
-                    let pointer = self.shell_pointer.take_frame();
                     let wheel = self.shell_pointer.take_wheel();
                     // The list's view eases every frame it is open: the
                     // paused branch below is skipped while it is.

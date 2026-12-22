@@ -392,9 +392,9 @@ impl SunShadow {
     }
 
     pub fn prepare(&self, r: &Renderer, light_clip: Mat4, view_proj: Mat4, eye: Vec3, time: f32) {
-        // The HDR world blends in linear light, as an sRGB target does.
-        let linear = r.world.key.color == crate::tonemap::HDR_FORMAT;
-        let opacity = if self.display_format.is_srgb() || linear {
+        // The HDR world holds display values and darkens as they do.
+        let hdr = r.world.key.color == crate::tonemap::HDR_FORMAT;
+        let opacity = if self.display_format.is_srgb() && !hdr {
             1.0 - SHADOW_TRANSMITTANCE.powf(2.2)
         } else {
             1.0 - SHADOW_TRANSMITTANCE
@@ -494,7 +494,7 @@ impl SunShadow {
         let stencil = !r.shadows.is_empty();
         let samples = frame.sample_count();
         let kit = self.cascades.kit();
-        // The HDR world has no display view and blends in linear light.
+        // The HDR world's plain view holds display values already.
         let hdr = frame.format() == crate::tonemap::HDR_FORMAT;
         let receivers = match (kit, hdr) {
             (Some(k), false) => k.receivers(&r.device, self, samples),

@@ -1130,6 +1130,39 @@ fn the_cross_counts_the_units_that_took_the_order() {
     }
 }
 
+/// Two players of one machine or two: each feed shows its own viewer's
+/// order and count, whatever slot he has, and never the other's.
+#[test]
+fn each_player_sees_only_their_own_order() {
+    for (slot, near) in [(0usize, 0.0), (1, 200.0)] {
+        let (mut sim, me, feed) = squad_scene(0);
+        let other = sim
+            .spawn(&UnitSpec::player_in_slot(1, 1, Vec3::new(200.0, 0.0, 0.0)))
+            .expect("second player");
+        // One bot beside the player who gives the order.
+        sim.spawn(&UnitSpec {
+            controller: Controller::Ai,
+            ..UnitSpec::trooper(1, Vec3::new(near + 5.0, 0.0, 0.0))
+        })
+        .expect("bot");
+        let viewers = [me, other];
+        let mut feeds = [feed, EventFeed::new(texts(), ["all", "imp"], &[])];
+        for t in 0..core::TICK_HZ {
+            let mut pads = [pad(0), pad(0)];
+            if t == 1 {
+                pads[slot] = pad(buttons::SQUAD_FOLLOW);
+            }
+            sim.step(&pads);
+            for (f, v) in feeds.iter_mut().zip(viewers) {
+                f.tick(&sim, v);
+            }
+        }
+        let own = feeds[slot].squad(sim.tick).expect("their own cross");
+        assert_eq!((own.arm, own.count), (hud_squad::RIGHT, Some(1)));
+        assert!(feeds[1 - slot].squad(sim.tick).is_none(), "slot {slot}");
+    }
+}
+
 /// The spawn screens' texts (card SSELB): a Lua key path, a hash the
 /// ELF names, a weapon class by its `weapons.<side>.weap.<rest>` key,
 /// each falling back to the disc's English where the table lacks it.

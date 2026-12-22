@@ -36,6 +36,8 @@ mod sky;
 mod tests;
 #[path = "galaxy/units.rs"]
 mod units;
+#[path = "galaxy/visible.rs"]
+pub(super) mod visible;
 
 pub(super) use lanes::{project_lanes_with_positions, ProjectedLane};
 pub(super) use showcase::GalaxyShowcase;
@@ -233,6 +235,8 @@ pub(super) struct GalaxyView {
     /// The lanes as beams (galaxy/lanes.rs).
     lane_beams: lanes::LaneBeams,
     assets_dir: std::path::PathBuf,
+    /// Its sky and lighting while it is out of sight (galaxy/visible.rs).
+    hidden: Option<render::SceneState>,
 }
 
 /// How many sites the planet screen lists for `body` (its list shows, and
@@ -892,6 +896,7 @@ impl GalaxyView {
             spin_angle: 0.0,
             galaxy_angle: 0.0,
             clock: 0.0,
+            hidden: None,
             sheet_ok: Default::default(),
             lane_beams: lanes::LaneBeams::load(assets_dir, r),
             assets_dir: assets_dir.to_path_buf(),

@@ -398,6 +398,42 @@ struct Blocker {
 pub struct CameraBlockers {
     blockers: Vec<Blocker>,
     excluded: std::collections::BTreeSet<u32>,
+    recent: std::sync::Mutex<RecentSweeps>,
+}
+
+/// The last few sweeps and their answers. One drawn frame asks for the same
+/// settled camera many times over (the view, the see-through set, whether the
+/// player's body is hidden, the HUD), and a sweep is a pure function of its
+/// key, so an answer never goes stale.
+#[derive(Debug, Default)]
+struct RecentSweeps {
+    kept: Vec<(SweepKey, Option<f32>)>,
+    next: usize,
+}
+
+/// The exact bits a sweep of blocker `.0` depends on: the track (start,
+/// direction, length), then the world -> model matrix.
+type SweepKey = (usize, [u32; 7], [u32; 16]);
+
+impl RecentSweeps {
+    /// Room for four views' cameras, a few models each.
+    const KEPT: usize = 32;
+
+    fn find(&self, key: &SweepKey) -> Option<Option<f32>> {
+        self.kept
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, hit)| *hit)
+    }
+
+    fn keep(&mut self, key: SweepKey, hit: Option<f32>) {
+        if self.kept.len() < Self::KEPT {
+            self.kept.push((key, hit));
+        } else {
+            self.kept[self.next] = (key, hit);
+            self.next = (self.next + 1) % Self::KEPT;
+        }
+    }
 }
 
 impl CameraBlockers {
@@ -534,7 +570,7 @@ impl CameraBlockers {
         }
         let dir = delta / len;
         let mut t = len;
-        for b in &self.blockers {
+        for (i, b) in self.blockers.iter().enumerate() {
             if (b.prop && !props) || Some(b.instance) == skip || self.excluded.contains(&b.instance)
             {
                 continue;
@@ -546,19 +582,35 @@ impl CameraBlockers {
                     continue;
                 }
                 let inv = pose.map_or(b.inv, |m| m.inverse());
-                if let Some(hit) = b.sweep(inv, target, dir, t, CAMERA_RADIUS) {
+                if let Some(hit) = self.camera_sweep(i, inv, target, dir, t) {
                     t = t.fmin(hit);
                 }
             } else {
                 if !b.world.hits(target, dir, t, CAMERA_RADIUS) {
                     continue;
                 }
-                if let Some(hit) = b.sweep(b.inv, target, dir, t, CAMERA_RADIUS) {
+                if let Some(hit) = self.camera_sweep(i, b.inv, target, dir, t) {
                     t = t.fmin(hit);
                 }
             }
         }
         t / len
+    }
+
+    /// Blocker `i`'s [`Blocker::sweep`] at [`CAMERA_RADIUS`], remembered.
+    fn camera_sweep(&self, i: usize, inv: Mat4, from: Vec3, dir: Vec3, len: f32) -> Option<f32> {
+        let track = [from.x, from.y, from.z, dir.x, dir.y, dir.z, len].map(f32::to_bits);
+        let key = (i, track, inv.to_cols_array().map(f32::to_bits));
+        // Another thread at work here only costs the sweep again.
+        let known = self.recent.try_lock().ok().and_then(|r| r.find(&key));
+        if let Some(hit) = known {
+            return hit;
+        }
+        let hit = self.blockers[i].sweep(inv, from, dir, len, CAMERA_RADIUS);
+        if let Ok(mut recent) = self.recent.try_lock() {
+            recent.keep(key, hit);
+        }
+        hit
     }
 
     /// Mark animated world instances (e.g. scripted library doors) as moving

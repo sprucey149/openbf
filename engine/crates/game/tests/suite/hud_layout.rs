@@ -79,6 +79,62 @@ fn near(what: &str, got: f32, want: f32, tol: f32) {
     );
 }
 
+/// The bottom button prompts, as drawn, are where a click finds them: on the
+/// menus and on every Galactic Conquest screen.
+#[test]
+fn the_drawn_bottom_prompts_take_a_click() {
+    use ui::hud_draw::PromptPress;
+    use ui::shell_ps2::{galactic::GcScreen, Page, ShellMenus};
+    let size = [1280, 720];
+    let Some(mut v) = view(size) else { return };
+    // What a sweep of the window's lower part finds: each press's middle.
+    let found = |v: &HudView| {
+        let mut out: Vec<(PromptPress, [f32; 2], u32)> = Vec::new();
+        for y in (400..720).step_by(4) {
+            for x in (0..1280).step_by(4) {
+                let p = [x as f32, y as f32];
+                let Some(press) = v.prompt_at(p) else {
+                    continue;
+                };
+                match out.iter_mut().find(|o| o.0 == press) {
+                    Some(o) => {
+                        o.1 = [o.1[0] + p[0], o.1[1] + p[1]];
+                        o.2 += 1;
+                    }
+                    None => out.push((press, p, 1)),
+                }
+            }
+        }
+        out.into_iter()
+            .map(|(press, s, n)| (press, [s[0] / n as f32, s[1] / n as f32]))
+            .collect::<Vec<_>>()
+    };
+    let at = |f: &[(PromptPress, [f32; 2])], p| f.iter().find(|o| o.0 == p).map(|o| o.1);
+    let mut m = ShellMenus::new(&|_k, en| en.to_owned());
+    m.page = Page::Singleplayer;
+    v.update_shell(&m, false, size);
+    let f = found(&v);
+    println!("singleplayer {f:?}");
+    let (back, accept) = (at(&f, PromptPress::Back), at(&f, PromptPress::Accept));
+    assert!(back.is_some_and(|b| b[0] < 400.0 && b[1] > 600.0), "{f:?}");
+    assert!(
+        accept.is_some_and(|a| a[0] > 880.0 && a[1] > 600.0),
+        "{f:?}"
+    );
+    m.page = Page::GalacticConquest;
+    for screen in [
+        GcScreen::GalaxyOverview,
+        GcScreen::BodyView,
+        GcScreen::Purchase,
+    ] {
+        m.galactic.set_screen(screen);
+        v.update_shell_galactic(&m, false, &Default::default(), size);
+        let f = found(&v);
+        println!("{screen:?} {f:?}");
+        assert!(at(&f, PromptPress::Back).is_some(), "{screen:?} {f:?}");
+    }
+}
+
 #[test]
 fn the_4_3_layout_is_the_ps2_frames() {
     let Some(v) = view([640, 480]) else { return };

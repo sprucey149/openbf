@@ -254,6 +254,33 @@ fn gun(props: &[(&str, &str)]) -> WeaponClass {
     weapon_from_db(&d, "test_gun").unwrap()
 }
 
+/// A stage is its class as it stood at the `NextCharge`: names written before
+/// it are every later stage's, a name written after it is that stage's alone.
+#[test]
+fn charge_stages_inherit_the_sounds_written_before_them() {
+    let w = gun(&[
+        ("OrdnanceName", "test_ord"),
+        ("FireSound", "fire"),
+        ("FireEmptySound", "empty"),
+        ("ReloadSound", "reload"),
+        ("WeaponChangeSound", "equip"),
+        ("ChargeUpEffect", "glow"),
+        ("NextCharge", "0.15"),
+        ("ShotsPerSalvo", "3"),
+        ("NextCharge", "0.95"),
+        ("FireSound", "heavy"),
+    ]);
+    assert_eq!(w.stages.len(), 2);
+    for (k, fire) in [(0, "fire"), (1, "fire"), (2, "heavy")] {
+        let s = w.stage(k);
+        assert_eq!(s.fire_sound.as_deref(), Some(fire), "stage {k}");
+        assert_eq!(s.empty_sound.as_deref(), Some("empty"), "stage {k}");
+        assert_eq!(s.reload_sound.as_deref(), Some("reload"), "stage {k}");
+        assert_eq!(s.change_sound.as_deref(), Some("equip"), "stage {k}");
+        assert_eq!(s.charge_up_effect.as_deref(), Some("glow"), "stage {k}");
+    }
+}
+
 #[test]
 fn skeleton_scale_follows_authored_order_into_ai_and_player_specs() {
     use core::unit::Controller;

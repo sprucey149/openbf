@@ -325,6 +325,7 @@ impl App {
 
     /// The shell hands over to the lobby screen.
     pub fn enter_lobby(&mut self) {
+        self.close_overlays();
         if let Some(f) = self.front.as_mut() {
             f.mp = None;
             f.text_focus = false;
@@ -359,6 +360,7 @@ impl App {
                 n.lobby.say(l);
             }
         }
+        self.close_overlays();
         self.screen = Screen::Lobby;
         self.sync_grab();
     }
@@ -385,7 +387,10 @@ impl App {
             .get(&0)
             .cloned()
             .unwrap_or_else(|| "host".to_owned());
-        let dir = super::front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let dir = super::front::galactic::saves_dir(
+            &game::profile::data_dir(),
+            &self.profile.gc_folder(),
+        );
         if let Err(e) = std::fs::create_dir_all(&dir) {
             eprintln!("lan gc: create fork dir failed: {e}");
             return;
@@ -496,7 +501,7 @@ impl App {
                         gc_lan::lan_battle_winner(winning_team, gc_side_for_team, host_side);
                     let save_dir = super::front::galactic::saves_dir(
                         &game::profile::data_dir(),
-                        &self.profile.name,
+                        &self.profile.gc_folder(),
                     );
                     let front = self
                         .front
@@ -537,6 +542,7 @@ impl App {
         if let Some(n) = self.netplay.take() {
             n.shutdown();
         }
+        self.close_overlays();
         self.init_shell();
         let recent = self.recent_rows();
         let front = self

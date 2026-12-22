@@ -47,17 +47,9 @@ fn flare(v: Fragment) -> vec3<f32> {
 }
 @fragment
 fn fs_main(v: Fragment) -> @location(0) vec4<f32> {
-    if HDR {
-        // Added in linear light: the flare's display value as light over black.
-        let c = max(flare(v), vec3<f32>(0.0));
-        return vec4(select(pow((c + 0.055) / 1.055, vec3<f32>(2.4)), c / 12.92, c <= vec3<f32>(0.04045)), 0.0);
-    }
     return vec4(flare(v), 0.0);
 }
 @fragment
 fn fs_bloom(v: Fragment) -> @location(0) vec4<f32> {
     return vec4(flare(v) * 0.5, 0.0);
 }
-// The High tiers' HDR world (#198, `render::hdr`): the frame holds linear
-// light, so the flare's display colour is added as linear light.
-override HDR: bool = false;

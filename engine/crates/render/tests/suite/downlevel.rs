@@ -214,6 +214,22 @@ fn the_energy_dome_draws_on_every_adapter() {
     for ch in &px[..3] {
         assert!(ch.abs_diff(want) <= 2, "{px:?}, want {want}");
     }
+
+    // At High it takes the display form of its blend (`energy_dome.wgsl`).
+    r.set_look(&render::Look {
+        hdr: true,
+        ..r.current_look()
+    });
+    r.render(&Camera::default(), &[], [0.0, 0.0, 0.0, 1.0])
+        .expect("frame");
+    if crate::common::skipped(&r, r.hdr(), "HDR") {
+        return;
+    }
+    let px = crate::common::capture_pixel(&mut r, crate::common::N / 2, crate::common::N / 2);
+    println!("energy dome at High {px:?}, Medium {want}");
+    for ch in &px[..3] {
+        assert!(ch.abs_diff(want) <= 24, "High {px:?}, Medium {want}");
+    }
 }
 
 /// Terrain reads an sRGB texture's display bytes (its display view) at

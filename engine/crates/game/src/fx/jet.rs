@@ -75,10 +75,9 @@ impl Fx {
         self.jet_frames = frames;
     }
 
-    pub fn has_jet_for(&self, unit: usize) -> bool {
-        self.live
-            .iter()
-            .any(|e| e.jet.is_some_and(|h| h.index as usize == unit))
+    /// Which of `units` units a running jet effect rides, by unit index.
+    pub fn jet_units(&self, units: usize) -> Vec<bool> {
+        super::unit_marks(units, self.live.iter().filter_map(|e| e.jet))
     }
 
     /// The windowed game's effects step for one drawn frame, after its
@@ -104,7 +103,8 @@ impl Fx {
                 self.set_force_origins(&vis.force_points(walk));
             }
             if self.has_repair_or_charge() {
-                let muzzles = vis.fire_points_where(walk, |i, _| self.needs_repair_origin(i));
+                let wanted = self.repair_origin_units(walk.sim.units.len());
+                let muzzles = vis.fire_points_where(walk, |i, _| wanted[i]);
                 self.set_repair_origins(&muzzles);
             }
             let any_jet = self.live.iter().any(|e| e.jet.is_some())
@@ -114,9 +114,8 @@ impl Fx {
                     .iter()
                     .any(|u| u.alive && u.soldier.stance.jetting());
             let jets = if any_jet {
-                vis.jet_frames_where(walk, |i, u| {
-                    u.soldier.stance.jetting() || self.has_jet_for(i)
-                })
+                let riding = self.jet_units(walk.sim.units.len());
+                vis.jet_frames_where(walk, |i, u| u.soldier.stance.jetting() || riding[i])
             } else {
                 Vec::new()
             };

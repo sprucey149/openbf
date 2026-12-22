@@ -558,6 +558,13 @@ pub struct Profile {
     pub career: Career,
     #[serde(default)]
     pub campaign: CampaignProgress,
+    /// The profile's folder under `galactic/`, when it is not the one its
+    /// name gives: a rename keeps the old folder, and a new profile whose
+    /// name's folder is taken gets a free one. Read it by
+    /// [`Profile::gc_folder`]. The catalog keeps it in a file of its own
+    /// (`store.rs`).
+    #[serde(skip)]
+    gc_folder: Option<String>,
     #[serde(skip)]
     slot: Option<store::Slot>,
     /// Issue #194: a splitscreen seat's profile ([`Store::bind`],
@@ -566,6 +573,23 @@ pub struct Profile {
     /// belongs to the host.
     #[serde(skip)]
     seat: bool,
+}
+
+/// The Galactic Conquest save folder a profile name gives: every character a
+/// folder name might not hold becomes `_`.
+pub fn gc_folder_key(name: &str) -> String {
+    if name.is_empty() {
+        return "default".into();
+    }
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// A loaded mouse sensitivity, kept on the menu's row: an out-of-range or
@@ -661,6 +685,24 @@ impl Profile {
     /// Seats use it to refuse a profile another seat holds.
     pub fn id(&self) -> Option<u64> {
         self.slot.as_ref().map(|s| s.id())
+    }
+
+    /// The folder under `galactic/` holding this profile's Galactic Conquest
+    /// saves. A rename does not change it.
+    pub fn gc_folder(&self) -> String {
+        self.gc_folder
+            .clone()
+            .unwrap_or_else(|| gc_folder_key(&self.name))
+    }
+
+    /// Rename this profile in the catalog and here. Everything else it holds
+    /// stays. An error (a bad or taken name) changes nothing.
+    pub fn rename(&mut self, name: &str) -> Result<()> {
+        let slot = self.slot.as_ref().context("This profile is not saved")?;
+        let (name, gc_folder) = slot.rename(name)?;
+        self.name = name;
+        self.gc_folder = gc_folder;
+        Ok(())
     }
 
     /// Mark this profile as a splitscreen seat's: with no catalog slot it

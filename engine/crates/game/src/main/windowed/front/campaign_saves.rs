@@ -223,7 +223,8 @@ impl App {
         }
     }
 
-    /// One frame of the save name keyboard (the profile picker's name page).
+    /// One frame of the save name keyboard (the profile picker's name page),
+    /// which also renames the profile.
     pub(super) fn step_save_name(&mut self, front: &mut FrontShell, frame: FrameInput) {
         let Some(pick) = front.save_name.as_mut() else {
             return;
@@ -244,7 +245,7 @@ impl App {
             NameKeyAction::None | NameKeyAction::Symbols => {}
             NameKeyAction::Cancel => {
                 front.save_name = None;
-                if front.gc_naming.take().is_none() {
+                if front.renaming_profile.take().is_none() && front.gc_naming.take().is_none() {
                     front.menus.campaign_save_name_cancelled();
                 }
                 front.menus.cues.play(MenuSound::Exit);
@@ -254,16 +255,29 @@ impl App {
                     return;
                 };
                 let name = text.trim_end_matches(' ').to_owned();
+                if front.renaming_profile.is_some() {
+                    self.accept_profile_rename(front, &name);
+                    return;
+                }
                 if name.trim().is_empty() {
                     pick.message = Some(front.menus.campaign_saves.too_short().to_owned());
                     front.menus.cues.play(MenuSound::Error);
                     return;
                 }
+                let gc = front.gc_naming.is_some();
+                if let Err(why) = self.gc_save_named(front, &name) {
+                    if let Some(pick) = front.save_name.as_mut() {
+                        pick.message = Some(why);
+                    }
+                    front.menus.cues.play(MenuSound::Error);
+                    return;
+                }
                 front.save_name = None;
                 front.menus.cues.play(MenuSound::Accept);
-                if front.gc_naming.is_some() {
-                    self.gc_save_named(front, &name);
-                } else if let Some(cmd) = front.menus.campaign_save_named(name) {
+                if gc {
+                    return;
+                }
+                if let Some(cmd) = front.menus.campaign_save_named(name) {
                     self.campaign_save_command(front, cmd);
                 }
             }

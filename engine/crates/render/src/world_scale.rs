@@ -54,6 +54,9 @@ pub(crate) struct WorldScale {
     pipeline: wgpu::RenderPipeline,
     /// The same pass with FXAA ([`crate::Aa::Fxaa`]).
     fxaa: wgpu::RenderPipeline,
+    /// `fs_sky_back` at 1 and 4 samples, built with the HDR world.
+    sky: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
+    shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     targets: Vec<WorldTarget>,
@@ -114,6 +117,8 @@ impl WorldScale {
         Self {
             pipeline,
             fxaa,
+            sky: Default::default(),
+            shader,
             layout,
             sampler,
             targets: Vec::new(),
@@ -254,6 +259,43 @@ impl WorldScale {
         self.draw(
             encoder, target, frame, viewport, rect, clear, pipeline, inputs,
         );
+    }
+
+    /// The pass that puts the sky's back layers under an HDR world of
+    /// `samples` samples ([`WorldScale::sky_into`]).
+    pub fn sky_pipeline(&self, device: &wgpu::Device, samples: u32) -> &wgpu::RenderPipeline {
+        self.sky[usize::from(samples > 1)].get_or_init(|| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("sky back"),
+                bind_group_layouts: &[&self.layout],
+                push_constant_ranges: &[],
+            });
+            let key = crate::PassKey::single(device, crate::tonemap::HDR_FORMAT);
+            PipelineDesc {
+                label: "sky back",
+                layout: &layout,
+                vs: "vs_upscale",
+                buffers: &[],
+                fs: "fs_sky_back",
+                blend: None,
+                depth_write: false,
+                depth_compare: Some(wgpu::CompareFunction::Always),
+            }
+            .build_key(device, &self.shader, key.with_samples(samples))
+        })
+    }
+
+    /// Draw `sky` over the whole of the HDR world pass, as display values.
+    pub fn sky_into(
+        &self,
+        device: &wgpu::Device,
+        pass: &mut wgpu::RenderPass<'_>,
+        sky: &WorldTarget,
+        samples: u32,
+    ) {
+        pass.set_pipeline(self.sky_pipeline(device, samples));
+        pass.set_bind_group(0, &sky.bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Forget the targets: the window changed, and the sizes with it.

@@ -73,8 +73,9 @@ fn physical_bloom_spreads_and_falls_off() {
 #[ignore = "requires a GPU adapter (run with --ignored on the NVIDIA box)"]
 fn below_the_threshold_adds_no_bloom() {
     let mut r = headless();
-    let plain = image(&mut r, 0.9, None);
-    let bloom = image(&mut r, 0.9, Some(1.2));
+    // White itself: nothing Medium shows unclipped may bloom.
+    let plain = image(&mut r, 1.0, None);
+    let bloom = image(&mut r, 1.0, Some(1.2));
     let worst = plain
         .iter()
         .zip(&bloom)
@@ -82,7 +83,7 @@ fn below_the_threshold_adds_no_bloom() {
         .max()
         .unwrap_or(0);
     println!("below threshold: worst step {worst}");
-    assert!(worst <= 1, "a 0.9 square bloomed by {worst} steps");
+    assert_eq!(worst, 0, "a white square bloomed by {worst} steps");
 }
 
 #[test]

@@ -186,7 +186,7 @@ fn marks_draw_as_the_shell_buttons_of_each_device() {
                 (l2, r1, right),
                 (
                     TokenArt::Key("[-]"),
-                    TokenArt::Key("[PgDn]"),
+                    TokenArt::Key("[E]"),
                     TokenArt::Key("[Right]")
                 )
             );

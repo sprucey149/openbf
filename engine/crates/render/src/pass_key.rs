@@ -180,11 +180,13 @@ impl crate::Renderer {
 
     /// The non-sRGB view a key's display twins draw through: the frame's
     /// own for its key, else the key's colour format without sRGB where it
-    /// has it and views may change format; else none (the linear entry
-    /// points).
+    /// has it and views may change format; the HDR world's own format,
+    /// which holds display values; else none (the linear entry points).
     fn display_for(&self, key: PassKey) -> Option<wgpu::TextureFormat> {
         if key.color == self.world.key.color {
             self.world.display
+        } else if key.hdr {
+            Some(key.color)
         } else {
             (key.color.is_srgb() && self.view_formats_ok).then(|| key.color.remove_srgb_suffix())
         }

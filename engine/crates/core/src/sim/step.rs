@@ -22,6 +22,7 @@ use glam::Vec3;
 
 mod aim;
 mod fire;
+mod footprints;
 mod movement;
 mod think;
 #[cfg(test)]
@@ -378,8 +379,12 @@ impl Sim {
             .filter(|(_, u)| u.alive && u.mount.is_none())
             .map(|(i, u)| (i, u.soldier.pos, u.separation_radius(), u.unpushed()))
             .collect();
+        let mut prints = std::mem::take(&mut self.scratch.prints);
+        prints.refill(&near);
         for a in 0..near.len() {
-            for b in a + 1..near.len() {
+            let mut b = a;
+            while let Some(next) = prints.next_near(a, b) {
+                b = next;
                 let (i, pi, ri, bi) = near[a];
                 let (j, pj, rj, bj) = near[b];
                 let min_d = ri + rj;
@@ -436,9 +441,11 @@ impl Sim {
                     let to = Vec3::new(n.x, y, n.z);
                     self.units[k].soldier.pos = to;
                     near[slot].1 = to;
+                    prints.set(slot, to);
                 }
             }
         }
+        self.scratch.prints = prints;
     }
 
     fn separation_crosses_wall(

@@ -197,7 +197,7 @@ impl Ctx<'_> {
 
 /// `[ours]` How far around a corner prompt a pointer still hits it, in
 /// shell units. measure: playtest feel.
-const PROMPT_PAD: [f32; 2] = [4.0, 4.0];
+pub(super) const PROMPT_PAD: [f32; 2] = [4.0, 4.0];
 
 /// Whether `point` is on the lower corner prompt `label` (left: Back,
 /// right: Accept), drawn by `gc_corner_prompt` with an icon.

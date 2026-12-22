@@ -80,6 +80,9 @@ impl App {
             let look = game::graphics_tier::look_for(&self.profile.settings, self.tiers.down);
             gpu.apply_look(r, &look);
             self.fx.tier_lod_bias = look.particle_lod_bias;
+            if let Some(vis) = &mut self.soldier_vis {
+                vis.set_far_bodies(look.far_bodies);
+            }
             // The water moves on the renderer's clock (queue OC).
             if let Err(e) = gpu.animate_water_live(r, camera.position) {
                 eprintln!("water: {e:#}");

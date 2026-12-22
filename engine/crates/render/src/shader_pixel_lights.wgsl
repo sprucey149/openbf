@@ -279,7 +279,7 @@ fn px_lit(in: VsOut, lights: u32) -> VsOut {
 fn fs_main_px(raw: VsPxOut) -> @location(0) vec4<f32> {
     let in = affine_in(px_strip(raw));
     far_cull(in);
-    return shade(px_lit(in, raw.lights));
+    return stored(shade(px_lit(in, raw.lights)));
 }
 
 @fragment
@@ -287,14 +287,14 @@ fn fs_mask_px(raw: VsPxOut) -> @location(0) vec4<f32> {
     let in = affine_in(px_strip(raw));
     far_cull(in);
     mask_test(in);
-    return shade(px_lit(in, raw.lights));
+    return stored(shade(px_lit(in, raw.lights)));
 }
 
 @fragment
 fn fs_fade_px(raw: VsPxOut) -> @location(0) vec4<f32> {
     let in = affine_in(px_strip(raw));
     far_cull(in);
-    return vec4<f32>(shade(px_lit(in, raw.lights)).rgb, far_fade(in.fog_depth));
+    return stored(vec4<f32>(shade(px_lit(in, raw.lights)).rgb, far_fade(in.fog_depth)));
 }
 
 @fragment
@@ -302,7 +302,7 @@ fn fs_mask_fade_px(raw: VsPxOut) -> @location(0) vec4<f32> {
     let in = affine_in(px_strip(raw));
     far_cull(in);
     mask_test(in);
-    return vec4<f32>(shade(px_lit(in, raw.lights)).rgb, far_fade(in.fog_depth));
+    return stored(vec4<f32>(shade(px_lit(in, raw.lights)).rgb, far_fade(in.fog_depth)));
 }
 
 @fragment
@@ -310,5 +310,5 @@ fn fs_blend_fade_px(raw: VsPxOut) -> @location(0) vec4<f32> {
     let in = affine_in(px_strip(raw));
     far_cull(in);
     let c = shade(px_lit(in, raw.lights));
-    return vec4<f32>(c.rgb, c.a * far_fade(in.fog_depth));
+    return stored(vec4<f32>(c.rgb, c.a * far_fade(in.fog_depth)));
 }

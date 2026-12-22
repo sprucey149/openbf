@@ -197,6 +197,7 @@ impl App {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
+                self.last_shell_ms = None;
                 if !focused {
                     self.kbm.release_keys();
                     self.release_mouse();
@@ -211,6 +212,7 @@ impl App {
                 self.kbm.forget_grab();
                 self.sync_grab();
             }
+            WindowEvent::Occluded(_) => self.last_shell_ms = None,
             WindowEvent::CloseRequested => self.release_mouse(),
             _ => {}
         }

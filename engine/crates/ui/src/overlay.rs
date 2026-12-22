@@ -12,6 +12,9 @@ pub struct EguiOverlay {
     /// None for the windowless (headless capture / golden) path.
     state: Option<egui_winit::State>,
     renderer: egui_wgpu::Renderer,
+    /// Texture changes no painted frame has carried yet. A frame the window
+    /// skips leaves its own here for the next one.
+    pending: egui::TexturesDelta,
     window_cursor: Option<winit::window::Cursor>,
     cursor_visible: bool,
     cursor_dirty: bool,
@@ -139,7 +142,8 @@ fn paint_software_cursor(
 /// One frame's tessellated UI, ready to paint.
 pub struct FramePaint {
     prims: Vec<egui::ClippedPrimitive>,
-    textures: egui::TexturesDelta,
+    /// The texture uploads waiting when this frame was built, and their bytes.
+    uploads: (usize, u64),
     pixels_per_point: f32,
 }
 
@@ -147,14 +151,29 @@ impl FramePaint {
     /// The texture uploads this frame carries and their bytes (a font
     /// atlas that grew, a new image) - the frame recorder's (card HITCH).
     pub fn texture_uploads(&self) -> (usize, u64) {
-        let bytes = self
-            .textures
-            .set
-            .iter()
-            .map(|(_, d)| (d.image.width() * d.image.height() * 4) as u64)
-            .sum();
-        (self.textures.set.len(), bytes)
+        self.uploads
     }
+}
+
+/// The uploads in `textures` and their bytes.
+fn uploads(textures: &egui::TexturesDelta) -> (usize, u64) {
+    let bytes = textures
+        .set
+        .iter()
+        .map(|(_, d)| (d.image.width() * d.image.height() * 4) as u64)
+        .sum();
+    (textures.set.len(), bytes)
+}
+
+/// Add a frame's texture changes to those still waiting. An image an unpainted
+/// frame freed, or this one replaces whole, is dropped, or a hidden window
+/// would pile them up.
+fn keep(pending: &mut egui::TexturesDelta, newer: egui::TexturesDelta) {
+    let egui::TexturesDelta { set, free } = pending;
+    set.retain(|(id, _)| {
+        !free.contains(id) && !newer.set.iter().any(|(n, d)| n == id && d.is_whole())
+    });
+    pending.append(newer);
 }
 
 impl EguiOverlay {
@@ -174,6 +193,7 @@ impl EguiOverlay {
             ctx,
             state: Some(state),
             renderer,
+            pending: Default::default(),
             window_cursor: None,
             cursor_visible: true,
             cursor_dirty: false,
@@ -199,6 +219,7 @@ impl EguiOverlay {
         Self {
             ctx,
             state: None,
+            pending: Default::default(),
             window_cursor: None,
             cursor_visible: true,
             cursor_dirty: false,
@@ -378,9 +399,10 @@ impl EguiOverlay {
             }
         }
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
+        keep(&mut self.pending, out.textures_delta);
         FramePaint {
             prims,
-            textures: out.textures_delta,
+            uploads: uploads(&self.pending),
             pixels_per_point: out.pixels_per_point,
         }
     }
@@ -406,16 +428,16 @@ impl EguiOverlay {
         // Textures from the warm-up frames must still reach the GPU. More than one:
         // a layout that measures on the frame before (the pause menu's rows) settles
         // over a few, as it does in play within the first frames.
-        let mut textures = egui::TexturesDelta::default();
         for _ in 0..3 {
-            textures.append(self.ctx.run(input(), &mut ui).textures_delta);
+            let out = self.ctx.run(input(), &mut ui);
+            keep(&mut self.pending, out.textures_delta);
         }
         let out = self.ctx.run(input(), &mut ui);
-        textures.append(out.textures_delta);
+        keep(&mut self.pending, out.textures_delta);
         let prims = self.ctx.tessellate(out.shapes, out.pixels_per_point);
         FramePaint {
             prims,
-            textures,
+            uploads: uploads(&self.pending),
             pixels_per_point: out.pixels_per_point,
         }
     }
@@ -434,7 +456,8 @@ impl EguiOverlay {
             size_in_pixels: size,
             pixels_per_point: frame.pixels_per_point,
         };
-        for (id, delta) in &frame.textures.set {
+        let textures = std::mem::take(&mut self.pending);
+        for (id, delta) in &textures.set {
             self.renderer.update_texture(device, queue, *id, delta);
         }
         let extra = self
@@ -462,7 +485,7 @@ impl EguiOverlay {
             let mut pass = pass.forget_lifetime();
             self.renderer.render(&mut pass, &frame.prims, &screen);
         }
-        for id in &frame.textures.free {
+        for id in &textures.free {
             self.renderer.free_texture(id);
         }
     }
@@ -569,6 +592,39 @@ mod controller_pointer_tests {
         raw.events.clear();
         update_controller_pointer(&mut raw, Some((None, false, -0.3)), &mut pressed, 2.0);
         assert!(matches!(raw.events.as_slice(), [Event::PointerGone]));
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    use egui::{Color32, ColorImage, TextureOptions};
+
+    /// Frames nobody sees (a hidden window) for a long time: images freed or
+    /// replaced meanwhile are not kept, the live one is.
+    #[test]
+    fn skipped_frames_keep_only_live_images() {
+        let ctx = egui::Context::default();
+        let mut pending = egui::TexturesDelta::default();
+        let mut image = None;
+        let mut most = 0;
+        for frame in 0..200 {
+            let out = ctx.run(egui::RawInput::default(), |ctx| {
+                let picture = ColorImage::filled([64, 64], Color32::RED);
+                match (&mut image, frame % 4) {
+                    (Some(_), 1 | 2) => {
+                        let image: &mut egui::TextureHandle = image.as_mut().unwrap();
+                        image.set(picture, TextureOptions::LINEAR);
+                    }
+                    _ => image = Some(ctx.load_texture("p", picture, TextureOptions::LINEAR)),
+                }
+            });
+            keep(&mut pending, out.textures_delta);
+            most = most.max(pending.set.len());
+        }
+        let id = image.unwrap().id();
+        assert_eq!(pending.set.iter().filter(|(i, _)| *i == id).count(), 1);
+        assert!(most < 12, "{most} images waiting");
     }
 }
 

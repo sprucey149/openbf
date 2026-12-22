@@ -83,6 +83,7 @@ impl SettingsPage {
             Self::Controls => &[Settings(Self::KeyboardMouse), Settings(Self::Gamepad)],
             Self::KeyboardMouse => &[
                 MouseSensitivity,
+                Assist,
                 InvertY,
                 EditBindings(Infantry),
                 EditBindings(Vehicle),

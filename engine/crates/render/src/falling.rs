@@ -111,9 +111,14 @@ impl FallingState {
         let view = Frustum::from_view_proj(&camera.view_proj(aspect));
         let visible =
             |p: Vec3, r: f32| view.intersects_aabb(p - Vec3::splat(r), p + Vec3::splat(r));
+        let actors = if dt > 0.0 {
+            ground::kickers(&self.actors, &self.leaves)
+        } else {
+            Vec::new()
+        };
         for leaf in &mut self.leaves {
             if dt > 0.0 {
-                leaf.stir(&self.actors);
+                leaf.stir(&actors);
             }
             leaf.step(dt);
             if leaf.grounded {

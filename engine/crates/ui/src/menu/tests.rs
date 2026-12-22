@@ -1052,3 +1052,28 @@ fn the_display_row_names_each_oss_fullscreen_keys() {
         assert!(!other.contains("Command"), "{other}");
     }
 }
+
+/// Every settings row shows arrows exactly when Left or Right changes it.
+#[test]
+fn settings_rows_show_arrows_exactly_when_they_step() {
+    use SettingsPage::*;
+    for page in [Game, Audio, Graphics, Controls, KeyboardMouse, Gamepad] {
+        let m = MenuModel {
+            page: Some(PausePage::Settings(page)),
+            ..model()
+        };
+        for (i, row) in rows(&m).into_iter().enumerate() {
+            let steps = [false, true].map(|right| !step(&m, i, right).is_empty());
+            assert_eq!(
+                steps[0] || steps[1],
+                is_value_row(row),
+                "{page:?} {row:?}: steps {steps:?}"
+            );
+        }
+        if let Some(i) = rows(&m).iter().position(|r| *r == Row::RumbleOnFire) {
+            for right in [false, true] {
+                assert_eq!(step(&m, i, right), vec![MenuAction::ToggleRumbleOnFire]);
+            }
+        }
+    }
+}

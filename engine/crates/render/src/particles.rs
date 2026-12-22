@@ -40,6 +40,7 @@
 //! merge into one draw.
 
 use crate::bolt::{gs_unit, BoltDraw, BoltFrame, BoltRun};
+use crate::frustum::Frustum;
 use crate::grass::GrassVertex;
 use crate::{Camera, Renderer, TextureHandle};
 use glam::Vec3;
@@ -419,18 +420,46 @@ fn sort_far_first<T: Copy>(items: &mut Vec<(f32, T)>) {
 #[cfg(test)]
 pub(crate) fn build(bolts: &[BoltDraw], particles: &[ParticleDraw], camera: &Camera) -> BoltFrame {
     let mut out = BoltFrame::default();
-    build_into(&mut out, bolts, &[particles], camera);
+    build_into(&mut out, bolts, &[particles], camera, None);
     out
+}
+
+/// How far (m) past the view's side a particle has to be to be left out:
+/// far over the rounding of its corners at any map's size.
+const OFF_VIEW_MARGIN: f32 = 0.1;
+
+/// Is all of a screen-facing sprite past one side of `view`? Asked before its
+/// corners are worked out: they lie within half a diagonal of its middle.
+fn sprite_off_view(view: &Frustum, shape: &ParticleShape) -> bool {
+    match shape {
+        ParticleShape::Cloud { pos, half, .. } | ParticleShape::Sprite { pos, half, .. } => {
+            let reach = half.abs() * 1.42 + OFF_VIEW_MARGIN;
+            view.past_a_side(std::iter::once(*pos), reach)
+        }
+        _ => false,
+    }
+}
+
+/// Take back the vertices from `first` on if none of them can touch the view.
+fn drop_off_view(vertices: &mut Vec<GrassVertex>, first: u32, view: Option<&Frustum>) {
+    let first = first as usize;
+    let corners = vertices[first..].iter().map(|v| Vec3::from(v.position));
+    if view.is_some_and(|f| f.past_a_side(corners, OFF_VIEW_MARGIN)) {
+        vertices.truncate(first);
+    }
 }
 
 /// [`build`] appended to `out` (its vertex, run and blur lists reused from frame to frame): the
 /// particles are the slices of `particles` one after another. The new runs never join a run
-/// already in `out`, as joining a separate build would not.
+/// already in `out`, as joining a separate build would not. What lies wholly past a side of
+/// `view` is left out: in a large battle that is most of the particles, each often a draw call
+/// of its own. The blur sprites are always kept (the blur pass is there while one is).
 pub(crate) fn build_into(
     out: &mut BoltFrame,
     bolts: &[BoltDraw],
     particles: &[&[ParticleDraw]],
     camera: &Camera,
+    view: Option<&Frustum>,
 ) {
     let eye = camera.position;
     // Sized up front: a chain over several slices gives no exact length to collect by.
@@ -486,6 +515,7 @@ pub(crate) fn build_into(
                 for (verts, tex, glow) in crate::bolt::bolt_vertices(b, camera) {
                     let first = out.vertices.len() as u32;
                     out.vertices.extend(verts);
+                    drop_off_view(&mut out.vertices, first, view);
                     push(out, first, tex, glow, false, false, false, false);
                 }
             }
@@ -510,8 +540,12 @@ pub(crate) fn build_into(
                             | ParticleShape::UntexturedShaded { .. }
                     )
                 {
+                    if view.is_some_and(|f| sprite_off_view(f, &p.shape)) {
+                        continue;
+                    }
                     let first = out.vertices.len() as u32;
                     append_particle_vertices(&mut out.vertices, p, camera);
+                    drop_off_view(&mut out.vertices, first, view);
                     push(
                         out,
                         first,
@@ -625,12 +659,12 @@ mod tests {
         joined.append(build(&[], &world, &camera));
         let mut reused = BoltFrame::default();
         // A previous view's lists are cleared first, as `render_scene` does.
-        build_into(&mut reused, &[], &[&world], &camera);
+        build_into(&mut reused, &[], &[&world], &camera, None);
         reused.vertices.clear();
         reused.runs.clear();
         reused.blur_runs.clear();
-        build_into(&mut reused, &[], &[&sky], &camera);
-        build_into(&mut reused, &[], &[&world[..1], &world[1..]], &camera);
+        build_into(&mut reused, &[], &[&sky], &camera, None);
+        build_into(&mut reused, &[], &[&world[..1], &world[1..]], &camera, None);
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&reused.vertices),
             bytemuck::cast_slice::<_, u8>(&joined.vertices)
@@ -830,6 +864,78 @@ mod tests {
             build(&[], &[d], &Camera::default()).vertices.is_empty(),
             "missing authored sheets still skip textured effects"
         );
+    }
+
+    /// With a view, the build leaves out only triangles wholly off the
+    /// screen: the others come in the same order with the same vertices, and
+    /// what stood between two runs of one sheet no longer splits them.
+    #[test]
+    fn a_view_leaves_out_only_what_no_pixel_shows() {
+        let camera = Camera::default();
+        let vp = camera.view_proj(1.0);
+        let view = Frustum::from_view_proj(&vp);
+        let mut list = Vec::new();
+        for i in 0..400 {
+            let turn = i as f32 * 0.37;
+            let at = camera.position
+                + Vec3::new(turn.sin(), (i % 7) as f32 * 0.2 - 0.6, turn.cos())
+                    * (2.0 + (i % 13) as f32);
+            let shape = match i % 3 {
+                0 => ParticleShape::Sprite {
+                    pos: at,
+                    half: 0.1 + (i % 5) as f32,
+                    angle: turn,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                },
+                1 => ParticleShape::Quad {
+                    pos: at,
+                    a: Vec3::X * (i % 4) as f32,
+                    b: Vec3::Y,
+                },
+                _ => ParticleShape::Ribbon {
+                    points: vec![(at, 0.2, 0.0), (-at, 0.2, 0.5), (at * 2.0, 0.2, 1.0)],
+                },
+            };
+            let mut d = draw(shape, at);
+            d.texture = Some(TextureHandle(i % 2));
+            list.push(d);
+        }
+        let mut all = BoltFrame::default();
+        build_into(&mut all, &[], &[&list], &camera, None);
+        let mut seen = BoltFrame::default();
+        build_into(&mut seen, &[], &[&list], &camera, Some(&view));
+        assert!(seen.vertices.len() < all.vertices.len() * 3 / 4);
+        assert!(seen.runs.len() < all.runs.len());
+        // Every triangle that may touch the screen is in both, in one order.
+        let shown = |f: &BoltFrame| -> Vec<[u32; 12]> {
+            f.vertices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|t| {
+                    let c = t.map(|v| vp * Vec3::from(v.position).extend(1.0));
+                    !(c.iter().all(|c| c.x < -c.w)
+                        || c.iter().all(|c| c.x > c.w)
+                        || c.iter().all(|c| c.y < -c.w)
+                        || c.iter().all(|c| c.y > c.w))
+                })
+                .map(|t| {
+                    let mut out = [0; 12];
+                    for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(t) {
+                        let [x, y, z] = v.position.map(f32::to_bits);
+                        *o = [
+                            x,
+                            y,
+                            z,
+                            v.uv[0].to_bits() ^ v.uv[1].to_bits().rotate_left(7),
+                        ];
+                    }
+                    out
+                })
+                .collect()
+        };
+        assert!(!shown(&all).is_empty());
+        assert_eq!(shown(&all), shown(&seen));
     }
 
     #[test]

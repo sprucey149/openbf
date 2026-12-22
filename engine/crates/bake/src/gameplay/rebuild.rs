@@ -20,21 +20,25 @@ fn floats(values: &[f32]) -> Result<Vec<u8>> {
     Ok(values.iter().flat_map(|v| v.to_le_bytes()).collect())
 }
 
+fn value_text(value: &PropertyValue) -> String {
+    match value {
+        PropertyValue::Text(text) => text.clone(),
+        PropertyValue::Tokens(tokens) => tokens
+            .iter()
+            .map(|token| match token {
+                Argument::Number(value) => value.to_string(),
+                Argument::Name(name) => name.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
 fn properties(props: &[(u32, PropertyValue)]) -> Vec<u8> {
     props
         .iter()
         .flat_map(|(key, value)| {
-            let value = match value {
-                PropertyValue::Text(text) => text.clone(),
-                PropertyValue::Tokens(tokens) => tokens
-                    .iter()
-                    .map(|token| match token {
-                        Argument::Number(value) => value.to_string(),
-                        Argument::Name(name) => name.clone(),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(" "),
-            };
+            let value = value_text(value);
             chunk(
                 b"PROP",
                 &[key.to_le_bytes().as_slice(), value.as_bytes(), &[0]].concat(),
@@ -54,6 +58,125 @@ fn donor_props(c: Option<&mungefs::Chunk<'_>>, retained: &[u32]) -> Vec<u8> {
         .collect()
 }
 
+/// One donor `PROP`: its key, value text and whole payload.
+struct DonorProp<'a> {
+    key: u32,
+    value: String,
+    payload: &'a [u8],
+}
+
+fn same_value(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<_>, Vec<_>) = (
+        a.split_whitespace().collect(),
+        b.split_whitespace().collect(),
+    );
+    a.len() == b.len()
+        && a.iter()
+            .zip(&b)
+            .all(|(a, b)| match (a.parse::<f32>(), b.parse::<f32>()) {
+                (Ok(a), Ok(b)) => a == b,
+                _ => a.eq_ignore_ascii_case(b),
+            })
+}
+
+/// Each donor property's partner in the target: the longest run of keys the
+/// two share in order, and of those runs the one with most equal values.
+fn partners(donor: &[DonorProp<'_>], target: &[(u32, PropertyValue)]) -> Vec<Option<usize>> {
+    let target: Vec<_> = target.iter().map(|(k, v)| (*k, value_text(v))).collect();
+    let wide = target.len() + 1;
+    let key_score = donor.len().min(target.len()) + 1;
+    let pair_score = |i: usize, j: usize| {
+        (donor[i].key == target[j].0)
+            .then(|| key_score + usize::from(same_value(&donor[i].value, &target[j].1)))
+    };
+    let mut best = vec![0usize; (donor.len() + 1) * wide];
+    for i in (0..donor.len()).rev() {
+        for j in (0..target.len()).rev() {
+            let skip = best[(i + 1) * wide + j].max(best[i * wide + j + 1]);
+            best[i * wide + j] =
+                pair_score(i, j).map_or(skip, |s| skip.max(s + best[(i + 1) * wide + j + 1]));
+        }
+    }
+    let mut out = vec![None; donor.len()];
+    let (mut i, mut j) = (0, 0);
+    while i < donor.len() && j < target.len() {
+        let here = best[i * wide + j];
+        if pair_score(i, j).is_some_and(|s| here == s + best[(i + 1) * wide + j + 1]) {
+            out[i] = Some(j);
+            i += 1;
+            j += 1;
+        } else if here == best[(i + 1) * wide + j] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    out
+}
+
+/// The key that opens the slot a kept property writes into.
+fn opener(key: u32) -> u32 {
+    use mungefs::fnv1a_lowercase as hash;
+    let chunk_keys = [
+        "ChunkTerrainEffect",
+        "ChunkTrailEffect",
+        "ChunkTrailNodeName",
+        "ChunkSmokeEffect",
+        "ChunkSmokeNodeName",
+    ];
+    if crate::classes::DAMAGE_SLOT_KEYS.contains(&key) {
+        hash("DamageStartPercent")
+    } else if chunk_keys.iter().any(|name| hash(name) == key) {
+        hash("CHUNKSECTION")
+    } else {
+        hash("NextCharge")
+    }
+}
+
+/// The target's properties in their own order, with each kept donor property
+/// back in the place the donor gave it: readers take many keys in order
+/// (`NextCharge` stages, damage slots, chunk sections, thrust effects). A
+/// property whose slot the target dropped goes with it, so it cannot
+/// overwrite the slot before.
+fn merged_properties(
+    target: &[(u32, PropertyValue)],
+    donor: Option<&mungefs::Chunk<'_>>,
+    retained: &[u32],
+) -> Vec<u8> {
+    let donor: Vec<_> = donor
+        .into_iter()
+        .flat_map(|c| c.children_tagged(b"PROP"))
+        .filter(|p| p.payload.len() >= 4)
+        .map(|p| DonorProp {
+            key: u32::from_le_bytes(p.payload[..4].try_into().unwrap()),
+            value: String::from_utf8_lossy(p.payload[4..].split(|&b| b == 0).next().unwrap())
+                .into_owned(),
+            payload: p.payload,
+        })
+        .collect();
+    let partners = partners(&donor, target);
+    // kept[n] is written before target property n, the last after them all.
+    let mut kept = vec![Vec::new(); target.len() + 1];
+    let mut at = 0;
+    for (i, prop) in donor.iter().enumerate() {
+        if let Some(j) = partners[i] {
+            at = j + 1;
+        } else if retained.contains(&prop.key) {
+            let opens = opener(prop.key);
+            let slot = donor[..i].iter().rposition(|p| p.key == opens);
+            if slot.is_none_or(|s| partners[s].is_some()) {
+                kept[at].extend(chunk(b"PROP", prop.payload));
+            }
+        }
+    }
+    let mut out = kept[0].clone();
+    for (prop, after) in target.iter().zip(&kept[1..]) {
+        out.extend(properties(std::slice::from_ref(prop)));
+        out.extend(after);
+    }
+    out
+}
+
 fn class(target: &Class, donor: Option<&mungefs::Chunk<'_>>, table: &Table) -> Result<Vec<u8>> {
     let tag: &[u8; 4] = target
         .kind
@@ -65,13 +188,12 @@ fn class(target: &Class, donor: Option<&mungefs::Chunk<'_>>, table: &Table) -> R
     }
     let mut body = string(b"BASE", &target.base);
     body.extend(string(b"TYPE", &target.at.name));
-    body.extend(properties(&target.properties));
     let retained = [
         table.presentation_hashes.as_slice(),
         &target.preserve_hashes,
     ]
     .concat();
-    body.extend(donor_props(donor, &retained));
+    body.extend(merged_properties(&target.properties, donor, &retained));
     Ok(chunk(tag, &body))
 }
 

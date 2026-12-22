@@ -18,7 +18,7 @@ fn fs_bolt_core(in: GrassOut) -> @location(0) vec4<f32> {
     if c.a <= 0.0 {
         discard;
     }
-    return c;
+    return stored(c);
 }
 
 @fragment
@@ -26,7 +26,7 @@ fn fs_atmosphere(in: GrassOut) -> @location(0) vec4<f32> {
     let texel = textureSample(t_color, s_color, in.uv);
     let rgb = srgb_to_linear(linear_to_srgb(texel.rgb) * in.color.rgb);
     let alpha = texel.a * in.color.a;
-    return vec4(rgb * alpha, alpha);
+    return stored(vec4(rgb * alpha, alpha));
 }
 
 @fragment
@@ -34,6 +34,9 @@ fn fs_bolt_glow(in: GrassOut) -> @location(0) vec4<f32> {
     let c = bolt_texel(in);
     if c.a <= 0.0 {
         discard;
+    }
+    if HDR {
+        return stored(c);
     }
     return vec4<f32>(c.rgb * c.a, c.a);
 }
@@ -50,12 +53,12 @@ fn fs_leaf_particle(in: GrassOut) -> @location(0) vec4<f32> {
     if c.a <= 0.25 {
         discard;
     }
-    return c;
+    return stored(c);
 }
 
 @fragment
 fn fs_bolt_solid(in: GrassOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(bolt_texel(in).rgb, 1.0);
+    return stored(vec4<f32>(bolt_texel(in).rgb, 1.0));
 }
 
 fn display_texel(in: GrassOut) -> vec4<f32> {

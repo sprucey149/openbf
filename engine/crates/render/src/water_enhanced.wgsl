@@ -156,7 +156,7 @@ fn water_normal_color_hi(in: VsOut) -> vec4<f32> {
     let dims = max(vec2<f32>(textureDimensions(t_water_scene)), vec2<f32>(1.0));
     let screen_uv = clamp(in.clip_pos.xy / dims, vec2<f32>(0.0), vec2<f32>(1.0));
 
-    let scene_g = water_rt_display(textureSample(t_water_scene, s_water_rt, screen_uv).rgb);
+    let scene_g = textureSample(t_water_scene, s_water_rt, screen_uv).rgb;
     // No colour of its own here: without a water fog it absorbs nothing.
     let fog_g = linear_to_srgb(p.absorb.rgb);
     let kept = select(1.0, behind.y, p.absorb.w > 0.5);
@@ -172,7 +172,7 @@ fn water_normal_color_hi(in: VsOut) -> vec4<f32> {
         vec2<f32>(0.001),
         vec2<f32>(0.999),
     );
-    let refl_g = water_rt_display(textureSample(t_water_reflect, s_water_rt, reflect_uv).rgb);
+    let refl_g = textureSample(t_water_reflect, s_water_rt, reflect_uv).rgb;
     let l = normalize(-globals.sun_dir);
     let h = normalize(l + v);
     let spec = pow(max(dot(n, h), 0.0), 8.0) * linear_to_srgb(globals.sun_color) * 0.35;

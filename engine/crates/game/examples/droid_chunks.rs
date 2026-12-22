@@ -80,7 +80,7 @@ fn main() -> Result<()> {
             }
             while walk.sim.tick < t {
                 walk.sim.step(&[]);
-                fx.ingest_posed(&walk, Some(&vis));
+                fx.ingest_posed(&walk, Some(&mut vis));
                 fx.update(core::TICK_DT);
                 vis.update(&walk, core::TICK_DT);
             }

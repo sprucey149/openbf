@@ -541,6 +541,7 @@ mod tests {
             cues: None,
             held: None,
             beat: Default::default(),
+            _parsed: game::classdb::parsed::keep(),
         });
         a.screen = Screen::Loading;
         let started = Instant::now();

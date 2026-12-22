@@ -88,7 +88,7 @@ pub(crate) struct BloomState {
     /// with `half_bloom` ([`BloomState::refresh`]).
     pub settings: Option<Bloom>,
     /// The map's bloom as authored ([`Renderer::set_bloom`]).
-    authored: Option<Bloom>,
+    pub(crate) authored: Option<Bloom>,
     /// The look's half blur (`look.rs`).
     pub half: bool,
     pub gather: Gather,
@@ -220,10 +220,6 @@ impl Renderer {
         self.bloom.refresh();
     }
     pub(crate) fn prepare_bloom(&mut self, w: u32, h: u32) -> bool {
-        // Physical bloom (`bloom_physical.rs`) replaces the authored chain.
-        if self.physical_bloom_now() {
-            return false;
-        }
         let format = self.world.key.color;
         let made = crate::resources::display_copy_format(format, self.view_formats_ok);
         let b = &mut self.bloom;

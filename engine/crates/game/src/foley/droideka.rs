@@ -101,7 +101,7 @@ impl Feet {
         };
         let mut by_name = HashMap::new();
         for (dir, side) in crate::vehicle_pads::side_vehicle_files(map_dir, &game) {
-            for record in side.droidekas {
+            for record in &side.droidekas {
                 if !walk.teams.iter().any(|t| {
                     t.classes
                         .iter()
@@ -115,7 +115,7 @@ impl Feet {
                 let path = dir.join("walkers").join(format!("{skin}.glb"));
                 match crate::assets::load_skinned_glb(&path) {
                     Ok(asset) => {
-                        if let Some(steps) = Steps::new(&asset, &record, &db) {
+                        if let Some(steps) = Steps::new(&asset, record, &db) {
                             by_name.insert(record.class.to_ascii_lowercase(), Arc::new(steps));
                         }
                     }

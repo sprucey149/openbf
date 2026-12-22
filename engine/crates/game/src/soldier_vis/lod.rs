@@ -1,6 +1,6 @@
 //! PS2 soldier budgets (BF1 0x4790e0/0x4c1ef0, BF2 0x563bb0/0x5ace40).
 //! No model loads, skin remapping, or allocations after the view scratch warms up.
-use super::{SoldierVisuals, CORPSE_SECS};
+use super::SoldierVisuals;
 use crate::walk::WalkSim;
 use core::fmath::FloatExt;
 use glam::{Vec3, Vec4};
@@ -26,19 +26,28 @@ struct Candidate {
 
 pub(super) struct View {
     pub near: Option<[f32; 3]>,
-    pub far: Option<f32>,
+    /// Where the map has faded into the sky ([`render::FarFade`]); `None` on a
+    /// map that does not fade.
+    pub fade_end: Option<f32>,
     pub enabled: bool,
+    /// The graphics tier's cap on the bodies past the near scene
+    /// (`render::Look::far_bodies`).
+    pub most_far: u16,
     choices: Vec<Choice>,
     queue: Vec<Candidate>,
+    /// The bodies past the near scene: depth and unit index.
+    far: Vec<(f32, usize)>,
 }
 impl Default for View {
     fn default() -> Self {
         Self {
             near: None,
-            far: None,
+            fade_end: None,
             enabled: true,
+            most_far: u16::MAX,
             choices: Vec::new(),
             queue: Vec::new(),
+            far: Vec::new(),
         }
     }
 }
@@ -49,23 +58,31 @@ impl View {
 
     fn choose(&mut self, bf2: bool, zoom: f32) {
         let near = self.near.map_or(f32::INFINITY, |r| r[2] * zoom);
-        let far_start = self.near.map_or(f32::INFINITY, |r| r[1] * zoom);
-        let far = self.far.unwrap_or(0.0);
-        self.queue.sort_unstable_by(|a, b| {
-            (a.depth - 3.0 * a.radius)
-                .total_cmp(&(b.depth - 3.0 * b.radius))
-                .then(a.index.cmp(&b.index))
-        });
-        let mut far_count = 0;
+        // Past the map's fade into the sky a body has no weight: its draws
+        // would only cost, and take a high model from one that shows.
+        if let Some(end) = self.fade_end {
+            self.queue.retain(|c| c.depth - c.radius < end);
+        }
+        // OURS: past the near scene the PS2 drew the 10 nearest bodies to
+        // FarSceneRange (none when it is 0) and BF2 none past about 205 m. The
+        // port draws every body out there, low, but where the map has faded.
+        // measure: --bench-views 4 with --xl, frame cost against that cap.
+        self.far.clear();
         for c in &self.queue {
-            if c.low && far > far_start && c.depth + c.radius >= far_start {
-                let visible_size =
-                    !bf2 || c.radius.powi(2) / (c.depth + c.radius).powi(2) >= 25.0 / 208000.0;
-                if far_count < 10 && visible_size && c.depth < far {
-                    self.choices[c.index] = Choice::Low;
-                }
-                far_count += 1;
+            if c.depth - c.radius <= near {
+                self.choices[c.index] = Choice::Low;
+            } else if c.radius * zoom >= FAR_SIZE * (c.depth + c.radius) {
+                self.far.push((c.depth, c.index));
             }
+        }
+        let most = usize::from(self.most_far);
+        if self.far.len() > most {
+            self.far
+                .sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            self.far.truncate(most);
+        }
+        for &(_, i) in &self.far {
+            self.choices[i] = Choice::Low;
         }
         // BF1's heap is nearest first (with an off-axis bias); BF2's is
         // largest projected sphere first. Unit index breaks equal keys stably.
@@ -82,9 +99,6 @@ impl View {
         }
         for c in &self.queue {
             if c.player || c.depth - c.radius > near {
-                continue;
-            }
-            if bf2 && c.key < 25.0 / 208000.0 {
                 continue;
             }
             let fits = c.high_count <= budget
@@ -104,6 +118,11 @@ impl View {
 /// count, and on 9 of 11 BF2 radii. At BF2's rules it is the difference between a
 /// full-detail body to 12 m or 23 m, and the size cull at 114 m or 205 m.
 const SPHERE_MARGIN: f32 = 1.0;
+
+/// OURS: the least radius over distance a body past the near scene is drawn at,
+/// a quarter of BF2's own (0.011): about 2 pixels tall on a 1080p screen, some
+/// 800 m off without a scope. replace: a captured size where one stops showing.
+const FAR_SIZE: f32 = 0.0027;
 
 /// A body's place in the near scene's heap, largest first, from its sphere's
 /// centre in view space. BF1 (0x4c5808): depth, less half the off-axis distance,
@@ -176,6 +195,12 @@ impl SoldierVisuals {
         self.lod_view.choices.clear();
     }
 
+    /// The graphics tier's cap on the bodies drawn past the near scene
+    /// (`render::Look::far_bodies`).
+    pub fn set_far_bodies(&mut self, most: u16) {
+        self.lod_view.most_far = most;
+    }
+
     /// Select once for this camera, before body/weapon/cloth draw lists.
     /// Audio, attachment queries and simulation retain all soldiers.
     pub fn prepare_view(&mut self, walk: &WalkSim, camera: &render::Camera, aspect: f32) {
@@ -231,8 +256,7 @@ impl SoldierVisuals {
             if u.droideka.is_some()
                 || !u.cloak.visible()
                 || v.gen != u.gen
-                || (!u.alive
-                    && (u.burst || v.gone || v.dead_for > CORPSE_SECS || !v.animator.posed()))
+                || !(u.alive || v.body_left(u))
                 || (u.mount.is_some() && v.seat_model.is_none())
             {
                 continue;
@@ -294,7 +318,6 @@ mod tests {
     fn crowd(depths: &[f32], bf2: bool) -> View {
         View {
             near: Some([1.0, 100.0, 150.0]),
-            far: Some(350.0),
             choices: vec![Choice::Hidden; depths.len()],
             queue: depths
                 .iter()
@@ -350,73 +373,82 @@ mod tests {
         view.choose(true, 2.0);
         assert_eq!(view.choices[1], Choice::High);
     }
+    /// Every body past the near scene draws low, however many and with no far
+    /// range at all, on both games.
     #[test]
-    fn far_scene_is_ten_nearest_and_zero_disables_it() {
-        let depths: Vec<_> = std::iter::once(3.0)
-            .chain((0..14).rev().map(|n| 160.0 + n as f32))
-            .chain([350.0])
-            .collect();
-        let mut view = crowd(&depths, false);
-        view.choose(false, 1.0);
-        assert_eq!(
-            view.choices.iter().filter(|&&c| c == Choice::Low).count(),
-            10
-        );
-        for (d, c) in depths.iter().zip(&view.choices).skip(1) {
-            assert_eq!(
-                *c,
-                if *d < 170.0 {
-                    Choice::Low
-                } else {
-                    Choice::Hidden
-                }
+    fn every_body_past_the_near_scene_is_low() {
+        for bf2 in [false, true] {
+            let depths: Vec<_> = std::iter::once(3.0)
+                .chain((0..30).map(|n| 160.0 + 10.0 * n as f32))
+                .collect();
+            let mut view = crowd(&depths, bf2);
+            view.near = Some([1.0, 50.0, 100.0]);
+            view.choose(bf2, 1.0);
+            let far = &view.choices[1..];
+            for (d, c) in depths[1..].iter().zip(far) {
+                let seen = 1.0 >= FAR_SIZE * (d + 1.0);
+                assert_eq!(*c == Choice::Low, seen, "bf2 {bf2} at {d} m");
+            }
+            assert!(far.iter().filter(|&&c| c == Choice::Low).count() > 20);
+            assert!(
+                !far.contains(&Choice::High),
+                "no high model past the near scene"
             );
         }
-        view.choices.fill(Choice::Hidden);
-        view.far = Some(0.0);
-        view.choose(false, 1.0);
-        assert_eq!(
-            view.choices
-                .iter()
-                .filter(|&&c| c != Choice::Hidden)
-                .count(),
-            1
-        );
-    }
-    #[test]
-    fn far_heap_includes_the_native_radius_bias() {
-        let depths: Vec<_> = std::iter::once(3.0)
-            .chain((160..=170).map(|d| d as f32))
-            .collect();
-        let mut view = crowd(&depths, false);
-        view.queue.last_mut().unwrap().radius = 5.0;
-        view.choose(false, 1.0);
-        assert_eq!(
-            view.choices[11],
-            Choice::Low,
-            "170 - 3*5 sorts before 160 - 3*1"
-        );
-        assert_eq!(
-            view.choices[10],
-            Choice::Hidden,
-            "169m body loses the tenth slot"
-        );
     }
 
+    /// Where the map has faded into the sky a body is drawn at no weight: it is
+    /// left out, in a scope too, and one still partly in the fade stays.
     #[test]
-    fn bf2_far_scene_keeps_the_native_size_threshold() {
-        let mut view = crowd(&[3.0, 40.0, 100.0], true);
-        view.near = Some([1.0, 20.0, 30.0]);
-        view.choose(true, 1.0);
-        assert_eq!(view.choices, [Choice::High, Choice::Low, Choice::Hidden]);
+    fn no_body_is_drawn_where_the_map_has_faded_away() {
+        let mut view = crowd(&[3.0, 149.0, 150.5, 151.5, 200.0], true);
+        view.fade_end = Some(150.0);
+        for zoom in [1.0, 4.0] {
+            view.queue = crowd(&[3.0, 149.0, 150.5, 151.5, 200.0], true).queue;
+            view.choices.fill(Choice::Hidden);
+            view.choose(true, zoom);
+            let drawn: Vec<_> = view.choices.iter().map(|&c| c != Choice::Hidden).collect();
+            assert_eq!(drawn, [true, true, true, false, false], "zoom {zoom}");
+        }
     }
 
+    /// A tier's cap keeps the nearest far bodies and never touches a near one.
     #[test]
-    fn transition_band_consumes_far_slots_and_absent_low_never_fills_them() {
-        let mut view = crowd(&[3.0, 110.0, 160.0], false);
-        view.queue[2].low = false;
+    fn a_tier_cap_keeps_the_nearest_far_bodies() {
+        let mut view = crowd(&[3.0, 320.0, 300.0, 310.0, 140.0, 120.0], false);
+        view.most_far = 2;
         view.choose(false, 1.0);
-        assert_eq!(view.choices, [Choice::High, Choice::High, Choice::Hidden]);
+        assert_eq!(view.choices[1], Choice::Hidden, "the farthest of three");
+        assert!(!view.choices[2..].contains(&Choice::Hidden));
+    }
+
+    /// A body too small to see is not drawn until a scope makes it bigger.
+    #[test]
+    fn a_scope_brings_a_tiny_body_back() {
+        for bf2 in [false, true] {
+            let mut view = crowd(&[3.0, 600.0], bf2);
+            view.near = Some([1.0, 20.0, 30.0]);
+            view.choose(bf2, 1.0);
+            assert_eq!(view.choices[1], Choice::Hidden);
+            view.choose(bf2, 4.0);
+            assert_eq!(view.choices[1], Choice::Low);
+        }
+    }
+
+    /// A body lying on the near scene's edge is drawn on either side of it, and
+    /// one whose sphere the screen's edge cuts (a key near 0) stays drawn too.
+    #[test]
+    fn no_body_drops_out_at_the_near_edge_or_the_screen_edge() {
+        for bf2 in [false, true] {
+            let mut view = crowd(&[3.0, 150.5, 151.5, 149.0, 40.0], bf2);
+            view.queue[4].key = if bf2 { 0.0 } else { -90.0 };
+            view.choose(bf2, 1.0);
+            assert!(
+                !view.choices.contains(&Choice::Hidden),
+                "{:?}",
+                view.choices
+            );
+        }
     }
 
     mod real_content {

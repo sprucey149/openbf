@@ -481,7 +481,7 @@ impl Renderer {
         let key = self.map_key().with_ao(false);
         let display = self.world.display;
         let surface = match self.world.key.hdr {
-            true => (crate::tonemap::HDR_FORMAT, false),
+            true => (crate::tonemap::HDR_FORMAT, true),
             false => self.water_reflect.surface_target(),
         };
         let mut state = self.water_hi.take().unwrap_or_else(|| State::new(self));

@@ -889,6 +889,18 @@ impl Sim {
         })
     }
 
+    /// A class change gives the carrier `from` a new body `to`: he still has
+    /// the flag, with the carry state as it was. The original ties a flag to
+    /// the player (`flag+0x2ac`), and its class change (`FUN_0034dac0`)
+    /// replaces only his soldier; nothing on that path drops the flag.
+    pub(super) fn pass_flag(&mut self, from: UnitHandle, to: UnitHandle) {
+        for f in self.ctf.iter_mut().flat_map(|c| &mut c.flags) {
+            if f.carrier() == Some(from) {
+                f.status = FlagStatus::Carried { carrier: to };
+            }
+        }
+    }
+
     /// A ground flag's per-tick carry bookkeeping: the carrier's seat (for
     /// the capture settle) and the 1-flag carry limit. True when the limit
     /// ran out this tick.

@@ -63,9 +63,6 @@ fn vs_filter(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
 fn fs_filter_rows(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(pos.xy);
     let n = i32(fp.p.z);
-    if HDR {
-        return vec4<f32>(box_sum_hdr(px, n) / f32(n), 1.0);
-    }
     let sum = box_sum(t_disp, px, vec2<i32>(1, 0), px.x - n / 2, n);
     return vec4<f32>(sum / f32(n), 1.0);
 }
@@ -105,14 +102,6 @@ fn fs_filter_half_rows(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f
     let hp = vec2<i32>(pos.xy);
     let n = i32(fp.p.z);
     let inv = 1.0 / vec2<f32>(textureDimensions(t_disp));
-    if HDR {
-        var s = vec3<f32>(0.0);
-        for (var i = 0; i < n; i += 1) {
-            let corner = vec2<f32>(f32(2 * (hp.x - n / 2 + i) + 1), f32(2 * hp.y + 1));
-            s += f_encode(textureSampleLevel(t_disp, s_pair, corner * inv, 0.0).rgb);
-        }
-        return vec4<f32>(s / f32(n), 1.0);
-    }
     var sum = vec3<f32>(0.0);
     for (var i = 0; i < n; i += 1) {
         let corner = vec2<f32>(f32(2 * (hp.x - n / 2 + i) + 1), f32(2 * hp.y + 1));
@@ -156,47 +145,16 @@ fn fs_filter_half(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     return vec4<f32>(f_srgb_to_linear(out), 1.0);
 }
 
-// The High tiers' HDR world (#198, `render::hdr`): the copy holds linear
-// light, maybe above 1, and both `t_frame` and `t_disp` are that copy. The
-// passes encode it to display units, threshold and add as above without the
-// clamp at white, and write linear light back. The row means' 10-bit target
-// still holds the low-pass to display white.
+// The High tiers' HDR world (#198, `render::hdr`): `t_frame` and `t_disp` are
+// the same copy, which holds display values, maybe above 1. The last pass
+// thresholds and adds as above without the clamp at white. The row means'
+// 10-bit target still holds the low-pass to display white.
 override HDR: bool = false;
 
-fn f_encode(c: vec3<f32>) -> vec3<f32> {
-    let x = max(c, vec3<f32>(0.0));
-    return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
-}
-
-// box_sum over the copy along x, each pair encoded.
-fn box_sum_hdr(px: vec2<i32>, n: i32) -> vec3<f32> {
-    let size = vec2<i32>(textureDimensions(t_disp));
-    let inv = 1.0 / vec2<f32>(size);
-    let first = px.x - n / 2;
-    let y = f32(px.y) + 0.5;
-    var sum = vec3<f32>(0.0);
-    var i = 0;
-    for (; i + 1 < n; i += 2) {
-        let uv = vec2<f32>(f32(first + i + 1), y) * inv;
-        sum += 2.0 * f_encode(textureSampleLevel(t_disp, s_pair, uv, 0.0).rgb);
-    }
-    if i < n {
-        let q = clamp(vec2<i32>(first + i, px.y), vec2<i32>(0), size - 1);
-        sum += f_encode(textureLoad(t_disp, q, 0).rgb);
-    }
-    return sum;
-}
-
-// The last pass at `px` with the low-pass `low` (display units).
 fn filter_out_hdr(px: vec2<i32>, low: vec3<f32>) -> vec4<f32> {
-    let lin = textureLoad(t_frame, px, 0);
-    let original = f_encode(lin.rgb);
+    let original = textureLoad(t_disp, px, 0).rgb;
     if fp.p.w > 0.0 {
-        return vec4<f32>(f_srgb_to_linear(max(mix(original, low, fp.p.w), vec3<f32>(0.0))), 1.0);
+        return vec4<f32>(mix(original, low, fp.p.w), 1.0);
     }
-    let add = fp.p.y * max(low - vec3<f32>(fp.p.x), vec3<f32>(0.0));
-    if all(add == vec3<f32>(0.0)) {
-        return lin;
-    }
-    return vec4<f32>(f_srgb_to_linear(original + add), 1.0);
+    return vec4<f32>(original + fp.p.y * max(low - vec3<f32>(fp.p.x), vec3<f32>(0.0)), 1.0);
 }

@@ -304,8 +304,15 @@ impl Sim {
                 }
             }
         }
+        // The testing picker (`refill`) starts a new life.
+        if !refill {
+            self.keep_medal_life(h);
+        }
         self.units[i] = unit;
-        let h = self.handle(i);
+        let next = self.handle(i);
+        self.respawn_medals(h, next);
+        self.pass_flag(h, next);
+        let h = next;
         self.players[s] = Some(h);
         self.events.push(Event::Respawn { unit: h });
     }

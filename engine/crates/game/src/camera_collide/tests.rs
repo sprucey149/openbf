@@ -33,6 +33,28 @@ fn one(mesh: Arc<TriMesh>, m: Mat4, moves: bool) -> CameraBlockers {
     }
 }
 
+/// A remembered sweep answers as a fresh one, for more tracks than are kept,
+/// asked again, and with the same track against a prop that moved.
+#[test]
+fn a_remembered_track_answers_as_a_fresh_one() {
+    let kept = one(slab(), Mat4::IDENTITY, true);
+    let ask = |b: &CameraBlockers, track: u32, moved: u32| {
+        let to = Vec3::new(track as f32 * 0.05, 0.0, -4.0);
+        let pose = Mat4::from_translation(Vec3::Z * moved as f32 * 0.5);
+        b.fraction(Vec3::ZERO, to, None, |_| Some(pose), &[])
+    };
+    for _ in 0..2 {
+        for track in 0..50 {
+            for moved in [0, 0, 1, 2, 0] {
+                let fresh = one(slab(), Mat4::IDENTITY, true);
+                let (was, now) = (ask(&kept, track, moved), ask(&fresh, track, moved));
+                assert_eq!(was.to_bits(), now.to_bits(), "track {track}, moved {moved}");
+            }
+        }
+    }
+    assert_ne!(ask(&kept, 0, 0), ask(&kept, 0, 1));
+}
+
 /// A 10x10 m wall slab in the z = [-2.5, -2.0] plane, at identity.
 fn slab() -> Arc<TriMesh> {
     let quads: [[Vec3; 4]; 2] = [

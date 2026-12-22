@@ -1,6 +1,7 @@
 //! Physical bloom on High and Ultra (#198 step 2, `analysis/plan/GRAPHICS_TIERS.md`
-//! section 5). Everything above 1.0 in the HDR world blooms, not only the
-//! emissive draws BF2 gathers (`bloom.rs`). A dual-filter chain: the first
+//! section 5). It adds to the authored bloom (`bloom.rs`), which draws as at
+//! Medium: here only what is above 1.0 in the HDR world blooms, in display
+//! units, so nothing Medium shows unclipped gains a haze. A dual-filter chain: the first
 //! pass halves the world and keeps the light above 1.0 (a soft knee), the
 //! next ones halve again down to the look's level count, and the up passes
 //! add each level's tent onto the next larger one. The tone map adds the
@@ -8,9 +9,9 @@
 //!
 //! The strength is the map's authored bloom weight (its `max_total_weight`),
 //! so a map that bloomed little still blooms little; a map that authors no
-//! bloom (most BF1 maps) takes [`DEFAULT_WEIGHT`] (decision D10). It replaces
-//! the authored chain at High and Ultra; without the HDR world (a governor
-//! step, or an adapter that refuses it) the authored bloom draws instead.
+//! bloom (most BF1 maps) takes [`DEFAULT_WEIGHT`] (decision D10). Without the
+//! HDR world (a governor step, or an adapter that refuses it) only the authored
+//! bloom draws.
 //!
 //! Cost: the first pass reads the world once (five bilinear taps per
 //! half-size texel); every later level is a quarter of the one before.

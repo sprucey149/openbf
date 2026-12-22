@@ -121,7 +121,7 @@ impl App {
             .map(super::lobby::common_content)
             .unwrap_or_default();
         let seats = self.host_gc_seats();
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         match GcSession::load_from_assets(&self.assets_dir, false) {
             Ok(mut session) => {
                 let shared = gc_lan::installed_maps_from_content(&common);
@@ -164,9 +164,6 @@ impl App {
             .get_or_insert_with(|| FrontShell::new(&self.assets_dir));
         front.mp = None;
         front.text_focus = false;
-        // Options left open over the galaxy when a battle launched under them
-        // closes: the galaxy comes back on its own pages.
-        front.settings = None;
         if front.menus.page != ui::shell_ps2::Page::GalacticConquest {
             front.menus.open_page(ui::shell_ps2::Page::GalacticConquest);
         }
@@ -175,6 +172,7 @@ impl App {
         if let Some(n) = self.netplay.as_mut() {
             n.lobby.roster_nav.release();
         }
+        self.close_overlays();
         self.screen = Screen::Shell;
         self.sync_grab();
     }
@@ -216,7 +214,7 @@ impl App {
 
     /// A Galactic Conquest request from guest machine `machine` (host).
     pub(super) fn gc_lan_request(&mut self, machine: u8, req: GcRequest) {
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;
         };
@@ -264,7 +262,7 @@ impl App {
 
     /// A guest's player left: its seat goes, command passes on.
     pub(super) fn gc_lan_left(&mut self, slot: u8) {
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;
         };
@@ -331,7 +329,7 @@ impl App {
         if in_round || !matches!(self.screen, Screen::Shell) {
             return;
         }
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;
         };

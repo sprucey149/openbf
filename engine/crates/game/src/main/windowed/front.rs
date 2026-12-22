@@ -65,10 +65,13 @@ pub(super) use controls::{
 pub(super) struct FrontShell {
     pub(super) menus: ui::shell_ps2::ShellMenus,
     picker: Option<ui::shell_ps2::profiles::Picker>,
-    /// The save name keyboard (Rise of the Empire, or GC: see below).
+    /// The name keyboard outside the picker: a save's (Rise of the Empire,
+    /// or GC) or the profile's (see below).
     save_name: Option<ui::shell_ps2::profiles::Picker>,
     /// Some while the keyboard names a GC save (`gc_save_name.rs`).
     gc_naming: Option<gc_save_name::GcNaming>,
+    /// Some while the keyboard renames the profile: the text it opened with.
+    renaming_profile: Option<String>,
     name_input: profiles::NameInput,
     pub(super) movie: Option<game::shell_movie::ShellMovie>,
     /// Built at the first frame with a renderer.
@@ -133,8 +136,6 @@ pub(super) struct FrontShell {
     pub(super) mp: Option<super::lobby::MpPage>,
     /// A text box had the keyboard last frame: the menu keys wait.
     pub(super) text_focus: bool,
-    /// Game Options' Player name box is open: the text and its refusal.
-    name_edit: Option<(String, Option<String>)>,
     /// Issue #194: the Players screen's seats, kept for the session (the shell lives across
     /// battles), and each connected pad's held buttons last frame.
     pub(super) party: game::local_seats::Party<gilrs::GamepadId>,
@@ -195,6 +196,7 @@ impl FrontShell {
             picker: None,
             save_name: None,
             gc_naming: None,
+            renaming_profile: None,
             name_input: Default::default(),
             movie,
             view: None,
@@ -229,7 +231,6 @@ impl FrontShell {
             was_covered: false,
             mp: None,
             text_focus: false,
-            name_edit: None,
             party: Default::default(),
             party_held: Vec::new(),
             party_key_repeat: Default::default(),
@@ -415,5 +416,9 @@ mod gc_shots;
 #[cfg(test)]
 #[path = "front/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "front/overlay_tests.rs"]
+mod overlay_tests;
 #[cfg(test)]
 pub(super) use tests::test_take;

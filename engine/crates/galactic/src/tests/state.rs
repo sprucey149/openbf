@@ -115,6 +115,75 @@ fn custom_setup_fixed_and_random_no_starting_fleets() {
     }
 }
 
+/// A Random custom start, in both eras and under every rule: each side holds
+/// its own base, can build a fleet at once, and the war comes to an end.
+#[test]
+fn a_random_custom_start_is_playable_in_both_eras() {
+    use crate::{ai_turn, apply_outcome, can_build_fleet, GcOutcome};
+    let path = baked_galaxy_path();
+    if !path.exists() {
+        eprintln!("skipped: no baked galaxy");
+        return;
+    }
+    let def = load_galaxy_def(&path).expect("baked galaxy.ron");
+    let all = all_maps(&def);
+    // Both games, or BF2 alone (Galactic Conquest needs BF2's galaxy).
+    let bf2 = all.iter().filter(|m| m.game == "bf2").cloned().collect();
+    let installs: [BTreeSet<MapRef>; 2] = [all, bf2];
+    let rules = [
+        VictoryRule::TotalConquest,
+        VictoryRule::TurnLimit(10),
+        VictoryRule::CreditLimit(400),
+        VictoryRule::BaseConquest,
+    ];
+    for era in ["cw", "gcw"] {
+        for (n, maps) in installs.iter().enumerate() {
+            let mut layouts = BTreeSet::new();
+            for (seed, victory) in (0..4u64).flat_map(|s| rules.map(|v| (s, v))) {
+                let setup = GcSetup {
+                    kind: GcSetupKind::Custom(CustomSetup {
+                        era: era.into(),
+                        layout: LayoutKind::Random,
+                        victory,
+                        include_mod_sites: false,
+                    }),
+                    victory,
+                    difficulty: GcDifficulty::Normal,
+                    seed,
+                    mods: Vec::new(),
+                    era_mod: None,
+                    splitscreen: false,
+                };
+                let at = format!("{era} install {n} seed {seed} {victory:?}");
+                let mut state = new_game(&def, maps, setup, "test").expect(&at);
+                layouts.insert(format!("{:?}", state.sites));
+                for side in 0..2 {
+                    if let Some(base) = state.galaxy.base_site_for_side(side) {
+                        assert_eq!(state.sites[base].owner, SiteOwner::Side(side), "{at}");
+                    }
+                    assert!(
+                        (state.galaxy.bodies.keys())
+                            .any(|b| can_build_fleet(&state, side, b).is_ok()),
+                        "{at}: side {side} cannot build"
+                    );
+                }
+                let mut turns = 0;
+                while state.winner.is_none() {
+                    turns += 1;
+                    assert!(turns < 5000, "{at}: never ends");
+                    ai_turn(&mut state).expect(&at);
+                    while state.pending.is_some() {
+                        let winner = usize::from(state.rng.next_u32() % 100 >= 62) as u8;
+                        apply_outcome(&mut state, GcOutcome { winner }).expect(&at);
+                    }
+                }
+                assert!(!state.log.is_empty(), "{at}: won without a battle");
+            }
+            assert!(layouts.len() > 1, "{era} install {n}: one layout only");
+        }
+    }
+}
+
 #[test]
 fn load_galaxy_def_refuses_missing_or_corrupt_without_panicking() {
     assert!(load_galaxy_def(Path::new("/nonexistent/galaxy.ron")).is_err());

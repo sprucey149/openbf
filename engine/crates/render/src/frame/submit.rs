@@ -205,6 +205,12 @@ impl Renderer {
         let ab = self.frame_ab;
         // The world target's format: Rgba16Float in an HDR frame (`hdr.rs`).
         let world_format = self.world.key.color;
+        // It holds display values there; an sRGB target encodes the clear itself.
+        let sky_clear = clear;
+        let clear = match self.world.key.hdr {
+            true => crate::tonemap::encode_clear(clear),
+            false => clear,
+        };
         let (frame_width, frame_height) = size;
         // The world's own size (`world_scale`); the projection keeps the frame's shape.
         let (width, height) = crate::world_scale::scaled(
@@ -795,7 +801,7 @@ impl Renderer {
         bolts.runs.clear();
         bolts.blur_runs.clear();
         bolts.soft = false;
-        crate::particles::build_into(&mut bolts, &[], &[&self.particles.sky], camera);
+        crate::particles::build_into(&mut bolts, &[], &[&self.particles.sky], camera, None);
         let sky_particle_runs = bolts.runs.len();
         // Soft sprites at High (`soft_particles.rs`): this view's uniform.
         bolts.soft = !ab.skips("bolts+particles") && self.prepare_soft_particles(view_proj);
@@ -804,6 +810,7 @@ impl Renderer {
             &self.bolts.bolts,
             &[&self.particles.particles, &extra],
             camera,
+            self.cull.then_some(&frustum),
         );
         if !bolts.vertices.is_empty() {
             let vb = bytemuck::cast_slice(&bolts.vertices);
@@ -902,6 +909,11 @@ impl Renderer {
                 std::thread::sleep(wait);
             }
         }
+        #[cfg(feature = "test-support")]
+        if self.skip_frames {
+            self.skip_view(&far);
+            return Ok(());
+        }
         // A later split view of a present takes the image the first one acquired; if the first
         // one found the surface lost, the whole present is skipped.
         let held = if first {
@@ -911,7 +923,8 @@ impl Renderer {
             match self.held_frame.take() {
                 Some((f, _)) => Some(f),
                 None if external.is_none() && matches!(self.target, Target::Window { .. }) => {
-                    return Ok(())
+                    self.skip_view(&far);
+                    return Ok(());
                 }
                 None => None,
             }
@@ -920,6 +933,7 @@ impl Renderer {
             held
         } else if external.is_none() && matches!(self.target, Target::Window { .. }) {
             let Some(frame) = self.acquire_window()? else {
+                self.skip_view(&far);
                 return Ok(());
             };
             Some(frame)
@@ -1031,7 +1045,8 @@ impl Renderer {
             (None, Some(t)) => &t.0.depth,
             (None, None) => &self.depth_view,
         };
-        let water_view = self.world.display.map(|format| {
+        // The HDR world's plain view takes the display draws in the same pass.
+        let water_view = self.world.display.filter(|_| !hdr).map(|format| {
             frame_texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(format),
                 ..Default::default()
@@ -1053,6 +1068,28 @@ impl Renderer {
                 t.mark(&mut encoder, "water reflection");
             }
         }
+        // The HDR world starts from the sky's back layers, blended as Medium does.
+        let solid = &sky_order[..sky_solid_count];
+        let back = match ab.skips("sky") {
+            true => 0,
+            false => self.sky_back_count(solid),
+        };
+        let sky_back = (back > 0).then(|| {
+            self.world_scale
+                .target(&self.device, self.format, [width, height])
+        });
+        if let Some(target) = &sky_back {
+            draw_calls +=
+                self.draw_sky_back(&mut encoder, target, solid, back, star_count, sky_clear);
+            if let Some(t) = &mut timer {
+                t.mark(&mut encoder, "sky");
+            }
+        }
+        // The sky target already holds the clear; `sky_into` leaves out its black.
+        let clear = match &sky_back {
+            Some(_) => [0.0; 4],
+            None => clear,
+        };
         {
             // Under MSAA the map pass draws from the sky through the blend
             // pass in 4-sample targets with the 4-sample set (`msaa.rs`);
@@ -1077,7 +1114,7 @@ impl Renderer {
                 None => (frame_texture, view.clone(), depth_view),
             };
             let water_view = match &ms {
-                Some(_) => self.world.display.map(|format| {
+                Some(_) => self.world.display.filter(|_| !hdr).map(|format| {
                     frame_texture.create_view(&wgpu::TextureViewDescriptor {
                         format: Some(format),
                         ..Default::default()
@@ -1124,28 +1161,28 @@ impl Renderer {
             // the sky pass (`analysis/re-stars.md` §3).
             let star_slot = self.stars.slot.min(self.sky.len());
             let mut sky_fx_drawn = false;
+            if let Some(sky) = &sky_back {
+                self.world_scale
+                    .sky_into(&self.device, &mut pass, sky, samples);
+                draw_calls += 1;
+            }
             if (sky_base > 0 || star_count > 0) && !ab.skips("sky") {
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                 let mut bound = None;
-                for item in sky_order[..sky_solid_count]
+                for (n, item) in sky_order[back..sky_solid_count]
                     .iter()
                     .map(|&slot| Some((slot, &self.sky[slot])))
                     .chain([None])
+                    .enumerate()
                 {
-                    if item.map_or(self.sky.len(), |(i, _)| i) == star_slot && star_count > 0 {
-                        if let (Some((vbuf, _)), Some((ibuf, _))) =
-                            (&self.stars.vertex_buf, &self.stars.instance_buf)
-                        {
-                            pass.set_pipeline(&self.world.star_pipeline);
-                            pass.set_bind_group(1, self.tex_bg(None), &[]);
-                            pass.set_vertex_buffer(0, vbuf.slice(..));
-                            pass.set_vertex_buffer(1, ibuf.slice(..));
-                            pass.draw(0..star_count, 0..1);
-                            draw_calls += 1;
-                            pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-                            bound = None;
-                        }
+                    // The stars before the first shell left are in the back target.
+                    let stars_due = back == 0 || n > 0;
+                    if stars_due && item.map_or(self.sky.len(), |(i, _)| i) == star_slot {
+                        draw_calls +=
+                            self.draw_stars(&mut pass, &self.world.star_pipeline, star_count);
+                        pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+                        bound = None;
                     }
                     if !sky_fx_drawn && item.is_none_or(|(_, shell)| shell.depth) {
                         draw_calls += self.draw_particle_runs(

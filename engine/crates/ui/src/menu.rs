@@ -153,6 +153,8 @@ pub struct MenuModel {
     pub network_meter: bool,
     /// Issue #168: the name other players see (Game Options' Player name).
     pub player_name: String,
+    /// The main menu's Options, with a saved profile: the name row renames it.
+    pub player_name_editable: bool,
 
     /// Team size percentage (the historical action name is SetAiCap).
     pub team_size_pct: u32,
@@ -314,7 +316,7 @@ pub enum MenuAction {
     SetFpsCounter(FpsCounter),
     /// Issue #168: the net meter overlay on or off.
     SetNetworkMeter(bool),
-    /// Issue #168: the shell's Player name row opens its text box.
+    /// The main menu's Rename Profile row opens the name keyboard.
     EditPlayerName,
     EditBindings(SettingsPage, ControlContext),
     /// Issue #194, the Splitscreen options: two players top and bottom (else
@@ -493,7 +495,8 @@ pub enum Row {
     ResetGraphics,
     FpsCounter,
     NetworkMeter,
-    /// Issue #168: the LAN player name (edited in the shell only).
+    /// The profile's name, which LAN players see. Rename Profile in the main
+    /// menu ([`MenuModel::player_name_editable`]), read-only elsewhere.
     PlayerName,
     Assist,
     AiCap,
@@ -800,6 +803,9 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
             &m.graphics_left_out,
         )),
         Row::Fov(kind) => fov::help(kind),
+        Row::PlayerName => {
+            Some("Rename this profile. Its saves, career and settings stay with it.".into())
+        }
         Row::CareerAwards => Some(
             "Use earned weapons and stat bonuses. Medals and career stats still count when off."
                 .to_owned(),
@@ -980,9 +986,11 @@ pub fn row_locked(m: &MenuModel, row: Row) -> Option<&'static str> {
         Row::Cheats if m.cheats.is_empty() => {
             Some("Cheats are available while a battle is paused.")
         }
-        // The name is the selected profile's (issue #170): one place to
-        // choose it keeps every name on this computer unique.
-        Row::PlayerName => Some("Your profile's name. Choose or create a profile after Start."),
+        // The name is the selected profile's (issue #170): the profile store
+        // keeps every name on this computer unique.
+        Row::PlayerName if !m.player_name_editable => {
+            Some("Your profile's name. Change it in the main menu: Options, Game Options.")
+        }
         Row::AiCap if m.team_size_off && m.in_shell.is_none() => {
             Some("Team Size is fixed in this battle: it has no map team sizes to scale.")
         }
@@ -1008,10 +1016,15 @@ pub(crate) fn is_value_row(row: Row) -> bool {
             | Row::FpsCounter
             | Row::NetworkMeter
             | Row::AutoQuality
+            | Row::TerrainLod
             | Row::HardShadows
+            | Row::SceneSoftness
             | Row::WindowMode
+            | Row::Viewpoint
             | Row::GraphicsQuality
             | Row::Rumble
+            | Row::RumbleOnFire
+            | Row::InvertY
             | Row::MouseSensitivity
             | Row::PadLookSensitivity
             | Row::FlightControls
@@ -1240,6 +1253,7 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
             actions.push(MenuAction::ToggleTerrainLod)
         }
         Row::HardShadows if single && adjust => actions.push(MenuAction::ToggleHardShadows),
+        Row::RumbleOnFire if single && adjust => actions.push(MenuAction::ToggleRumbleOnFire),
         Row::SceneSoftness if single && (input.confirm || adjust) => {
             actions.push(MenuAction::ToggleSceneSoftness)
         }
@@ -1678,7 +1692,13 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
             }),
         ),
         Row::FpsCounter => ("FPS Counter".into(), Some(m.fps_counter.label().into())),
-        Row::PlayerName => ("Player Name".into(), Some(m.player_name.clone())),
+        Row::PlayerName => (
+            match m.player_name_editable {
+                true => "Rename Profile".into(),
+                false => "Player Name".into(),
+            },
+            Some(m.player_name.clone()),
+        ),
         Row::AutoQuality => ("Automatic Quality".into(), on_off(m.auto_quality)),
         Row::WindowMode => ("Display Mode".into(), Some(m.window_mode.label().into())),
         Row::NetworkMeter => ("Network Meter".into(), on_off(m.network_meter)),

@@ -946,9 +946,9 @@ fn the_sides_rows_page_by_four() {
             ..Default::default()
         })
         .collect();
-    // Rows from screen-relative y 0.35, 0.1h apart, in the seat's half.
+    // Rows from the measured first line, 0.1h apart, in the seat's half.
     let r = view::sides_seat_rect(1, 1);
-    assert!((r[1] + 4.0 - (22.4 + 0.35 * 403.2 + 40.32)).abs() < 0.01);
+    assert!((r[1] + 4.0 - (22.4 + 0.35 * 403.2 + 5.7 + 40.32)).abs() < 0.01);
     assert!(r[0] > 256.0);
     assert_eq!(view::sides_first(0, 6), 0);
     assert_eq!(view::sides_first(5, 6), 2);

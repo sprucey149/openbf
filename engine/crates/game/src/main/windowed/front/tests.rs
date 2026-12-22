@@ -344,3 +344,39 @@ fn controls_model_shows_friendly_key_names_in_shell_and_battle() {
     assert_eq!(value_of("Sprint"), Some("Left Shift"));
     assert_eq!(value_of("Squad move out"), Some("Up"));
 }
+
+/// Instant Action opened again after the first player's profile changed shows
+/// the new profile's AI difficulty, and leaving Session Options keeps it.
+#[test]
+fn instant_action_opens_with_the_current_profiles_difficulty() {
+    use core::skill::Difficulty;
+    let dir = std::env::temp_dir().join(format!("openbf-ia-difficulty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let store = game::profile::Store::new(dir.clone());
+    let mut app = App::new(
+        dir.clone(),
+        dir.clone(),
+        super::super::tests::setup(None),
+        None,
+        None,
+        None,
+        Default::default(),
+    );
+    app.profile = store.create("Ann", Difficulty::Easy).unwrap();
+    app.profile_store = Some(store.clone());
+    let mut front = FrontShell::new(&dir);
+    app.open_instant_action(&mut front);
+    let level = |front: &FrontShell| front.ia.as_ref().unwrap().options.difficulty;
+    assert_eq!(level(&front), game::shell_ia::ia_level(Difficulty::Easy));
+    front.ia_open = false;
+
+    let cy = store.create_quiet("Cy", Difficulty::Hard).unwrap();
+    app.apply_host_profile(&mut front, cy);
+    app.open_instant_action(&mut front);
+    assert_eq!(level(&front), game::shell_ia::ia_level(Difficulty::Hard));
+    let options = front.ia.as_ref().unwrap().options;
+    app.keep_session_prefs(&options);
+    assert_eq!(app.profile.settings.difficulty, Difficulty::Hard);
+    let _ = std::fs::remove_dir_all(&dir);
+}

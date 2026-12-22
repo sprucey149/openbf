@@ -327,6 +327,7 @@ fn gc_shared_renderer_shots() {
             rumble_strength: 1.0,
             input_icons_label: "Auto",
             player_name: "Pilot".into(),
+            player_name_editable: true,
             ..Default::default()
         };
         s.options("02_shell_options_game", &m, &model);

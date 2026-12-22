@@ -34,9 +34,15 @@ struct Battle {
     sim: Sim,
     mission: MissionDef,
     manifest: manifest::Manifest,
+    classes: Vec<String>,
 }
 
 fn battle(map: &str, limit: u32) -> Option<Battle> {
+    battle_of(map, limit, None)
+}
+
+/// [`battle`] fought by `armies` instead of the mission's own.
+fn battle_of(map: &str, limit: u32, armies: Option<[&str; 2]>) -> Option<Battle> {
     let mission = mission(map)?;
     let root = game::assets::baked_root();
     let dir = root.join(map);
@@ -48,7 +54,8 @@ fn battle(map: &str, limit: u32) -> Option<Battle> {
     scene.apply_mode_layer("ass");
     let mut layout = game::layout::MapLayout::from_manifest(&scene.manifest);
     let applied = layout.apply_mission(&mission);
-    let factions = [0, 1].map(|i| mission.teams[i].faction.clone());
+    let own = mission.factions();
+    let factions = armies.map_or_else(|| own.clone(), |a| a.map(str::to_owned));
     let mut w = game::walk::WalkSim::new(1, Vec3::ZERO, scene.heightfield());
     for (team, faction) in w.teams.iter_mut().zip(&factions) {
         team.faction = faction.clone();
@@ -62,19 +69,23 @@ fn battle(map: &str, limit: u32) -> Option<Battle> {
     sim.battle = core::battle::Battle::new(mission.tickets());
     scene.install_collision(&mut sim);
     let def = mission.space_assault.clone().unwrap();
-    game::vehicle_pads::install_with_objective(
+    let pads = game::vehicle_pads::install_for_battle(
         &mut sim,
         &scene.manifest,
         &dir,
         &root.join("classes"),
         &factions,
         Some((&def, limit)),
+        &[],
+        None,
+        Some(&own),
     )
     .unwrap();
     Some(Battle {
         sim,
         mission,
         manifest: scene.manifest,
+        classes: pads.classes,
     })
 }
 
@@ -318,6 +329,115 @@ fn hangars_hold_spawn_only_posts_and_flyers_on_their_pads() {
                     .any(|(_, v)| v.home_team == Some(team)),
                 "{map}: team {team} has no flyers"
             );
+        }
+    }
+}
+
+/// Galactic Conquest fights every space map in either era: the armies a map was
+/// not made for get as many ships as its own, of their own side.
+#[test]
+fn every_space_map_has_ships_for_either_eras_armies() {
+    for (map, first, second) in MAPS {
+        let flyers = |armies: Option<[&str; 2]>| {
+            let mut b = battle_of(map, 180, armies)?;
+            for _ in 0..300 {
+                b.sim.step(&[]);
+            }
+            let sides = armies.unwrap_or([first, second]);
+            Some([0u8, 1].map(|team| {
+                b.sim
+                    .alive_vehicles()
+                    .filter(|(_, v)| v.home_team == Some(team))
+                    .map(|(_, v)| b.classes[v.class as usize].as_str())
+                    .filter(|c| c.contains("_fly_"))
+                    .inspect(|c| {
+                        let side = sides[usize::from(team)];
+                        assert!(c.starts_with(side), "{map} {sides:?}: {c} for {side}");
+                    })
+                    .count()
+            }))
+        };
+        let Some(own) = flyers(None) else {
+            return;
+        };
+        assert!(own.iter().all(|n| *n > 0), "{map}: {own:?}");
+        for armies in [
+            ["rep", "cis"],
+            ["cis", "rep"],
+            ["all", "imp"],
+            ["imp", "all"],
+        ] {
+            if armies.contains(&first) {
+                continue;
+            }
+            assert_eq!(flyers(Some(armies)).unwrap(), own, "{map} {armies:?}");
+        }
+    }
+}
+
+/// The ground maps made for one era alone: the other era's armies get a vehicle
+/// of their own on every pad, with a model to draw, and the mission's own pair
+/// is left as it was.
+#[test]
+fn single_era_ground_maps_have_vehicles_for_the_other_era() {
+    let root = game::assets::baked_root();
+    let classes = root.join("classes");
+    for (map, other) in [
+        ("bf2_hot1", ["rep", "cis"]),
+        ("bf2_end1", ["cis", "rep"]),
+        ("bf2_geo1", ["imp", "all"]),
+        ("bf1_hot1", ["rep", "cis"]),
+        ("bf1_end1", ["cis", "rep"]),
+        ("bf1_geo1", ["imp", "all"]),
+    ] {
+        let dir = root.join(map);
+        let path = missions_dir().join(format!("{map}_con.ron"));
+        if !dir.join("manifest.ron").exists() || !path.exists() {
+            eprintln!("SKIP: no baked {map}");
+            continue;
+        }
+        let own = MissionDef::load(&path).unwrap().factions();
+        let mut scene = game::assets::load_scene(&dir).unwrap();
+        scene.apply_mode_layer("con");
+        let pads = |armies: &[String; 2]| {
+            let mut sim = Sim::empty(1);
+            let b = game::vehicle_pads::install_for_battle(
+                &mut sim,
+                &scene.manifest,
+                &dir,
+                &classes,
+                armies,
+                None,
+                &[],
+                None,
+                Some(&own),
+            )
+            .unwrap();
+            let named: Vec<[Option<String>; 2]> = b
+                .pads
+                .iter()
+                .map(|p| {
+                    [0, 1].map(|t| {
+                        let c = p.classes[t].as_ref()?;
+                        assert!(b.geometry[c.spec.class as usize].is_some(), "{map}");
+                        Some(b.classes[c.spec.class as usize].clone())
+                    })
+                })
+                .collect();
+            named
+        };
+        let native = pads(&own);
+        let swapped = pads(&other.map(str::to_owned));
+        assert_eq!(native.len(), swapped.len(), "{map}");
+        assert!(native.iter().flatten().any(Option::is_some), "{map}");
+        for (n, s) in native.iter().zip(&swapped) {
+            eprintln!("{map}: {n:?} -> {s:?}");
+            for t in 0..2 {
+                assert_eq!(n[t].is_some(), s[t].is_some(), "{map}: {n:?} {s:?}");
+                if let Some(c) = &s[t] {
+                    assert!(c.starts_with(other[t]), "{map}: {c}");
+                }
+            }
         }
     }
 }

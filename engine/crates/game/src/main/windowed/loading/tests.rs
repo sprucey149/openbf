@@ -1269,3 +1269,112 @@ fn cues_load_falls_back_to_wav_when_ogg_is_absent() {
         assert!(vert.has_signal());
     }
 }
+
+/// Many skipped frames that make, change, free and resize textures paint the
+/// same picture as frames that were all shown.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn textures_changed_and_freed_while_skipped_paint_the_same() {
+    use ui::egui;
+    let shot = |skip: bool| {
+        let mut r = render::Renderer::new_headless(320, 200).unwrap();
+        let mut overlay = ui::overlay::EguiOverlay::headless(r.device(), r.surface_format());
+        let mut image: Option<egui::TextureHandle> = None;
+        for frame in 0..60usize {
+            // The window's size and scale move under the skipped frames.
+            let (size, scale) = match frame % 3 {
+                1 => ([200, 120], 1.5),
+                _ => ([320, 200], 1.0),
+            };
+            let paint = overlay.begin_headless(size, scale, |ctx| {
+                let load = |c| {
+                    let image = egui::ColorImage::filled([8, 8], c);
+                    ctx.load_texture("picture", image, egui::TextureOptions::NEAREST)
+                };
+                // A new texture every fifth frame, the last one freed.
+                if frame % 5 == 0 || image.is_none() {
+                    image = Some(load(egui::Color32::BLUE));
+                }
+                let image = image.as_mut().unwrap();
+                let part = egui::ColorImage::filled([4, 8], egui::Color32::RED);
+                image.set_partial([0, 0], part, egui::TextureOptions::NEAREST);
+                egui::Area::new(egui::Id::new("page"))
+                    .fixed_pos(egui::pos2(10.0, 10.0))
+                    .show(ctx, |ui| {
+                        ui.image((image.id(), egui::vec2(80.0, 80.0)));
+                        ui.label(format!("frame {frame}"));
+                    });
+            });
+            if frame == 0 || frame == 59 || !skip {
+                r.render_with_overlay(
+                    &render::Camera::default(),
+                    &[],
+                    [0.0, 0.0, 0.0, 1.0],
+                    Some(&mut |dev, q, enc, view, size| {
+                        overlay.paint(&paint, dev, q, enc, view, size)
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        r.capture_rgba().unwrap().0
+    };
+    let shown = shot(false);
+    assert!(shown.as_chunks::<4>().0.iter().any(|p| p[0] > 200 && p[2] < 20));
+    assert!(shown.as_chunks::<4>().0.iter().any(|p| p[2] > 200 && p[0] < 20));
+    assert!(shot(true) == shown);
+}
+
+/// UI frames the window never showed: their textures reach the GPU with the
+/// next frame that is painted.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn skipped_frames_keep_their_ui_textures() {
+    use ui::egui;
+    let shot = |skipped: usize| {
+        let mut r = render::Renderer::new_headless(320, 200).unwrap();
+        let mut overlay = ui::overlay::EguiOverlay::headless(r.device(), r.surface_format());
+        let mut image = None;
+        for frame in 0..=skipped {
+            let paint = overlay.begin_headless([320, 200], 1.0, |ctx| {
+                let image = image.get_or_insert_with(|| {
+                    ctx.load_texture(
+                        "picture",
+                        egui::ColorImage::filled([8, 8], egui::Color32::RED),
+                        egui::TextureOptions::NEAREST,
+                    )
+                });
+                egui::Area::new(egui::Id::new("page"))
+                    .fixed_pos(egui::pos2(10.0, 10.0))
+                    .show(ctx, |ui| {
+                        ui.image((image.id(), egui::vec2(40.0, 40.0)));
+                        ui.label("New letters");
+                    });
+            });
+            // A skipped frame never reaches paint.
+            if frame == skipped {
+                r.render_with_overlay(
+                    &render::Camera::default(),
+                    &[],
+                    [0.0, 0.0, 0.0, 1.0],
+                    Some(&mut |dev, q, enc, view, size| {
+                        overlay.paint(&paint, dev, q, enc, view, size)
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        r.capture_rgba().unwrap().0
+    };
+    let shown = shot(0);
+    let red = |img: &[u8]| {
+        img.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 200 && p[1] < 20)
+            .count()
+    };
+    assert!(red(&shown) > 1_000, "the picture shows");
+    assert!(shot(1) == shown, "one skipped frame");
+    assert!(shot(3) == shown, "three skipped frames");
+}

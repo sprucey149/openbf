@@ -275,6 +275,7 @@ impl App {
                 fps_counter: ui::menu::FpsCounter::from_index(self.profile.settings.fps_counter),
                 network_meter: self.profile.settings.network_meter,
                 player_name: self.profile.name.clone(),
+                player_name_editable: false,
                 team_size_pct: walk.team_size_pct,
                 reinforcements_pct: walk.reinforcement_pct,
                 population_note: game::conquest_defaults::menu_note(
@@ -388,7 +389,7 @@ impl App {
                 confirm: edges & 16 != 0,
                 back: edges & 32 != 0,
             };
-            let rows_input = game::pause::rows_input(
+            let mut rows_input = game::pause::rows_input(
                 input,
                 adjust & game::kbm::MENU_ADJUST_LEFT != 0,
                 adjust & game::kbm::MENU_ADJUST_RIGHT != 0,
@@ -415,6 +416,17 @@ impl App {
                     }
                     (None, None) => None,
                 };
+                // A click on a button prompt presses the button it names.
+                if let (Some((point, true)), Some((at, _)), Some(view)) =
+                    (pointer, menu_frame, self.hud_view.as_ref())
+                {
+                    use ui::hud_draw::PromptPress;
+                    match view.pause_prompt_at([point[0] - at[0], point[1] - at[1]]) {
+                        Some(PromptPress::Accept) => rows_input.confirm = true,
+                        Some(PromptPress::Back) => rows_input.back = true,
+                        _ => {}
+                    }
+                }
                 let target = match (pointer, menu_frame) {
                     (Some((point, true)), Some((at, size))) => ui::pause_draw::target(
                         &model,

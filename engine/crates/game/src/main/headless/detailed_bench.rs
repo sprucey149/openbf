@@ -480,7 +480,7 @@ fn render(
     super::apply_forced_tier(
         &mut r,
         &mut gpu,
-        Some(&mut frame.fx),
+        Some((&mut frame.fx, &mut frame.vis)),
         v.bench_scale.is_some(),
     );
     frame.vehicle_vis.preload(&mut r, &walk.sim);
@@ -771,6 +771,7 @@ fn price_states(
             if let Some(look) = &tier_looks[s] {
                 gpu.apply_look(r, look);
                 frame.fx.tier_lod_bias = look.particle_lod_bias;
+                frame.vis.set_far_bodies(look.far_bodies);
                 if v.bench_scale.is_none() && ab.tier.is_some() {
                     ab = ab.or_scale(look.world_cap);
                 }
@@ -798,6 +799,7 @@ fn price_states(
             if tier_looks[s].is_some() {
                 gpu.apply_look(r, &base_look);
                 frame.fx.tier_lod_bias = base_bias;
+                frame.vis.set_far_bodies(base_look.far_bodies);
             }
         }
         rounds.push(round);
@@ -846,12 +848,11 @@ fn step_world(
 ) {
     measured_tick(walk, pads);
     gpu.step_stations(&walk.sim);
-    frame.fx.ingest_posed(walk, Some(&frame.vis));
+    frame.fx.ingest_posed(walk, Some(&mut frame.vis));
     drop(frame.fx.take_sounds());
     frame.vis.update(walk, core::TICK_DT);
-    let mut points = frame
-        .vis
-        .tick_fire_points(walk, |i| frame.fx.needs_repair_origin(i));
+    let wanted = frame.fx.repair_origin_units(walk.sim.units.len());
+    let mut points = frame.vis.tick_fire_points(walk, |i| wanted[i]);
     frame.deka_vis.fire_points(&walk.sim, &mut points);
     frame.fx.set_repair_origins(&points);
     frame.bolts.set_fire_points(points);
@@ -862,9 +863,10 @@ fn step_world(
         .any(|u| u.alive && u.soldier.stance.jetting())
         || !frame.fx.jets().is_empty()
     {
-        frame.vis.jet_frames_where(walk, |i, u| {
-            u.soldier.stance.jetting() || frame.fx.has_jet_for(i)
-        })
+        let riding = frame.fx.jet_units(walk.sim.units.len());
+        frame
+            .vis
+            .jet_frames_where(walk, |i, u| u.soldier.stance.jetting() || riding[i])
     } else {
         Vec::new()
     };
@@ -1013,6 +1015,7 @@ fn pipelined(
                     let look = table.stepped(tier, base_look, q.tier_down);
                     gpu.apply_look(r, &look);
                     frame.fx.tier_lod_bias = look.particle_lod_bias;
+                    frame.vis.set_far_bodies(look.far_bodies);
                     tier_changes.push(((t0 - start).as_secs_f64(), q.tier_down));
                 }
             }

@@ -119,6 +119,193 @@ fn absolute_corrections_apply_together_before_all_readers() {
     assert_eq!(ground.raw.iter().filter(|&&v| v != 0).count(), 1);
 }
 
+/// Rebuild one class whose `kept` keys stay the donor's; no donor class at
+/// all when `donor` is `None`.
+fn rebuilt_class(
+    kind: &[u8; 4],
+    kept: &[&str],
+    donor: Option<&[(&str, &str)]>,
+    target: &[(&str, &str)],
+) -> Vec<(String, String)> {
+    let hash = mungefs::fnv1a_lowercase;
+    let (mut table, mut file, _) = fixture();
+    table.presentation_hashes = kept.iter().map(|k| hash(k)).collect();
+    file.world.clear();
+    file.primitives.clear();
+    file.terrain.clear();
+    file.sky.clear();
+    let props: Vec<_> = target.iter().map(|(k, v)| json!([hash(k), v])).collect();
+    file.classes = vec![serde_json::from_value(json!({
+        "scope":[],"name":"unit","ordinal":0,"kind":String::from_utf8_lossy(kind),
+        "base":"base","properties":props
+    }))
+    .unwrap()];
+    let bytes = donor.map_or_else(Vec::new, |donor| {
+        let mut body = [text(b"BASE", "base"), text(b"TYPE", "unit")].concat();
+        for (k, v) in donor {
+            body.extend(chunk(
+                b"PROP",
+                &[hash(k).to_le_bytes().as_slice(), v.as_bytes(), &[0]].concat(),
+            ));
+        }
+        chunk(kind, &body)
+    });
+    let rebuilt = rebuild::apply(&wrap(&bytes), &table, &file).unwrap();
+    let class =
+        mungefs::entity::EntityClass::parse(&first(mungefs::open(&rebuilt).unwrap())).unwrap();
+    let names: Vec<&str> = donor
+        .into_iter()
+        .flatten()
+        .chain(target)
+        .map(|(k, _)| *k)
+        .collect();
+    class
+        .props
+        .into_iter()
+        .map(|p| {
+            let name = names.iter().find(|n| hash(n) == p.key_hash).unwrap();
+            ((*name).to_owned(), p.value)
+        })
+        .collect()
+}
+
+fn owned(props: &[(&str, &str)]) -> Vec<(String, String)> {
+    props
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+#[test]
+fn presentation_keys_keep_their_charge_segment() {
+    let donor = [
+        ("FireSound", "a"),
+        ("MaxPressedTime", "1.75"),
+        ("NextCharge", "0.15"),
+        ("NextCharge", "0.95"),
+        ("FireSound", "b"),
+    ];
+    let target = [
+        ("MaxPressedTime", "2.0"),
+        ("NextCharge", "0.15"),
+        ("NextCharge", "0.95"),
+    ];
+    let mut want = donor;
+    want[1].1 = "2.0";
+    assert_eq!(
+        rebuilt_class(b"wpnc", &["FireSound"], Some(&donor), &target),
+        owned(&want)
+    );
+}
+
+const SLOT_KEYS: [&str; 3] = ["DamageEffect", "ChunkTrailEffect", "ThrustEffect"];
+
+#[test]
+fn presentation_keys_keep_their_section_and_slot() {
+    let donor = [
+        ("CHUNKSECTION", "CHUNK1"),
+        ("ChunkGeometryName", "one"),
+        ("ChunkTrailEffect", "trail1"),
+        ("CHUNKSECTION", "CHUNK2"),
+        ("ChunkGeometryName", "two"),
+        ("ChunkTrailEffect", "trail2"),
+        ("ThrustEffect", "burn1"),
+        ("ThrustAttachPoint", "hp_1"),
+        ("ThrustEffect", "burn2"),
+        ("ThrustAttachPoint", "hp_2"),
+        ("DamageStartPercent", "75.0"),
+        ("DamageEffect", "spark"),
+        ("DamageStartPercent", "50.0"),
+        ("DamageEffect", "smoke"),
+    ];
+    let target: Vec<_> = donor
+        .into_iter()
+        .filter(|(k, _)| !SLOT_KEYS.contains(k))
+        .map(|(k, v)| (k, if v == "50.0" { "40" } else { v }))
+        .collect();
+    let mut want = donor;
+    want[12].1 = "40";
+    assert_eq!(
+        rebuilt_class(b"entc", &SLOT_KEYS, Some(&donor), &target),
+        owned(&want)
+    );
+}
+
+/// The last damage slot and chunk section are gone from the target: their
+/// effects go too, and the sound after them stays. A slot only the target
+/// has takes no effect from its neighbours.
+#[test]
+fn a_dropped_slot_takes_its_presentation_keys_with_it() {
+    let kept = ["DamageEffect", "ChunkTrailEffect", "EngineSound"];
+    let donor = [
+        ("CHUNKSECTION", "CHUNK1"),
+        ("ChunkTrailEffect", "trail1"),
+        ("CHUNKSECTION", "CHUNK2"),
+        ("ChunkTrailEffect", "trail2"),
+        ("DamageStartPercent", "50"),
+        ("DamageEffect", "smoke"),
+        ("DamageStartPercent", "5"),
+        ("DamageEffect", "flame"),
+        ("EngineSound", "hum"),
+    ];
+    let target = [("CHUNKSECTION", "CHUNK1"), ("DamageStartPercent", "50.0")];
+    assert_eq!(
+        rebuilt_class(b"entc", &kept, Some(&donor), &target),
+        owned(&[
+            ("CHUNKSECTION", "CHUNK1"),
+            ("ChunkTrailEffect", "trail1"),
+            ("DamageStartPercent", "50.0"),
+            ("DamageEffect", "smoke"),
+            ("EngineSound", "hum"),
+        ])
+    );
+    let donor = [
+        ("DamageStartPercent", "50"),
+        ("DamageEffect", "smoke"),
+        ("DamageStartPercent", "20"),
+        ("DamageEffect", "flame"),
+    ];
+    let target = [
+        ("DamageStartPercent", "50"),
+        ("DamageStartPercent", "19"),
+        ("DamageStartPercent", "20"),
+    ];
+    assert_eq!(
+        rebuilt_class(b"entc", &kept, Some(&donor), &target),
+        owned(&[
+            ("DamageStartPercent", "50"),
+            ("DamageEffect", "smoke"),
+            ("DamageStartPercent", "19"),
+            ("DamageStartPercent", "20"),
+            ("DamageEffect", "flame"),
+        ])
+    );
+}
+
+/// The target writes one of the donor's kept keys itself: once, not twice.
+#[test]
+fn a_kept_key_the_target_also_writes_is_not_doubled() {
+    let donor = [("Offset", "1.0 2.0"), ("MaxSpeed", "3"), ("Offset", "bad")];
+    let target = [("Offset", "1 2"), ("MaxSpeed", "3")];
+    assert_eq!(
+        rebuilt_class(b"entc", &["Offset"], Some(&donor), &target),
+        owned(&[("Offset", "1 2"), ("MaxSpeed", "3"), ("Offset", "bad")])
+    );
+}
+
+#[test]
+fn a_class_with_no_donor_is_the_target_alone() {
+    let target = [
+        ("NextCharge", "0.15"),
+        ("MaxSpeed", "4"),
+        ("NextCharge", "0.95"),
+    ];
+    assert_eq!(
+        rebuilt_class(b"wpnc", &["FireSound"], None, &target),
+        owned(&target)
+    );
+}
+
 #[test]
 fn donor_only_water_is_removed_before_readers_without_changing_other_terrain() {
     let (table, mut file, _) = fixture();

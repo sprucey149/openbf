@@ -135,10 +135,10 @@ impl Renderer {
         let Some(tint) = self.underwater.tint else {
             return 0;
         };
-        // The HDR world has no display view: its tint is linearised.
+        // The HDR world holds display values: its own pipeline, the display tint.
         let into_hdr = view.texture().format() == crate::tonemap::HDR_FORMAT;
+        let words = params(view_proj.inverse(), tint, size, !display && !into_hdr);
         let display = display && !into_hdr;
-        let words = params(view_proj.inverse(), tint, size, !display);
         self.queue
             .write_buffer(&self.underwater.params, 0, bytemuck::cast_slice(&words));
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

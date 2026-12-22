@@ -10,24 +10,12 @@ use galactic::{
 use manifest::galactic::{GalaxyDef, GalaxyLayer, MapRef, SiteRole};
 use ui::shell_ps2::galactic::{GcCustomSetup, GcVictoryType};
 
-/// Per-profile Galactic Conquest save directory: `<data_dir>/galactic/<owner_profile>/`.
-pub fn saves_dir(data_dir: &Path, owner_profile: &str) -> PathBuf {
-    let sanitized: String = owner_profile
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    let folder = if sanitized.is_empty() {
-        "default"
-    } else {
-        sanitized.as_str()
-    };
-    data_dir.join("galactic").join(folder)
+/// Per-profile Galactic Conquest save directory: `<data_dir>/galactic/<owner>/`.
+/// The game passes `Profile::gc_folder`, which a rename keeps.
+pub fn saves_dir(data_dir: &Path, owner: &str) -> PathBuf {
+    data_dir
+        .join("galactic")
+        .join(game::profile::gc_folder_key(owner))
 }
 
 /// Whether the planet screen lists `site`: every site but a space battle,

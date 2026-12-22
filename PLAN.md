@@ -53,6 +53,8 @@ Later, and not current scope:
 - **M5 (rest)** Campaign and polish.
 - Post-1.0: new modes, space and CTF reworks, campaign extension, Galactic Conquest tuning.
 
+## After v0.3.0 (2026-12-17)
+
 ## How the project runs
 - **Scope and decisions.** The source is public and contributions are welcome. Each player sets up the game from their
   own copy with the launcher; game assets, goldens and packed binaries are not public deliverables. The maintainer owns legal

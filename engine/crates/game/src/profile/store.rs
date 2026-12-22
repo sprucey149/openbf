@@ -1,7 +1,7 @@
 //! Local profile catalog. The lock covers each read/modify/write transaction
 //! so separate game processes can autosave different profiles safely.
 
-use super::Profile;
+use super::{gc_folder_key, Profile};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, fs, path::PathBuf};
@@ -11,6 +11,29 @@ pub const NAME_LIMIT: usize = 10;
 
 pub fn valid_name_char(c: char) -> bool {
     c == ' ' || c.is_ascii_graphic()
+}
+
+/// `name` trimmed, when a profile may have it.
+fn checked_name(name: &str) -> Result<&str> {
+    let name = name.trim();
+    if name.is_empty() {
+        bail!("Enter at least one character");
+    }
+    if name.chars().count() > NAME_LIMIT || !name.chars().all(valid_name_char) {
+        bail!("Use up to {NAME_LIMIT} letters, numbers or symbols");
+    }
+    Ok(name)
+}
+
+/// Folder names no new profile gets: the Galactic Conquest overlays' own
+/// folder, and the device names Windows cannot use.
+fn reserved_folder(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    let port = |p: &str| {
+        key.strip_prefix(p)
+            .is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9']))
+    };
+    matches!(key.as_str(), "OVERLAYS" | "CON" | "PRN" | "AUX" | "NUL") || port("COM") || port("LPT")
 }
 
 #[derive(Debug)]
@@ -37,14 +60,47 @@ impl Slot {
 
     pub(super) fn save(&self, profile: &Profile) -> Result<()> {
         self.store.update(|catalog| {
-            *catalog
+            let saved = catalog
                 .profiles
                 .get_mut(&self.id)
-                .context("Profile was deleted")? = profile.clone();
+                .context("Profile was deleted")?;
+            // Only a rename changes these: a copy read before one (another
+            // game process) must not undo it.
+            *saved = Profile {
+                name: std::mem::take(&mut saved.name),
+                gc_folder: saved.gc_folder.take(),
+                ..profile.clone()
+            };
             Ok(())
         })
     }
+
+    /// Rename the profile: its new name and Galactic Conquest folder, which
+    /// stays the one it had.
+    pub(super) fn rename(&self, name: &str) -> Result<(String, Option<String>)> {
+        let name = checked_name(name)?;
+        self.store.update(|catalog| {
+            if catalog.name_taken(name, Some(self.id)) {
+                bail!("That profile name already exists");
+            }
+            let saved = catalog
+                .profiles
+                .get_mut(&self.id)
+                .context("Profile was deleted")?;
+            if saved.name != name {
+                saved.gc_folder = Some(saved.gc_folder());
+                saved.name = name.into();
+            }
+            Ok((saved.name.clone(), saved.gc_folder.clone()))
+        })
+    }
 }
+
+/// The stored Galactic Conquest folders by profile id, beside the catalog. A
+/// build that does not know them writes the catalog without them, so they are
+/// not in it. A deleted profile's entry may stay: ids are not used again.
+const GC_FOLDERS_FILE: &str = "gc_folders.ron";
+type GcFolders = BTreeMap<u64, String>;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Catalog {
@@ -67,6 +123,33 @@ impl Catalog {
         self.profiles.insert(id, profile);
         Ok(id)
     }
+
+    /// Does a profile other than `own` have this name?
+    fn name_taken(&self, name: &str, own: Option<u64>) -> bool {
+        self.profiles
+            .iter()
+            .any(|(id, p)| Some(*id) != own && p.name.trim().eq_ignore_ascii_case(name))
+    }
+
+    /// The Galactic Conquest folder to store for a new profile: `None` when
+    /// the one its name gives is free. Folders compare without case, as some
+    /// disks do.
+    fn free_gc_folder(&self, name: &str) -> Option<String> {
+        let taken = |key: &str| {
+            reserved_folder(key)
+                || self
+                    .profiles
+                    .values()
+                    .any(|p| p.gc_folder().eq_ignore_ascii_case(key))
+        };
+        let key = gc_folder_key(name);
+        taken(&key).then(|| {
+            (2..)
+                .map(|n| format!("{key}_{n}"))
+                .find(|k| !taken(k))
+                .unwrap()
+        })
+    }
 }
 
 impl Store {
@@ -84,6 +167,7 @@ impl Store {
             .open(self.dir.join("profiles.lock"))?;
         lock.lock()?;
         let path = self.dir.join("profiles.ron");
+        let fresh = !path.exists();
         let (mut catalog, imported) = match fs::read_to_string(&path) {
             Ok(text) => (
                 ron::from_str(&text).with_context(|| format!("Cannot read {}", path.display()))?,
@@ -92,8 +176,33 @@ impl Store {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => self.import_legacy()?,
             Err(e) => return Err(e).with_context(|| path.display().to_string()),
         };
+        let folders_path = self.dir.join(GC_FOLDERS_FILE);
+        let saved_folders: GcFolders = match fs::read_to_string(&folders_path) {
+            Ok(text) => ron::from_str(&text)
+                .with_context(|| format!("Cannot read {}", folders_path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => GcFolders::new(),
+            Err(e) => return Err(e).with_context(|| folders_path.display().to_string()),
+        };
+        // A new catalog counts its ids from 0 again: old entries are not its own.
+        let mut folders = match fresh {
+            true => GcFolders::new(),
+            false => saved_folders.clone(),
+        };
+        for (id, profile) in &mut catalog.profiles {
+            profile.gc_folder = folders.get(id).cloned();
+        }
         let (result, changed) = f(&mut catalog)?;
         if changed || imported {
+            for (&id, profile) in &catalog.profiles {
+                match &profile.gc_folder {
+                    Some(folder) => folders.insert(id, folder.clone()),
+                    None => folders.remove(&id),
+                };
+            }
+            // Before the catalog: a new name never lacks its folder.
+            if folders != saved_folders {
+                super::write_ron(&folders, &folders_path)?;
+            }
             super::write_ron(&catalog, &path)?;
         }
         Ok(result)
@@ -199,22 +308,14 @@ impl Store {
         difficulty: core::skill::Difficulty,
         move_last: bool,
     ) -> Result<Profile> {
-        let name = name.trim();
-        if name.is_empty() {
-            bail!("Enter at least one character");
-        }
-        if name.chars().count() > NAME_LIMIT || !name.chars().all(valid_name_char) {
-            bail!("Use up to {NAME_LIMIT} letters, numbers or symbols");
-        }
+        let name = checked_name(name)?;
         self.update(|c| {
-            if c.profiles
-                .values()
-                .any(|p| p.name.trim().eq_ignore_ascii_case(name))
-            {
+            if c.name_taken(name, None) {
                 bail!("That profile name already exists");
             }
             let mut profile = Profile {
                 name: name.into(),
+                gc_folder: c.free_gc_folder(name),
                 ..Profile::default()
             };
             profile.settings.difficulty = difficulty;

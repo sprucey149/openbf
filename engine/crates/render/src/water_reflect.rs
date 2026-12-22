@@ -189,7 +189,7 @@ impl WaterReflectState {
     }
 
     /// The surface pipeline for a pass of `samples` samples, into the HDR
-    /// world when `hdr` (its linear entry point, the shader's `HDR` on).
+    /// world when `hdr` (the display entry point, the shader's `HDR` on).
     pub fn pipeline_for(
         &self,
         device: &wgpu::Device,
@@ -203,7 +203,7 @@ impl WaterReflectState {
                     .with_samples(samples)
                     .with_hdr(true);
                 let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
-                surface_desc(layout, &vb, "fs_water_normal").build_key(device, shader, key)
+                surface_desc(layout, &vb, "fs_water_normal_display").build_key(device, shader, key)
             });
         }
         match samples {

@@ -5,8 +5,9 @@
 //! (`world_scale.rs`). The HUD draws after it.
 //!
 //! The world's textures, lights and blends are authored for the original's
-//! display, and Medium shows them as they are, clipped at white. So the curve
-//! ([`curve`]) works in display units: each channel shows as Medium shows it
+//! display, and Medium shows them as they are, clipped at white. So the HDR
+//! world stores display values, blended as Medium blends them, and the curve
+//! ([`curve`]) works on them: each channel shows as Medium shows it
 //! up to [`KNEE`], then rolls off to white by 2 - KNEE instead of clipping at
 //! white. Light above white keeps its colour into the roll-off and the
 //! physical bloom. A filmic curve (AgX until 2026-12-17) pressed the dark half
@@ -48,10 +49,19 @@ fn shoulder(d: f32) -> f32 {
     d - over * over / (4.0 * (1.0 - KNEE))
 }
 
-/// The CPU twin of the shader's `curve`: scene light `rgb` at `exposure` to
-/// linear display light, each channel in 0..=1.
+/// The CPU twin of the shader's `curve`: the world's display value `rgb` at
+/// `exposure` (a factor on light) to the frame's, each channel in 0..=1.
 pub fn curve(rgb: [f32; 3], exposure: f32) -> [f32; 3] {
-    rgb.map(|c| decode(shoulder(encode(c * exposure))))
+    rgb.map(|c| match exposure == 1.0 {
+        true => shoulder(c.max(0.0)),
+        false => shoulder(encode(decode(c) * exposure)),
+    })
+}
+
+/// A linear clear colour as the HDR world stores it.
+pub(crate) fn encode_clear(c: [f64; 4]) -> [f64; 4] {
+    let e = |v: f64| f64::from(encode(v as f32));
+    [e(c[0]), e(c[1]), e(c[2]), c[3]]
 }
 
 /// sRGB encoding of linear `c` (clamped at 0).
@@ -74,10 +84,10 @@ pub fn decode(c: f32) -> f32 {
     }
 }
 
-/// The 8-bit sRGB frame byte the pass writes for scene light `rgb` with the
-/// identity grade.
+/// The 8-bit sRGB frame byte the pass writes for the world's display value
+/// `rgb` with the identity grade.
 pub fn frame_byte(rgb: [f32; 3], exposure: f32) -> [u8; 3] {
-    curve(rgb, exposure).map(|c| (encode(c).clamp(0.0, 1.0) * 255.0).round() as u8)
+    curve(rgb, exposure).map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8)
 }
 
 /// The exposure for a map lit by `sun` and `ambient_sky`: 1, since the
@@ -412,10 +422,9 @@ mod tests {
         assert_eq!(frame_byte([0.0; 3], 1.0), [0, 0, 0]);
         assert_eq!(frame_byte([16.0; 3], 1.0), [255; 3]);
         // Smooth at the knee and at white.
-        let k = decode(KNEE);
-        let step = |a: f32, b: f32| encode(curve([b; 3], 1.0)[0]) - encode(curve([a; 3], 1.0)[0]);
-        assert!((step(k, k * 1.001) / (encode(k * 1.001) - KNEE) - 1.0).abs() < 1e-2);
-        assert!(encode(curve([decode(2.0 - KNEE - 1e-3); 3], 1.0)[0]) > 0.999_99);
+        let at = |v: f32| curve([v; 3], 1.0)[0];
+        assert!(((at(KNEE + 1e-3) - at(KNEE)) / 1e-3 - 1.0).abs() < 1e-2);
+        assert!(at(2.0 - KNEE - 1e-3) > 0.999_99);
     }
 
     /// The bug of 2026-12-17: High pressed Medium's dark half toward black
@@ -433,8 +442,8 @@ mod tests {
             let e = exposure_for(sun, sky);
             for b in 0..=top {
                 for px in [[b, b, b], [b, b / 2, b / 5], [b / 7, b / 3, b]] {
-                    let lin = px.map(|v| decode(f32::from(v) / 255.0));
-                    assert_eq!(frame_byte(lin, e), px, "{px:?} at exposure {e}");
+                    let shown = px.map(|v| f32::from(v) / 255.0);
+                    assert_eq!(frame_byte(shown, e), px, "{px:?} at exposure {e}");
                 }
             }
         }

@@ -80,6 +80,8 @@ pub struct Picker {
     pub names: Vec<(u64, String)>,
     pub page: Page,
     pub focus: Target,
+    /// The pointer gave the focus, not the keys or the pad.
+    pointed: bool,
     pub message: Option<String>,
     /// The name keyboard's title when it names something else (a Rise of
     /// the Empire save: `ifs.vkeyboard.title_rote`, `ifs_campaign_load`
@@ -101,6 +103,7 @@ impl Picker {
             names,
             page: Page::List,
             focus: Target::Create,
+            pointed: false,
             message: None,
             name_title: None,
             view: ScrollView::default(),
@@ -123,12 +126,24 @@ impl Picker {
     /// as keeps it a row inside the window.
     pub fn set_focus(&mut self, target: Target) {
         self.focus_with(target, MARGIN);
+        self.pointed = false;
     }
 
     /// Focus `target` under the pointer: the list stays where it is (a row
     /// the window cuts comes fully in).
     pub fn point_focus(&mut self, target: Target) {
         self.focus_with(target, 0);
+        self.pointed = true;
+    }
+
+    /// What the keyboard's Enter presses on the Name page: the focused
+    /// button. A letter or Backspace the pointer was left on is not pressed
+    /// again: Enter accepts the name.
+    pub fn enter_target(&self) -> Target {
+        match self.focus {
+            Target::Key(_) | Target::Backspace if self.pointed => Target::Accept,
+            focus => focus,
+        }
     }
 
     fn focus_with(&mut self, target: Target, margin: usize) {

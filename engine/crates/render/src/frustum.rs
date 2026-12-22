@@ -47,6 +47,16 @@ impl Frustum {
         Frustum { planes }
     }
 
+    /// Are all of `points` past the same side of the view (left, right, top or
+    /// bottom) by over `margin` metres? A triangle of them then covers no
+    /// pixel. False when unsure, and for a point that is not a number.
+    pub fn past_a_side(&self, points: impl Iterator<Item = Vec3> + Clone, margin: f32) -> bool {
+        self.planes[..4].iter().any(|p| {
+            let n = p.truncate();
+            points.clone().all(|v| n.dot(v) + p.w < -margin)
+        })
+    }
+
     /// True if any part of the world-space AABB may be inside. Conservative:
     /// a box that is outside every plane individually is rejected; a box
     /// outside the frustum but inside every plane's half-space is kept.

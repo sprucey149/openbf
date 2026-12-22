@@ -916,7 +916,10 @@ fn autosave_writes_its_own_slot_after_a_manual_save_or_load() {
     run(
         &mut session,
         &mut ui,
-        GcUiCommand::SaveGame { save_id: None },
+        GcUiCommand::SaveGame {
+            save_id: None,
+            replace: None,
+        },
     );
     let named = session.save_id.clone().expect("named save");
     assert_eq!(named, "Slots_1");
@@ -931,7 +934,10 @@ fn autosave_writes_its_own_slot_after_a_manual_save_or_load() {
     run(
         &mut session,
         &mut ui,
-        GcUiCommand::SaveGame { save_id: None },
+        GcUiCommand::SaveGame {
+            save_id: None,
+            replace: None,
+        },
     );
     let second = session.save_id.clone().expect("second save");
     assert_ne!(second, named);
@@ -1644,4 +1650,72 @@ fn profile_difficulty_maps_to_the_gc_tier() {
         .map(gc_tier_from_profile)
         .collect();
     assert_eq!(tiers, [1, 2, 3, 4]);
+}
+
+/// Two names of one file (a change of case only, on Windows and macOS; a link
+/// here): the save just written is not removed as the old one.
+#[cfg(unix)]
+#[test]
+fn a_replaced_save_that_is_the_same_file_stays() {
+    use super::commands::remove_replaced;
+    let dir = std::env::temp_dir().join(format!("openbf_gc_same_file_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let [new, same, other] = ["hoth", "Hoth", "Endor"].map(|n| dir.join(format!("{n}.gcs")));
+    std::fs::write(&new, b"save").unwrap();
+    std::fs::write(&other, b"save").unwrap();
+    std::os::unix::fs::symlink(&new, &same).unwrap();
+    remove_replaced(&same, &new).unwrap();
+    assert!(new.exists() && same.exists());
+    remove_replaced(&other, &new).unwrap();
+    assert!(new.exists() && !other.exists());
+    remove_replaced(&other, &new).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Renaming the profile keeps its saves listed.
+#[test]
+fn a_renamed_profile_keeps_its_saves() {
+    let tmp = std::env::temp_dir().join(format!("openbf_gc_rename_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let store = game::profile::Store::new(tmp.clone());
+    let mut profile = store.create("Rex", Default::default()).unwrap();
+    let mut gc = GcSession::new_with_def(
+        test_galaxy_def(),
+        test_installed_maps(),
+        BTreeSet::new(),
+        false,
+    );
+    let mut ui = GcUiState::default();
+    let start = GcUiCommand::StartScenario {
+        scenario_id: "cw_rep".into(),
+        difficulty: 2,
+    };
+    let dir = saves_dir(&tmp, &profile.gc_folder());
+    gc.handle_command(start, &mut ui, &dir, "Rex");
+    let ids = |dir: &std::path::Path| -> Vec<String> {
+        let saves = galactic::list_saves(dir).unwrap();
+        saves
+            .iter()
+            .map(|p| p.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    let before = ids(&dir);
+    assert_eq!(before.len(), 1);
+
+    profile.rename("Cody").unwrap();
+    assert_eq!(ids(&saves_dir(&tmp, &profile.gc_folder())), before);
+    let mut gc = GcSession::new_with_def(
+        test_galaxy_def(),
+        test_installed_maps(),
+        BTreeSet::new(),
+        false,
+    );
+    let load = GcUiCommand::LoadGame {
+        save_id: before[0].clone(),
+    };
+    let dir = saves_dir(&tmp, &profile.gc_folder());
+    gc.handle_command(load, &mut ui, &dir, &profile.name);
+    assert_eq!(gc.save_id.as_deref(), Some(before[0].as_str()));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

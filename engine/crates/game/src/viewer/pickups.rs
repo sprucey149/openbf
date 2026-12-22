@@ -908,11 +908,14 @@ fn load_flag_parts(
 /// The item models uploaded so far, by geometry name.
 #[derive(Default)]
 pub struct PickupVisuals {
-    /// `common_<game>`, the map's game's; `None` draws nothing.
-    dir: Option<PathBuf>,
+    /// Where the models and their sheets lie: the map's own `common_<game>`,
+    /// then the other game's (a BF2 hero on a BF1 map drops BF2's items);
+    /// empty draws nothing.
+    dirs: Vec<PathBuf>,
     bf1: bool,
     models: HashMap<String, Vec<Part>>,
-    textures: HashMap<String, Option<TextureHandle>>,
+    /// By the sheet's file: the two games' sheets may share a name.
+    textures: HashMap<PathBuf, Option<TextureHandle>>,
     cull: Option<f32>,
 }
 
@@ -923,28 +926,47 @@ pub fn item_drawn(bf1: bool, life: f32) -> bool {
 
 impl PickupVisuals {
     pub fn new(assets_dir: &Path, game: &str, cull: Option<f32>) -> Self {
+        let bf1 = game.eq_ignore_ascii_case("bf1");
+        let other = if bf1 { "bf2" } else { "bf1" };
         Self {
-            dir: Some(assets_dir.join(format!("common_{game}"))),
-            bf1: game.eq_ignore_ascii_case("bf1"),
+            dirs: [game, other]
+                .map(|g| assets_dir.join(format!("common_{g}")))
+                .into(),
+            bf1,
             cull,
             ..Self::default()
         }
     }
 
+    /// The first common folder with this model, else the map's own (whose
+    /// missing file the load then names). Its sheets come from the same folder.
+    fn folder_of(&self, geometry: &str) -> PathBuf {
+        let glb = Path::new("models").join(format!("{geometry}.glb"));
+        self.dirs
+            .iter()
+            .find(|d| pak::is_file(d.join(&glb)))
+            .or(self.dirs.first())
+            .cloned()
+            .unwrap_or_default()
+    }
+
     fn upload(&mut self, r: &mut Renderer, geometry: &str) -> Result<Vec<Part>> {
-        let dir = self.dir.clone().unwrap_or_default();
+        let dir = self.folder_of(geometry);
         let cpu = load_glb(&dir.join("models").join(format!("{geometry}.glb")))?;
         let mut parts = Vec::new();
         for (k, (mesh, mat, layer, _)) in upload_submeshes(r, &cpu)?.into_iter().enumerate() {
             let texture = match mat.map(str::to_ascii_lowercase) {
-                Some(name) => match self.textures.get(&name) {
-                    Some(&t) => t,
-                    None => {
-                        let t = upload_texture_file(r, &dir.join("textures"), &name)?;
-                        self.textures.insert(name, t);
-                        t
+                Some(name) => {
+                    let key = dir.join(&name);
+                    match self.textures.get(&key) {
+                        Some(&t) => t,
+                        None => {
+                            let t = upload_texture_file(r, &dir.join("textures"), &name)?;
+                            self.textures.insert(key, t);
+                            t
+                        }
                     }
-                },
+                }
                 None => None,
             };
             if texture.is_none() && super::route_untextured(mat) != super::Untextured::LookupFailed
@@ -959,7 +981,7 @@ impl PickupVisuals {
     /// Upload every item class `sim` can drop (card HITCH): at the battle's
     /// load, so the first powerup a death leaves reads no file in a frame.
     pub fn preload(&mut self, r: &mut Renderer, sim: &core::sim::Sim) {
-        if self.dir.is_none() {
+        if self.dirs.is_empty() {
             return;
         }
         for c in &sim.item_classes {
@@ -977,7 +999,7 @@ impl PickupVisuals {
     /// The draws of every item of `sim` that is drawn now.
     pub fn draws(&mut self, r: &mut Renderer, sim: &core::sim::Sim) -> Vec<DrawCmd> {
         let mut out = Vec::new();
-        if self.dir.is_none() {
+        if self.dirs.is_empty() {
             return out;
         }
         for p in &sim.pickups {
@@ -1014,6 +1036,57 @@ impl PickupVisuals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The powerups a BF2 hero drops lie only in BF2's common folder: on a BF1
+    /// map each is drawn from there, sheets too, while an item both games have
+    /// is still the map's own.
+    #[test]
+    #[ignore = "requires a GPU and both games' common bakes"]
+    fn a_bf2_heros_powerups_are_drawn_on_a_bf1_map() {
+        let root = crate::assets::baked_root();
+        let mut r = Renderer::new_headless(320, 240).unwrap();
+        let mut items = PickupVisuals::new(&root, "bf1", None);
+        for (geometry, game) in [
+            ("item_powerup_offense", "bf2"),
+            ("item_powerup_defense", "bf2"),
+            ("item_powerup_energy", "bf2"),
+            ("item_powerup_ammo", "bf1"),
+        ] {
+            assert_eq!(
+                items.folder_of(geometry),
+                root.join(format!("common_{game}"))
+            );
+            let mut sim = core::sim::Sim::empty(1);
+            sim.item_classes = vec![core::sim::ItemClass {
+                geometry: geometry.into(),
+                ..core::sim::ItemClass::basic("item", 0.0, 0)
+            }];
+            sim.pickups.push(core::sim::Pickup {
+                source: None,
+                class: 0,
+                pos: Vec3::ZERO,
+                vel: Vec3::ZERO,
+                yaw: 0.0,
+                life: 30.0,
+                landed: true,
+            });
+            let draws = items.draws(&mut r, &sim);
+            assert!(!draws.is_empty(), "{geometry} draws nothing");
+            assert!(
+                draws.iter().all(|d| d.texture.is_some()),
+                "{geometry} has no sheet"
+            );
+            let camera = render::Camera {
+                position: Vec3::new(0.0, 0.3, 0.9),
+                ..Default::default()
+            };
+            r.render(&camera, &draws, [0.0, 0.0, 0.0, 1.0]).unwrap();
+            let (rgba, _, _) = r.capture_rgba().unwrap();
+            let lit = rgba.as_chunks::<4>().0.iter();
+            let lit = lit.filter(|p| p[..3].iter().any(|c| *c > 20)).count();
+            assert!(lit > 100, "{geometry} rendered blank: {lit} pixels");
+        }
+    }
 
     #[test]
     #[ignore = "requires GPU and BF2 common/Geonosis bakes"]

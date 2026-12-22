@@ -484,7 +484,8 @@ impl App {
             }
         };
         let assets_dir = self.assets_dir.clone();
-        let save_dir = front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir =
+            front::galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let front = self
             .front
             .get_or_insert_with(|| front::FrontShell::new(&assets_dir));
@@ -596,6 +597,7 @@ impl App {
         if let Some(a) = self.audio.as_mut() {
             a.clear_game_bus();
         }
+        self.close_overlays();
         self.paused = false;
         self.pause_menu.reset();
         self.kbm.release_keys();
@@ -813,11 +815,26 @@ impl App {
             }
         }
         let held = if keyboard_drives { self.keys_held } else { 0 };
-        now |= game::kbm::menu_bits(held, shell);
+        let typing = self
+            .front
+            .as_ref()
+            .is_some_and(|f| f.text_focus || f.name_typing());
+        let letters = matches!(self.screen, Screen::Shell | Screen::Lobby) && !typing;
+        let key_bits = |keys: u32| {
+            let letter_bits = match letters {
+                true => game::kbm::letter_menu_bits(keys),
+                false => 0,
+            };
+            game::kbm::menu_bits(keys, shell) | letter_bits
+        };
+        let keys_now = key_bits(held);
+        now |= keys_now;
         let tapped = std::mem::take(&mut self.keys_tapped);
-        let tapped = game::kbm::menu_bits(if keyboard_drives { tapped } else { 0 }, shell);
-        let keys_now = game::kbm::menu_bits(held, shell);
+        let tapped = key_bits(if keyboard_drives { tapped } else { 0 });
         self.key_menu_edges = game::kbm::menu_edges(keys_now, self.prev_key_menu, tapped, false);
+        if self.paused {
+            self.key_menu_edges |= game::kbm::nav_edges(self.key_menu_edges);
+        }
         self.prev_key_menu = keys_now;
         let north_backs = self.paused;
         let prev = if source_changed {
@@ -827,6 +844,9 @@ impl App {
         };
         let mut edges = game::kbm::menu_edges(now, prev, tapped, north_backs);
         self.prev_menu_buttons = now;
+        if self.paused {
+            edges |= game::kbm::nav_edges(edges);
+        }
         if self.split_start_seat.is_some() {
             edges |= 64;
         }

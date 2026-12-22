@@ -488,6 +488,12 @@ pub struct UnitVisual {
     /// The unit left the field with no death ([`core::sim::Event::Despawn`],
     /// a hero accept or a class change): nothing to draw until it respawns.
     gone: bool,
+    /// He was seen alive this life: his body is drawn however it was posed. One
+    /// never seen alive is drawn only if the sim has his corpse: a bot still
+    /// waiting to enter has none.
+    stood: bool,
+    /// He burst, but his class has no pieces here to throw: the body stays.
+    whole: bool,
     seated: bool,
     pending_throw: Option<u8>,
     /// Card VTURG: a seated gunner's world matrix this frame; `None` when he
@@ -497,6 +503,17 @@ pub struct UnitVisual {
     cloth_body: Option<usize>,
     cloth_alive: Option<bool>,
     cloth_states: Vec<crate::cloth::State>,
+}
+
+impl UnitVisual {
+    /// Is the body of `u`, who is dead, still there to draw? A droid that
+    /// burst leaves none (card DROIDDEATH).
+    fn body_left(&self, u: &core::unit::Unit) -> bool {
+        (!u.burst || self.whole)
+            && !self.gone
+            && self.dead_for <= CORPSE_SECS
+            && (self.stood || (u.body && self.animator.posed()))
+    }
 }
 
 /// What a seated gunner keeps from the frames drawn of him: at each one's
@@ -767,8 +784,8 @@ struct NativeDraw {
 /// `per_class[team][class]` is the pair of indices `UnitSpec::class` resolves
 /// to.
 ///
-/// A class whose GLB is not baked falls back to its own team's FIRST class's
-/// body (the fill trooper) rather than to the marker box — so a mixed roster
+/// A class whose GLB is not baked falls back to the body of its own team's
+/// first class that has one, rather than to the marker box — so a mixed roster
 /// looks like a team, not like a team with holes — and keeps its own weapon.
 /// The fallback is printed once per missing model; baking the rest
 /// (`scripts/rebake.sh`) makes it stop.

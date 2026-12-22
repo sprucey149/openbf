@@ -416,7 +416,15 @@ fn shell_pipeline(
         depth_write: false,
         depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
     }
-    .build(device, shader, format)
+    .build_key_with(
+        device,
+        shader,
+        crate::PassKey::single(device, format),
+        &[(
+            "HDR",
+            f64::from(u8::from(format == crate::tonemap::HDR_FORMAT)),
+        )],
+    )
 }
 
 #[cfg(test)]

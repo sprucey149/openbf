@@ -58,8 +58,7 @@ impl SoldierVisuals {
             // defaults to `High` so all units still step.
             if self.lod_view.choice(i) != super::lod::Choice::High
                 || v.gen != u.gen
-                || (!u.alive
-                    && (u.burst || v.gone || v.dead_for > CORPSE_SECS || !v.animator.posed()))
+                || !(u.alive || v.body_left(u))
             {
                 v.cloth_states.clear();
                 continue;

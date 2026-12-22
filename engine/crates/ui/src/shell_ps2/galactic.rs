@@ -141,7 +141,8 @@ impl Default for GcCustomSetup {
         Self {
             eras: vec!["Clone Wars".into(), "Galactic Civil War".into()],
             era_index: 0,
-            random_layout: false,
+            // The PS2 opens this screen on Random.
+            random_layout: true,
             victory_type: GcVictoryType::TotalConquest,
             turn_limit: custom::TURN_LIMIT.default,
             credit_limit: custom::CREDIT_LIMIT.default,
@@ -251,9 +252,9 @@ pub struct GcSaveSummary {
 pub struct GcExtraInput {
     /// Pad Y / Keyboard P: open Purchase screen.
     pub shop: bool,
-    /// Pad L1 / Keyboard Page Up: the left shoulder tab (the galaxy's Bonus).
+    /// Pad L1 / Keyboard Q or Page Up: the left shoulder tab (the galaxy's Bonus).
     pub prev_fleet: bool,
-    /// Pad R1 / Keyboard Page Down: the right shoulder tab (the galaxy's Units).
+    /// Pad R1 / Keyboard E or Page Down: the right shoulder tab (the galaxy's Units).
     pub next_fleet: bool,
     /// Pad L2 / Keyboard Minus / wheel down: zoom the map out (Zoom 1 to 0,
     /// the planet back to the map; `ifs_freeform_fleet` main.f11).
@@ -334,8 +335,11 @@ pub enum GcUiCommand {
     OpenSaves {
         save_mode: bool,
     },
+    /// Save as `save_id` (None: a new name). The save `replace`, if it has
+    /// another name, is removed once the new one is written.
     SaveGame {
         save_id: Option<String>,
+        replace: Option<String>,
     },
     /// The save name keyboard, then a save over `replace` (None: a new one).
     NameSave {
@@ -699,17 +703,18 @@ impl GcUiState {
     /// one: it has its own button (Triangle / Backspace).
     pub fn body_actions(&self) -> Vec<BodyAction> {
         let mut actions = Vec::new();
+        let fleet_arrives = self.current_body().is_some_and(|b| b.can_move_here);
         if !self.can_act {
             // A watcher browses the body; it does not act.
             return actions;
         }
         if let Some(site) = self.current_site() {
             if !site.dormant && !site.out_of_play {
-                if site.can_attack {
+                // By fleet: from this orbit, or arriving and landing in one move.
+                if site.can_land
+                    || (site.can_attack && (fleet_arrives || site.can_push_from.is_none()))
+                {
                     actions.push(BodyAction::Attack);
-                }
-                if site.can_land {
-                    actions.push(BodyAction::Land);
                 }
                 if let Some(from) = &site.can_push_from {
                     actions.push(BodyAction::Push(from.clone()));
@@ -717,8 +722,14 @@ impl GcUiState {
             }
         }
         if let Some(body) = self.current_body() {
-            if body.can_move_here {
-                actions.push(BodyAction::MoveFleet);
+            // Arriving without a landing. An attack already moves the fleet, so
+            // the two are never offered together.
+            if body.can_move_here && !actions.contains(&BodyAction::Attack) {
+                actions.push(if body.has_enemy_fleet {
+                    BodyAction::AttackFleet
+                } else {
+                    BodyAction::MoveFleet
+                });
             }
             if body.can_build_fleet {
                 actions.push(BodyAction::BuildFleet);
@@ -741,6 +752,13 @@ impl GcUiState {
 
     pub(crate) fn saves_row_count(&self) -> usize {
         self.saves.len() + usize::from(self.saves_mode_save)
+    }
+
+    /// Keep the cursor and the shown window on the save list after it got shorter.
+    pub fn clamp_saves_cursor(&mut self) {
+        let count = self.saves_row_count();
+        self.cursor = self.cursor.min(count.saturating_sub(1));
+        self.list_first = super::campaign_saves::list_first(self.cursor, self.list_first, count);
     }
 
     pub(crate) fn has_free_card_slot(&self) -> bool {
@@ -1140,11 +1158,6 @@ fn execute_body_action(
             false,
             Some(MenuSound::Accept),
         ),
-        BodyAction::Land => (
-            Some(GcUiCommand::LandSite { body_id, site_id }),
-            false,
-            Some(MenuSound::Accept),
-        ),
         BodyAction::Push(from_site) => (
             Some(GcUiCommand::PushSite {
                 from_site,
@@ -1153,10 +1166,10 @@ fn execute_body_action(
             false,
             Some(MenuSound::Accept),
         ),
-        BodyAction::MoveFleet => (
+        BodyAction::MoveFleet | BodyAction::AttackFleet => (
             Some(GcUiCommand::MoveFleet {
                 to_body: body_id,
-                land_site: (!site_id.is_empty()).then_some(site_id),
+                land_site: None,
             }),
             false,
             Some(MenuSound::Accept),
@@ -1321,6 +1334,8 @@ pub use summary::{summary_counts, summary_lines, GcSummaryCounts, GcSummaryTexts
 pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
 pub use view_menu::{open_view_menu, pick_view_menu_row, step_view_menu};
 
+#[cfg(test)]
+mod actions_tests;
 #[cfg(test)]
 mod bodies_tests;
 #[cfg(test)]

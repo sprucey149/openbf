@@ -301,6 +301,24 @@ pub fn launch_game(
     Ok(())
 }
 
+/// [`launch_game`], and why it failed, if it did. The reason is also saved
+/// for the banner the launcher shows at its next start.
+pub fn launch_or_report(
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    force_desktop: bool,
+    ext_profile: &extensions::profile::ExtensionProfile,
+) -> Option<String> {
+    let error = launch_game(paths, config, force_desktop, ext_profile).err()?;
+    let why = format!("{error:#}");
+    let report =
+        extensions::profile::StartupErrorReport::new("launcher", "OpenBF", why.as_str(), "", false);
+    if let Err(e) = report.save(&paths.startup_error_path()) {
+        eprintln!("launcher: {e:#}");
+    }
+    Some(why)
+}
+
 /// True for a console line that reports a failure (shown red, and preferred
 /// as the failure summary).
 pub(crate) fn is_error_line(line: &str) -> bool {
@@ -373,12 +391,37 @@ mod tests {
             .get_envs()
             .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
             .collect();
+        // Only Windows has DirectX 12; elsewhere the choice is dropped.
         assert_eq!(
-            desktop_envs
-                .get(std::ffi::OsStr::new("WGPU_BACKEND"))
-                .and_then(|v| v.as_deref()),
-            Some(std::ffi::OsStr::new("dx12"))
+            desktop_envs.get(std::ffi::OsStr::new("WGPU_BACKEND")),
+            Some(&cfg!(target_os = "windows").then(|| "dx12".into()))
         );
+    }
+
+    /// A game file that cannot start is told now and at the next start.
+    #[test]
+    fn a_game_that_cannot_start_is_reported() {
+        use extensions::profile::{ExtensionProfile, StartupErrorReport};
+        let dir = std::env::temp_dir().join(format!("openbf_launch_report_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+        std::fs::create_dir_all(paths.game_out.parent().unwrap()).unwrap();
+        // A built game whose file is no program and may not be run.
+        let stub = dir.join("stub");
+        std::fs::write(&stub, b"not a program").unwrap();
+        let entry = ("assets_baked/a".to_owned(), stub.clone());
+        pak::write_pack(&stub, &paths.game_out, &[entry]).unwrap();
+        assert!(paths.is_game_ready());
+        let config = LauncherConfig::default();
+        let profile = ExtensionProfile::default();
+        // One launch: a second can fail for another reason (file still busy).
+        let told = launch_or_report(&paths, &config, false, &profile).expect("blocked");
+        let report = StartupErrorReport::load(&paths.startup_error_path());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(told.starts_with("launching "), "{told}");
+        let report = report.expect("kept for the next start");
+        assert_eq!(report.summary, told);
+        assert!(!report.can_retry_desktop);
     }
 
     #[cfg(unix)]

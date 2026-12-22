@@ -6,7 +6,7 @@ use super::weapon_part_additive;
 use super::{
     drawn, fire_point, held_or_primary, model_of, part_groups, part_spec, push_with_spec,
     rider_now, seat_now, turn_number, ClassDraw, DrawPlan, FlashModel, NativeDraw, SeatClock,
-    SoldierAsset, SoldierVisuals, UnitVisual, WeaponAsset, CORPSE_SECS,
+    SoldierAsset, SoldierVisuals, UnitVisual, WeaponAsset,
 };
 use crate::animator::{AnimInput, Animator, ClassAnim, Rig};
 use crate::assets::{load_visual_skinned_glb, SkinnedAsset};
@@ -131,8 +131,9 @@ impl SoldierVisuals {
         for (&team, template) in &walk.native_teams {
             vis.load_native_team(r, assets_dir, &scene.manifest.source_game, team, template);
         }
-        vis.lod_view.near = scene.manifest.lighting.near_scene_range;
-        vis.lod_view.far = scene.manifest.lighting.far_scene_range;
+        let lighting = &scene.manifest.lighting;
+        vis.lod_view.near = lighting.near_scene_range;
+        vis.lod_view.fade_end = crate::viewer::far_fade_from(game, lighting).map(|f| f.end);
         vis.own_model = std::array::from_fn(|t| {
             let classes = &walk.sim.classes[t];
             classes.iter().map(|c| c.droideka.is_some()).collect()
@@ -232,7 +233,7 @@ impl SoldierVisuals {
 
     /// Load every class model both teams name, from
     /// `assets_dir/side_<game>/soldiers/`. Classes whose GLB is missing take
-    /// their team's first class's asset; a team with no model at all keeps
+    /// the first asset their team loaded; a team with no model at all keeps
     /// the marker box.
     ///
     /// BF2 hero kits retain their own bank on BF1 maps. For infantry,
@@ -413,7 +414,7 @@ impl SoldierVisuals {
     }
 
     /// `bodies` per `plan.bodies` entry, `None` for one that is not baked.
-    fn assemble(
+    pub(super) fn assemble(
         plan: DrawPlan,
         teams: &[TeamTemplate; 2],
         bodies: Vec<Option<SoldierAsset>>,
@@ -434,16 +435,19 @@ impl SoldierVisuals {
             for c in per_class[i].iter_mut() {
                 c.body = c.body.and_then(|b| bodies[b]);
             }
-            // A class with no model of its own borrows the team's FIRST
-            // class's; only a team whose first class has none keeps the box.
-            let fallback = per_class[i].first().and_then(|c| c.body);
+            // A class with no model of its own borrows the first of the team's
+            // that loaded; only a team with none keeps the box.
+            let fallback = per_class[i]
+                .iter()
+                .enumerate()
+                .find_map(|(k, c)| c.body.map(|b| (k, b)));
             for (k, c) in per_class[i].iter_mut().enumerate() {
-                if c.body.is_none() && fallback.is_some() {
+                if let (None, Some((lender, body))) = (c.body, fallback) {
                     println!(
                         "soldier {}: no baked model — drawing {} instead",
-                        t.classes[k].name, t.classes[0].name
+                        t.classes[k].name, t.classes[lender].name
                     );
-                    c.body = fallback;
+                    c.body = Some(body);
                 }
             }
         }
@@ -912,6 +916,26 @@ impl SoldierVisuals {
         }
     }
 
+    /// Keep the bodies of this tick's burst droids whose class has no pieces
+    /// to throw (`has_pieces`): they would vanish.
+    pub fn keep_whole(&mut self, walk: &WalkSim, has_pieces: impl Fn(&str) -> bool) {
+        for e in &walk.sim.events {
+            let core::sim::Event::DroidBurst {
+                unit, team, class, ..
+            } = e
+            else {
+                continue;
+            };
+            if let Some(v) = self
+                .units
+                .get_mut(unit.index as usize)
+                .filter(|v| v.gen == unit.gen)
+            {
+                v.whole = !has_pieces(&walk.team_template(*team).class(*class).name);
+            }
+        }
+    }
+
     pub(super) fn sync_units(&mut self, walk: &WalkSim) {
         let n = walk.sim.units.len();
         if self.units.len() < n {
@@ -938,8 +962,13 @@ impl SoldierVisuals {
                 };
             }
             if u.alive {
+                // The opening bots start off the field and enter without a new
+                // generation: the time they waited is no part of their death.
+                v.dead_for = 0.0;
+                v.gone = false;
                 v.seated = u.mount.is_some();
-            } else if v.seated && !u.body {
+                v.stood = true;
+            } else if v.seated && !u.body && !v.whole {
                 v.gone = true;
             }
         }
@@ -968,18 +997,14 @@ impl SoldierVisuals {
         let at = self.asset_index(u.team, u.spec.class)?;
         let sa = &self.assets[at];
         let v = self.units.get(i)?;
-        // A droid that burst leaves no body to draw (card DROIDDEATH);
-        // a cloaked soldier is not drawn (card CLOAK).
+        // A cloaked soldier is not drawn (card CLOAK).
         // Tick effects can read the pose before sync_units has seen a
         // hero take over the same unit slot and generation.
         if !u.cloak.visible()
             || v.gen != u.gen
             || v.body != Some((u.team, u.spec.class, Some(at)))
-            || (!u.alive && (u.burst || v.gone || v.dead_for > CORPSE_SECS))
+            || !(u.alive || v.body_left(u))
         {
-            return None;
-        }
-        if !u.alive && !v.animator.posed() {
             return None;
         }
         // A rider is hidden but in a seat that shows him (cards VTURG,

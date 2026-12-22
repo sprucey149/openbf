@@ -274,6 +274,9 @@ struct App {
     spawn_clicks: SpawnClickTracker,
     kbm: game::kbm::Kbm,
     focused: bool,
+    /// How long the last frame took, when it was the shell's and the window
+    /// has kept the focus since (`front/stall.rs`).
+    last_shell_ms: Option<f64>,
     /// Issue #128: the focused player is behind the spawn screens as a
     /// mouse player (mouse look had the pointer as he went behind them, or
     /// the pointer accepted); the spawn takes the pointer back.
@@ -640,6 +643,7 @@ impl App {
             shell_pointer: ui::cursor::Pointer::default(),
             spawn_clicks: SpawnClickTracker::default(),
             focused: true,
+            last_shell_ms: None,
             spawn_regrab: false,
             behind_spawn_screens: false,
             kbm,
@@ -743,6 +747,7 @@ impl App {
         self.walk = Some((walk, cube));
         self.gpu = Some(gpu);
         self.setup = setup;
+        self.close_overlays();
         self.paused = false;
         self.pause_menu.reset();
         self.round_over = false;
@@ -970,6 +975,9 @@ fn shell_app(
     Ok((event_loop, app))
 }
 
+#[path = "windowed/load_profile.rs"]
+#[cfg(test)]
+mod load_profile;
 #[path = "windowed/tests.rs"]
 #[cfg(test)]
 mod tests;

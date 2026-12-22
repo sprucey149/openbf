@@ -168,7 +168,32 @@ pub struct HudFrame {
     /// The hit-direction chevrons as drawn (`crate::hud_ambush`): the edge,
     /// the sheet's window box and its alpha.
     pub ambush: Vec<(crate::hud_ambush::Edge, [f32; 4], f32)>,
+    /// The bottom button prompts as drawn: the press each asks for and its
+    /// window box, padded for a pointer ([`prompt_at`]).
+    pub prompts: Vec<(PromptPress, [f32; 4])>,
     meshes: u32,
+}
+
+/// The press a drawn button prompt stands for, for a mouse click on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptPress {
+    Accept,
+    Back,
+    /// The third button: Square / X, the keyboard's Space.
+    Misc,
+    /// Galactic Conquest's Help.
+    Help,
+}
+
+/// The prompt under the window point `point`. The padded boxes of two stacked
+/// prompts can overlap: the one whose middle is nearer wins.
+pub fn prompt_at(prompts: &[(PromptPress, [f32; 4])], [x, y]: [f32; 2]) -> Option<PromptPress> {
+    let off = |b: &[f32; 4]| ((b[1] + b[3]) * 0.5 - y).abs();
+    prompts
+        .iter()
+        .filter(|(_, b)| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
+        .min_by(|(_, a), (_, b)| off(a).total_cmp(&off(b)))
+        .map(|(press, _)| *press)
 }
 
 impl HudFrame {
@@ -1964,6 +1989,24 @@ mod damage_flash_tests;
 /// Issue #194 B22: the name tags draw natively, in the event feed's own font.
 #[cfg(test)]
 mod name_tag_tests;
+
+#[cfg(test)]
+mod prompt_tests {
+    use super::{prompt_at, PromptPress};
+
+    #[test]
+    fn a_click_presses_the_prompt_it_is_on() {
+        // Two stacked prompts whose padding overlaps from 28 to 32.
+        let prompts = [
+            (PromptPress::Back, [0.0, 10.0, 50.0, 32.0]),
+            (PromptPress::Help, [0.0, 28.0, 50.0, 50.0]),
+        ];
+        assert_eq!(prompt_at(&prompts, [5.0, 15.0]), Some(PromptPress::Back));
+        assert_eq!(prompt_at(&prompts, [5.0, 29.0]), Some(PromptPress::Back));
+        assert_eq!(prompt_at(&prompts, [5.0, 31.0]), Some(PromptPress::Help));
+        assert_eq!(prompt_at(&prompts, [60.0, 15.0]), None);
+    }
+}
 
 #[cfg(test)]
 mod primitive_tests;

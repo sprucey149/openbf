@@ -6,18 +6,22 @@
 //! the sky domes keep their authored maths, in the same units. One tone-map
 //! pass (`tonemap.rs`) then writes the sRGB frame, and the HUD draws after.
 //!
-//! The passes after the world (bloom, filter, softness, heat blur, sun flare,
-//! underwater) draw in the HDR target too: each takes a twin pipeline for
-//! its format. Bloom, filter and sun flare work in display units: they encode
-//! the linear light first and drop their clamp at white. The bloom stays
-//! authored there; at Physical (`bloom_physical.rs`) the authored chain is
-//! skipped and the tone map adds the physical bloom.
+//! The target stores display values (sRGB encoded, on past 1), not linear
+//! light. The art was made for a display-space frame, and Medium blends its
+//! sprites, terrain layers, grass, water and shadows there; until 2026-12-21
+//! this target held linear light and those passes combined differently (a teal
+//! ball at the Death Star reactor, faint post beams, dark shade). They take
+//! their display entry points here, into the target's own plain view. The
+//! draws Medium blends in linear light (translucent models, the sky's hulls,
+//! the energy dome) take the nearest display form ([`blend_mode`]). The sky's
+//! back layers blend exactly, in a target of the frame's own format that the
+//! map pass starts from ([`Renderer::draw_sky_back`]).
 //!
-//! The world passes that blend in display space at Medium (water, speckle,
-//! terrain layers, grass, bolts and leaf particles) have no display view of
-//! Rgba16Float, so in HDR they take their linear entry points and blend in
-//! linear light, as OpenGL without view formats does. That is a look change
-//! at High and Ultra (where layers and sprites overlap) not judged by eye yet.
+//! The passes after the world (bloom, filter, softness, heat blur, sun flare,
+//! underwater) draw in the HDR target too: each takes a twin pipeline for its
+//! format, without the clamp at white. The authored bloom draws as at Medium;
+//! at Physical (`bloom_physical.rs`) the tone map also adds a bloom of what is
+//! above white.
 //!
 //! For a frame the HDR set takes the place of the frame's world set
 //! ([`Renderer::render_scene`]), so every draw reads the frame's world
@@ -59,6 +63,25 @@ pub(crate) fn refusal(features: wgpu::TextureFormatFeatures) -> Option<&'static 
 /// Why OpenGL cannot draw the HDR world (the module notes), or none.
 pub(crate) fn gl_refusal(gl: bool) -> Option<&'static str> {
     gl.then_some("OpenGL: its shader programs ignore the HDR constant")
+}
+
+/// The world shader's `HDR_BLEND` for a pipeline that blends in linear light
+/// at Medium: its entry point then gives the display form of that blend for
+/// the premultiplied state. None for one that paints, that already blends
+/// display values, or that works out its own add.
+pub(crate) fn blend_mode(fs: &str, blend: Option<wgpu::BlendState>) -> Option<f64> {
+    use wgpu::BlendFactor as F;
+    if fs.contains("_display") || matches!(fs, "fs_spec" | "fs_terrain_light") {
+        return None;
+    }
+    let color = blend?.color;
+    match (color.src_factor, color.dst_factor) {
+        (F::SrcAlpha, F::OneMinusSrcAlpha) => Some(1.0),
+        // The additive entry points hand over straight alpha in HDR.
+        (F::SrcAlpha | F::One, F::One) => Some(2.0),
+        (F::One, F::OneMinusSrcAlpha) => Some(3.0),
+        _ => None,
+    }
 }
 
 impl Renderer {
@@ -124,10 +147,92 @@ impl Renderer {
                 }
             }
         });
+        if why.is_none() {
+            for samples in [1, map.samples] {
+                self.world_scale.sky_pipeline(&self.device, samples);
+            }
+        }
         if let Some(why) = why {
             eprintln!("render: HDR is off ({why}); the world draws as Medium does");
             self.hdr_refused = true;
         }
+    }
+
+    /// How many shells of `solid` make the back of the sky in an HDR frame:
+    /// those before the first depth-tested hull. They stack several
+    /// translucent layers that Medium blends in linear light, which a target
+    /// of display values cannot do, so [`Renderer::draw_sky_back`] draws them
+    /// with the frame's own set and the map pass starts from the result.
+    pub(crate) fn sky_back_count(&self, solid: &[usize]) -> usize {
+        match self.world.key.hdr && self.world_sets.contains_key(&self.own_key()) {
+            true => solid
+                .iter()
+                .position(|&slot| self.sky[slot].depth)
+                .unwrap_or(solid.len()),
+            false => 0,
+        }
+    }
+
+    /// The frame's own key while the HDR set is in its place.
+    fn own_key(&self) -> PassKey {
+        self.world.key.with_color(self.format).with_hdr(false)
+    }
+
+    /// Draw the first `count` shells of `solid`, and the stars among them,
+    /// into `target` (the frame's format). Returns the draw calls.
+    pub(crate) fn draw_sky_back(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &crate::world_scale::WorldTarget,
+        solid: &[usize],
+        count: usize,
+        star_count: u32,
+        clear: [f64; 4],
+    ) -> u32 {
+        let set = &self.world_sets[&self.own_key()];
+        let mut draw_calls = 0;
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("sky back"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &target.view,
+                resolve_target: None,
+                depth_slice: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: clear[0],
+                        g: clear[1],
+                        b: clear[2],
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            // The sky pipelines name a depth format; none of these tests it.
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &target.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.0),
+                    store: wgpu::StoreOp::Discard,
+                }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+        });
+        pass.set_bind_group(0, &self.globals_bg, &[]);
+        let next = solid.get(count).copied().unwrap_or(self.sky.len());
+        for slot in solid[..count].iter().copied().chain([next]) {
+            if slot == self.stars.slot.min(self.sky.len()) {
+                draw_calls += self.draw_stars(&mut pass, &set.star_pipeline, star_count);
+            }
+            if slot != next {
+                let shell = &self.sky[slot];
+                let (lit, mode) = (usize::from(shell.lit), Self::sky_mode(shell).index());
+                pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+                draw_calls += self.draw_sky_slot(&mut pass, slot, &set.sky_pipelines[0][lit][mode]);
+            }
+        }
+        draw_calls
     }
 
     /// One view (`frame/submit.rs` `draw_scene`), with the HDR set in place
@@ -236,7 +341,7 @@ impl Renderer {
             * self.pack_look.exposure_stops.exp2()
     }
 
-    /// Tests only: the last HDR world target, read back as linear RGBA.
+    /// Tests only: the last HDR world target, read back: display values, RGBA.
     #[doc(hidden)]
     #[cfg(feature = "test-support")]
     pub fn read_hdr_world(&self) -> Option<(Vec<[f32; 4]>, u32, u32)> {
@@ -400,6 +505,34 @@ mod tests {
             refusal(f(U::RENDER_ATTACHMENT, F::FILTERABLE)).is_some_and(|w| w.contains("blend"))
         );
         assert!(refusal(f(U::RENDER_ATTACHMENT, F::BLENDABLE)).is_some());
+    }
+
+    /// Which linear blends take a display form, and which are left alone.
+    #[test]
+    fn linear_blends_take_their_display_form() {
+        use wgpu::{BlendComponent, BlendState};
+        let add = |src_factor| BlendState {
+            color: BlendComponent {
+                src_factor,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: BlendComponent::REPLACE,
+        };
+        let over = Some(BlendState::ALPHA_BLENDING);
+        assert_eq!(blend_mode("fs_main", None), None);
+        assert_eq!(blend_mode("fs_main", over), Some(1.0));
+        let straight = Some(add(wgpu::BlendFactor::SrcAlpha));
+        assert_eq!(blend_mode("fs_blend_fade_px", straight), Some(2.0));
+        let premultiplied = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        assert_eq!(blend_mode("fs_atmosphere", premultiplied), Some(3.0));
+        // Medium already blends these as display values.
+        for fs in ["fs_water_display", "fs_bolt_glow_display_soft"] {
+            assert_eq!(blend_mode(fs, over), None, "{fs}");
+        }
+        let one = Some(add(wgpu::BlendFactor::One));
+        assert_eq!(blend_mode("fs_spec", one), None);
+        assert_eq!(blend_mode("fs_terrain_light", one), None);
     }
 
     #[test]

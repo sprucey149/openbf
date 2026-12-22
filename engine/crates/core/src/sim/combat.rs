@@ -1128,6 +1128,14 @@ impl Sim {
             }
             None => self.events.push(Event::EnvDeath { unit: h, cause }),
         }
+        // A droideka has no corpse to leave: without its burst it would blink
+        // out. A recycled bot is removed quietly, as any other.
+        let i = h.index as usize;
+        if self.units[i].droideka.is_some()
+            && !matches!(cause, DeathCause::Lost | DeathCause::Stalled)
+        {
+            self.droideka_burst(i);
+        }
     }
 }
 
