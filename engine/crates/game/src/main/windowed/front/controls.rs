@@ -65,19 +65,9 @@ impl Controls {
     ) -> Self {
         use game::control_layout;
         let layout = if device == SettingsPage::KeyboardMouse {
-            let saved = settings.keyboard_layouts.get(context);
-            Layout::Keyboard(if control_layout::keyboard(context, saved).is_some() {
-                saved.iter().copied().map(Some).collect()
-            } else {
-                control_layout::keyboard_defaults(context, &settings.keyboard_bindings)
-            })
+            Layout::Keyboard(control_layout::keyboard_layout(context, settings))
         } else {
-            let saved = settings.gamepad_layouts.get(context);
-            Layout::Gamepad(if control_layout::gamepad(context, saved).is_some() {
-                saved.iter().copied().map(Some).collect()
-            } else {
-                control_layout::gamepad_defaults(context, &settings.controller_bindings)
-            })
+            Layout::Gamepad(control_layout::gamepad_layout(context, settings))
         };
         // Issue #172: a layout from before F11 switched fullscreen shows its
         // F11 action unassigned, and the page asks for a key before leaving.

@@ -509,6 +509,10 @@ pub struct Soldier {
     pub energy: f32,
     /// BF2 depleted latch; clears at the class threshold (re-stance-roll §4.3d).
     pub energy_depleted: bool,
+    /// [ours] (issue #226) The zoom was pressed out of a sprint: SPRINT
+    /// held since then does not sprint again until it is let go, so the
+    /// aim wins over a held sprint key (BF2 PC: aiming ends the sprint).
+    pub sprint_lockout: bool,
     pub grounded: bool,
     /// The last floor contact's normal; up when airborne (BF2 s+0x4b0, BF1
     /// s+0x960 — re-soldier-ground.md §1.1).
@@ -825,6 +829,7 @@ impl Soldier {
             lock_hard: false,
             energy: SoldierConstants::default().energy_bar,
             energy_depleted: false,
+            sprint_lockout: false,
             grounded: true,
             ground_n: Vec3::Y,
             air_time: 0.0,
@@ -1294,7 +1299,8 @@ impl Soldier {
         let latches = u8::from(self.energy_depleted)
             | (u8::from(self.lock_hard) << 1)
             | (u8::from(self.choke_lock) << 2)
-            | (u8::from(self.fire_flinch && self.fire_lock && self.lock_timer > 0.0) << 3);
+            | (u8::from(self.fire_flinch && self.fire_lock && self.lock_timer > 0.0) << 3)
+            | (u8::from(self.sprint_lockout) << 4);
         if latches != 0 {
             eat(b"SOLDIER_LATCH");
             eat(&[latches]);

@@ -281,6 +281,9 @@ struct App {
     /// mouse player (mouse look had the pointer as he went behind them, or
     /// the pointer accepted); the spawn takes the pointer back.
     spawn_regrab: bool,
+    /// Issue #229: mouse look had the pointer when the pause menu took it;
+    /// leaving the pause hands it back without a click.
+    pause_regrab: bool,
     /// The last grab sync found the focused player behind the spawn screens.
     behind_spawn_screens: bool,
     /// The PS2 shell's front screens (`None` until the shell first draws).
@@ -645,6 +648,7 @@ impl App {
             focused: true,
             last_shell_ms: None,
             spawn_regrab: false,
+            pause_regrab: false,
             behind_spawn_screens: false,
             kbm,
             front: None,

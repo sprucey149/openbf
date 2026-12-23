@@ -35,6 +35,16 @@ pub const ARC_CASTER: &str = "tat_weap_inf_jawa_arccaster";
 /// on, bots only, Hard).
 pub const NATIVE_ARC_CASTER_SCALE: f32 = 0.6;
 
+/// `[ours]` (issue #230) The least time between a native Jawa's arc caster
+/// shots, seconds (the disc's ShotDelay is 1.0). Each shot's shove knocks a
+/// soldier down, and the tumble, the get-up and its lock outlast 1 s, so a
+/// Jawa re-knocked him before he could move, again and again. Headless on
+/// BF2 Mos Eisley, one Jawa bot 3-9 m from a standing soldier for 3 min:
+/// the longest helpless spell was 7.5-8.1 s at 1 s, up to 4.5 s at 2 s, and
+/// 2.3 s (one knock-down) at 3 s and up. 4 s leaves him some 1.7 s to act.
+/// measure: the same against a moving, shooting player in live play.
+pub const NATIVE_ARC_CASTER_SHOT_DELAY: f32 = 4.0;
+
 /// Is `class` a Jawa?
 pub fn is_jawa(class: &str) -> bool {
     class.eq_ignore_ascii_case(CLASS)
@@ -112,7 +122,8 @@ pub fn scale_arc_caster(weapon: &mut core::weapon::WeaponClass, scale: f32) {
     }
 }
 
-/// The arc caster of a Jawa outside Hunt ([`NATIVE_ARC_CASTER_SCALE`]).
+/// The arc caster of a Jawa outside Hunt ([`NATIVE_ARC_CASTER_SCALE`],
+/// [`NATIVE_ARC_CASTER_SHOT_DELAY`]).
 pub fn tame(class: &mut ClassRoster) {
     if !is_jawa(&class.class) {
         return;
@@ -122,6 +133,9 @@ pub fn tame(class: &mut ClassRoster) {
     {
         if weapon.name.eq_ignore_ascii_case(ARC_CASTER) {
             scale_arc_caster(weapon, NATIVE_ARC_CASTER_SCALE);
+            for d in &mut weapon.shot_delay {
+                *d = core::fmath::FloatExt::fmax(*d, NATIVE_ARC_CASTER_SHOT_DELAY);
+            }
         }
     }
 }

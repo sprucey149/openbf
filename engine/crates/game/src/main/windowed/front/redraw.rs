@@ -184,7 +184,14 @@ impl App {
                 && front.cutscenes.is_empty()
             {
                 if let Some(row) = view.shell_row_at(&front.menus, point, [w as f32, h as f32]) {
-                    front.menus.focus_row(row);
+                    // Issue #228: a pointer move to a new row plays the
+                    // move sound, as the pause menu does.
+                    let from = front.menus.stack().map(|s| s.focus);
+                    if front.menus.focus_row(row) {
+                        if let Some(from) = from {
+                            front.menus.cues.list_move(from, row);
+                        }
+                    }
                     input.confirm |= click;
                 } else if click {
                     if front.menus.page == ui::shell_ps2::Page::CampaignBattle {

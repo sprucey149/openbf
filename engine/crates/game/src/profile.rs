@@ -313,14 +313,10 @@ impl Settings {
                 crate::control_layout::keyboard_name(to)
             );
         }
-        let bound: Vec<_> = [
-            ControlContext::Infantry,
-            ControlContext::Vehicle,
-            ControlContext::Starfighter,
-        ]
-        .into_iter()
-        .filter(|&c| self.keyboard_layouts.get(c).contains(&FULLSCREEN_KEY))
-        .collect();
+        let bound: Vec<_> = ControlContext::ALL
+            .into_iter()
+            .filter(|&c| self.keyboard_layouts.get(c).contains(&FULLSCREEN_KEY))
+            .collect();
         for c in &bound {
             eprintln!(
                 "profile: {}; the {c:?} keyboard layout's F11 action is unassigned \

@@ -5,22 +5,38 @@ use super::{FovKind, PausePage, Row};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlContext {
     Infantry,
+    /// A soldier with a lightsaber in hand (issue #225; the PC BF2 controls
+    /// screen has its own Jedi tab).
+    Jedi,
     Vehicle,
     Starfighter,
+    /// A building turret or a vehicle's gunner seat (the PC BF2 controls
+    /// screen's Turret tab).
+    Turret,
 }
 
 impl ControlContext {
+    pub const ALL: [Self; 5] = [
+        Self::Infantry,
+        Self::Jedi,
+        Self::Vehicle,
+        Self::Starfighter,
+        Self::Turret,
+    ];
+
     pub fn title(self) -> &'static str {
         match self {
             Self::Infantry => "Infantry Controls",
+            Self::Jedi => "Jedi Controls",
             Self::Vehicle => "Vehicle Controls",
             Self::Starfighter => "Starfighter Controls",
+            Self::Turret => "Turret Controls",
         }
     }
 }
 
 use egui::{Align2, Color32};
-use ControlContext::{Infantry, Starfighter, Vehicle};
+use ControlContext::{Infantry, Jedi, Starfighter, Turret, Vehicle};
 
 /// The options pages available in the main menu and in a battle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -86,8 +102,10 @@ impl SettingsPage {
                 Assist,
                 InvertY,
                 EditBindings(Infantry),
+                EditBindings(Jedi),
                 EditBindings(Vehicle),
                 EditBindings(Starfighter),
+                EditBindings(Turret),
             ],
             Self::Gamepad => &[
                 Assist,
@@ -97,8 +115,10 @@ impl SettingsPage {
                 RumbleOnFire,
                 InputIcons,
                 EditBindings(Infantry),
+                EditBindings(Jedi),
                 EditBindings(Vehicle),
                 EditBindings(Starfighter),
+                EditBindings(Turret),
             ],
             // Built from the model's seats (`super::split_rows`).
             Self::Splitscreen => &[],

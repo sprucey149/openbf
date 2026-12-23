@@ -121,6 +121,17 @@ fn actual_heroes_compose_moving_attacks_blocks_and_directional_jumps_at_display_
                 .position(|c| c.class.class == hero)
                 .unwrap();
             assert!(local.select(&mut walk, choice));
+            // Issue #225: a saber hero plays the Jedi controls.
+            {
+                let index = walk.player.index as usize;
+                walk.sim.units[index].alive = true;
+                walk.sim.spawn_stage[0] = core::sim::SpawnStage::Accepted;
+                assert_eq!(
+                    crate::control_layout::current(&walk),
+                    Some(ui::menu::ControlContext::Jedi),
+                    "{hero}"
+                );
+            }
             let mut vis = SoldierVisuals::load_cpu(&root, "bf2", &walk.teams);
             let mut fx = crate::fx::Fx::default();
             vis.sync_units(&walk);
@@ -204,6 +215,27 @@ fn actual_heroes_compose_moving_attacks_blocks_and_directional_jumps_at_display_
                 let asset = vis.asset_for(u.team, u.spec.class).unwrap();
                 let name = &asset.asset.clips[vis.units[index].animator.upper_clip().unwrap()].name;
                 assert!(!name.contains("block"), "block must exit: {hero} {fps}");
+            }
+            // Issue #225: holding the aim button (right mouse) blocks, as
+            // Reload does.
+            for button in [buttons::RELOAD, buttons::ZOOM] {
+                let index = walk.player.index as usize;
+                walk.sim.units[index].soldier = core::soldier::Soldier::new(Vec3::ZERO);
+                walk.sim.units[index].soldier.energy = 100.0;
+                walk.sim.units[index].weapon.melee = None;
+                let start = walk.sim.tick;
+                let mut blocked = false;
+                while walk.sim.tick < start + 60 {
+                    let held = walk.sim.tick - start < 30;
+                    let pad = PadState {
+                        buttons: if held { button } else { 0 },
+                        ..Default::default()
+                    };
+                    walk.advance_with(1.0 / fps as f32, &[pad], |w| vis.note_shots(w));
+                    let u = &walk.sim.units[index];
+                    blocked |= held && u.weapon.melee.as_ref().is_some_and(|m| m.deflect.is_some());
+                }
+                assert!(blocked, "{hero} {fps}: button {button} blocks");
             }
             for (lx, ly, direction) in [
                 (0, 0, 0),

@@ -141,6 +141,24 @@ impl App {
         allowed && std::mem::take(&mut self.spawn_regrab)
     }
 
+    /// Issue #229: whether this frame hands mouse look back after the pause
+    /// menu. The pause frees the pointer and drops the wish to grab, so
+    /// without this the player had to click once to aim again. Only a pause
+    /// taken with mouse look on does it; focus loss or leaving the round
+    /// forgets it, so those still need a click.
+    fn regrab_after_pause(&mut self, allowed: bool) -> bool {
+        if !self.focused || !self.in_battle() {
+            self.pause_regrab = false;
+            return false;
+        }
+        if self.paused && !allowed {
+            // This sync runs before the grab is let go.
+            self.pause_regrab |= self.kbm.grabbed() || self.kbm.wants_grab();
+            return false;
+        }
+        allowed && std::mem::take(&mut self.pause_regrab)
+    }
+
     /// Issue #128: the pointer accepted a spawn screen, so the spawn hands
     /// mouse look back ([`App::regrab_after_spawn`]). Called with the walk unswapped.
     pub(super) fn note_pointer_spawn(&mut self) {
@@ -220,7 +238,8 @@ impl App {
 
     pub(super) fn sync_grab(&mut self) {
         let allowed = self.can_grab();
-        if self.regrab_after_spawn(allowed) {
+        let resume = self.regrab_after_pause(allowed);
+        if self.regrab_after_spawn(allowed) || resume {
             self.kbm.click_in();
         }
         let touched = match &self.window {
@@ -414,15 +433,57 @@ mod tests {
         a.mouse_window_event(&WindowEvent::Focused(true));
         frame(&mut a);
         assert!(!a.kbm.grabbed(), "focus came back on the field");
-        // Pausing alive keeps the click-to-resume rule.
+        // Issue #229: leaving the pause hands mouse look back with no click,
+        // and the Resume click's release fires nothing.
         a.kbm.click_in();
         frame(&mut a);
         assert!(a.kbm.grabbed());
+        for _ in 0..2 {
+            a.paused = true;
+            frame(&mut a);
+            assert!(!a.kbm.grabbed(), "the pause menu frees the pointer");
+            a.mouse_window_event(&WindowEvent::MouseInput {
+                device_id: winit::event::DeviceId::dummy(),
+                state: winit::event::ElementState::Pressed,
+                button: winit::event::MouseButton::Left,
+            });
+            a.paused = false;
+            frame(&mut a);
+            assert!(a.kbm.grabbed(), "mouse look back after the pause");
+            a.mouse_window_event(&WindowEvent::MouseInput {
+                device_id: winit::event::DeviceId::dummy(),
+                state: winit::event::ElementState::Released,
+                button: winit::event::MouseButton::Left,
+            });
+            assert_eq!(
+                a.kbm.pad(PadState::default()).buttons & !core::sim::buttons::MOUSE_AIM,
+                0,
+                "the Resume click's release fires nothing"
+            );
+        }
+        // Focus lost during the pause still needs a click.
+        a.paused = true;
+        frame(&mut a);
+        a.mouse_window_event(&WindowEvent::Focused(false));
+        frame(&mut a);
+        a.mouse_window_event(&WindowEvent::Focused(true));
+        a.paused = false;
+        frame(&mut a);
+        assert!(!a.kbm.grabbed(), "focus loss forgets the pause's grab");
+    }
+
+    /// Issue #229: a pad player's pause leaves the pointer free after it.
+    #[test]
+    fn a_pad_players_pause_does_not_take_the_pointer() {
+        let mut a = battle();
+        set(&mut a, true, core::sim::SpawnStage::Accepted);
+        frame(&mut a);
+        assert!(!a.kbm.grabbed());
         a.paused = true;
         frame(&mut a);
         a.paused = false;
         frame(&mut a);
-        assert!(!a.kbm.grabbed(), "a pause is not a spawn");
+        assert!(!a.kbm.grabbed(), "no mouse look before, none after");
     }
 
     /// Issue #194 (B6) with #128: the keyboard on local player 1 while player 0 (a pad) lies

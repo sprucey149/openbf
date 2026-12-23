@@ -80,8 +80,14 @@ impl Sim {
                 }
             }
             // R2 blocks on the PS2. The port swaps shoulder pairs: its
-            // primary-switch shoulder blocks here. [ours] Reload also blocks.
-            if pad.pressed(buttons::RELOAD) || pad.pressed(buttons::SWITCH_WEAPON) {
+            // primary-switch shoulder blocks here. [ours] Reload also blocks, and
+            // so does the aim button (right mouse by default), which a saber
+            // has no use for. Issue #225: a player reports BF2 PC blocks on
+            // that mouse button; trace: the PC control table, not yet read.
+            if pad.pressed(buttons::RELOAD)
+                || pad.pressed(buttons::SWITCH_WEAPON)
+                || pad.pressed(buttons::ZOOM)
+            {
                 buttons |= combo::FIRE_SECONDARY;
                 pad.buttons &= !buttons::SWITCH_WEAPON;
             }

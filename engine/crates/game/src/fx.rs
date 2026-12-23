@@ -366,9 +366,17 @@ impl Library {
         {
             dirs.push(assets_dir.join("side_bf2/effects/dlc"));
         }
+        let droid_dir = assets_dir.join("droid_effects");
         let mut sets = Vec::new();
         for d in &dirs {
-            if let Some(set) = Self::read_set(d) {
+            if let Some(mut set) = Self::read_set(d) {
+                // The droid set is for its three emitters only. Older bakes
+                // also carry BF1's arccaster lightning, whose sheet the bake
+                // renamed, so it would load as nothing on every cis map.
+                if *d == droid_dir {
+                    set.beams.clear();
+                    set.lightning.clear();
+                }
                 sets.push(set);
             }
         }

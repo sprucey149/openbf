@@ -82,6 +82,47 @@ pub struct AddedModelSolid {
 
 /// The added model-space solids. See each entry's comment for its site.
 pub const ADDED_MODEL_SOLIDS: &[AddedModelSolid] = &[
+    // Mos Eisley's cantina (`tat2_bldg_cantina`, BF1 and BF2 Mos Eisley;
+    // issue #227): the platform where the health and ammo droids stand is
+    // a hollow shell, its top 0.5 m over the cantina floor. Its open edge
+    // is a band of steep faces 0.17-0.3 m wide, with no floor under the
+    // platform, only the terrain 0.5 m below the cantina floor. A soldier
+    // whose centre crossed the band stood on that terrain inside the shell,
+    // the top at his waist, until he respawned. A headless sweep of 19,008
+    // walks and sprints per map (a 0.5 m grid of starts, 12 headings)
+    // ended inside the shell on the terrain 19 times on BF2 and 19 on BF1.
+    // The platform is filled to its top out to the band's foot, as two
+    // convex parts (the edge turns inward at 18.01, -7.21), so the band is
+    // a 0.49 m step, under the step height.
+    // trace: a PS2 soldier walking into that edge (does he step up?).
+    AddedModelSolid {
+        geometry: "tat2_bldg_cantina",
+        name: "cantina droid platform west",
+        shape: AddedShape::Hull(&[
+            [13.095, -0.2, -11.27],
+            [18.012, -0.2, -7.214],
+            [19.898, -0.2, -2.001],
+            [13.047, -0.2, -2.001],
+            [13.095, 0.997, -11.27],
+            [18.012, 0.997, -7.214],
+            [19.898, 0.997, -2.001],
+            [13.047, 0.997, -2.001],
+        ]),
+    },
+    AddedModelSolid {
+        geometry: "tat2_bldg_cantina",
+        name: "cantina droid platform east",
+        shape: AddedShape::Hull(&[
+            [18.012, -0.2, -7.214],
+            [18.562, -0.2, -7.814],
+            [20.141, -0.2, -6.613],
+            [19.898, -0.2, -2.001],
+            [18.012, 0.997, -7.214],
+            [18.562, 0.997, -7.814],
+            [20.141, 0.997, -6.613],
+            [19.898, 0.997, -2.001],
+        ]),
+    },
     // Rhen Var's bridge (`rhn_bldg_bridge`, BF1 Rhen Var Citadel's ravine
     // and harbour bridges): each of its two piers is four walls round an
     // open shaft 2 x 8 m, from 24 m under the deck's foot up to the deck,

@@ -1,4 +1,4 @@
-//! Action bindings for the three gameplay contexts. The legacy layouts remain
+//! Action bindings for the five gameplay contexts. The legacy layouts remain
 //! the fallback for older profiles and for the separate spawn screen controls.
 
 use crate::kbm::{Bind, Bindings, Trigger};
@@ -11,16 +11,26 @@ use ui::menu::ControlContext;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Layouts<T> {
     pub infantry: Vec<T>,
+    /// Issue #225: empty (a profile from before it, or never edited) plays
+    /// the infantry controls ([`context_bindings`]).
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub jedi: Vec<T>,
     pub vehicle: Vec<T>,
     pub starfighter: Vec<T>,
+    /// Empty (a profile from before it, or never edited) plays the vehicle
+    /// controls ([`context_bindings`]).
+    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    pub turret: Vec<T>,
 }
 
 impl<T> Default for Layouts<T> {
     fn default() -> Self {
         Self {
             infantry: Vec::new(),
+            jedi: Vec::new(),
             vehicle: Vec::new(),
             starfighter: Vec::new(),
+            turret: Vec::new(),
         }
     }
 }
@@ -29,16 +39,20 @@ impl<T> Layouts<T> {
     pub fn get(&self, context: ControlContext) -> &[T] {
         match context {
             ControlContext::Infantry => &self.infantry,
+            ControlContext::Jedi => &self.jedi,
             ControlContext::Vehicle => &self.vehicle,
             ControlContext::Starfighter => &self.starfighter,
+            ControlContext::Turret => &self.turret,
         }
     }
 
     pub fn set(&mut self, context: ControlContext, layout: Vec<T>) {
         *match context {
             ControlContext::Infantry => &mut self.infantry,
+            ControlContext::Jedi => &mut self.jedi,
             ControlContext::Vehicle => &mut self.vehicle,
             ControlContext::Starfighter => &mut self.starfighter,
+            ControlContext::Turret => &mut self.turret,
         } = layout;
     }
 }
@@ -94,6 +108,92 @@ const INFANTRY: &[Action] = &[
     ),
 ];
 
+/// Issue #225: a soldier with a lightsaber in hand, on its own page as on the
+/// PC BF2 controls screen's Jedi tab. Block is the zoom bit (`Sim::melee`
+/// blocks on it, and a saber has no zoom); Force powers are the secondary
+/// slot. Reload and the primary switch also block in the sim, so a Jedi
+/// with no layout of his own, who plays the infantry table, blocks on them.
+const JEDI: &[Action] = &[
+    action("Lightsaber attack", b::FIRE),
+    action("Lightsaber block", b::ZOOM),
+    action("Use Force power", b::SECONDARY_FIRE),
+    action("Next Force power", b::SWITCH_SECONDARY),
+    action("Force jump", b::JUMP),
+    action("Roll / Stance", b::ROLL_STANCE),
+    action("Jedi sprint", b::SPRINT),
+    action("Use / Enter vehicle", b::ACTION),
+    action("Squad move out", b::SQUAD_MOVE_OUT),
+    action("Squad hold", b::SQUAD_HOLD),
+    action(
+        "Squad at ease / Accept hero",
+        b::SQUAD_AT_EASE | b::HERO_ACCEPT,
+    ),
+    action(
+        "Squad follow / Decline hero",
+        b::SQUAD_FOLLOW | b::HERO_DECLINE,
+    ),
+];
+
+/// The infantry action each [`JEDI`] action takes its default from, on the
+/// keyboard and on a pad: block from Zoom (right mouse) on the keyboard and
+/// from the primary switch on a pad, where it blocks today.
+fn jedi_source(name: &str, keyboard: bool) -> &str {
+    match name {
+        "Lightsaber attack" => "Fire",
+        "Lightsaber block" if keyboard => "Zoom",
+        "Lightsaber block" => "Next primary weapon",
+        "Use Force power" => "Secondary fire",
+        "Next Force power" => "Next secondary weapon",
+        "Force jump" => "Jump",
+        "Jedi sprint" => "Sprint",
+        other => other,
+    }
+}
+
+/// A Jedi layout from the infantry one, action by action ([`jedi_source`]).
+fn jedi_from_infantry<T: Copy>(infantry: &[Option<T>], keyboard: bool) -> Vec<Option<T>> {
+    let from = actions(ControlContext::Infantry, keyboard);
+    actions(ControlContext::Jedi, keyboard)
+        .iter()
+        .map(|a| {
+            let source = jedi_source(a.name, keyboard);
+            from.iter()
+                .position(|f| f.name == source)
+                .and_then(|k| infantry.get(k).copied().flatten())
+        })
+        .collect()
+}
+
+/// A building turret or a vehicle's gunner seat, as on the PC BF2 controls
+/// screen's Turret tab (its mode 4: a mounted turret or an armed building).
+/// The seat steps its zoom on the zoom press and on the move keys
+/// (`Sim::tick_seat_zoom`), so forward and back are zoom in and out there.
+const TURRET: &[Action] = &[FIRE, SECONDARY, ZOOM, action("Exit turret", b::ACTION)];
+
+/// The vehicle action each [`TURRET`] action takes its default from.
+fn turret_source(name: &str) -> &str {
+    match name {
+        "Zoom in" => "Drive forward",
+        "Zoom out" => "Drive backward",
+        "Exit turret" => "Exit vehicle",
+        other => other,
+    }
+}
+
+/// A turret layout from the vehicle one, action by action.
+fn turret_from_vehicle<T: Copy>(vehicle: &[Option<T>], keyboard: bool) -> Vec<Option<T>> {
+    let from = actions(ControlContext::Vehicle, keyboard);
+    actions(ControlContext::Turret, keyboard)
+        .iter()
+        .map(|a| {
+            let source = turret_source(a.name);
+            from.iter()
+                .position(|f| f.name == source)
+                .and_then(|k| vehicle.get(k).copied().flatten())
+        })
+        .collect()
+}
+
 const VEHICLE: &[Action] = &[
     FIRE,
     SECONDARY,
@@ -115,31 +215,36 @@ const STARFIGHTER: &[Action] = &[
 pub fn actions(context: ControlContext, keyboard: bool) -> Vec<Action> {
     let contextual = match context {
         ControlContext::Infantry => INFANTRY,
+        ControlContext::Jedi => JEDI,
         ControlContext::Vehicle => VEHICLE,
         ControlContext::Starfighter => STARFIGHTER,
+        ControlContext::Turret => TURRET,
     };
     let mut out = Vec::new();
     if keyboard {
-        let movement = match context {
-            ControlContext::Infantry => {
-                ["Move forward", "Move backward", "Move left", "Move right"]
+        let movement: &[&'static str] = match context {
+            ControlContext::Infantry | ControlContext::Jedi => {
+                &["Move forward", "Move backward", "Move left", "Move right"]
             }
-            ControlContext::Vehicle => [
+            ControlContext::Vehicle => &[
                 "Drive forward",
                 "Drive backward",
                 "Strafe left",
                 "Strafe right",
             ],
-            ControlContext::Starfighter => [
+            ControlContext::Starfighter => &[
                 "Increase throttle",
                 "Decrease throttle",
                 "Roll left",
                 "Roll right",
             ],
+            // A seat zooms on the move keys; it has no strafe.
+            ControlContext::Turret => &["Zoom in", "Zoom out"],
         };
         out.extend(
             movement
-                .into_iter()
+                .iter()
+                .copied()
                 .zip([(0, 1), (0, -1), (-1, 0), (1, 0)])
                 .map(|(name, (x, y))| direction(name, x, y)),
         );
@@ -211,6 +316,12 @@ pub fn gamepad(context: ControlContext, items: &[Button]) -> Option<input::Mappi
 /// Each action's first trigger in the table `context` plays without a
 /// layout ([`fallback`]): the Controls page's defaults.
 pub fn keyboard_defaults(context: ControlContext, legacy: &Bindings) -> Vec<Option<Trigger>> {
+    if context == ControlContext::Jedi {
+        return jedi_from_infantry(&keyboard_defaults(ControlContext::Infantry, legacy), true);
+    }
+    if context == ControlContext::Turret {
+        return turret_from_vehicle(&keyboard_defaults(ControlContext::Vehicle, legacy), true);
+    }
     let legacy = &fallback(Some(context), legacy);
     let mut used = Vec::new();
     actions(context, true)
@@ -239,7 +350,7 @@ pub fn keyboard_defaults(context: ControlContext, legacy: &Bindings) -> Vec<Opti
 /// legacy table the player changed plays as saved everywhere.
 pub fn fallback(context: Option<ControlContext>, legacy: &Bindings) -> Bindings {
     match context {
-        Some(ControlContext::Vehicle | ControlContext::Starfighter)
+        Some(ControlContext::Vehicle | ControlContext::Starfighter | ControlContext::Turret)
             if *legacy == Bindings::pc_default() =>
         {
             Bindings::vehicle_default()
@@ -255,9 +366,70 @@ pub fn context_bindings(
     context: Option<ControlContext>,
     settings: &crate::profile::Settings,
 ) -> Bindings {
-    context
-        .and_then(|c| keyboard(c, settings.keyboard_layouts.get(c)))
-        .unwrap_or_else(|| fallback(context, &settings.keyboard_bindings))
+    if let Some(b) = context.and_then(|c| keyboard(c, settings.keyboard_layouts.get(c))) {
+        return b;
+    }
+    // Issue #225: a Jedi with no layout of his own plays the infantry table,
+    // a turret the vehicle one.
+    if let Some(parent) = context.and_then(parent) {
+        return context_bindings(Some(parent), settings);
+    }
+    fallback(context, &settings.keyboard_bindings)
+}
+
+/// The context a set with no layout of its own plays and starts from: a
+/// Jedi the infantry one, a turret the vehicle one.
+fn parent(context: ControlContext) -> Option<ControlContext> {
+    match context {
+        ControlContext::Jedi => Some(ControlContext::Infantry),
+        ControlContext::Turret => Some(ControlContext::Vehicle),
+        _ => None,
+    }
+}
+
+/// The pad table context `context` plays: its own valid layout; a Jedi with
+/// none plays the infantry one (issue #225). `None`: the profile's own table.
+pub fn context_gamepad(
+    context: ControlContext,
+    settings: &crate::profile::Settings,
+) -> Option<input::Mapping> {
+    gamepad(context, settings.gamepad_layouts.get(context))
+        .or_else(|| parent(context).and_then(|p| context_gamepad(p, settings)))
+}
+
+/// The layout the Controls page opens on: the saved one, else the defaults;
+/// a Jedi page without its own starts from the infantry layout in use.
+pub fn keyboard_layout(
+    context: ControlContext,
+    settings: &crate::profile::Settings,
+) -> Vec<Option<Trigger>> {
+    let saved = settings.keyboard_layouts.get(context);
+    if keyboard(context, saved).is_some() {
+        saved.iter().copied().map(Some).collect()
+    } else if context == ControlContext::Jedi {
+        jedi_from_infantry(&keyboard_layout(ControlContext::Infantry, settings), true)
+    } else if context == ControlContext::Turret {
+        turret_from_vehicle(&keyboard_layout(ControlContext::Vehicle, settings), true)
+    } else {
+        keyboard_defaults(context, &settings.keyboard_bindings)
+    }
+}
+
+/// [`keyboard_layout`] for a pad.
+pub fn gamepad_layout(
+    context: ControlContext,
+    settings: &crate::profile::Settings,
+) -> Vec<Option<Button>> {
+    let saved = settings.gamepad_layouts.get(context);
+    if gamepad(context, saved).is_some() {
+        saved.iter().copied().map(Some).collect()
+    } else if context == ControlContext::Jedi {
+        jedi_from_infantry(&gamepad_layout(ControlContext::Infantry, settings), false)
+    } else if context == ControlContext::Turret {
+        turret_from_vehicle(&gamepad_layout(ControlContext::Vehicle, settings), false)
+    } else {
+        gamepad_defaults(context, &settings.controller_bindings)
+    }
 }
 
 /// The context's factor on mouse look: [`crate::kbm::ON_FOOT_LOOK_SCALE`] on
@@ -265,12 +437,18 @@ pub fn context_bindings(
 /// starfighter, whose look keeps the feel it had before 2026-11-14.
 pub fn look_scale(context: Option<ControlContext>) -> f64 {
     match context {
-        Some(ControlContext::Vehicle | ControlContext::Starfighter) => 1.0,
+        Some(ControlContext::Vehicle | ControlContext::Starfighter | ControlContext::Turret) => 1.0,
         _ => crate::kbm::ON_FOOT_LOOK_SCALE,
     }
 }
 
 pub fn gamepad_defaults(context: ControlContext, legacy: &input::Mapping) -> Vec<Option<Button>> {
+    if context == ControlContext::Jedi {
+        return jedi_from_infantry(&gamepad_defaults(ControlContext::Infantry, legacy), false);
+    }
+    if context == ControlContext::Turret {
+        return turret_from_vehicle(&gamepad_defaults(ControlContext::Vehicle, legacy), false);
+    }
     let mut used = Vec::new();
     actions(context, false)
         .into_iter()
@@ -299,8 +477,23 @@ pub fn current(walk: &crate::walk::WalkSim) -> Option<ControlContext> {
     }
     Some(if walk.player_pilots_flyer() {
         ControlContext::Starfighter
-    } else if unit.mount.is_some() {
-        ControlContext::Vehicle
+    } else if let Some(m) = unit.mount {
+        // The PC BF2 Turret mode: a building turret or a gunner seat.
+        let turret = walk.sim.vehicle(m.vehicle).is_some_and(|v| {
+            v.kind == core::vehicle::VehicleKind::Turret
+                || matches!(
+                    v.seats.get(usize::from(m.seat)).map(|s| s.kind),
+                    Some(core::vehicle::SeatKind::Gunner(_))
+                )
+        });
+        if turret {
+            ControlContext::Turret
+        } else {
+            ControlContext::Vehicle
+        }
+    } else if walk.sim.weapon_classes[unit.weapon_class].saber.is_some() {
+        // Issue #225: a lightsaber in hand, as the PC BF2 Jedi tab.
+        ControlContext::Jedi
     } else {
         ControlContext::Infantry
     })
@@ -613,11 +806,7 @@ mod tests {
     fn the_stock_contexts_fit_each_device_and_keep_their_actions() {
         let key = Bindings::default();
         let pad = input::Mapping::default();
-        for context in [
-            ControlContext::Infantry,
-            ControlContext::Vehicle,
-            ControlContext::Starfighter,
-        ] {
+        for context in ControlContext::ALL {
             let keys: Option<Vec<_>> = keyboard_defaults(context, &key).into_iter().collect();
             let buttons: Option<Vec<_>> = gamepad_defaults(context, &pad).into_iter().collect();
             let buttons = buttons.expect("the stock pad can fill every action");
@@ -627,7 +816,16 @@ mod tests {
                 .all(|button| crate::input_icons::pad_button(*button).is_some()));
             let keys = keyboard(context, &keys.expect("stock keyboard complete")).unwrap();
             let pad = gamepad(context, &buttons).unwrap();
-            for bit in [b::FIRE, b::SECONDARY_FIRE, b::ACTION, b::JUMP] {
+            // A turret seat has no jump.
+            let jump = if context == ControlContext::Turret {
+                0
+            } else {
+                b::JUMP
+            };
+            for bit in [b::FIRE, b::SECONDARY_FIRE, b::ACTION, jump]
+                .into_iter()
+                .filter(|&b| b != 0)
+            {
                 assert!(keys.table.iter().any(|(_, bind)| bind.bits & bit != 0));
                 assert!(pad.table.iter().any(|(_, bits)| bits & bit != 0));
             }
@@ -1188,6 +1386,167 @@ mod tests {
         assert_eq!(
             ron::from_str::<Trigger>(&mouse4).unwrap(),
             Trigger::Mouse(M::Back)
+        );
+    }
+
+    /// Issue #225: the Jedi page. Its stock keys come from the infantry ones,
+    /// with block on Right mouse (the infantry zoom); on a pad block is the
+    /// button that switches the primary weapon, which blocks today. A Jedi
+    /// with no layout of his own plays the infantry tables; a saved one plays
+    /// for Jedi alone. Profiles without the field load, and an empty one is
+    /// not written.
+    #[test]
+    fn the_jedi_page_starts_from_infantry_and_plays_on_its_own_once_saved() {
+        use crate::profile::Settings;
+        use ControlContext::{Infantry, Jedi};
+        let stock = Settings::default();
+        let jedi = names(Jedi, &Bindings::default());
+        let infantry = names(Infantry, &Bindings::default());
+        let of = |list: &[(&str, String)], name: &str| {
+            list.iter().find(|(n, _)| *n == name).unwrap().1.clone()
+        };
+        assert_eq!(of(&jedi, "Lightsaber block"), "Right mouse");
+        for (j, i) in [
+            ("Lightsaber attack", "Fire"),
+            ("Use Force power", "Secondary fire"),
+            ("Next Force power", "Next secondary weapon"),
+            ("Force jump", "Jump"),
+            ("Jedi sprint", "Sprint"),
+            ("Move forward", "Move forward"),
+        ] {
+            assert_eq!(of(&jedi, j), of(&infantry, i), "{j}");
+        }
+        let position = |c, keyboard, name: &str| {
+            actions(c, keyboard)
+                .iter()
+                .position(|a| a.name == name)
+                .unwrap()
+        };
+        let pad = input::Mapping::default();
+        let pad_jedi = gamepad_defaults(Jedi, &pad);
+        let pad_infantry = gamepad_defaults(Infantry, &pad);
+        let block = pad_jedi[position(Jedi, false, "Lightsaber block")];
+        assert!(block.is_some());
+        assert_eq!(
+            block,
+            pad_infantry[position(Infantry, false, "Next primary weapon")]
+        );
+
+        assert_eq!(
+            context_bindings(Some(Jedi), &stock),
+            context_bindings(Some(Infantry), &stock)
+        );
+        assert_eq!(
+            context_gamepad(Jedi, &stock),
+            context_gamepad(Infantry, &stock)
+        );
+
+        // Block and the Force power swapped, on the Jedi page only.
+        let mut mine = stock.clone();
+        let mut layout: Vec<Trigger> = keyboard_layout(Jedi, &mine).into_iter().flatten().collect();
+        assert_eq!(layout.len(), actions(Jedi, true).len());
+        let (blk, force) = (
+            position(Jedi, true, "Lightsaber block"),
+            position(Jedi, true, "Use Force power"),
+        );
+        layout.swap(blk, force);
+        mine.keyboard_layouts.set(Jedi, layout.clone());
+        let played = context_bindings(Some(Jedi), &mine);
+        assert_eq!(played, keyboard(Jedi, &layout).unwrap());
+        let right = Trigger::Mouse(winit::event::MouseButton::Right);
+        assert!(played
+            .table
+            .iter()
+            .any(|&(t, bind)| t == right && bind.bits == b::SECONDARY_FIRE));
+        assert_eq!(
+            context_bindings(Some(Infantry), &mine),
+            context_bindings(Some(Infantry), &stock),
+            "infantry keeps its keys"
+        );
+        assert_eq!(
+            keyboard_layout(Jedi, &mine),
+            layout.iter().copied().map(Some).collect::<Vec<_>>()
+        );
+
+        let old: Layouts<Trigger> =
+            ron::from_str("(infantry: [], vehicle: [], starfighter: [])").unwrap();
+        assert!(old.jedi.is_empty());
+        assert!(!ron::to_string(&old).unwrap().contains("jedi"));
+        assert!(ron::to_string(&mine.keyboard_layouts)
+            .unwrap()
+            .contains("jedi"));
+    }
+
+    /// The PC BF2 Turret tab: a building turret or a gunner seat plays the
+    /// turret controls, a driver the vehicle ones. The page starts from the
+    /// vehicle keys (forward and back zoom); a turret with no layout of its
+    /// own plays the vehicle tables.
+    #[test]
+    fn gunner_seats_and_building_turrets_play_the_turret_controls() {
+        use crate::profile::Settings;
+        use core::vehicle::{Mount, SeatKind, VehicleKind, VehicleSpec};
+        use ControlContext::{Turret, Vehicle};
+        let mut walk = crate::walk::WalkSim::new(7, glam::Vec3::ZERO, None);
+        let me = walk.player;
+        walk.sim.units[me.index as usize].alive = true;
+        walk.sim.spawn_stage[0] = core::sim::SpawnStage::Accepted;
+        let mut spec = |kind, seats| {
+            walk.sim.spawn_vehicle(&VehicleSpec {
+                kind,
+                class: 0,
+                home_team: Some(0),
+                neutral_when_empty: false,
+                spawn_pad: None,
+                pos: glam::Vec3::ZERO,
+                yaw: 0.0,
+                max_health: 1000.0,
+                health_type: core::weapon::HealthType::Vehicle,
+                seats,
+            })
+        };
+        let tank = spec(
+            VehicleKind::Hover,
+            vec![SeatKind::Pilot, SeatKind::Gunner(0)],
+        );
+        let tower = spec(VehicleKind::Turret, vec![SeatKind::Gunner(0)]);
+        for (vehicle, seat, want) in [(tank, 0, Vehicle), (tank, 1, Turret), (tower, 0, Turret)] {
+            walk.sim.units[me.index as usize].mount = Some(Mount { vehicle, seat });
+            assert_eq!(current(&walk), Some(want), "seat {seat}");
+        }
+
+        let vehicle = names(Vehicle, &Bindings::default());
+        let turret = names(Turret, &Bindings::default());
+        let of = |list: &[(&str, String)], name: &str| {
+            list.iter().find(|(n, _)| *n == name).unwrap().1.clone()
+        };
+        for (t, v) in [
+            ("Zoom in", "Drive forward"),
+            ("Zoom out", "Drive backward"),
+            ("Fire", "Fire"),
+            ("Secondary fire", "Secondary fire"),
+            ("Zoom", "Zoom"),
+            ("Exit turret", "Exit vehicle"),
+            ("Viewpoint", "Viewpoint"),
+        ] {
+            assert_eq!(of(&turret, t), of(&vehicle, v), "{t}");
+        }
+        let stock = Settings::default();
+        assert_eq!(
+            context_bindings(Some(Turret), &stock),
+            context_bindings(Some(Vehicle), &stock)
+        );
+        assert_eq!(
+            context_gamepad(Turret, &stock),
+            context_gamepad(Vehicle, &stock)
+        );
+        assert_eq!(look_scale(Some(Turret)), 1.0);
+        let saved: Vec<Trigger> = keyboard_layout(Turret, &stock)
+            .into_iter()
+            .flatten()
+            .collect();
+        assert!(
+            keyboard(Turret, &saved).is_some(),
+            "the stock turret page saves"
         );
     }
 }

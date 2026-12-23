@@ -885,9 +885,9 @@ impl App {
             &keyboard,
             game::control_layout::look_scale(self.binding_context),
         );
-        self.context_gamepad = self.gamepad_context.and_then(|context| {
-            game::control_layout::gamepad(context, settings.gamepad_layouts.get(context))
-        });
+        self.context_gamepad = self
+            .gamepad_context
+            .and_then(|context| game::control_layout::context_gamepad(context, settings));
     }
 
     /// Sample the active gamepad into a sim PadState (walk mode); `look` is

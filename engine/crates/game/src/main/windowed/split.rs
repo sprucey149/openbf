@@ -115,8 +115,7 @@ impl PlayerInput {
         if context != self.pad_context || self.pad_stale {
             self.pad_stale = false;
             self.pad_context = context;
-            self.pad_map = context
-                .and_then(|c| game::control_layout::gamepad(c, profile.gamepad_layouts.get(c)));
+            self.pad_map = context.and_then(|c| game::control_layout::context_gamepad(c, profile));
         }
     }
 

@@ -22,6 +22,7 @@ mod award_weapons;
 mod battle_replay;
 mod bf1_heroes;
 mod boundary_census;
+mod cantina_platform;
 mod career_class_kills;
 mod charged_sticky;
 mod cheat_ammo;

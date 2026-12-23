@@ -115,9 +115,11 @@ fn outside_hunt_the_arc_caster_is_scaled_and_the_cutter_untouched() {
         fe.jump_deduction * NATIVE_ARC_CASTER_SCALE
     );
     assert_eq!(te.cone_length, fe.cone_length);
+    // Issue #230: a longer wait between shots, so a knock-down ends first.
+    assert!(full.shot_delay[1] < game::jawa::NATIVE_ARC_CASTER_SHOT_DELAY);
     assert_eq!(
-        tamed.shot_delay, full.shot_delay,
-        "the rate of fire is kept"
+        tamed.shot_delay,
+        [game::jawa::NATIVE_ARC_CASTER_SHOT_DELAY; 2]
     );
     let after = weapons(&jawa)
         .into_iter()
@@ -147,5 +149,76 @@ fn hunt_jawas_carry_the_arc_caster_at_full_strength_on_both_games_maps() {
             assert_eq!(arc(class).ordnance, full.ordnance, "{key}: full strength");
             assert!(weapons(class).iter().any(|w| w.name == CUTTER), "{key}");
         }
+    }
+}
+
+/// The longest spell, seconds, that a standing soldier spends knocked down,
+/// getting up or in the get-up lock, with one native Jawa bot `dist` m away
+/// for 3 min on BF2 Mos Eisley (three bot spots 1 m apart). `delay`
+/// overrides the arc caster's time between shots.
+fn longest_helpless(classes: &Path, dist: f32, delay: Option<f32>) -> Option<f32> {
+    use core::sim::PadState;
+    use core::unit::Controller;
+    let donor = game::jawa::donor(classes).unwrap();
+    let mut longest = 0u32;
+    for k in 0..3 {
+        let mut w = super::turret_damage::world("tat2", ["rep", "cis"])?;
+        let p = super::auto_turret_damage::open_ground(&w).unwrap();
+        let me = super::turret_damage::spawn(
+            &mut w,
+            "rep_inf_ep3_rifleman",
+            0,
+            p,
+            Controller::Player { slot: 0 },
+        );
+        let mut jawa = native_jawa(classes, "bf2");
+        game::jawa::arm(&donor, &mut jawa).unwrap();
+        game::jawa::tame(&mut jawa);
+        let c = jawa.register(&mut w.sim, &mut Vec::new());
+        let at = p + glam::Vec3::X * dist + glam::Vec3::Z * (k as f32 - 1.0);
+        let bot = w
+            .sim
+            .spawn(&c.spec(1, at, 0.0, Controller::Ai, 0, 0))
+            .unwrap();
+        if let Some(d) = delay {
+            for wc in &mut w.sim.weapon_classes {
+                if wc.name == ARC_CASTER {
+                    wc.shot_delay = [d, d];
+                }
+            }
+        }
+        for h in [me, bot] {
+            let u = w.sim.unit_mut(h).unwrap();
+            u.health.max = 1e7;
+            u.health.cur = 1e7;
+        }
+        let mut spell = 0u32;
+        for _ in 0..180 * core::TICK_HZ {
+            w.sim.step(&[PadState::default()]);
+            let s = &w.sim.unit(me).unwrap().soldier;
+            let helpless = s.stance.knocked() || (s.lock_hard && s.lock_timer > 0.0);
+            spell = if helpless { spell + 1 } else { 0 };
+            longest = longest.max(spell);
+        }
+    }
+    Some(longest as f32 / core::TICK_HZ as f32)
+}
+
+/// Issue #230: a native Jawa used to knock a soldier down again before he
+/// was up (the disc's 1 s between shots, the control); now each knock-down
+/// ends before the next.
+#[test]
+fn a_native_jawa_lets_a_knocked_down_soldier_get_up() {
+    let Some(classes) = classes() else { return };
+    let Some(control) = longest_helpless(&classes, 6.0, Some(1.0)) else {
+        return;
+    };
+    assert!(control > 5.0, "the control re-knocks: longest {control} s");
+    for dist in [3.0, 6.0, 9.0] {
+        let longest = longest_helpless(&classes, dist, None).unwrap();
+        assert!(
+            longest < 3.0,
+            "{dist} m: helpless for {longest} s at a time"
+        );
     }
 }

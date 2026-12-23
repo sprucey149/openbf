@@ -1837,3 +1837,41 @@ fn a_jump_holds_the_trigger_off_until_it_lands() {
     }
     assert!(s.unit(h).unwrap().weapon.shots_fired > shots);
 }
+
+/// Issue #226: a zoom pressed in a sprint zooms and ends the sprint, and a
+/// sprint key held through it does not sprint again until it is let go; a
+/// fresh sprint press then ends the zoom.
+#[test]
+fn a_zoom_press_ends_a_sprint_held_or_not() {
+    let fwd = |buttons| PadState {
+        ly: 32767,
+        buttons,
+        ..Default::default()
+    };
+    let mut s = zoom_sim(GroundRules::Bf2);
+    for _ in 0..30 {
+        s.step(&[fwd(buttons::SPRINT)]);
+    }
+    assert_eq!(s.units[0].soldier.stance, Stance::Sprint, "sprinting");
+    s.step(&[fwd(buttons::SPRINT | buttons::ZOOM)]);
+    assert!(s.units[0].zoom.is_some(), "the press zooms in the sprint");
+    assert_ne!(s.units[0].soldier.stance, Stance::Sprint, "and ends it");
+    for t in 0..60 {
+        s.step(&[fwd(buttons::SPRINT)]);
+        assert!(s.units[0].zoom.is_some(), "tick {t}: still zoomed");
+        assert_ne!(
+            s.units[0].soldier.stance,
+            Stance::Sprint,
+            "tick {t}: the held key does not sprint again"
+        );
+    }
+    s.step(&[fwd(0)]);
+    assert!(!s.units[0].soldier.sprint_lockout, "the release clears it");
+    let mut ended = false;
+    for _ in 0..30 {
+        s.step(&[fwd(buttons::SPRINT)]);
+        ended |= s.units[0].zoom.is_none();
+    }
+    assert!(ended, "a fresh sprint press ends the zoom");
+    assert_eq!(s.units[0].soldier.stance, Stance::Sprint);
+}

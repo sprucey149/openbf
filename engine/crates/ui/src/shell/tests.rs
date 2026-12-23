@@ -1655,3 +1655,24 @@ fn ground_ctf_runs_where_its_missions_exist() {
     assert!(map("bf2_fel1").runnable(&Mode::OneFlag, &gcw));
     assert!(!map("bf2_fel1").runnable(&Mode::Ctf, &gcw));
 }
+
+/// Issue #228: pointing at a new row plays the move sound, as the wheel and
+/// the pause menu do; pointing at the same row again is silent.
+#[test]
+fn a_pointer_move_to_a_new_row_clicks_select() {
+    use crate::shell_feel::MenuSound as S;
+    let mut m = ia();
+    m.take_clicks();
+    assert!(m.focus_pointer(PointerTarget::Map(1)));
+    assert_eq!(m.take_clicks(), [S::Select]);
+    assert!(m.focus_pointer(PointerTarget::Map(1)));
+    assert_eq!(m.take_clicks(), [], "the same row is silent");
+    assert!(m.focus_pointer(PointerTarget::Map(0)));
+    assert_eq!(m.take_clicks(), [S::Select]);
+    assert!(m.focus_pointer(PointerTarget::ScrollLeft(1)));
+    assert_eq!(
+        m.take_clicks(),
+        [],
+        "a scroll arrow under the pointer is not a move"
+    );
+}

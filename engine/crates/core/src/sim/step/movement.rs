@@ -161,6 +161,14 @@ impl Sim {
                         && pad_i.pressed(buttons::FIRST_PERSON)
                         && (pad_i.tracked_combat.is_some() || !self.holds_melee(i));
                 self.tick_zoom(i, pad_i);
+                // Issue #226: a zoom pressed out of a sprint holds SPRINT off
+                // until the key is let go, so a held key does not sprint again.
+                let lockout = &mut self.units[i].soldier.sprint_lockout;
+                if !pad_i.pressed(buttons::SPRINT) {
+                    *lockout = false;
+                } else if *lockout {
+                    pad_i.buttons &= !buttons::SPRINT;
+                }
                 if let Some(z) = self.units[i].zoom {
                     consts.max_turn_speed /= z.divisor;
                     consts.max_pitch_speed /= z.divisor;

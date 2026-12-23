@@ -176,8 +176,12 @@ impl Sim {
         let u = &self.units[i];
         let human = matches!(u.controller, Controller::Player { .. });
         let press = pad.pressed(buttons::ZOOM) && u.soldier.prev_buttons() & buttons::ZOOM == 0;
+        // [ours] (issue #226) A fresh press in a sprint zooms and ends the
+        // sprint (`Sim::move_unit` holds SPRINT off), as BF2 PC does; a
+        // sprint started while zoomed still ends the zoom.
+        let sprinting = u.soldier.stance == Stance::Sprint;
         let cancel =
-            matches!(u.soldier.stance, Stance::Roll | Stance::Sprint) || u.soldier.no_fire();
+            u.soldier.stance == Stance::Roll || (sprinting && !press) || u.soldier.no_fire();
         let (class, reloading) = match u.cur1.filter(|_| u.active_channel == 1) {
             Some(k) => (u.held[usize::from(k)].class, false),
             None => (u.weapon_class, u.weapon.reloading()),
@@ -200,6 +204,9 @@ impl Sim {
                 scope: wc.zoom_first_person,
             }
         });
+        if sprinting && press && zoom.is_some() {
+            self.units[i].soldier.sprint_lockout = true;
+        }
         self.units[i].zoom = zoom;
     }
 

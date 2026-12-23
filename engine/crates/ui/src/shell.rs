@@ -621,7 +621,34 @@ impl InstantAction {
         }
     }
 
+    /// Point at a row. A move to a new row plays the menu move sound, as
+    /// the wheel and the pause menu do (issue #228).
     pub fn focus_pointer(&mut self, target: PointerTarget) -> bool {
+        let before = self.pointer_focus();
+        let hit = self.focus_pointer_at(target);
+        if hit && self.pointer_focus() != before {
+            self.click(MenuSound::Select);
+        }
+        hit
+    }
+
+    /// What a pointer move can change: the state, each list's row and the
+    /// page, with an options page's scroll view left out.
+    fn pointer_focus(&self) -> (State, usize, [usize; 4], Page) {
+        let page = match self.page {
+            Page::Group(g, cur) => Page::Group(g, ListCursor::new(cur.at)),
+            p => p,
+        };
+        let lists = [
+            self.map_list.at,
+            self.mode_list.at,
+            self.era_list.at,
+            self.play_list.at,
+        ];
+        (self.state, self.command, lists, page)
+    }
+
+    fn focus_pointer_at(&mut self, target: PointerTarget) -> bool {
         match target {
             PointerTarget::Command(k) if COMMANDS.get(k).is_some_and(|c| self.command_live(*c)) => {
                 self.command = k;
