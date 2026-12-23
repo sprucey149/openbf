@@ -21,10 +21,11 @@ fn lossy() -> LinkParams {
 /// PROTOCOL set back to 12 this run gives the old pins
 /// 9a89c5faefd390c5, 4c13b833482bb6cc, a81794fa32a50ce7, so only the
 /// version field moved (15: with 14 it still gave 01d950ee2e6624ef,
-/// 6895aacc5cb0adf8, 6c7efeafde4cba87).
+/// 6895aacc5cb0adf8, 6c7efeafde4cba87; 16: with 15 it gave e24954f980c50234,
+/// 00256622bee0e50a, 6fec205b94c01bdd).
 #[test]
 fn inputs_one_local_datagrams_unchanged() {
-    assert_eq!(PROTOCOL, 15, "a protocol bump re-pins the hashes below");
+    assert_eq!(PROTOCOL, 16, "a protocol bump re-pins the hashes below");
     let mut net = Net::new(5, lossy(), Net::host_config());
     net.join(1, "Solo", 101, Player::new(7.0, 1.0, 6));
     net.join(2, "Other", 102, Player::new(16.7, 1.0004, 7));
@@ -37,9 +38,9 @@ fn inputs_one_local_datagrams_unchanged() {
     assert_eq!(
         hashes,
         vec![
-            0xe249_54f9_80c5_0234,
-            0x0025_6622_bee0_e50a,
-            0x6fec_205b_94c0_1bdd
+            0xfae3_8d4b_7f76_56d1,
+            0x3371_efb7_497a_9f5c,
+            0x52ff_e509_9dfb_b057
         ]
     );
 }

@@ -50,7 +50,10 @@ pub const MAGIC: [u8; 4] = *b"OBF1";
 /// side pick says whether that seat is ready.
 /// 15: simulation changes after v0.3.0 (mouse pilots' aim assist, droidekas
 /// bursting on environment deaths, vehicles for armies a map was not made for).
-pub const PROTOCOL: u16 = 15;
+/// 16: simulation changes after v0.4.0 (zoom ends a sprint, the aim button
+/// blocks with a saber, the cantina's droid platform, native Jawas' arc
+/// caster refire).
+pub const PROTOCOL: u16 = 16;
 /// The largest datagram either side sends or accepts.
 pub const MAX_DATAGRAM: usize = 1200;
 pub const HEADER_LEN: usize = 18;
