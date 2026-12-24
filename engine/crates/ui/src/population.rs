@@ -19,6 +19,9 @@ pub fn xl_team_size(map: &str) -> Option<u32> {
         "geo1" => Some(80),
         "hot1" => Some(120),
         "kas2" => Some(160),
+        // Kashyyyk MEGA (the merged bf1_kas2 + bf2_kas2 map): twice the
+        // standard Kashyyyk XL size, maintainer 2026-12-19.
+        "kas_me" => Some(320),
         _ => None,
     }
 }

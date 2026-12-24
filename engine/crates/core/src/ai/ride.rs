@@ -77,8 +77,9 @@ use super::gunner::Look;
 use super::route::{hub_has_floor, post_hub};
 use super::state::{AiState, NavTick, RideState, SteerPick};
 use super::{
-    BOARD_BLOCK, BOARD_FRESH, BOARD_GIVEUP, BOARD_PAD_BF1, BOARD_PAD_BF2, BOARD_SEEK, BOARD_SLACK,
-    BOARD_TRIP, GUNNER_WAIT, OTHER_FLOOR, RIDE_GAIN, VEHICLE_NOTIFY_RADIUS,
+    BOARD_BLOCK, BOARD_FRESH, BOARD_GIVEUP, BOARD_PAD_BF1, BOARD_PAD_BF2, BOARD_SEEK,
+    BOARD_SEEK_DRIVE, BOARD_SLACK, BOARD_TRIP, GUNNER_WAIT, OTHER_FLOOR, RIDE_GAIN,
+    VEHICLE_NOTIFY_RADIUS,
 };
 use crate::fmath::FloatExt;
 use crate::nav;
@@ -288,6 +289,15 @@ pub(super) fn claim(sim: &Sim, me: UnitHandle, u: &Unit, st: &mut AiState) {
     let pos = u.soldier.pos;
     // (A command walker is boarded whatever the trip: see [`command`].)
     let near_post = cp.is_some_and(|cp| nav::xz_dist(pos, cp.def.pos) <= BOARD_TRIP);
+    // OURS (kas_me `ai_vehicle_drive`): a wider claim radius and no near-post
+    // exemption — units on the march or standing at their post still go for a
+    // passing craft instead of letting it decay on the pad. Stock missions
+    // keep the 75 m / near-post-exempt behaviour.
+    let seek = if sim.ai_vehicle_drive {
+        BOARD_SEEK_DRIVE
+    } else {
+        BOARD_SEEK
+    };
     let taken = |vh: VehicleHandle| {
         sim.units.iter().enumerate().any(|(i, o)| {
             i != me.index as usize && o.alive && o.ai.ride.is_some_and(|r| r.board == Some(vh))
@@ -305,7 +315,10 @@ pub(super) fn claim(sim: &Sim, me: UnitHandle, u: &Unit, st: &mut AiState) {
         if v.kind == VehicleKind::Turret {
             continue;
         }
-        if !v.health.alive() || notify_barred(sim, v.pos) {
+        // OURS (kas_me `ai_vehicle_drive`): a nav barrier within NOTIFY_CLEAR_RADIUS
+        // of a pad (the kas_me island CP2 pads sit right on one) must not bar AI from
+        // boarding the craft parked there. Stock maps keep the PS2 notify-barred check.
+        if !v.health.alive() || (!sim.ai_vehicle_drive && notify_barred(sim, v.pos)) {
             continue;
         }
         let space_flyer = space && v.kind == VehicleKind::Flyer;
@@ -318,7 +331,7 @@ pub(super) fn claim(sim: &Sim, me: UnitHandle, u: &Unit, st: &mut AiState) {
         let too_far = if notify {
             d > VEHICLE_NOTIFY_RADIUS || (goal && v.vel.length() > NOTIFY_SPEED)
         } else {
-            d > BOARD_SEEK || (near_post && !command(sim, vh))
+            d > seek || (!sim.ai_vehicle_drive && near_post && !command(sim, vh))
         };
         if too_far || best.is_some_and(|(b, _)| d >= b) {
             continue;
@@ -594,7 +607,19 @@ pub(super) fn board_goal(
             .and_then(|i| sim.cps.get(i as usize))
             .is_some_and(|cp| routes_to(sim, vh, cp))
     };
-    let late = sim.tick >= r.since + BOARD_GIVEUP || on_another_floor(sim, u, vh);
+    let late = {
+        // OURS (kas_me `ai_vehicle_drive`): the 30 s give-up clock was
+        // calibrated for the 75 m seek (a graph walk of that length); a
+        // claim made out at BOARD_SEEK_DRIVE gets a proportional walk
+        // budget, so a wide claim is not retired mid-march.
+        let walk = if sim.ai_vehicle_drive {
+            let d = at.map_or(0.0, |p| nav::xz_dist(u.soldier.pos, p));
+            ((d / BOARD_SEEK) as u64).max(1) * BOARD_GIVEUP
+        } else {
+            BOARD_GIVEUP
+        };
+        sim.tick >= r.since + walk || on_another_floor(sim, u, vh)
+    };
     let stale = !turret
         && (r
             .maintenance

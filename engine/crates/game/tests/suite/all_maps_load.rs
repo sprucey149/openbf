@@ -256,6 +256,10 @@ fn every_terrain_map_bakes_as_its_own_disc() {
         let want = match key.as_str() {
             "tat1" => "bf1",
             "tat2" => "bf2",
+            // kas_me: the merged "Kashyyyk MEGA" (kas_me recipe). Its identity
+            // is BF2 (manifest source_game "bf2"), but the key is a merged
+            // name rather than <game>_<lvl>, so the prefix rule doesn't fit.
+            "kas_me" => "bf2",
             k => k.split('_').next().unwrap_or(k),
         };
         assert_eq!(game_name, want, "{key}: baked as the wrong game");
@@ -276,14 +280,19 @@ fn baked_map_missions_parse() {
     }
     let mut found = 0;
     for (key, game_name, _) in &maps {
-        let p = missions.join(format!("{key}_con.ron"));
-        if !p.exists() {
-            continue;
+        // Default conquest mission plus its Clone Wars twin (`_con_cw`): the
+        // merged kas_me recipe ships both eras, and stock CW maps ship a twin
+        // too. Each must parse and name its map + source game.
+        for suffix in ["_con", "_con_cw"] {
+            let p = missions.join(format!("{key}{suffix}.ron"));
+            if !p.exists() {
+                continue;
+            }
+            let m = game::mission::MissionDef::load(&p).unwrap_or_else(|e| panic!("{key}{suffix}: {e:#}"));
+            assert_eq!(&m.map, key, "mission {key}{suffix} names a different map");
+            assert_eq!(&m.source_game, game_name, "{key}{suffix}: source game mismatch");
+            found += 1;
         }
-        let m = game::mission::MissionDef::load(&p).unwrap_or_else(|e| panic!("{key}: {e:#}"));
-        assert_eq!(&m.map, key, "mission {key} names a different map");
-        assert_eq!(&m.source_game, game_name, "{key}: source game mismatch");
-        found += 1;
     }
     assert!(found >= 2, "expected mission files for the baked maps");
     println!("{found} map missions parsed");

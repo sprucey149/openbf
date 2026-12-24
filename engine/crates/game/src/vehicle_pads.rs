@@ -150,7 +150,12 @@ pub fn mission_side_files(game: &str, map: &str) -> &'static [&'static str] {
             "bf2",
             "bf2_cor1" | "bf2_end1" | "bf2_geo1" | "bf2_hot1" | "bf2_kam1" | "bf2_kas2"
             | "bf2_myg1" | "bf2_nab2" | "bf2_pol1" | "tat2" | "bf2_yav1" | "bf2_fel1" | "bf2_mus1"
-            | "bf2_uta1",
+            | "bf2_uta1"
+            // kas_me: the merged BF1+BF2 Kashyyyk. Its bf2_kas2 half places the
+            // TUR building turrets (tur_bldg_beam / tur_bldg_recoilless_kas);
+            // without SIDE/TUR.LVL's classes they don't resolve in add_turrets
+            // and render as static props instead of spawning as turrets (VTUR2).
+            | "kas_me",
         ) => &["bf2_tur.ron"],
         _ => &[],
     }
@@ -879,13 +884,18 @@ pub fn install_for_battle(
             })
         })
         .collect();
+    // OURS (kas_me): AI free-flight opt-in. Carried BF1 craft (gunship/
+    // geofighter) have no authored `entitypath` routes, and BF2 bot flyers are
+    // gated on them (`flyer_drive::can_fly`). With the flag on, build their
+    // params with the BF1 flight model, which AI flies free with no paths.
+    let flyers_free = sim.ai_flyers_free;
     sim.flyer_params = b
         .classes
         .iter()
         .enumerate()
         .map(|(i, c)| {
             let name = c.to_ascii_lowercase();
-            flyer_params(&db, c, game == "bf2", landed[i].unwrap_or(0.0)).map(|mut params| {
+            flyer_params(&db, c, game == "bf2" && !flyers_free, landed[i].unwrap_or(0.0)).map(|mut params| {
                 params.spawn_sphere_centre =
                     spheres.get(&name).map(|&[x, y, z, _]| Vec3::new(x, y, z));
                 params

@@ -165,6 +165,9 @@ pub fn xl_eras(code: &str) -> &'static [Era] {
         "geo1" => &[Era::Cw],
         "hot1" => &[Era::Gcw],
         "kas2" => &ERAS,
+        // The merged Kashyyyk MEGA map: both eras — the recipe ships a GCW and a
+        // CW conquest mission — so single-player XL is available for both.
+        "kas_me" => &ERAS,
         _ => &[],
     }
 }
@@ -582,6 +585,58 @@ pub fn catalog_with_mods_and_eras(
             }
         }
         out.push(entry(Game::Bf1, code.to_owned(), name.clone(), name, modes));
+    }
+
+    // The merged "Kashyyyk MEGA" map (kas_me recipe): a local merged bake of
+    // BF1's world carrying BF2's mountain block — not a stock map of either
+    // game. Listed only once the recipe has actually baked it, so stock builds
+    // and CI (no kas_me bake) never show a dead entry. Identity/values are BF2
+    // (see engine/missions/kas_me_con.ron); the sky + lighting are BF1's.
+    if bakes.iter().any(|(k, _)| k == "kas_me") {
+        let mut missions = Vec::new();
+        for pair in missions_fn("kas_me", Mode::Con) {
+            missions.push((Mode::Con, pair));
+        }
+        // Single-player XL reuses the Con missions; mirror the pairs as Mode::Xl
+        // (missions_fn returns the Con pairs only for the single-player menu) so
+        // the per-era grant below can match them against each era's armies.
+        if !xl_eras("kas_me").is_empty() {
+            for pair in missions_fn("kas_me", Mode::Xl) {
+                missions.push((Mode::Xl, pair));
+            }
+        }
+        let mut modes = BTreeMap::new();
+        // Both eras: the recipe ships <key>_con.ron (GCW, all vs imp) and
+        // <key>_con_cw.ron (CW, rep vs cis); missions_fn picks up whichever
+        // exist and pick_index routes the chosen armies to the matching mission.
+        modes.insert(Era::Cw, vec![Mode::Con]);
+        modes.insert(Era::Gcw, vec![Mode::Con]);
+        // Single-player XL (mirrors the stock entry() grant): for each era this
+        // map is XL-eligible for, add Mode::Xl when a Con mission's factions
+        // match that era's armies.
+        for era in xl_eras("kas_me") {
+            let armies = era.armies();
+            if missions.iter().any(|(mode, pair)| {
+                let pair = pair.each_ref().map(String::as_str);
+                *mode == Mode::Xl && (pair == armies || [pair[1], pair[0]] == armies)
+            }) {
+                modes.entry(era.clone()).or_default().push(Mode::Xl);
+            }
+        }
+        out.push(MapEntry {
+            key: "kas_me".to_owned(),
+            game: Game::Bf2,
+            code: "kas_me".to_owned(),
+            label: "Kashyyyk MEGA".to_owned(),
+            name: "Kashyyyk MEGA".to_owned(),
+            source: "Merged BF1 + BF2 Kashyyyk (kas_me recipe)".to_owned(),
+            description: "BF1's Kashyyyk world carrying BF2's mountain block — the merged Kashyyyk MEGA map.".to_owned(),
+            modes,
+            era_overrides: BTreeMap::new(),
+            baked: true,
+            missions,
+            custom_era_missions: Vec::new(),
+        });
     }
 
     let mut name_counts: std::collections::BTreeMap<String, usize> =

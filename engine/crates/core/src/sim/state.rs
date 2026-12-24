@@ -626,6 +626,19 @@ pub struct Sim {
     /// Legacy/explicit CLI alive-AI cap per team (NumBots default 16).
     /// Main teams can instead use map-relative combatant limits below.
     pub ai_alive_cap: u32,
+    /// Per-team alive-bot cap override from the mission's team rows (NumBots),
+    /// set when both main armies author one. Used for teams 0/1 while
+    /// `team_combatants` is unset; XL combatant limits still take precedence.
+    pub ai_alive_caps: Option<[u32; 2]>,
+    /// OURS (maintainer 2026-12-21, kas_me): mission opt-in for the
+    /// aggressive vehicle-manning AI (`ride::claim`): a wider claim radius
+    /// and no near-post exemption, so spawned vehicles are boarded instead
+    /// of decaying idle on their pads. Stock missions keep the default.
+    pub ai_vehicle_drive: bool,
+    /// OURS (kas_me, maintainer 2026-12-21): mission opt-in to let AI bots fly
+    /// the map's aircraft free-flight (BF1 model) with no authored flight paths;
+    /// BF2 maps otherwise gate bot flyers on `entitypath` routes. Stock false.
+    pub ai_flyers_free: bool,
     /// Optional combatant limits, including reserved human slots (Instant Action).
     /// Menu input like ai_alive_cap; spawning carries its effects into the hash.
     pub team_combatants: Option<[u32; 2]>,
@@ -1399,6 +1412,9 @@ impl Sim {
             ally_spawns: Vec::new(),
             team_relations: std::collections::BTreeMap::new(),
             ai_alive_cap: 16,
+            ai_alive_caps: None,
+            ai_vehicle_drive: false,
+            ai_flyers_free: false,
             team_combatants: None,
             death_regions: Vec::new(),
             timed_death_regions: Vec::new(),
