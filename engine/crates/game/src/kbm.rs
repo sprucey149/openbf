@@ -572,6 +572,9 @@ impl Default for Bindings {
 #[derive(Debug)]
 pub struct Kbm {
     pub bindings: Bindings,
+    /// Issue #225: the keyboard trigger that shows the in-battle scoreboard
+    /// ([`SCOREBOARD_KEY`] by default, or the General Controls remap).
+    pub scoreboard_key: Trigger,
     pub sensitivity: f32,
     /// The control context's factor on mouse look ([`ON_FOOT_LOOK_SCALE`] on
     /// foot, 1.0 in a vehicle or starfighter; [`Kbm::swap_context`]). The
@@ -618,6 +621,7 @@ impl Default for Kbm {
     fn default() -> Self {
         Kbm {
             bindings: Bindings::default(),
+            scoreboard_key: SCOREBOARD_KEY,
             sensitivity: 1.0,
             look_scale: 1.0,
             invert_y: false,
@@ -640,12 +644,14 @@ impl Default for Kbm {
 }
 
 impl Kbm {
-    /// The profile's mouse settings. The bindings belong to the control
-    /// context ([`Kbm::swap_context`] with `control_layout::context_bindings`),
-    /// so a settings change never installs the on-foot table in a vehicle.
+    /// The profile's mouse settings and general scoreboard key. The bindings
+    /// belong to the control context ([`Kbm::swap_context`] with
+    /// `control_layout::context_bindings`), so a settings change never installs
+    /// the on-foot table in a vehicle.
     pub fn follow(&mut self, settings: &crate::profile::Settings) {
         self.sensitivity = settings.mouse_sensitivity;
         self.invert_y = settings.invert_y;
+        self.scoreboard_key = crate::control_layout::scoreboard_key(settings);
     }
 
     /// Enter a control context: its bindings and look factor. Held keys and
@@ -997,15 +1003,16 @@ impl Kbm {
         self.grabbed
     }
 
-    /// The scoreboard key is down ([`SCOREBOARD_KEY`]) and this context's
-    /// table leaves it free: unbound, or bound only to the scoreboard's own
-    /// pad bit (the stock tables' Select). A layout that puts an action on
-    /// it plays that action alone. A key a macOS Command chord took is not.
+    /// The scoreboard key is down (`self.scoreboard_key`, [`SCOREBOARD_KEY`]
+    /// by default) and this context's table leaves it free: unbound, or bound
+    /// only to the scoreboard's own pad bit (the stock tables' Select). A
+    /// layout that puts an action on it plays that action alone. A key a macOS
+    /// Command chord took is not.
     pub fn scoreboard_held(&self) -> bool {
-        self.held.contains(&SCOREBOARD_KEY)
+        self.held.contains(&self.scoreboard_key)
             && self
                 .bindings
-                .of(SCOREBOARD_KEY)
+                .of(self.scoreboard_key)
                 .all(|b| b.walk == (0, 0) && b.bits & !buttons::SPAWN_CLASS_PREV == 0)
     }
 

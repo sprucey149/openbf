@@ -1314,6 +1314,114 @@ mod tests {
         assert_eq!(stock, want);
     }
 
+    /// Issue #225: a profile saved before the General Controls page existed
+    /// (both pre-Jedi/Turret and v0.4.1 RON with saved keyboard and gamepad
+    /// layouts and no `general` field) still loads, keeps every saved key and
+    /// button, and answers hero offers in each saved context.
+    #[test]
+    fn an_old_saved_profile_without_general_controls_loads_and_keeps_its_keys() {
+        use crate::control_layout as layout;
+        use crate::kbm::Trigger;
+        use core::sim::buttons as b;
+        use gilrs::Button;
+        use ui::menu::ControlContext::{Infantry, Jedi, Starfighter, Turret, Vehicle};
+        use winit::keyboard::KeyCode as K;
+
+        let kb_ctx = |ctx| -> Vec<Trigger> {
+            layout::keyboard_defaults(ctx, &crate::kbm::Bindings::default())
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let pad_ctx = |ctx| -> Vec<Button> {
+            layout::gamepad_defaults(ctx, &input::Mapping::default())
+                .into_iter()
+                .flatten()
+                .collect()
+        };
+        let mut inf = kb_ctx(Infantry);
+        inf[5] = Trigger::Mouse(winit::event::MouseButton::Back);
+        let mut jedi = kb_ctx(Jedi);
+        jedi.swap(4, 5);
+        let mut veh = kb_ctx(Vehicle);
+        veh[4] = Trigger::Key(K::KeyF);
+        let mut tur = kb_ctx(Turret);
+        tur.swap(2, 3);
+        let mut pad_inf = pad_ctx(Infantry);
+        pad_inf.swap(0, 1);
+        let mut pad_veh = pad_ctx(Vehicle);
+        pad_veh.swap(0, 1);
+
+        // Full v0.4.1 Profile RON without `general` in either layout table.
+        let mut v041 = Profile {
+            name: "Legacy".into(),
+            ..Default::default()
+        };
+        v041.settings.keyboard_layouts.set(Infantry, inf.clone());
+        v041.settings.keyboard_layouts.set(Jedi, jedi.clone());
+        v041.settings.keyboard_layouts.set(Vehicle, veh.clone());
+        v041.settings.keyboard_layouts.set(Turret, tur.clone());
+        v041.settings.gamepad_layouts.set(Infantry, pad_inf.clone());
+        v041.settings.gamepad_layouts.set(Vehicle, pad_veh.clone());
+        let saved = ron::to_string(&v041).unwrap();
+        assert!(!saved.contains("general"));
+        let mut loaded: Profile = ron::from_str(&saved).expect("v0.4.1 profile RON loads");
+        loaded.normalize();
+        assert!(loaded.settings.keyboard_layouts.general.is_empty());
+        assert!(loaded.settings.gamepad_layouts.general.is_empty());
+        assert_eq!(loaded.settings.keyboard_layouts.infantry, inf);
+        assert_eq!(loaded.settings.keyboard_layouts.jedi, jedi);
+        assert_eq!(loaded.settings.keyboard_layouts.vehicle, veh);
+        assert_eq!(loaded.settings.keyboard_layouts.turret, tur);
+        assert_eq!(loaded.settings.gamepad_layouts.infantry, pad_inf);
+        assert_eq!(loaded.settings.gamepad_layouts.vehicle, pad_veh);
+        assert_eq!(
+            layout::scoreboard_key(&loaded.settings),
+            crate::kbm::SCOREBOARD_KEY
+        );
+        for ctx in [Infantry, Jedi, Vehicle, Starfighter, Turret] {
+            let active = layout::context_bindings(Some(ctx), &loaded.settings);
+            assert!(active
+                .table
+                .iter()
+                .any(|&(t, bind)| t == Trigger::Key(K::F1) && bind.bits & b::HERO_ACCEPT != 0));
+            assert!(active
+                .table
+                .iter()
+                .any(|&(t, bind)| t == Trigger::Key(K::F2) && bind.bits & b::HERO_DECLINE != 0));
+        }
+        for ctx in [Infantry, Jedi, Vehicle, Turret] {
+            let mapped = layout::context_gamepad(ctx, &loaded.settings).expect("pad layout");
+            assert!(mapped
+                .table
+                .iter()
+                .any(|&(btn, bits)| btn == Button::DPadLeft && bits & b::HERO_ACCEPT != 0));
+            assert!(mapped
+                .table
+                .iter()
+                .any(|&(btn, bits)| btn == Button::DPadRight && bits & b::HERO_DECLINE != 0));
+        }
+
+        // Pre-Jedi/Turret Settings RON (only infantry, vehicle, starfighter).
+        let raw_pre_jedi = format!(
+            "(\
+                settings_version: 1, \
+                keyboard_layouts: (infantry: {}, vehicle: {}, starfighter: []), \
+                gamepad_layouts: (infantry: {}, vehicle: {}, starfighter: [])\
+            )",
+            ron::to_string(&inf).unwrap(),
+            ron::to_string(&veh).unwrap(),
+            ron::to_string(&pad_inf).unwrap(),
+            ron::to_string(&pad_veh).unwrap(),
+        );
+        let mut old: Settings = ron::from_str(&raw_pre_jedi).expect("pre-jedi settings RON loads");
+        old.migrate();
+        assert!(old.keyboard_layouts.general.is_empty());
+        assert!(old.gamepad_layouts.general.is_empty());
+        assert_eq!(old.keyboard_layouts.infantry, inf);
+        assert_eq!(old.gamepad_layouts.vehicle, pad_veh);
+    }
+
     #[test]
     fn career_awards_default_on_and_an_off_profile_keeps_its_medals() {
         let settings: Settings = ron::from_str("(assist_intensity: 1.0)").unwrap();

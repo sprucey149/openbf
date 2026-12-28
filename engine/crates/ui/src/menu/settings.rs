@@ -4,6 +4,8 @@ use super::{FovKind, PausePage, Row};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ControlContext {
+    /// Controls shared across all five gameplay contexts (issue #225).
+    General,
     Infantry,
     /// A soldier with a lightsaber in hand (issue #225; the PC BF2 controls
     /// screen has its own Jedi tab).
@@ -16,7 +18,8 @@ pub enum ControlContext {
 }
 
 impl ControlContext {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
+        Self::General,
         Self::Infantry,
         Self::Jedi,
         Self::Vehicle,
@@ -26,6 +29,7 @@ impl ControlContext {
 
     pub fn title(self) -> &'static str {
         match self {
+            Self::General => "General Controls",
             Self::Infantry => "Infantry Controls",
             Self::Jedi => "Jedi Controls",
             Self::Vehicle => "Vehicle Controls",
@@ -36,7 +40,7 @@ impl ControlContext {
 }
 
 use egui::{Align2, Color32};
-use ControlContext::{Infantry, Jedi, Starfighter, Turret, Vehicle};
+use ControlContext::{General, Infantry, Jedi, Starfighter, Turret, Vehicle};
 
 /// The options pages available in the main menu and in a battle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,6 +105,7 @@ impl SettingsPage {
                 MouseSensitivity,
                 Assist,
                 InvertY,
+                EditBindings(General),
                 EditBindings(Infantry),
                 EditBindings(Jedi),
                 EditBindings(Vehicle),
@@ -114,6 +119,7 @@ impl SettingsPage {
                 Rumble,
                 RumbleOnFire,
                 InputIcons,
+                EditBindings(General),
                 EditBindings(Infantry),
                 EditBindings(Jedi),
                 EditBindings(Vehicle),

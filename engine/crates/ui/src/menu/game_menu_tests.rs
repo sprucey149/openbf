@@ -148,6 +148,7 @@ fn the_options_page_is_shared_with_the_shell() {
     );
     let pad = page(PausePage::Settings(SettingsPage::Gamepad));
     assert!(rows(&pad).contains(&Row::Assist));
+    assert!(rows(&pad).contains(&Row::EditBindings(ControlContext::General)));
     assert_eq!(
         press(&pad, Row::RumbleOnFire),
         Some(MenuAction::ToggleRumbleOnFire)
@@ -155,6 +156,7 @@ fn the_options_page_is_shared_with_the_shell() {
     assert!(!rows(&pad).contains(&Row::MouseSensitivity));
     let keyboard = page(PausePage::Settings(SettingsPage::KeyboardMouse));
     assert!(rows(&keyboard).contains(&Row::MouseSensitivity));
+    assert!(rows(&keyboard).contains(&Row::EditBindings(ControlContext::General)));
     // Mouse pilots have an aim assist of their own.
     assert!(rows(&keyboard).contains(&Row::Assist));
     assert!(!rows(&keyboard).contains(&Row::Rumble));

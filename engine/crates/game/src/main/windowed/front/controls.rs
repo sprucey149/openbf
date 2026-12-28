@@ -152,9 +152,14 @@ impl Controls {
                     return MenuSound::Error;
                 }
                 if !game::control_layout::accepts_trigger(actions[row], t) {
-                    self.message = Some(
-                        "Mouse wheel cannot hold movement; choose a key or mouse button".into(),
-                    );
+                    self.message = Some(if !game::control_layout::wheel(t) {
+                        "That key cannot be bound; choose another key".into()
+                    } else if actions[row].bind.walk != (0, 0) {
+                        "Mouse wheel cannot hold movement; choose a key or mouse button".into()
+                    } else {
+                        "Mouse wheel cannot hold the scoreboard; choose a key or mouse button"
+                            .into()
+                    });
                     return MenuSound::Error;
                 }
                 assign(items, row, t)
