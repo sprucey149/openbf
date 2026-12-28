@@ -599,12 +599,18 @@ fn split_seat_vehicle_layout() {
     profiles[1] = Some(leia);
     let s = state(2, false);
     let mut input = PlayerInput::new(Viewpoint::Third);
-    input.follow_context(
-        Some(Starfighter),
-        seat_settings(&host, &profiles, &s.seats, 1),
-    );
-    let own = game::control_layout::gamepad(Starfighter, &swapped).expect("a valid layout");
+    let leia_settings = seat_settings(&host, &profiles, &s.seats, 1);
+    input.follow_context(Some(Starfighter), leia_settings);
+    let own =
+        game::control_layout::context_gamepad(Starfighter, leia_settings).expect("a valid layout");
     assert_eq!(input.pad_map.as_ref(), Some(&own), "P2's own flyer layout");
+    assert!(
+        own.table
+            .iter()
+            .any(|&(b, bits)| b == gilrs::Button::DPadLeft
+                && bits & core::sim::buttons::HERO_ACCEPT != 0),
+        "P2's saved flyer layout still answers hero offers"
+    );
     // P1 plays on the host's table, which knows nothing of P2's.
     let p1 = seat_settings(&host, &profiles, &s.seats, 0);
     assert!(p1.gamepad_layouts.starfighter.is_empty());
@@ -620,13 +626,11 @@ fn split_seat_vehicle_layout() {
         .gamepad_layouts
         .starfighter = defaults.clone();
     input.relayout();
-    input.follow_context(
-        Some(Starfighter),
-        seat_settings(&host, &profiles, &s.seats, 1),
-    );
+    let leia_settings = seat_settings(&host, &profiles, &s.seats, 1);
+    input.follow_context(Some(Starfighter), leia_settings);
     assert_eq!(
         input.pad_map,
-        game::control_layout::gamepad(Starfighter, &defaults)
+        game::control_layout::context_gamepad(Starfighter, leia_settings)
     );
 }
 
@@ -1620,4 +1624,107 @@ fn esc_with_p1_away_opens_a_keyboard_menu_the_keyboard_keeps() {
         app.paused_by_line(Some(1), Some(1)).as_deref(),
         Some("Paused by Leia")
     );
+}
+
+/// Issue #225: in splitscreen, a non-zero seat's own General Controls edits
+/// apply to that seat only — both for a seat-1 keyboard player's Scoreboard key
+/// and for a seat-1 gamepad player's hero accept/decline buttons.
+#[test]
+fn split_seat_general_controls_follow_their_own_profile() {
+    use super::super::front::{Binding, Capture, Controls};
+    use game::kbm::Trigger;
+    use ui::menu::{ControlContext, SettingsPage};
+    use winit::keyboard::KeyCode;
+
+    let mut app = App::new(
+        std::path::PathBuf::new(),
+        std::path::PathBuf::new(),
+        super::super::tests::setup(None),
+        None,
+        None,
+        None,
+        Default::default(),
+    );
+    app.profile.name = "Han".into();
+    app.split_profiles = seat_profiles([None, Some("Leia"), None, None]);
+    // Seat 0 on pad, seat 1 on keyboard (seat 1 = Leia's profile).
+    let mut kb = input::owners::PadOwners::<gilrs::GamepadId>::default();
+    kb.join_keyboard();
+    let owners = kb.unpacked(&[1]);
+    let mut split = state(2, false);
+    split.seats = game::local_seats::Seats::from_seats(&owners, &[0, 1]);
+    assert_eq!(split.seats.keyboard_player(), Some(1));
+    assert_eq!(profile_seat(&split.seats, 1), 1);
+    app.split = Some(split);
+    app.walk = Some((posts_two_locals(1), render::MeshHandle::default()));
+    app.binding_context = Some(ControlContext::Infantry);
+
+    // Seat 1 edits General Controls on keyboard (Scoreboard -> B).
+    let leia_settings = &app.split_profiles[1].as_ref().unwrap().settings;
+    let mut c = Controls::new(
+        SettingsPage::KeyboardMouse,
+        ControlContext::General,
+        leia_settings,
+    )
+    .for_seat(1);
+    c.capture = Some(Capture {
+        row: 2,
+        ready: false,
+        controller: None,
+        candidate: None,
+    });
+    assert_eq!(
+        c.assign(Binding::Keyboard(Trigger::Key(KeyCode::KeyB))),
+        ui::shell_feel::MenuSound::Accept
+    );
+    app.controls = Some(c);
+    assert_eq!(
+        app.activate_control_row(0),
+        Some(ui::shell_feel::MenuSound::Exit)
+    );
+    assert!(app.profile.settings.keyboard_layouts.general.is_empty());
+    assert_eq!(app.kbm.scoreboard_key, Trigger::Key(KeyCode::KeyB));
+
+    // Holding B opens seat 1's scoreboard only, not seat 0's.
+    app.kbm.press(Trigger::Key(KeyCode::KeyB), true);
+    app.step_split_score_holds(false, 1.0 / 60.0);
+    let holds = &app.split.as_ref().unwrap().score_holds;
+    assert!(!holds[0].shown(), "seat 0 board stays hidden");
+    assert!(holds[1].shown(), "seat 1 keyboard board opens on B");
+
+    // Seat 1 edits General Controls on gamepad (Accept hero -> DPadUp) and relayouts.
+    let leia_settings = &app.split_profiles[1].as_ref().unwrap().settings;
+    let mut c = Controls::new(
+        SettingsPage::Gamepad,
+        ControlContext::General,
+        leia_settings,
+    )
+    .for_seat(1);
+    c.capture = Some(Capture {
+        row: 0,
+        ready: false,
+        controller: None,
+        candidate: None,
+    });
+    assert_eq!(
+        c.assign(Binding::Gamepad(gilrs::Button::DPadUp)),
+        ui::shell_feel::MenuSound::Accept
+    );
+    app.controls = Some(c);
+    assert_eq!(
+        app.activate_control_row(0),
+        Some(ui::shell_feel::MenuSound::Exit)
+    );
+    let leia_settings = &app.split_profiles[1].as_ref().unwrap().settings;
+    let split = app.split.as_mut().unwrap();
+    split.inputs[1].follow_context(Some(ControlContext::Vehicle), leia_settings);
+    assert!(split.inputs[1]
+        .pad_map
+        .as_ref()
+        .unwrap()
+        .table
+        .iter()
+        .any(
+            |&(b, bits)| b == gilrs::Button::DPadUp && bits & core::sim::buttons::HERO_ACCEPT != 0
+        ));
 }

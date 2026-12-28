@@ -878,9 +878,11 @@ impl App {
     pub fn refresh_context_bindings(&mut self) {
         // The keys are the keyboard player's own (split: their seat's profile), the first
         // player's pad table the host's.
-        let keyboard =
-            game::control_layout::context_bindings(self.binding_context, self.keyboard_settings());
+        let kb_settings = self.keyboard_settings();
+        let keyboard = game::control_layout::context_bindings(self.binding_context, kb_settings);
+        let scoreboard_key = game::control_layout::scoreboard_key(kb_settings);
         let settings = &self.profile.settings;
+        self.kbm.scoreboard_key = scoreboard_key;
         self.kbm.swap_context(
             &keyboard,
             game::control_layout::look_scale(self.binding_context),

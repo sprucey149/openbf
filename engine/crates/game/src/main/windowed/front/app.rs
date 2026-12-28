@@ -134,12 +134,38 @@ impl App {
                 };
                 let settings = &mut profile.settings;
                 match controls.layout {
-                    Layout::Keyboard(items) => settings
-                        .keyboard_layouts
-                        .set(controls.context, items.into_iter().flatten().collect()),
-                    Layout::Gamepad(items) => settings
-                        .gamepad_layouts
-                        .set(controls.context, items.into_iter().flatten().collect()),
+                    Layout::Keyboard(items) => {
+                        let mut saved: Vec<_> = items.into_iter().flatten().collect();
+                        if controls.context == ui::menu::ControlContext::General
+                            && saved
+                                == game::control_layout::keyboard_defaults(
+                                    ui::menu::ControlContext::General,
+                                    &settings.keyboard_bindings,
+                                )
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                        {
+                            saved.clear();
+                        }
+                        settings.keyboard_layouts.set(controls.context, saved);
+                    }
+                    Layout::Gamepad(items) => {
+                        let mut saved: Vec<_> = items.into_iter().flatten().collect();
+                        if controls.context == ui::menu::ControlContext::General
+                            && saved
+                                == game::control_layout::gamepad_defaults(
+                                    ui::menu::ControlContext::General,
+                                    &settings.controller_bindings,
+                                )
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                        {
+                            saved.clear();
+                        }
+                        settings.gamepad_layouts.set(controls.context, saved);
+                    }
                 }
                 if let Err(e) = profile.save() {
                     eprintln!("profile autosave failed: {e:#}");

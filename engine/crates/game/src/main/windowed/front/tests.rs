@@ -380,3 +380,87 @@ fn instant_action_opens_with_the_current_profiles_difficulty() {
     assert_eq!(app.profile.settings.difficulty, Difficulty::Hard);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Issue #225: General Controls shows Accept hero (F1), Decline hero (F2), and
+/// Scoreboard (Tab), rejects mouse wheel for Scoreboard, and applies a saved
+/// Scoreboard remap straight to `App.kbm`.
+#[test]
+fn general_controls_page_rejects_wheel_for_scoreboard_and_updates_kbm() {
+    use game::kbm::Trigger;
+    use winit::keyboard::KeyCode;
+
+    let setup = crate::BattleSetup {
+        ..crate::BattleSetup::base(42, Default::default(), Default::default())
+    };
+    let mut app = App::new(
+        Default::default(),
+        Default::default(),
+        setup,
+        None,
+        None,
+        None,
+        Default::default(),
+    );
+    let mut c = Controls::new(
+        SettingsPage::KeyboardMouse,
+        ControlContext::General,
+        &app.profile.settings,
+    );
+    app.controls = Some(c);
+    let model = app
+        .controls_model(ui::input_icons::Icons::of(
+            ui::input_icons::IconSet::KeyboardMouse,
+        ))
+        .unwrap();
+    let labels = &model.bindings.as_ref().unwrap().labels;
+    assert_eq!(
+        &labels[CONTROL_COMMAND_ROWS..],
+        &[
+            ("Accept hero".into(), "F1".into()),
+            ("Decline hero".into(), "F2".into()),
+            ("Scoreboard".into(), "Tab".into()),
+        ]
+    );
+    c = app.controls.take().unwrap();
+    c.capture = Some(Capture {
+        row: 2,
+        ready: false,
+        controller: None,
+        candidate: None,
+    });
+    assert_eq!(
+        c.assign(Binding::Keyboard(Trigger::WheelUp)),
+        MenuSound::Error
+    );
+    assert!(c
+        .message
+        .as_deref()
+        .unwrap()
+        .contains("wheel cannot hold the scoreboard"));
+    assert_eq!(
+        c.assign(Binding::Keyboard(Trigger::Key(KeyCode::KeyB))),
+        MenuSound::Accept
+    );
+    app.controls = Some(c);
+    assert_eq!(app.activate_control_row(0), Some(MenuSound::Exit));
+    assert_eq!(app.kbm.scoreboard_key, Trigger::Key(KeyCode::KeyB));
+    assert!(!app.profile.settings.keyboard_layouts.general.is_empty());
+
+    // Restoring defaults on General clears the saved override back to stock.
+    app.controls = Some(Controls::new(
+        SettingsPage::KeyboardMouse,
+        ControlContext::General,
+        &app.profile.settings,
+    ));
+    assert_eq!(app.activate_control_row(1), Some(MenuSound::Accept));
+    assert_eq!(app.activate_control_row(0), Some(MenuSound::Exit));
+    assert!(app.profile.settings.keyboard_layouts.general.is_empty());
+    assert_eq!(app.kbm.scoreboard_key, game::kbm::SCOREBOARD_KEY);
+    assert_eq!(
+        game::control_layout::context_bindings(
+            Some(ControlContext::Infantry),
+            &app.profile.settings
+        ),
+        game::kbm::Bindings::pc_default()
+    );
+}

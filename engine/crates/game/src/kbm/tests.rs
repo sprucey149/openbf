@@ -1134,6 +1134,165 @@ fn tab_shows_the_scoreboard_with_a_saved_layout_and_through_a_weapon_switch() {
     );
 }
 
+/// Issue #225: remapping Scoreboard on the General Controls page moves the
+/// scoreboard key across contexts, stops Tab from opening it, and still yields
+/// to a context layout that binds another action to that key.
+#[test]
+fn remapped_general_scoreboard_key_shows_the_board_in_every_context() {
+    use crate::control_layout::{context_bindings, keyboard_defaults};
+    use ui::menu::ControlContext;
+    const DT: f32 = 1.0 / 60.0;
+
+    let mut settings = crate::profile::Settings::default();
+    settings.keyboard_layouts.set(
+        ControlContext::General,
+        vec![
+            Trigger::Key(KeyCode::F1),
+            Trigger::Key(KeyCode::F2),
+            Trigger::Key(KeyCode::KeyB),
+        ],
+    );
+    let veh: Vec<Trigger> = keyboard_defaults(ControlContext::Vehicle, &Bindings::default())
+        .into_iter()
+        .flatten()
+        .collect();
+    settings.keyboard_layouts.set(ControlContext::Vehicle, veh);
+
+    for ctx in [
+        ControlContext::Infantry,
+        ControlContext::Jedi,
+        ControlContext::Vehicle,
+        ControlContext::Starfighter,
+        ControlContext::Turret,
+    ] {
+        let mut k = grabbed();
+        k.follow(&settings);
+        k.swap_context(&context_bindings(Some(ctx), &settings), 1.0);
+        let mut hold = ui::scoreboard::Hold::default();
+
+        // Tab no longer opens the scoreboard even if held past SHOW_AFTER.
+        k.key(KeyCode::Tab, true, std::time::Instant::now());
+        for _ in 0..15 {
+            let pad = k.pad(PadState::default());
+            assert!(
+                !step_scoreboard(&mut hold, &k, &pad, DT),
+                "{ctx:?}: Tab no longer shows board"
+            );
+            k.consumed(&pad, 1);
+        }
+        k.key(KeyCode::Tab, false, std::time::Instant::now());
+
+        // B shows the scoreboard immediately and survives a weapon switch.
+        k.key(KeyCode::KeyB, true, std::time::Instant::now());
+        let pad = k.pad(PadState::default());
+        assert!(
+            step_scoreboard(&mut hold, &k, &pad, DT),
+            "{ctx:?}: B shows board"
+        );
+        k.consumed(&pad, 1);
+        k.wheel(1.0);
+        let pad = k.pad(PadState::default());
+        assert!(
+            step_scoreboard(&mut hold, &k, &pad, DT),
+            "{ctx:?}: B stays up through wheel"
+        );
+        k.consumed(&pad, 1);
+        k.key(KeyCode::KeyB, false, std::time::Instant::now());
+        let pad = k.pad(PadState::default());
+        assert!(!step_scoreboard(&mut hold, &k, &pad, DT));
+    }
+
+    // Spawn-only and other-context stock keys (CapsLock, Backspace, Enter) work
+    // as remapped Scoreboard keys on stock contexts where they are unused, while
+    // CapsLock still yields to Reverse direction in Starfighter.
+    for key in [KeyCode::CapsLock, KeyCode::Backspace, KeyCode::Enter] {
+        let mut stock = crate::profile::Settings::default();
+        stock.keyboard_layouts.set(
+            ControlContext::General,
+            vec![
+                Trigger::Key(KeyCode::F1),
+                Trigger::Key(KeyCode::F2),
+                Trigger::Key(key),
+            ],
+        );
+        for ctx in [
+            ControlContext::Infantry,
+            ControlContext::Jedi,
+            ControlContext::Vehicle,
+            ControlContext::Starfighter,
+            ControlContext::Turret,
+        ] {
+            let mut k = grabbed();
+            k.follow(&stock);
+            k.swap_context(&context_bindings(Some(ctx), &stock), 1.0);
+            let mut hold = ui::scoreboard::Hold::default();
+            k.key(key, true, std::time::Instant::now());
+            let pad = k.pad(PadState::default());
+            if key == KeyCode::CapsLock && ctx == ControlContext::Starfighter {
+                assert!(
+                    pad.pressed(buttons::FLYER_REVERSE),
+                    "CapsLock still reverses in Starfighter"
+                );
+                assert!(!step_scoreboard(&mut hold, &k, &pad, DT));
+            } else {
+                assert!(
+                    step_scoreboard(&mut hold, &k, &pad, DT),
+                    "{key:?} opens scoreboard in stock {ctx:?}"
+                );
+            }
+        }
+    }
+
+    // A context layout that puts Reload on B plays Reload alone: no board.
+    let mut inf: Vec<Trigger> = keyboard_defaults(ControlContext::Infantry, &Bindings::default())
+        .into_iter()
+        .flatten()
+        .collect();
+    let reload = crate::control_layout::actions(ControlContext::Infantry, true)
+        .iter()
+        .position(|a| a.name == "Reload")
+        .unwrap();
+    inf[reload] = Trigger::Key(KeyCode::KeyB);
+    settings.keyboard_layouts.set(ControlContext::Infantry, inf);
+    let mut k = grabbed();
+    k.follow(&settings);
+    k.swap_context(
+        &context_bindings(Some(ControlContext::Infantry), &settings),
+        1.0,
+    );
+    let mut hold = ui::scoreboard::Hold::default();
+    k.key(KeyCode::KeyB, true, std::time::Instant::now());
+    let pad = k.pad(PadState::default());
+    assert!(pad.pressed(buttons::RELOAD));
+    assert!(!step_scoreboard(&mut hold, &k, &pad, DT));
+
+    // Swapping Tab and F1 on General works on the stock infantry fallback too.
+    let mut swapped = crate::profile::Settings::default();
+    swapped.keyboard_layouts.set(
+        ControlContext::General,
+        vec![
+            Trigger::Key(KeyCode::Tab),
+            Trigger::Key(KeyCode::F2),
+            Trigger::Key(KeyCode::F1),
+        ],
+    );
+    let mut k = grabbed();
+    k.follow(&swapped);
+    k.swap_context(
+        &context_bindings(Some(ControlContext::Infantry), &swapped),
+        1.0,
+    );
+    let mut hold = ui::scoreboard::Hold::default();
+    k.key(KeyCode::F1, true, std::time::Instant::now());
+    let pad = k.pad(PadState::default());
+    assert!(step_scoreboard(&mut hold, &k, &pad, DT), "F1 shows board");
+    k.key(KeyCode::F1, false, std::time::Instant::now());
+    k.key(KeyCode::Tab, true, std::time::Instant::now());
+    let pad = k.pad(PadState::default());
+    assert!(pad.pressed(buttons::HERO_ACCEPT), "Tab accepts hero");
+    assert!(!step_scoreboard(&mut hold, &k, &pad, DT));
+}
+
 /// The menu cursor follows the last device used: pad input past the deadzone
 /// hides it; a key, a click, the wheel or a real mouse move shows it. Zero
 /// deltas, the first position after an entry and the game's own warp do not.
